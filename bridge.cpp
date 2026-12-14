@@ -21,7 +21,17 @@ static int visible(uint64_t base){
  }
  return total;
 }
+static wchar_t path[MAX_PATH];
+static void record(const char* line){
+ FILE* fp=nullptr;
+ if(!_wfopen_s(&fp,path,L"a")){fprintf(fp,"%s\n",line);fclose(fp);}
+}
 static void VISE_CALL sample(void*,double){
+ static bool armed=false;
+ if(!armed){
+  if(!(GetAsyncKeyState(VK_F11)&0x8000))return;
+  armed=true;record("F11");
+ }
  static ULONGLONG next=0;auto now=GetTickCount64();if(now<next)return;next=now+125;
  vise_target_image_info_v1 t{sizeof t};
  if(h->target_image(h->ctx,&t)!=VISE_OK||!t.build.data||std::string_view(t.build.data,t.build.len)!="1.0.2.1")return;
@@ -52,13 +62,18 @@ static void VISE_CALL sample(void*,double){
  U wanted=query(0xF6740262543ACD06,entity(0xBE0F39BFDF49C015));
  char buf[512];
  sprintf_s(buf,R"({"ms":%llu,"station":"%08x","track":"%08x","posBits":"%08x","durBits":"%08x","line":%d,"wanted":%u,"visible":%d,"playerContext":"%08x","playerLast":"%08x","errors":%u})",now,station,track,pos,dur,int(line),wanted,visible(t.base_address),context,last,errors);
- h->log(h->ctx,VISE_LOG_INFO,sv(buf));
+ record(buf);
  h->emit_event(h->ctx,sv("leonida.bridge.status"),sv(buf),0);
 }
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info){
  if(!vise_host_compatible(host)||!host->target_image||!host->emit_event||!host->register_tick||!host->invoke_native||!host->log)return VISE_ERR_UNAVAILABLE;
- h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.1"),sv("Leonida")};
+ if(!GetModuleFileNameW(nullptr,path,MAX_PATH)||!wcsrchr(path,L'\\'))return VISE_ERR_INTERNAL;
+ auto leaf=wcsrchr(path,L'\\')+1;
+ if(wcscpy_s(leaf,MAX_PATH-(leaf-path),L"leonida.log"))return VISE_ERR_INTERNAL;
+ record("Leonida 0.2 waiting for F11");
+ h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.2"),sv("Leonida")};
  return h->register_tick(h->ctx,sample,nullptr,&token);
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host){if(host->unregister_tick)host->unregister_tick(host->ctx,token);}
 
+#pragma comment(lib,"user32.lib")
