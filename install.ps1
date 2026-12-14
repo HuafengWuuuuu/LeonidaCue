@@ -1,18 +1,23 @@
-﻿param([string]$app='E:\Game\vodka-win64-070-1816\app',[string]$root='E:\Game\vodka-leonida-cue')
+﻿param([string]$app='E:\Game\vodka-win64-070-1816\app')
 $ErrorActionPreference='Stop'
-$dst="$root\app"
-if(Test-Path $root){throw 'Destination already present'}
-New-Item -ItemType Directory -Path "$dst\plugins","$dst\scripts","$dst\cache","$dst\logs","$dst\mods"|Out-Null
-Get-ChildItem $app -File | Where-Object {$_.Extension -notin '.log','.previous'} | Copy-Item -Destination $dst
-foreach($dir in 'D3D12','dlss','fsr','licenses','mfg','profiles','shader-replace','streamline','webview','xess'){
- Copy-Item "$app\$dir" $dst -Recurse
+if(Get-Process vodka,vodka-launcher -ErrorAction SilentlyContinue){throw 'Exit VODKA first'}
+foreach($dir in 'plugins','scripts'){
+ $folder=Get-Item -LiteralPath "$app\$dir"
+ if($folder.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected link'}
 }
-Copy-Item "$app\plugins\vise-luau.asi" "$dst\plugins"
-Copy-Item "$PSScriptRoot\LeonidaAudioBridge.asi" "$dst\plugins"
-Copy-Item "$PSScriptRoot\diagnostic.luau" "$dst\scripts"
-$cfg=Get-Content "$app\launcher-config.json" -Raw|ConvertFrom-Json
-foreach($k in 'larpExe','cacheDir','bindings','shaderReplace','modsDir'){$cfg.paths.$k=$cfg.paths.$k.Replace($app,$dst)}
-[IO.File]::WriteAllText("$dst\launcher-config.json",($cfg|ConvertTo-Json -Depth 60))
-Copy-Item "$app\..\启动修复版.cmd" "$root\Launch.cmd"
-& "$root\Launch.cmd" --check
-if($LASTEXITCODE){throw 'Launcher failed'}
+$files=@{'LeonidaAudioBridge.asi'='plugins';'diagnostic.luau'='scripts'}
+foreach($name in $files.Keys){
+ $null=Get-FileHash -LiteralPath "$PSScriptRoot\$name"
+}
+foreach($old in 'plugins\fishsub-audio.asi','scripts\fishsub_audio.luau'){
+ if(Test-Path -LiteralPath "$app\$old"){
+  if(Test-Path -LiteralPath "$app\$old.disabled"){throw 'Disabled file exists'}
+  Rename-Item -LiteralPath "$app\$old" -NewName ([IO.Path]::GetFileName($old)+'.disabled')
+ }
+}
+foreach($name in $files.Keys){
+ $target=Join-Path "$app\$($files[$name])" $name
+ Copy-Item -LiteralPath "$PSScriptRoot\$name" -Destination $target -Force
+ if((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath "$PSScriptRoot\$name").Hash){throw 'Hash mismatch'}
+ Write-Output $target
+}
