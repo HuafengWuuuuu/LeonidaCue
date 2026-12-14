@@ -96,9 +96,20 @@ def report(db,path):
     cache = {}
     counts = collections.Counter()
     seen = set()
+    ids = collections.defaultdict(set)
+    unmatched = collections.Counter()
+    candidates = set()
+    no_decoder = {}
+    virtual = set()
+    session = 0
     maxima = collections.Counter()
     with open(path,encoding='utf8') as log:
         for line in log:
+            if not line.endswith('\n'):
+                continue  # game may still be appending
+            if line.startswith('{"session":'):
+                session+=1
+                continue
             if line.startswith('{"scan":'):
                 maxima |= collections.Counter(json.loads(line))
                 continue
@@ -110,10 +121,28 @@ def report(db,path):
                 cache[key]=resolve(db,cat,e)
             opts=cache[key]
             counts[e['state'], '/'.join(k for k,c in opts) or 'unmapped']+=1
-            if opts and e['state']=='consume' and key not in seen:
-                print(e['ms'],opts,'source_ms',round(1000*e['sample']/e['rate'],2))
+            candidates.update(opts)
+            if e['state']=='no_decoder':
+                instance=(session,e['voice'])
+                if e['sample']>no_decoder.get(instance,e['sample']):
+                    virtual.add(instance)
+                no_decoder[instance]=e['sample']
+            if e['state'] in ('consume','read') and key not in seen:
                 seen.add(key)
+                if not opts:
+                    unmatched['missing cue or mismatched fields' if key[0] in cat else 'unknown directory']+=1
+                    continue
+                if len(opts)!=1:
+                    unmatched['ambiguous']+=1
+                    continue
+                kind,cue=opts[0]
+                ids[kind].add(cue)
+                print(e['ms'],opts,'source_ms',round(1000*e['sample']/e['rate'],2))
     print(maxima,counts)
+    print('unique IDs with read evidence',{k:len(v) for k,v in ids.items()})
+    print('unresolved assets with read evidence',unmatched)
+    print('candidate IDs without confirmed mapping and read',len(candidates)-sum(map(len,ids.values())))
+    print('no-decoder instances with advancing position',len(virtual),'of',len(no_decoder))
 
 if __name__=='__main__':
     db=sqlite3.connect('file:leonida.sqlite?mode=ro',uri=True)

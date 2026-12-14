@@ -21,6 +21,7 @@ struct Log {
             path+=L"leonida-voices.log";
         }
         std::string out;
+        if(!summary)out="{\"session\":"+std::to_string(now)+"}\n";
         auto stats=scan(base,now,read,[&](const Frame& f){
             auto& t=history[f.id.voice];
             if(t.last.ms==now)return;
@@ -35,11 +36,13 @@ struct Log {
             for(unsigned i=0;i<40;i++){
                 B x=f.id.dir.bytes[i];dir[2*i]=hex[x>>4];dir[2*i+1]=hex[x&15];
             }
+            char gain[36]{};
+            std::snprintf(gain,sizeof gain,"%.7g",std::isfinite(f.gain)?f.gain:0.0f);
             int n=std::snprintf(buf,sizeof buf,
-                R"({"voice":%llu,"ms":%llu,"state":"%s","dir":"%s","ord":%u,"stream":%u,"size":%u,"length":%u,"rate":%u,"slotRate":%u,"sample":%u,"origin":%u,"head":%u,"queued":%u,"cap":%u,"tick":%u,"gain":%.7g})",
+                R"({"voice":%llu,"ms":%llu,"state":"%s","dir":"%s","ord":%u,"stream":%u,"size":%u,"length":%u,"rate":%u,"slotRate":%u,"sample":%u,"origin":%u,"head":%u,"queued":%u,"cap":%u,"tick":%u,"total":%llu,"source":%u,"gain":%s})",
                 t.serial,now,state,dir,U(f.id.ord),f.id.stream,f.id.size,f.id.length,U(f.id.rate),
                 U(f.slotRate),f.sample,f.id.origin,f.head,f.queued,f.id.capacity,f.mixTick,
-                std::isfinite(f.gain)?f.gain:0.0f);
+                f.total,U(f.source),f.source?"null":gain);
             if(n>0 && n<sizeof buf){out.append(buf,n);out+='\n';}
         });
         for(auto i=history.begin();i!=history.end();){
@@ -49,8 +52,8 @@ struct Log {
         }
         if(now>=summary){
             char b[360]{};
-            std::snprintf(b,sizeof b,R"({"scan":%llu,"active":%u,"nodes":%u,"groups":%u,"voices":%u,"compressed":%u,"opus":%u,"rings":%u,"banks":%u,"frames":%u,"invalid":%u})",
-                now,stats.active,stats.nodes,stats.groups,stats.voices,stats.compressed,stats.opus,stats.rings,stats.banks,stats.frames,stats.invalid);
+            std::snprintf(b,sizeof b,R"({"scan":%llu,"sources":%u,"active":%u,"nodes":%u,"groups":%u,"voices":%u,"compressed":%u,"opus":%u,"rings":%u,"banks":%u,"frames":%u,"invalid":%u})",
+                now,stats.sources,stats.active,stats.nodes,stats.groups,stats.voices,stats.compressed,stats.opus,stats.rings,stats.banks,stats.frames,stats.invalid);
             out+=b;out+='\n';summary=now+2000;
         }
         if(!out.empty()){

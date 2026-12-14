@@ -95,7 +95,41 @@ def fixture(db,b,i):
     for k in ['stream','size','rate','length','ord']:
         assert not resolve(db,cat,dict(e,**{k:e[k]+1}))
     assert not resolve(db,{directory(b):[b,b]},e)
-    print('PASS',rate,expected)
+    # Same directory and decoder under a type 0 standalone source.
+    payload.clear()
+    obj(base+0x9aeb630+0xaa8,2048)(0,'B',0)
+    node=obj(0x10000,512)
+    node(0,'Q',base+0x65f4e20)
+    node(0x68,'HH',0,i)
+    node(0x70,'QH',0x71000,1)
+    node(0xbc,'H',rate)
+    node(0xc0,'I',1)
+    node(0xd8,'III',u(m,fmt),u(m,fmt),size)
+    node(0x117,'B',2)
+    frame(100,0,0)
+    node(0x60,'Q',0x60000)
+    frame(130,0,0)
+    frame(160,0,0,queued=4096)
+    node(0x40,'Q',960)
+    node(0xac,'I',960)
+    frame(190,0,1920)
+    node(0x40,'Q',1920)
+    node(0xac,'I',1920)
+    frame(220,0,2240)
+    node(0xd0,'I',0xffffffff)
+    frame(250,0,2240)
+    node(0xd0,'I',1)
+    frame(280,0,2240)
+    node(0x40,'Q',2880)
+    node(0xac,'I',2600)
+    frame(310,0,4160)
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([str(Path('build/test_voice.exe').resolve())],cwd=tmp,input=payload,check=True)
+        events=[json.loads(x) for x in Path(tmp,'leonida-voices.log').read_text().splitlines()]
+    obs=[e for e in events if 'voice' in e]
+    assert [e['state'] for e in obs]==['no_decoder','start','idle','read','unconfirmed','inactive','start','discontinuity'],events
+    assert obs[3]['gain'] is None and resolve(db,cat,obs[3])==expected
+    print('PASS both node types',rate,expected)
 
 if __name__=='__main__':
     db=sqlite3.connect('file:leonida.sqlite?mode=ro',uri=True)
