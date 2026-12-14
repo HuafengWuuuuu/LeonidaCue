@@ -34,7 +34,7 @@ static void VISE_CALL sample(void*,double){
  }
  static ULONGLONG next=0;auto now=GetTickCount64();if(now<next)return;next=now+125;
  vise_target_image_info_v1 t{sizeof t};
- if(h->target_image(h->ctx,&t)!=VISE_OK||!t.build.data||std::string_view(t.build.data,t.build.len)!="1.0.2.1")return;
+ if(h->target_image(h->ctx,&t)!=VISE_OK||!t.build.data||std::string_view(t.build.data,t.build.len)!="1.0.3.1")return;
  U errors=0;
  auto call=[&](uint64_t id,U count=0,U arg=0){
  vise_native_ctx_v1 c{sizeof c,count};c.args[0]=arg;
@@ -59,9 +59,19 @@ static void VISE_CALL sample(void*,double){
  };
  auto ped=entity(0x6471F11FF69D8A77);
  U context=query(0x56C92433B5671DD7,ped),last=query(0x897996699400483D,ped);
- U wanted=query(0xF6740262543ACD06,entity(0xBE0F39BFDF49C015));
+  int wanted=-1,positive=-1;
+ if(ped.returns[0]){
+  vise_native_ctx_v1 c{sizeof c,3};
+  c.args[0]=ped.returns[0];c.args[1]=ped.returns[1];c.args[2]=0;
+  if(h->invoke_native(h->ctx,0xDBCDB3C91E3F52B3,&c)==VISE_OK && c.return_count) positive=int(c.returns[0]!=0);
+  else ++errors;
+  auto before=errors;
+  U level=query(0xF6740262543ACD06,ped);
+  if(before==errors && level<=5 && positive==int(level>0))wanted=int(level);
+  else ++errors;
+ }else ++errors;
  char buf[512];
- sprintf_s(buf,R"({"ms":%llu,"station":"%08x","track":"%08x","posBits":"%08x","durBits":"%08x","line":%d,"wanted":%u,"visible":%d,"playerContext":"%08x","playerLast":"%08x","errors":%u})",now,station,track,pos,dur,int(line),wanted,visible(t.base_address),context,last,errors);
+ sprintf_s(buf,R"({"ms":%llu,"station":"%08x","track":"%08x","posBits":"%08x","durBits":"%08x","line":%d,"wanted":%d,"wantedPositive":%d,"visible":%d,"playerContext":"%08x","playerLast":"%08x","errors":%u})",now,station,track,pos,dur,int(line),wanted,positive,visible(t.base_address),context,last,errors);
  record(buf);
  h->emit_event(h->ctx,sv("leonida.bridge.status"),sv(buf),0);
 }
@@ -70,10 +80,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info){
  if(!GetModuleFileNameW(nullptr,path,MAX_PATH)||!wcsrchr(path,L'\\'))return VISE_ERR_INTERNAL;
  auto leaf=wcsrchr(path,L'\\')+1;
  if(wcscpy_s(leaf,MAX_PATH-(leaf-path),L"leonida.log"))return VISE_ERR_INTERNAL;
- record("Leonida 0.2 waiting for F11");
- h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.2"),sv("Leonida")};
+ record("Leonida 0.3 waiting for F11");
+ h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.3"),sv("Leonida")};
  return h->register_tick(h->ctx,sample,nullptr,&token);
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host){if(host->unregister_tick)host->unregister_tick(host->ctx,token);}
 
 #pragma comment(lib,"user32.lib")
+

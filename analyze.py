@@ -19,10 +19,13 @@ for line in Path(sys.argv[1]).open(encoding='utf8',errors='replace'):
  except ValueError:continue
  if 'posBits' not in r:continue
  events['samples']+=1
- for k in ('errors','wanted','visible','playerContext'):
+ events['wanted']+=r['wanted']>0
+ events['unknown']+=r['wanted']<0
+ for k in ('errors','visible','playerContext'):
   events[k]+=r[k] not in (0,'00000000')
  seen[r['station'],r['track']].append(struct.unpack('>f',bytes.fromhex(r['posBits']))[0])
 print(events)
 for (station,track),v in seen.items():
  hits=db.execute("select kind,id from lookup where kind in ('music','radio') and key=?",(track,)).fetchall()
  print(station,track,len(v),v[0],v[-1],hits[:3])
+
