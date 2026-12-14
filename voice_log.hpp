@@ -1,10 +1,12 @@
 #pragma once
-#include "voice_probe.hpp"
+#include "native_priority.hpp"
 #include <cstdio>
 #include <string>
 namespace voice {
 struct Trace {
     Frame last;
+    Route route;
+    Native native;
     const char* state{};
     P logged{},serial{};
 };
@@ -12,6 +14,7 @@ struct Log {
     std::unordered_map<P,Trace> history;
     P next{},summary{},serial{};
     std::wstring path;
+    Native previous;
     template<class Reader> void poll(P base,P now,const wchar_t* status,Reader read) {
         if(now<next)return;
         next=now+25;
@@ -22,15 +25,26 @@ struct Log {
         }
         std::string out;
         if(!summary)out="{\"session\":"+std::to_string(now)+"}\n";
+        Native native=inspect(base,read);
+        Lines lines;
+        if(!native.clear() && (previous!=native || now>=summary))
+            native=inspect(base,read,{},&lines);
+        if(previous!=native || now>=summary){
+            out+="{\"native\":"+std::to_string(now)+",\"visible\":"+std::to_string(native.visible)+
+                ",\"pending\":"+std::to_string(native.pending)+",\"uniqueStrings\":"+std::to_string(lines.size())+"}\n";
+            previous=native;
+        }
         auto stats=scan(base,now,read,[&](const Frame& f){
             auto& t=history[f.id.voice];
             if(t.last.ms==now)return;
             const char* state=classify(t.serial?&t.last:nullptr,f);
+            auto link=f.source?route(base,f.id.node,read):Route{};
+            if(link.paused==1)state="paused";
             bool changed=!t.serial||t.last.id!=f.id||t.last.sample>f.sample;
             if(changed)t.serial=++serial;
             t.last=f;
-            if(!changed && t.state && !std::strcmp(state,t.state) && now-t.logged<250)return;
-            t.state=state;t.logged=now;
+            if(!changed && t.native==native && t.route==link && t.state && !std::strcmp(state,t.state) && now-t.logged<250)return;
+            t.state=state;t.logged=now;t.native=native;t.route=link;
             char dir[81]{},buf[640]{};
             constexpr char hex[]="0123456789abcdef";
             for(unsigned i=0;i<40;i++){
@@ -39,10 +53,10 @@ struct Log {
             char gain[36]{};
             std::snprintf(gain,sizeof gain,"%.7g",std::isfinite(f.gain)?f.gain:0.0f);
             int n=std::snprintf(buf,sizeof buf,
-                R"({"voice":%llu,"ms":%llu,"state":"%s","dir":"%s","ord":%u,"stream":%u,"size":%u,"length":%u,"rate":%u,"slotRate":%u,"sample":%u,"origin":%u,"head":%u,"queued":%u,"cap":%u,"tick":%u,"total":%llu,"source":%u,"gain":%s})",
+                R"({"voice":%llu,"ms":%llu,"state":"%s","dir":"%s","ord":%u,"stream":%u,"size":%u,"length":%u,"rate":%u,"slotRate":%u,"sample":%u,"origin":%u,"head":%u,"queued":%u,"cap":%u,"tick":%u,"total":%llu,"source":%u,"gain":%s,"visible":%d,"pending":%d,"control":%u,"channel":%u,"paused":%d})",
                 t.serial,now,state,dir,U(f.id.ord),f.id.stream,f.id.size,f.id.length,U(f.id.rate),
                 U(f.slotRate),f.sample,f.id.origin,f.head,f.queued,f.id.capacity,f.mixTick,
-                f.total,U(f.source),f.source?"null":gain);
+                f.total,U(f.source),f.source?"null":gain,native.visible,native.pending,U(link.control),U(link.channel),link.paused);
             if(n>0 && n<sizeof buf){out.append(buf,n);out+='\n';}
         });
         for(auto i=history.begin();i!=history.end();){

@@ -13,14 +13,7 @@ template<class T> bool readAt(uint64_t addr,T& out){
  SIZE_T n=0;return ReadProcessMemory(GetCurrentProcess(),(void*)addr,&out,sizeof out,&n)&&n==sizeof out;
 }
 static int visible(uint64_t base){
- uint64_t m=0; U n=0;
- if(!readAt(base+0xab7eca0,m)||!m||!readAt(m+4,n)||n>5)return -1;
- int total=0;
- for(U i=0;i<n;i++){
- U size=0;if(!readAt(m+12+16*i,size)||size>256)return -1;
- total+=size;
- }
- return total;
+ return voice::inspect(base,[](uint64_t p,auto& out){return readAt(p,out);}).visible;
 }
 static wchar_t path[MAX_PATH];
 static void record(const char* line){
@@ -87,8 +80,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info){
  if(!GetModuleFileNameW(nullptr,path,MAX_PATH)||!wcsrchr(path,L'\\'))return VISE_ERR_INTERNAL;
  auto leaf=wcsrchr(path,L'\\')+1;
  if(wcscpy_s(leaf,MAX_PATH-(leaf-path),L"leonida.log"))return VISE_ERR_INTERNAL;
- record("Leonida 0.5 waiting for F11");
- h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.5"),sv("Leonida")};
+ record("Leonida 0.6 waiting for F11");
+ h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.6"),sv("Leonida")};
  return h->register_tick(h->ctx,sample,nullptr,&token);
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host){if(host->unregister_tick)host->unregister_tick(host->ctx,token);}
