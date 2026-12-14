@@ -34,7 +34,7 @@ static void VISE_CALL sample(void*,double){
  }
  static ULONGLONG next=0;auto now=GetTickCount64();if(now<next)return;next=now+125;
  vise_target_image_info_v1 t{sizeof t};
- if(h->target_image(h->ctx,&t)!=VISE_OK||!t.build.data||std::string_view(t.build.data,t.build.len)!="1.0.3.1")return;
+ if(h->target_image(h->ctx,&t)!=VISE_OK||!t.build.data||std::string_view(t.build.data,t.build.len)!="1.0.2.1")return;
  U errors=0;
  auto call=[&](uint64_t id,U count=0,U arg=0){
  vise_native_ctx_v1 c{sizeof c,count};c.args[0]=arg;
@@ -87,4 +87,5 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info){
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host){if(host->unregister_tick)host->unregister_tick(host->ctx,token);}
 
 #pragma comment(lib,"user32.lib")
+
 
