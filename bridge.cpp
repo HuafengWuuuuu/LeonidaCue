@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <vise.h>
+#include "voice_log.hpp"
 #include <string_view>
 #include <cstdio>
 #include <bit>
@@ -32,9 +33,15 @@ static void VISE_CALL sample(void*,double){
   if(!(GetAsyncKeyState(VK_F11)&0x8000))return;
   armed=true;record("F11");
  }
- static ULONGLONG next=0;auto now=GetTickCount64();if(now<next)return;next=now+125;
+ static ULONGLONG next=0;auto now=GetTickCount64();
  vise_target_image_info_v1 t{sizeof t};
  if(h->target_image(h->ctx,&t)!=VISE_OK||!t.build.data||std::string_view(t.build.data,t.build.len)!="1.0.2.1")return;
+ static voice::Log log;
+ log.poll(t.base_address,now,path,[](uint64_t addr,auto& value){
+  return addr>=65536 && addr<0x0000800000000000ULL-sizeof(value) && readAt(addr,value);
+ });
+ if(now<next)return;
+ next=now+125;
  U errors=0;
  auto call=[&](uint64_t id,U count=0,U arg=0){
  vise_native_ctx_v1 c{sizeof c,count};c.args[0]=arg;
@@ -80,8 +87,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info){
  if(!GetModuleFileNameW(nullptr,path,MAX_PATH)||!wcsrchr(path,L'\\'))return VISE_ERR_INTERNAL;
  auto leaf=wcsrchr(path,L'\\')+1;
  if(wcscpy_s(leaf,MAX_PATH-(leaf-path),L"leonida.log"))return VISE_ERR_INTERNAL;
- record("Leonida 0.3 waiting for F11");
- h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.3"),sv("Leonida")};
+ record("Leonida 0.4 waiting for F11");
+ h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.4"),sv("Leonida")};
  return h->register_tick(h->ctx,sample,nullptr,&token);
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host){if(host->unregister_tick)host->unregister_tick(host->ctx,token);}
