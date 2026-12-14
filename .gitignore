@@ -1,0 +1,9 @@
+*.asi
+*.obj
+*.lib
+*.exp
+*.sqlite*
+*.tmp*
+*.log
+__pycache__/
+build/
