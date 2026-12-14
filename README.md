@@ -29,3 +29,14 @@ leonida.bridge.status 每 125 ms 至多发布一次，时间为系统启动后�
 VISE C ABI、Luau 和 VODKA 1816 水面修复版提供运行环境。FishSub 1.7.9.5 中的 Veyra-LocalizationPlus v2.2.5.2 提供资源。只导出元数据与字幕，不运行声音识别。旧 Leonida Cue 提供已知管理器布局参考。仓库不分发第三方资源。
 
 
+## 1.0.2.1 本机资源映射
+
+执行 convert.py 后，从仓库根目录依次运行以下命令。使用本机游戏原始资源，不上传音频。检查脚本读取原有 1816 实机日志。
+
+    python radio_map.py E:\Game\FishSub-v1.7.9.5-win64\GameSub
+    python police_map.py
+    python check_maps.py
+
+radio_map.py 读取 audio.rpf 中 0x74e000 的曲目表，经声音哈希引用 0xb02000 的声音表。表内既有压缩块也有原样存储的块。此实现仅适配当前资源布局，使用 798 个已知歌曲哈希和时长校验。radio_track 保存 track、id、ms、sound、bank、wave。运行时曲目键取录音 ID，时间使用当前播放位置，不要按墙钟累加。尚未验证短语音与视频的播放映射。
+
+police_map.py 从 ADAT 目录导出实际绝对位置区间。at_position 仅接受已知属于 audio.rpf 的位置。lookup 对单一解码流从头连续最多 16 包、首个 2048 字节块内完整包进行长度还原和字节复核，不能混合播放实例。两者只确认资源身份。播放时仍须另取输出侧消费事件、时间与停止状态，不能由文件读取、解码、通缉或队列触发字幕。当前 ASI 不采集这些数据。
