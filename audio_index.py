@@ -9,6 +9,15 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x4c07e40:'current speech context',0x5e8ff40:'previous speech context',
+    0x51dc3c0:'choose speech request',0x51dc740:'speech request predicate',
+    0x2a9b810:'outer speech setup',0x2a9bbc0:'speech initialization',0x2a9bd50:'request to sound handle',
+    0x43d2b80:'speech key selection',0x25ac8b0:'variant validity',0x25ac840:'variant rewrite',
+    0x4fc21d0:'continue hash',0x43d2dc0:'effective key',0x43d2d60:'companion key',
+    0x25acfa0:'use paired keys',0x2eabb0:'pair lookup',
+    0x2a90df0:'dialogue subtitle preparation',0x1419460:'issue handle',0x14194c0:'queue request',
+    0x1419560:'subtitle text pointer',0x1419580:'copy subtitle',0x116f130:'queue cancellation',
+    0x35f310:'pending processing',0x5211fd0:'subtitle manager pass',0x360250:'later subtitle stage',
     0x4da31b0:'resolve pooled audio handle',0x245c0a0:'receiver two handle sum',
     0x21a180:'station receiver sum',0x126e10:'station maximum priority',
     0x50e5900:'station aggregate gates',0x5103080:'select station entry',
@@ -40,7 +49,8 @@ FUNCTIONS = {
     0x2433b00:'station admission',0x262b70:'detach station candidate',
 }
 # These leaf bodies have no PE unwind record. Bounds are exclusive.
-LEAF = {0x4da31b0:0x4da323a,0x4eed290:0x4eed2fe, 0x7a980:0x7a9e4, 0x7abd0:0x7abf6,
+LEAF = {0x43d2dc0:0x43d2def,0x1419560:0x141957f,0x116f130:0x116f159,
+        0x4da31b0:0x4da323a,0x4eed290:0x4eed2fe, 0x7a980:0x7a9e4, 0x7abd0:0x7abf6,
         0x4eedd80:0x4eedd8f,0x4da4540:0x4da455e,0x4da4590:0x4da459d,
         0x4da9610:0x4da9621,0x4eef370:0x4eef394,0x51d3c80:0x51d3ca7}
 ROOTS = {0xab73aa0:'audio handle pools',0xab73a88:'pool stride',0x9ae9950:'command queue table',0x9ae9958:'queue count',0xa923120:'audio buffers',

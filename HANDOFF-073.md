@@ -34,3 +34,9 @@ python test_radio_logic.py
 
 - 已写入 NATIVE-073.md 电台及公共句柄章节。程序内 245d970 在条件满足时迭代全台，5103080 倒序按类别及状态挑选曲目，+358 列表可反查接收关系。test_station_native.py 5 组通过。关键公共对象 4da31b0 校验两张表，+7e/+d4 → 参数块 +630 → 资源包已用合成对象验证。控制池与声音池独立。
 - 下一步按原生链路优先查声音子类 +7c 包、流编号与节点创建，电台条目 +50 调度对象与 +1f0 句柄。人物请求入口已从原生哈希定位，当前上下文 4bf4970→4c07e40→5009180→51dc3c0→+1c8→+a3c，上一条 4bf44a0→5e8ff40→+94。两者返回前都做了相同整数变换。检查 +a3c 写入和实际音频变体，不能把上下文当台词。仍未回放 Mod。
+
+### 第三阶段检查点
+
+- f16716d 后新增 test_speech_native.py、test_subtitles_native.py。运行 python -m unittest test_control_logic test_station_native test_speech_native test_subtitles_native test_radio_logic，19 项通过。原程序索引 4390 条直接边和 2517 个全局访问点。
+- 语音请求 +a38 读回最终改写后的键，伴随键由 43d2d60 取，25acfa0 → 2eabb0。原生字幕 1419460 发号与 14194c0 排队、35f310 取消、后续显示分离。详见 NATIVE-073.md。上下文与句柄均不可直接决定字幕身份。
+- 下一检查点沿台条目 +50/+1f0 追踪实际片段，优先节目而非设备。然后继续人物资源 43d24f0 等、混音 5cb2d86 周围及字幕 360250 等。未对照 Mod 采集。
