@@ -9,6 +9,17 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x43d24f0:'speech initialization',0x43d2860:'speech resource dispatch',
+    0x43d29d0:'speech directory bind',0x51ab740:'package state by kind',
+    0x51ab760:'alternate package check',0x4ed29a0:'single key package state',
+    0x7c640:'slot to directory',0x4fffa90:'set slot and stream row',
+    0x4fffb00:'narrow stream key',0x4fffb50:'29 bit stream search',
+    0x4ee8620:'stream key from row',0x4ee8690:'header magic',
+    0x4f131b0:'resource slot lookup',0x4f13100:'chunk tag lookup',
+    0x4f13090:'stream format lookup',0x4f13260:'chunk range',0x4f13310:'chunk tag index',
+    0x4f133f0:'chunk table start',0x4f135a0:'offset index flag',0x4f135d0:'stream count',
+    0x1107c0:'initialize stream directory',0x4f13680:'extra header flag',
+    0x1f8b8d0:'secondary row table flag',0x4f13210:'adjusted chunk pointer',
     0x55abf30:'station ID search',0x5335960:'station index lookup',0x9c9040:'resolve station',
     0x2199c0:'station program requests',0x245e150:'insert entry',0x11741b0:'program factory',
     0x11b0a90:'entry station link',0x11b0bc0:'monotone state setter',0x4fd4020:'program pass',
@@ -60,7 +71,9 @@ FUNCTIONS = {
     0x2433b00:'station admission',0x262b70:'detach station candidate',
 }
 # These leaf bodies have no PE unwind record. Bounds are exclusive.
-LEAF = {0x11b0bc0:0x11b0bc9,0x5216f80:0x5216f8c,0x55abf30:0x55abf76,0x5335960:0x5335973,
+LEAF = {0x51ab740:0x51ab752,0x4ed29a0:0x4ed29fc,0x7c640:0x7c661,
+        0x4ee8690:0x4ee86ad,0x4f131b0:0x4f131cc,0x4f13210:0x4f1325d,
+        0x11b0bc0:0x11b0bc9,0x5216f80:0x5216f8c,0x55abf30:0x55abf76,0x5335960:0x5335973,
         0x43d2dc0:0x43d2def,0x1419560:0x141957f,0x116f130:0x116f159,
         0x4da31b0:0x4da323a,0x4eed290:0x4eed2fe, 0x7a980:0x7a9e4, 0x7abd0:0x7abf6,
         0x4eedd80:0x4eedd8f,0x4da4540:0x4da455e,0x4da4590:0x4da459d,

@@ -46,3 +46,10 @@ python test_radio_logic.py
 - 49ef92e 后已验证节目表 245e150 → 11741b0 → 11b0a90 → 条目 +78 → 台 +360 → 描述 +8。**设备身份不再是前置条件**。台 +14/+18 反查条目。条目 +90 四条分派与 +50 调度、时钟回退见 NATIVE-073.md 最后章节。+1f0 只适用第 4 类。1 类 +340/+348。2 类 +a8 是外层语音，可接请求 +a38。3 类 +c0。仍需核实实际消费和字幕资源。未以 Mod 数据替代程序证据。
 - python -m unittest test_control_logic test_station_native test_program_native test_speech_native test_subtitles_native 通过 25 项。另运行 python test_radio_logic.py 通过。python audio_index.py build/control073 得到 6554 条直接边及 2517 处全局访问。模拟器三操作数 AVX 回归及测试限制见 NATIVE-073.md。后续凡三操作数指令都应独立交叉核对。
 - 下步从 8404b0 → 4de14c0 → 虚表 +80 查声音资源与节点关联。优先追内层语音请求 +1c8 → 5216f80 → 43d2dc0/43d2d60 → 25acfa0，及 Scanner/Speech 混音（5cb2d86 附近引用为线索）。后续原生目录、混音空间处理、实际显示、环境边界、全部历史回放和必要的集中验证仍按目标附件推进。当前无需启动游戏。
+
+### 第五阶段检查点 · 当前恢复点
+
+- 在 009d536 基础上增加音频虚表 65f93a0 +80 → 43d2860，51ab740 → 2eabb0 两个完整键，43d29d0 → 7c640 → 4fffa90 → 4fffb00 低 29 位二分查找，声音对象 +108/+10a 取包槽和目录行。部分包只检查伴随键。4f13090 分支、1107c0 目录布局与实测表见 NATIVE-073.md。尚需从 +126、b14f6259 追到公共节点与输出。
+- 新增 test_stream_native.py。运行 python -m unittest test_control_logic test_station_native test_program_native test_speech_native test_subtitles_native test_stream_native，30 项通过。python test_radio_logic.py 单独通过。python audio_index.py build/control073 输出 6681 条直接边和 2519 处全局访问。
+- python audit_native_catalog.py 只读原始 audio.rpf、movies.rpf 及 FishSub 上游静态目录和字幕。结果 build/control073/catalog.json，可重新生成，未使用 Mod 采集。3,417 条短语音全有单一台名。分轨节目 208 个多来源、130 个无台名。517 跨库共用，中文序列逐字相等仅 24。主资源静态匹配和实际播放保持分离。
+- 继续原程序调度与输出、警频通路、空间处理、字幕实际显示和环境边界。之后才回放历史，集中处理 47/10/538/6292 等待查运行时项。没有打开游戏或改安装。
