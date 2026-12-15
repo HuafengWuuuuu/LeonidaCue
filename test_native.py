@@ -18,7 +18,7 @@ def run():
               for i in range(struct.unpack_from('<H',image,pe+6)[0])]
     em=Uc(UC_ARCH_X86,UC_MODE_64)
     for page in {x&~4095 for x in (0x4ee8580,0x4e646a0,0x4d9fae0,0x55945f0,0x524edb,
-                                      0x4f5f2f0,0x65f4730,0x4ef17e0,0x4da9610,0x4dccaf0,0x4eef150,0x4fc21d0,0x65b23b0,0x4eee340,0x4dcbb80,0x4dcd540,0x7aa4e)}:
+                                      0x4f5f2f0,0x65f4730,0x4ef17e0,0x4da9610,0x4dccaf0,0x4eef150,0x4fc21d0,0x65b23b0,0x4eee340,0x4dcbb80,0x4dcd540,0x7aa4e,0x4e627f0,0x43aa230,0x67671c0,0x4ee95f0,0x78560,0x4eef280,0x65f5010,0x4e4c9d0)}:
         offset,=[raw+page-rva for _,_,rva,size,raw in sections if rva<=page<rva+size]
         em.mem_map(base+page,4096)
         em.mem_write(base+page,image[offset:offset+4096])
@@ -129,5 +129,41 @@ def run():
     assert mix(6720)==(6720,320,0)
     assert call(0x4ef17e0,v)==22
     print('wrap: read 320, position includes origin')
+    put(0x1e030,'QQQQQQ',0,0,3,0xffff,0x41100,0x41108)
+    call(0x4eef1e0,0x41200,17,R8=12,R9=2)
+    assert get(0x41214,'H')==3 and get(0x41218,'I')==17+(12<<16)+(1<<24)
+    call(0x4e4c9d0,3)
+    assert em.reg_read(UC_X86_REG_RAX)==base+0x9ab81c0+3*64
+    print('PASS native downstream bus link and gain table index')
+    # Node table branches and two additional decoder families.
+    tab=0x67671c0
+    assert [tab+i for i in struct.unpack_from('<5i',image,raw(tab))]==[
+        0x4eef335,0x4eef2a1,0x4eef31f,0x4eef2c9,0x4eef34b]
+    for table,entry in [(0x65f4fc0,0x4e627f0),(0x65f4f30,0x43aa230)]:
+        assert get(base+table+0x50,'Q')==base+entry
+        put(d,'Q',base+table)
+        put(d+0x1c,'I',4096)
+        put(d+0x44,'IQ',1,ring)
+        put(ring,'IIII',0,2000,2000,0)
+        call(entry,d,900)
+        assert (get(ring),get(ring+8))==(1800,200)
+    print('PASS node switch and two small decoder read paths')
+    put(v,'Q',0)
+    put(c+0x30,'Q',0x41000)
+    put(0x41008,'H',48000)
+    put(0x4101c,'B',5)
+    call(0x78560,v,c,stop=0x78591)
+    assert [em.reg_read(reg) for reg in (UC_X86_REG_ECX,UC_X86_REG_EDX,UC_X86_REG_R8D)]==[5,1,48000]
+    from survey import single,stem,directory
+    b=0x114d74000
+    em.mem_write(adat,m[b:b+u(m,b+12)])
+    put(r+0x40,'Q',adat+32)
+    put(c+0x50,'HH',1,1)
+    assert call(0x4ee8580,c)==stem(b)[0]
+    left,right=0x66475e000,0x667124000
+    assert directory(left)==directory(right)
+    assert [a for a in (left,right) for key,_ in single(a)
+            if key[1:]==(99,271643758,92493,48000,16384)]==[left]
+    print('PASS factory arguments, native 0x25 stream lookup and colliding directory keys')
 if __name__=='__main__':
     run()

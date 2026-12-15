@@ -59,6 +59,46 @@ def fixture(db,b,i):
         for a,data in mem.items():
             payload.extend(struct.pack('<QI',a,len(data))+data)
         payload.extend(struct.pack('<QI',0,ms))
+    original={a:bytes(x) for a,x in mem.items()}
+    v(0,'Q',0)
+    frame(100,0,0)
+    v(0,'Q',0x60000)
+    v(0xd0,'Q',0)
+    frame(130,0,0)
+    v(0xd0,'Q',0x70000)
+    v(0,'Q',0x62000)
+    frame(160,0,0)
+    v(0,'Q',0x60000)
+    dec(0,'Q',base+0xdead)
+    frame(190,0,0)
+    dec(0x1c,'I',11520)
+    dec(0x44,'IQ',1,0x61000)
+    mem[0x71000]=bytearray(mem[0x71000])
+    for ms,code,vt in [(220,5,0x65f4fc0),(280,2,0x65f4f30)]:
+        dec(0,'QI',base+vt,code)
+        mem[0x71000][28]=code
+        frame(ms,0,0)
+        frame(ms+30,960,1920)
+    mem[0x71000][28]=11
+    frame(340,0,0)
+    dec(0,'QI',base+0x65f4730,11)
+    mem[0x90000]=bytearray(mem[0x90000])
+    mem[0x90000][6]=0x25
+    frame(370,0,0)
+    mem[base+0x9aeb630+0xaa8][0]=42
+    frame(2200,0,0)
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([str(Path('build/test_voice.exe').resolve())],cwd=tmp,input=payload,check=True)
+        events=[json.loads(x) for x in Path(tmp,'leonida-voices.log').read_text().splitlines()]
+    from read_survey import combine
+    totals=combine(events)
+    assert totals['legacy']==dict(nullDecoder=1,nullClip=1,readFailed=1,differentTable=6,match11=1),totals
+    assert totals['leaves']==dict(nullDecoder=1,nullClip=1,decoderRead=1,otherDecoder=1,
+                                   accepted=4,codecMismatch=1,stemNeedsBinding=1),totals
+    assert totals['types']['42']==1
+    assert [e['codec'] for e in events if e.get('state')=='consume']==[5,2]
+    mem.update({a:bytearray(x) for a,x in original.items()})
+    payload.clear()
     frame(100,0,11000,prefill=1)
     frame(130,0,11000,prefill=1,queued=4096)
     frame(160,0,11000)
@@ -138,6 +178,10 @@ def fixture(db,b,i):
         sends(offset,'f',.125 if j==1 else 0.)
         sends(offset+64,'f',.0625 if j==1 else 0.)
         sends(offset+128,'H',j)
+    bus(0x7cc,'I',1)
+    bus(0x4e8,'H',23)
+    obj(base+0x9ac81c0+23*32+20,12)(0,'HHI',3,65535,2|(1<<16))
+    obj(base+0x9ab81c0+3*64,64)(0,'f',.375)
     frame(100,0,0)
     node(0x60,'Q',0x60000)
     frame(130,0,0)
@@ -172,6 +216,8 @@ def fixture(db,b,i):
     obs=[e for e in events if 'voice' in e]
     assert [e['state'] for e in obs]==['no_decoder','start','idle','read','unconfirmed','inactive','start','discontinuity','read','read'],events
     assert obs[3]['gain'] is None and resolve(db,cat,obs[3])==expected
+    edge,=[e for e in events if 'edge' in e]
+    assert (edge['srcHash'],edge['dstHash'],edge['coeffMax'])==('09bbf7c4','a610d2d8',.375)
     sends,before,after=[e['sends'] for e in events if 'mix' in e]
     assert before[0]['inputRms']==-1
     assert abs(after[0]['inputRms']-.5)<.0001

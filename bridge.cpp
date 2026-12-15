@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <bit>
 #include <cmath>
+#include <chrono>
 using U=unsigned;
 static const vise_host_api_v1* h;
 static vise_handle_t token;
@@ -17,20 +18,58 @@ static int visible(uint64_t base){
 }
 static wchar_t path[MAX_PATH];
 static void record(const char* line){
- FILE* fp=nullptr;
- if(!_wfopen_s(&fp,path,L"a")){fprintf(fp,"%s\n",line);fclose(fp);}
+ voice::appendBounded(path,std::string(line)+"\n",32ull<<20);
 }
 static void VISE_CALL sample(void*,double){
- static bool armed=false;
- if(!armed){
-  if(!(GetAsyncKeyState(VK_F11)&0x8000))return;
-  armed=true;record("F11");
+ static bool armed=false,held=false;
+ static voice::Log log;
+ static ULONGLONG next=0,lastFrame=0;
+ auto now=GetTickCount64();
+ bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
+ if(down&&!held){
+  armed=!armed;
+  if(!armed)log.finish(now);
+  log=voice::Log{};next=lastFrame=0;
+  record(armed?"F11":"F11 stop");
  }
- static ULONGLONG next=0;auto now=GetTickCount64();
+ held=down;
+ if(!armed)return;
+ auto frameGap=lastFrame?now-lastFrame:0;lastFrame=now;
+ if(now<next&&(log.full||now<log.next))return;
+ auto started=std::chrono::steady_clock::now();
+ auto threadUs=[]()->uint64_t {
+  FILETIME a,b,k,u;
+  if(!GetThreadTimes(GetCurrentThread(),&a,&b,&k,&u))return 0;
+  auto val=[](FILETIME t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+  return (val(k)+val(u))/10;
+ };
+ struct Cost {
+  ULONGLONG due{},wall{},peak{},cpu{},gap{},calls{},reads{},cuts{};
+ };
+ static Cost cost;
+ if(!next)cost={};
+ auto cpu=threadUs();
+ U reads=0;
+ struct Account {
+  Cost& c;ULONGLONG now,gap,cpu;U& reads;
+  decltype(started) start;decltype(threadUs)& timer;
+  ~Account(){
+   auto elapsed=ULONGLONG(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
+   c.calls++;c.wall+=elapsed;auto end=timer();if(cpu&&end>=cpu)c.cpu+=end-cpu;c.reads+=reads;c.cuts+=reads>16000;
+   if(elapsed>c.peak)c.peak=elapsed;
+   if(gap>c.gap)c.gap=gap;
+   if(now>=c.due){
+    char msg[320];
+    sprintf_s(msg,R"({"perf":%llu,"calls":%llu,"wallUs":%llu,"maxUs":%llu,"threadUs":%llu,"maxTickGapMs":%llu,"reads":%llu,"cuts":%llu,"full":%d})",
+        now,c.calls,c.wall,c.peak,c.cpu,c.gap,c.reads,c.cuts,int(log.full));
+    record(msg);c=Cost{now+2000};
+   }
+  }
+ } account{cost,now,frameGap,cpu,reads,started,threadUs};
  vise_target_image_info_v1 t{sizeof t};
  if(h->target_image(h->ctx,&t)!=VISE_OK||!t.build.data||std::string_view(t.build.data,t.build.len)!="1.0.2.1")return;
- static voice::Log log;
- log.poll(t.base_address,now,path,[](uint64_t addr,auto& value){
+ log.poll(t.base_address,now,path,[&](uint64_t addr,auto& value){
+  if(++reads>16000)return false;
   return addr>=65536 && addr<0x0000800000000000ULL-sizeof(value) && readAt(addr,value);
  });
  if(now<next)return;
@@ -80,8 +119,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info){
  if(!GetModuleFileNameW(nullptr,path,MAX_PATH)||!wcsrchr(path,L'\\'))return VISE_ERR_INTERNAL;
  auto leaf=wcsrchr(path,L'\\')+1;
  if(wcscpy_s(leaf,MAX_PATH-(leaf-path),L"leonida.log"))return VISE_ERR_INTERNAL;
- record("Leonida 0.7 waiting for F11");
- h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.7"),sv("Leonida")};
+ record("Leonida 0.7.1 waiting for F11");
+ h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.7.1"),sv("Leonida")};
  return h->register_tick(h->ctx,sample,nullptr,&token);
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host){if(host->unregister_tick)host->unregister_tick(host->ctx,token);}

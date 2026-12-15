@@ -64,6 +64,64 @@ inline std::string filters(const Block<0x600>& v,const Block<12>& masks){
     }
     return out+"]";
 }
+// 7ee40 -> 1633970 -> 4eef1e0. These are configured connections, not
+// proof of flow. Sample only the stable, simple gain path (7b360).
+template<class Read> std::string topology(P base,P now,Read& read){
+    P mixer{},pool{};U count{};
+    if(!read(base+0xa924088,mixer)||!mixer||!read(mixer+0x14,count)||!count||count>4096||
+       !read(mixer+0x18,pool)||!pool)return {};
+    std::string out;
+    U examined=0;
+    for(U i=0;i<count&&i<256&&examined<256;i++){
+        P addr=pool+P(i)*0x820;
+        Block<0x820> bus;
+        if(!read(addr,bus)||bus.at<U>(0x7d4)!=i)continue;
+        U hash=bus.at<U>(0x810),n=bus.at<U>(0x7cc);
+        if(!n||n>16)continue;
+        switch(hash){
+        case 0x8b645b27:case 0x3d313ec2:case 0x95906f73:case 0x7fce43ef:
+        case 0x789db58e:case 0x61ee8830:case 0xda69f925:case 0xccb35db8:
+        case 0xdad89c8f:case 0x3919b2f4:case 0x09bbf7c4:case 0x843c78a4:
+        case 0xa610d2d8:case 0x6e24e5b7:break;
+        default:continue;
+        }
+        for(U j=0;j<n&&examined<256;j++){
+            ++examined;
+            H edge=bus.at<H>(0x4e8+2*j);
+            if(edge>=4096)continue;
+            P link=base+0x9ac81c0+32*edge;
+            Block<12> a,b;
+            if(!read(link+20,a)||a.at<H>(4)!=i)continue;
+            U dst=a.at<B>(6),flags=a.at<B>(7);
+            if(dst>=count||dst==i)continue;
+            Block<0x40> target;
+            if(!read(pool+P(dst)*0x820+0x7d4,target)||target.at<U>(0)!=dst)continue;
+            char gain[64]="null";
+            H idx=a.at<H>(0);
+            if(!(flags&0x38)&&idx<1024){
+                Block<64> levels,again;
+                P p=base+0x9ab81c0+64*idx;
+                if(read(p,levels)&&read(p,again)&&levels==again){
+                    float peak=0;bool ok=true;
+                    for(U ch=0;ch<8;++ch){
+                        float x=std::fabs(levels.at<float>(ch*4));
+                        if(!std::isfinite(x))ok=false;
+                        if(x>peak)peak=x;
+                    }
+                    if(ok)std::snprintf(gain,sizeof gain,"%.7g",peak);
+                }
+            }
+            H check{};
+            if(!read(link+20,b)||a!=b||!read(addr+0x4e8+2*j,check)||check!=edge)continue;
+            char buf[208];
+            std::snprintf(buf,sizeof buf,
+                R"({"edge":%llu,"from":%u,"to":%u,"srcHash":"%08x","dstHash":"%08x","flags":%u,"coeffMax":%s})",
+                now,i,dst,hash,target.at<U>(0x3c),flags,gain);
+            out+=buf;out+='\n';
+        }
+    }
+    return out;
+}
 struct Send {
     std::string filter="[]";
     Level source;
