@@ -40,7 +40,7 @@ struct Frame {
 };
 inline bool ready(const Frame& f) {
     return f.enabled && !f.initial && f.id.rate>0 && f.sample<f.id.length &&
-        (f.source || (f.slotRate==f.id.rate && std::isfinite(f.gain) && f.gain>0));
+        (f.source || (std::isfinite(f.gain) && f.gain>0));
 }
 inline const char* classify(const Frame* a,const Frame& b) {
     if(b.initial) return b.source?"no_decoder":"prefill";

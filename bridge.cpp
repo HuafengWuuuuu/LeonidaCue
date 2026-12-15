@@ -1,130 +1,266 @@
-#include <windows.h>
+#include "survey072.hpp"
 #include <vise.h>
-#include "voice_log.hpp"
 #include <string_view>
-#include <cstdio>
-#include <bit>
-#include <cmath>
-#include <chrono>
-using U=unsigned;
-static const vise_host_api_v1* h;
-static vise_handle_t token;
+#pragma comment(lib,"user32.lib")
+namespace lc {
+static const vise_host_api_v1* host;
+static vise_handle_t tickToken;
 static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
-template<class T> bool readAt(uint64_t addr,T& out){
- SIZE_T n=0;return ReadProcessMemory(GetCurrentProcess(),(void*)addr,&out,sizeof out,&n)&&n==sizeof out;
-}
-static int visible(uint64_t base){
- return voice::inspect(base,[](uint64_t p,auto& out){return readAt(p,out);}).visible;
-}
-static wchar_t path[MAX_PATH];
-static void record(const char* line){
- voice::appendBounded(path,std::string(line)+"\n",32ull<<20);
-}
-static void VISE_CALL sample(void*,double){
- static bool armed=false,held=false;
- static voice::Log log;
- static ULONGLONG next=0,lastFrame=0;
- auto now=GetTickCount64();
- bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
- if(down&&!held){
-  armed=!armed;
-  if(!armed)log.finish(now);
-  log=voice::Log{};next=lastFrame=0;
-  record(armed?"F11":"F11 stop");
+struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
+struct Collector:Probe {
+ Handle player{},car{},previousCar{};
+ std::unordered_set<U> seenCars;
+ struct Subject {Handle ped;U id;};
+ std::vector<Subject> people;
+ std::vector<Handle> vehicles;
+ std::unordered_map<U,U> speaking;
+ std::unordered_set<U> nearby;
+ U stationId{},track{},wanted=NA,loudness=NA,lastTimer{},lastLoad{},nativeCalls{};
+ U enabled{1},keys[9]{};bool pressed[9]{};
+ bool invoke(P name,std::initializer_list<P> args,U n,Handle& h){
+  vise_native_ctx_v1 c{sizeof c,U(args.size())};
+  std::copy(args.begin(),args.end(),c.args);++nativeCalls;
+  if(host->invoke_native(host->ctx,name,&c)!=VISE_OK||c.return_count<n){
+   page->put(domain,Fault,page->count,0,{domain,70,U(name),U(name>>32),n,c.return_count});++page->errors;return false;
+  }
+  h={c.returns[0],c.returns[1]};return true;
  }
- held=down;
- if(!armed)return;
- auto frameGap=lastFrame?now-lastFrame:0;lastFrame=now;
- if(now<next&&(log.full||now<log.next))return;
- auto started=std::chrono::steady_clock::now();
- auto threadUs=[]()->uint64_t {
-  FILETIME a,b,k,u;
-  if(!GetThreadTimes(GetCurrentThread(),&a,&b,&k,&u))return 0;
-  auto val=[](FILETIME t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
-  return (val(k)+val(u))/10;
- };
- struct Cost {
-  ULONGLONG due{},wall{},peak{},cpu{},gap{},calls{},reads{},cuts{};
- };
- static Cost cost;
- if(!next)cost={};
- auto cpu=threadUs();
- U reads=0;
- struct Account {
-  Cost& c;ULONGLONG now,gap,cpu;U& reads;
-  decltype(started) start;decltype(threadUs)& timer;
-  ~Account(){
-   auto elapsed=ULONGLONG(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
-   c.calls++;c.wall+=elapsed;auto end=timer();if(cpu&&end>=cpu)c.cpu+=end-cpu;c.reads+=reads;c.cuts+=reads>16000;
-   if(elapsed>c.peak)c.peak=elapsed;
-   if(gap>c.gap)c.gap=gap;
-   if(now>=c.due){
-    char msg[320];
-    sprintf_s(msg,R"({"perf":%llu,"calls":%llu,"wallUs":%llu,"maxUs":%llu,"threadUs":%llu,"maxTickGapMs":%llu,"reads":%llu,"cuts":%llu,"full":%d})",
-        now,c.calls,c.wall,c.peak,c.cpu,c.gap,c.reads,c.cuts,int(log.full));
-    record(msg);c=Cost{now+2000};
+ U one(P name,std::initializer_list<P> args={}){
+  Handle h;return invoke(name,args,1,h)?U(h.a):NA;
+ }
+ Handle pair(P name,std::initializer_list<P> args={}){
+  Handle h;invoke(name,args,2,h);return h;
+ }
+ bool exists(Handle p){return p.a&&one(0xd1f0e9882bd42914ull,{p.a,p.b})==1;}
+ U entityId(Handle p){return token(p.a,p.b);}
+ void nearbyList(bool cars){
+  alignas(16) P result[8]{};Handle h;
+  if(cars){
+   if(!invoke(0x05def27d30079634ull,{player.a,player.b,P(result)},0,h))return;
+  }else if(!invoke(0x8173b594dc070a03ull,{player.a,player.b,P(result),0xffffffff},0,h))return;
+  P n{},check{};std::array<Handle,512> list;
+  if(!result[0]||!rd(result[0]+16,n)||n>512||
+     (n&&!bytes(result[0]+40,list.data(),16*n))||!rd(result[0]+16,check)||check!=n){bad(71);return;}
+  for(U j=0;j<n;j++){
+   auto ped=list[j];U id=entityId(ped);
+   if(cars){if(id)vehicles.push_back(ped);continue;}
+   if(id&&nearby.insert(id).second)people.push_back({ped,id});
+  }
+ }
+ void neighbors(){
+  people.clear();nearby.clear();vehicles.clear();seenCars.clear();
+  if(!player.a)return;
+  people.push_back({player,entityId(player)});nearby.insert(entityId(player));
+  nearbyList(false);nearbyList(true);
+ }
+ void observeCar(Handle v){
+  if(!v.a||!seenCars.insert(entityId(v)).second||!exists(v))return;
+  if(one(0xa03313b33c26950bull,{v.a,v.b})!=1){bad(75,entityId(v));return;}
+  auto xyz=pair(0x6c660bb25792a0f9ull,{v.a,v.b,1});
+  row(Emitter,entityId(v),0,{U(v==car),U(v==previousCar),
+    one(0x93d7d93c96518e53ull,{v.a,v.b}),one(0x2d6c7d8a73506b74ull,{v.a,v.b,0}),
+    one(0x383462bd52ad0e50ull,{v.a,v.b}),one(0x54a9d57abe784094ull,{v.a,v.b}),
+    U(xyz.a),U(xyz.a>>32),U(xyz.b)});
+ }
+ void person(const Subject& sub){
+  auto [p,id]=sub;
+  if(!exists(p)||one(0xd225b15a307e896eull,{p.a,p.b})!=1){bad(72,id);return;}
+  auto query=[&](P name){return one(name,{p.a,p.b});};
+  U context=query(0x56c92433b5671dd7ull),last=query(0x897996699400483dull);
+  if(context!=NA){
+   auto& old=speaking[id];
+   if(context!=old)page->mark(SpeechChange,id,old,context);
+   old=context;
+  }
+  auto xyz=pair(0x6c660bb25792a0f9ull,{p.a,p.b,1});
+  auto veh=pair(0xe5d157829f6b52feull,{p.a,p.b,0});
+  observeCar(veh);
+  Handle voice{};
+  invoke(0xab0564c417f0a05full,{p.a,p.b},1,voice);
+  row(Person,id,0,{generation(Person,id,0,p.a,p.b),U(player==p),query(0x6def2c9a2589560cull),
+    query(0x9d26a0fb82422fb7ull),query(0xcc532654bf7ae433ull),token(voice.a),context,last,
+    query(0x66f840526f8d374bull),query(0x338f7b0b33655e72ull),
+    U(xyz.a),U(xyz.a>>32),U(xyz.b),query(0x91d0aaf83dcf226aull),entityId(veh)});
+ }
+ void pedestrians(){
+  domain=Peds;
+  if(!player.a){people.clear();vehicles.clear();nearby.clear();speaking.clear();cur[Peds].next=0;
+   sweep(0,100,[](U){});return;}
+  if(ms>=cur[Peds].due){
+   if(!cur[Peds].next){neighbors();observeCar(previousCar);observeCar(car);}
+   sweep(U(people.size()+vehicles.size()),level>=4?400:level>=2?250:100,[&](U j){
+    if(j<people.size())person(people[j]);else observeCar(vehicles[j-people.size()]);
+   });
+   if(!cur[Peds].next){
+    for(auto i=speaking.begin();i!=speaking.end();)if(!nearby.contains(i->first))i=speaking.erase(i);else ++i;
+   }
+  }else{
+   for(auto& s:people){
+    if(expired()){bad(73);break;}
+    if(speaking[s.id]||s.ped==player)person(s);
    }
   }
- } account{cost,now,frameGap,cpu,reads,started,threadUs};
- vise_target_image_info_v1 t{sizeof t};
- if(h->target_image(h->ctx,&t)!=VISE_OK||!t.build.data||std::string_view(t.build.data,t.build.len)!="1.0.2.1")return;
- log.poll(t.base_address,now,path,[&](uint64_t addr,auto& value){
-  if(++reads>16000)return false;
-  return addr>=65536 && addr<0x0000800000000000ULL-sizeof(value) && readAt(addr,value);
- });
- if(now<next)return;
- next=now+125;
- U errors=0;
- auto call=[&](uint64_t id,U count=0,U arg=0){
- vise_native_ctx_v1 c{sizeof c,count};c.args[0]=arg;
- if(h->invoke_native(h->ctx,id,&c)!=VISE_OK||!c.return_count){errors++;return 0u;}
- return U(c.returns[0]);
- };
- U station=call(0x0329D4DB2FC4C2D5);
- U track=call(0x82C12348BE8EF532,1,station);
- U pos=call(0x9F04FC8DDB7DC4CA,1,station);
- U dur=call(0xBD161DCEA2827A85,1,station);
- U line=call(0x76F3D6A5B7FCA811,1,0);
- auto entity=[&](uint64_t id){
- vise_native_ctx_v1 c{sizeof c};
- if(h->invoke_native(h->ctx,id,&c)!=VISE_OK||c.return_count<2){errors++;c.returns[0]=0;}
- return c;
- };
- auto query=[&](uint64_t id,const vise_native_ctx_v1& e){
- if(!e.returns[0])return 0u;
- vise_native_ctx_v1 c{sizeof c,2};c.args[0]=e.returns[0];c.args[1]=e.returns[1];
- if(h->invoke_native(h->ctx,id,&c)!=VISE_OK||!c.return_count){errors++;return 0u;}
- return U(c.returns[0]);
- };
- auto ped=entity(0x6471F11FF69D8A77);
- U context=query(0x56C92433B5671DD7,ped),last=query(0x897996699400483D,ped);
-  int wanted=-1,positive=-1;
- if(ped.returns[0]){
-  vise_native_ctx_v1 c{sizeof c,3};
-  c.args[0]=ped.returns[0];c.args[1]=ped.returns[1];c.args[2]=0;
-  if(h->invoke_native(h->ctx,0xDBCDB3C91E3F52B3,&c)==VISE_OK && c.return_count) positive=int(c.returns[0]!=0);
-  else ++errors;
-  auto before=errors;
-  U level=query(0xF6740262543ACD06,ped);
-  if(before==errors && level<=5 && positive==int(level>0))wanted=int(level);
-  else ++errors;
- }else ++errors;
- char buf[512];
- sprintf_s(buf,R"({"ms":%llu,"station":"%08x","track":"%08x","posBits":"%08x","durBits":"%08x","line":%d,"wanted":%d,"wantedPositive":%d,"visible":%d,"playerContext":"%08x","playerLast":"%08x","errors":%u})",now,station,track,pos,dur,int(line),wanted,positive,visible(t.base_address),context,last,errors);
- record(buf);
- h->emit_event(h->ctx,sv("leonida.bridge.status"),sv(buf),0);
+ }
+ void game(){
+  domain=Core;nativeCalls=0;
+  U timer=one(0x582c0998b0981713ull),loading=one(0x6f9a64f38e2b40a7ull);
+  U clockPaused=one(0xe140157f368c1995ull);
+  if(timer!=NA&&timer<lastTimer)page->mark(TimeReset,0,lastTimer,timer);
+  if(timer!=NA)lastTimer=timer;
+  change(1,loading,LoadChange);change(2,clockPaused,PauseChange);
+  player=pair(0x6471f11ff69d8a77ull);
+  if(!exists(player)||loading==1)player={};
+  auto prior=car;
+  car=player.a?pair(0xe5d157829f6b52feull,{player.a,player.b,0}):Handle{};
+  if(!exists(car))car={};
+  if(prior.a&&prior!=car)previousCar=prior;
+  if(!player.a)previousCar={};
+  U positive=NA;wanted=NA;
+  if(player.a){
+   positive=one(0xdbcdb3c91e3f52b3ull,{player.a,player.b,0});
+   U w=one(0xf6740262543acd06ull,{player.a,player.b});
+   if(w<=5&&positive==U(w>0))wanted=w;
+  }
+  stationId=one(0x0329d4db2fc4c2d5ull);
+  auto stationQuery=[&](P hash){return stationId==NA?NA:one(hash,{stationId});};
+  track=stationQuery(0x82c12348be8ef532ull);
+  auto cam=pair(0xf467a691a6acdfdfull);
+  U on=one(0x5b3f2fc4b516fabCull),started=one(0x53342055dcf38688ull,{0});
+  row(Game,0,0,{timer,loading,clockPaused,entityId(player),entityId(car),wanted,positive,stationId,track,
+      stationQuery(0x9f04fc8ddb7dc4caull),stationQuery(0xbd161dcea2827a85ull),on,started,
+      U(cam.a),U(cam.a>>32),U(cam.b),one(0x76f3d6a5b7fca811ull,{0})});
+  change(3,entityId(car),VehicleChange);change(4,wanted,Wanted);change(5,stationId,RadioChange);
+  change(6,track,TrackChange);change(7,on,RadioOn);
+  loudness=NA;
+  if(car.a){
+   auto driver=pair(0x8f49ac9944bf22ddull,{car.a,car.b,0xffffffff});
+   loudness=one(0x93d7d93c96518e53ull,{car.a,car.b});
+   U carOn=one(0x2d6c7d8a73506b74ull,{car.a,car.b,0});
+   U st=one(0x383462bd52ad0e50ull,{car.a,car.b}),tuned=one(0x54a9d57abe784094ull,{car.a,car.b});
+   row(Vehicle,entityId(car),0,{entityId(driver),U(driver==player),loudness,carOn,st,tuned});
+   change(8,loudness,Loudness,entityId(car));change(9,carOn,RadioOn,entityId(car));
+  }
+  Block<28> sliders;
+  if(rd(base+0x9f15e94,sliders)){
+   row(Levels,0,0,{sliders.at<U>(4),sliders.at<U>(24),sliders.at<U>(0),sliders.at<U>(8),
+      sliders.at<U>(12),sliders.at<U>(16),sliders.at<U>(20)});
+   for(U i=0;i<7;i++)change(10+i,sliders.at<U>(4*i),Settings,i);
+  }else bad(74);
+  if(!rd(base+0xa9246e8,banks))banks=0;
+  if(page->gap>250)page->mark(CallbackGap,U(page->gap));
+  DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+  if(enabled&&pid==GetCurrentProcessId())for(U i=0;i<9;i++){
+   bool down=keys[i]&&keys[i]<256&&(GetAsyncKeyState(keys[i])&0x8000);
+   if(down&&!pressed[i]){page->mark(i+1);page->hot=i+1;}
+   pressed[i]=down;
+  }
+  page->done|=1u<<Core;++cur[Core].round;
+ }
+ U strain{},cool{};
+ void collect(FrameData& f,P image,P start,U depth){
+  base=image;page=&f;ms=f.ms;deadline=start+16000;
+  game();
+  // Rotate first access even on repeated budget cuts.
+  for(U j=0;j<DomainCount-1;j++){
+   U d=1+(j+turn)%(DomainCount-1);
+   if(ms<cur[d].due&&d!=Peds)continue;
+   if(expired()){page->put(d,Gap,d,0,{d,cur[d].next,cur[d].next,NA,U(ms-cur[d].last)});continue;}
+   if(d==Peds)pedestrians();else audio(d);
+  }
+  ++turn;f.level=level;
+  auto cost=us()-start;
+  if(depth>=24||cost>=16000||(++strain>=4&&cost>8000)){
+   if(level<5)++level;cool=strain=0;
+  }else if(cost<=8000&&depth<8){
+   strain=0;if(++cool>=60){if(level)--level;cool=0;}
+  }else cool=0;
+ }
+};
+struct Runtime {
+ fs::path root;std::unique_ptr<Session> session;std::unique_ptr<Collector> probe;
+ P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
+ U dropped{},errors{},lastMark{},displayError{};
+ bool held{},unsupported{};
+ void begin(P now){
+  probe=std::make_unique<Collector>();session=std::make_unique<Session>();
+  auto ini=(root/L"leonida-diagnostics.ini").wstring();
+  probe->enabled=GetPrivateProfileIntW(L"markers",L"enabled",1,ini.c_str());
+  for(U i=0;i<9;i++)probe->keys[i]=GetPrivateProfileIntW(L"markers",std::to_wstring(i+1).c_str(),0x61+i,ini.c_str());
+  last=lastFrame=hide=notify=lostFrom=lostTo=wall=0;dropped=errors=lastMark=displayError=0;
+  began=now;session->start(root/L"leonida-diagnostics");
+ }
+ void status(P now,const char* state){
+  auto p=probe.get();auto s=session.get();
+  char buf[800],vol[32]="n/a";
+  if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
+  sprintf_s(buf,R"({"version":"0.7.2","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u})",
+   state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
+   p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
+   s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0);
+  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+250;
+ }
+ bool toggle(bool down,bool local){
+  bool edge=down&&!held&&local;held=down;return edge;
+ }
+ static bool supported(vise_target_image_info_v1 t){
+  return t.base_address&&t.image_size==184995840&&t.coff_timestamp==0x6af783d4&&t.build.data&&std::string_view(t.build.data,t.build.len)=="1.0.2.1";
+ }
+ void tick(){
+  auto now=us()/1000;
+  bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
+  DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+  process(now,toggle(down,pid==GetCurrentProcessId()));
+ }
+ void process(P now,bool edge){
+  if(!session&&!edge){if(hide&&now>=hide){status(now,"off");hide=0;}return;}
+  vise_target_image_info_v1 t{sizeof t};
+  if(host->target_image(host->ctx,&t)!=VISE_OK||!supported(t)){
+   if(session){session->stop=true;if(session->finished){session.reset();probe.reset();}}
+   if(edge||now>=notify){displayError=5;status(now,"unsupported");hide=now+5000;}return;
+  }
+  if(!session){begin(now);edge=false;}
+  auto& s=*session;
+  if(s.finished){
+   status(now,s.error?"error":"saved");hide=now+6000;session.reset();probe.reset();return;
+  }
+  if(edge||now-began>=1800000)s.stop=true;
+  if(s.stop||!s.opened){if(edge||now>=notify)status(now,s.stop?"saving":"starting");return;}
+  if(last&&now-last<16)return;
+  auto start=us(),tc=cpu();
+  auto f=s.queue.begin();
+  s.duration=now-began;
+  if(!f){
+   if(!dropped)lostFrom=now-began;
+   lostTo=now-began;s.lastDropStart=lostFrom;s.lastDropEnd=lostTo;
+   ++dropped;++s.lost;
+  }else{
+   f->init(now-began);f->gap=lastFrame?now-lastFrame:0;
+   f->dropped=dropped;f->dropStart=lostFrom;f->dropEnd=lostTo;dropped=0;
+   probe->collect(*f,t.base_address,start,s.queue.pending());
+   f->wall=wall=us()-start;auto end=cpu();f->deltaCpu=end>=tc?end-tc:0;
+   if(f->hot)lastMark=f->hot;
+   errors+=f->errors;s.shortRows+=f->miss;
+   s.queue.commit();lastFrame=now;
+  }
+  last=now;if(now>=notify)status(now,"capturing");
+ }
+};
+static Runtime* rt;
+static void VISE_CALL sample(void*,double){
+ try{if(rt)rt->tick();}catch(...){if(rt&&rt->session){rt->session->error=6;rt->session->stop=true;}}
 }
-VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info){
- if(!vise_host_compatible(host)||!host->target_image||!host->emit_event||!host->register_tick||!host->invoke_native||!host->log)return VISE_ERR_UNAVAILABLE;
- if(!GetModuleFileNameW(nullptr,path,MAX_PATH)||!wcsrchr(path,L'\\'))return VISE_ERR_INTERNAL;
- auto leaf=wcsrchr(path,L'\\')+1;
- if(wcscpy_s(leaf,MAX_PATH-(leaf-path),L"leonida.log"))return VISE_ERR_INTERNAL;
- record("Leonida 0.7.1 waiting for F11");
- h=host;*info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.7.1"),sv("Leonida")};
- return h->register_tick(h->ctx,sample,nullptr,&token);
 }
-VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host){if(host->unregister_tick)host->unregister_tick(host->ctx,token);}
-
-#pragma comment(lib,"user32.lib")
-
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
+ using namespace lc;
+ if(!vise_host_compatible(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
+ wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
+ if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
+ host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();
+ *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.7.2"),sv("Leonida")};
+ auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
+ if(result!=VISE_OK){delete rt;rt=nullptr;}return result;
+}
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
+ api->unregister_tick(api->ctx,lc::tickToken);delete lc::rt;lc::rt=nullptr;
+}
 

@@ -1,4 +1,4 @@
-﻿param([string]$app='E:\Game\vodka-win64-070-1816\app')
+param([string]$app='E:\Game\vodka-win64-070-1816\app')
 $ErrorActionPreference='Stop'
 if(Get-Process vodka,vodka-launcher -ErrorAction SilentlyContinue){throw 'Exit VODKA first'}
 foreach($dir in 'plugins','scripts'){
@@ -11,8 +11,7 @@ foreach($name in $files.Keys){
 }
 foreach($old in 'plugins\fishsub-audio.asi','scripts\fishsub_audio.luau'){
  if(Test-Path -LiteralPath "$app\$old"){
-  if(Test-Path -LiteralPath "$app\$old.disabled"){throw 'Disabled file exists'}
-  Rename-Item -LiteralPath "$app\$old" -NewName ([IO.Path]::GetFileName($old)+'.disabled')
+  throw "Another subtitle module is active: $old. No files were changed."
  }
 }
 foreach($name in $files.Keys){

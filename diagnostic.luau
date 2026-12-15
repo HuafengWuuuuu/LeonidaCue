@@ -1,17 +1,17 @@
-local open=false
-local last=nil
-vise.events.on("leonida.bridge.status",function(e) last=e end)
-vise.on_tick(function()
- if vise.input.just_pressed(0x7A) then open=not open end
+local last = nil
+vise.events.on("leonida.bridge.status", function(e)
+    if e.version == "0.7.2" then last = e end
 end)
 vise.ui.on_hud(function()
- if not open then return end
- vise.ui.window("Leonida Cue Native | F11",function()
-  vise.ui.text("音频接口诊断 / Diagnostics")
-  if last then
-   vise.ui.text("电台 Station  "..last.station.."  曲目 Track  "..last.track)
-   vise.ui.text("原生字幕 Native  "..last.visible.."   Wanted  "..last.wanted)
-   vise.ui.text("Errors  "..last.errors.."   Time  "..last.ms)
-  else vise.ui.text("等待游戏 / Waiting for game") end
- end)
+    local s = last
+    if not s or s.state == "off" then return end
+    vise.ui.window("Leonida Cue Native 0.7.2 | F11", function()
+        vise.ui.text(s.state .. "   " .. s.seconds .. "s   " .. s.mib .. " MiB")
+        vise.ui.text("Nodes " .. s.nodes .. "  Layers " .. s.voices .. "  Dec " .. s.decoders .. "  Cat " .. s.categories)
+        vise.ui.text("Station " .. s.station .. "  Track " .. s.track)
+        vise.ui.text("Car volume " .. s.volume .. "   Wanted " .. s.wanted .. "   Mark " .. s.mark)
+        vise.ui.text(s.cost .. " ms   Queue " .. s.queue .. "/32   Level " .. s.level)
+        vise.ui.text("Drops " .. s.drops .. "   Read errors " .. s.errors .. "   Status " .. s.error)
+        if s.state == "capturing" then vise.ui.text("F11 Stop   Num1-9 Optional markers") end
+    end)
 end)

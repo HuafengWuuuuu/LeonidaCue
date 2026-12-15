@@ -1,8 +1,8 @@
 # Leonida Cue Native
 
-面向 GTA VI 1.0.2.1、VISE 和 VODKA 0.7.5 + LARP 1816 的独立诊断插件。当前版本 0.7.1 默认关闭诊断。进入可操作场景按 F11 开始，保持面板打开，再按一次停止。不录音，不提交字幕。历史版本章节中的开关描述仅适用于对应版本。
+面向 GTA VI 1.0.2.1、VISE 和 VODKA 0.7.5 + LARP 1816 的独立诊断插件。当前版本 0.7.2 默认关闭诊断。进入可操作场景按 F11 开始，保持面板打开，再按一次停止。不录音，不提交字幕。历史版本章节中的开关描述仅适用于对应版本。
 
-参见 [0.7.1 音频管理专项调查、复核命令与 0.8 计划](INVESTIGATION-071.md)。新会话结束后在仓库根目录运行 python read_survey.py。
+参见 [0.7.2 采集操作、二进制格式、证据边界及离线回放](CAPTURE-072.md) 和 [0.7.1 音频管理调查](INVESTIGATION-071.md)。采集完成后等待面板显示 saved。每次会话写入 app/leonida-diagnostics，不自动清理。
 
 ## 构建和运行
 
@@ -17,12 +17,14 @@ cl.exe /std:c++20 /EHsc /O2 /MT /LD /I "$env:VISE_DIR" bridge.cpp /link /OUT:Leo
 # 退出游戏和启动器后，只更新 Mod
 ./install.ps1
 python convert.py E:\Game\FishSub-v1.7.9.5-win64\GameSub
-python analyze.py E:\Game\vodka-win64-070-1816\app\leonida.log
+$s = (Get-ChildItem E:\Game\vodka-win64-070-1816\app\leonida-diagnostics -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+python capture.py verify $s
+python capture.py analyze $s
 ```
 
-转换脚本要求离线单实例，Python 3.11 或更新。输出 leonida.sqlite。分析器按当前资源版本核对固定数量。运行游戏无需 Python。使用原有启动修复版.cmd。回退时先退出游戏，禁用新 ASI 和 diagnostic.luau，再恢复旧 ASI 和脚本的 .disabled 后缀前文件名。
+转换脚本要求离线单实例，Python 3.11 或更新。输出 leonida.sqlite。分析器按当前资源版本核对固定数量。运行游戏无需 Python。使用原有启动修复版.cmd。停用采集按 F11 即可。彻底停用时退出游戏，将 LeonidaAudioBridge.asi 和 diagnostic.luau 移出插件和脚本目录。需要回到 0.7.1 时用提交 c85661c 的源码重新编译并配套替换两个文件，旧指纹插件继续保持禁用。
 
-## 诊断事件
+## 历史版本诊断事件（以下兼容性说明仅供旧版日志参考）
 
 leonida.bridge.status 每 125 ms 至多发布一次，时间为系统启动后毫秒数。station 是玩家电台哈希，track 是以该哈希为参数的曲目查询结果。posBits 和 durBits 保存原始浮点位，单位及参数含义需实机核对。playerContext、playerLast 只查询玩家角色。wanted 是通缉等级，visible 是原生字幕管理器显示向量元素数，-1 表示不可用。line 是会话 0 的查询结果。errors 是本轮调用失败数。数据写入本机 leonida.log。没有附近人物枚举、警频资产回调、视频时钟或字幕提交，禁止把观测值直接视为播放证据。
 
