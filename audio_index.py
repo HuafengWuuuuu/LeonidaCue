@@ -9,6 +9,17 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x55abf30:'station ID search',0x5335960:'station index lookup',0x9c9040:'resolve station',
+    0x2199c0:'station program requests',0x245e150:'insert entry',0x11741b0:'program factory',
+    0x11b0a90:'entry station link',0x11b0bc0:'monotone state setter',0x4fd4020:'program pass',
+    0x1276e0:'entry prepare',0x127220:'entry schedule check',
+    0x80ebb0:'kind 1 pair',0x80eac0:'kind 1 schedule',0x51d3b90:'kind 1 clock',
+    0x245ba80:'program sound creation',0x1149cf0:'kind 2 schedule',0x1149d60:'kind 2 speech',
+    0x1275f0:'kind 2 clock',0x2a94220:'speech schedule',0x2a942f0:'speech request on schedule',
+    0x5216f80:'inner sound',0xa7b480:'kind 3 sound',0xa7b340:'kind 3 schedule',
+    0x2458070:'kind 4 sound',0x24581b0:'kind 4 schedule',0x24584b0:'kind 4 clock',
+    0x4dd3330:'second reference word',0x4e66270:'first reference word',0x4e66290:'descriptor directory',
+    0x4e662d0:'descriptor row',0x149e6e0:'create from reference',0x8404b0:'sound package path',
     0x4c07e40:'current speech context',0x5e8ff40:'previous speech context',
     0x51dc3c0:'choose speech request',0x51dc740:'speech request predicate',
     0x2a9b810:'outer speech setup',0x2a9bbc0:'speech initialization',0x2a9bd50:'request to sound handle',
@@ -49,7 +60,8 @@ FUNCTIONS = {
     0x2433b00:'station admission',0x262b70:'detach station candidate',
 }
 # These leaf bodies have no PE unwind record. Bounds are exclusive.
-LEAF = {0x43d2dc0:0x43d2def,0x1419560:0x141957f,0x116f130:0x116f159,
+LEAF = {0x11b0bc0:0x11b0bc9,0x5216f80:0x5216f8c,0x55abf30:0x55abf76,0x5335960:0x5335973,
+        0x43d2dc0:0x43d2def,0x1419560:0x141957f,0x116f130:0x116f159,
         0x4da31b0:0x4da323a,0x4eed290:0x4eed2fe, 0x7a980:0x7a9e4, 0x7abd0:0x7abf6,
         0x4eedd80:0x4eedd8f,0x4da4540:0x4da455e,0x4da4590:0x4da459d,
         0x4da9610:0x4da9621,0x4eef370:0x4eef394,0x51d3c80:0x51d3ca7}
