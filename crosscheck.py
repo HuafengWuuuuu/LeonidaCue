@@ -69,6 +69,10 @@ def compare(out,library):
                 result.append((r['handle'],r['generation'],start,end,kind,asset,node,gen,first,last,route,pairs,overlap,verdict))
     write(out,'native_windows','handle handle_gen start end kind id node source_gen first last_change route ring_checks overlap_ms review',sorted(result,key=lambda row:row[2]))
     write(out,'role_routes','catalog role route count',((*k,v) for k,v in evidence.items()))
+    if (out/'exact_stems.csv').exists():
+        for r in read(out/'exact_stems.csv'):
+            n=int(r['stream_candidates'])
+            variants[n,r['kind'] if n==1 else '-']+=1
     write(out,'stem_candidates','options unique_kind count',((*k,v)for k,v in variants.items()))
     tracks=[]
     for r in read(out/'tracks.csv'):
@@ -79,4 +83,4 @@ def compare(out,library):
     print('Catalog IDs', {k:len(v) for k,v in catalog.items()}, 'text/time checks',dict(counts),'cue rows',sum(t[2] for t in tracks))
 
 if __name__=='__main__':
-    compare(Path(sys.argv[1])/'analysis',Path('leonida.sqlite'))
+    compare(Path(sys.argv[2]) if len(sys.argv)>2 else Path(sys.argv[1])/'analysis',Path('leonida.sqlite'))

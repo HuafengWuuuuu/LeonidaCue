@@ -2,6 +2,7 @@
 import shutil
 import argparse, collections, csv, ctypes as ct, json, math, sqlite3, struct, sys, zlib
 from pathlib import Path
+from broadcast import FrameLog, StemIndex
 
 DOMAINS='core nodes layers inputs buses categories radio people subtitles banks'.split()
 TYPES=['_']+'clock game radio pool node source group layer slot decoder ring bank entry input filter send bus edge category station person subtitle control extra coverage gap marker fault mixer vehicle levels tag emitter directory'.split()
@@ -241,18 +242,14 @@ class Analysis:
         self.timeline=[]
         self.variants=set()
         self.npcByStream=collections.defaultdict(list)
-        self.stemCandidates=collections.defaultdict(set)
+        self.stems=StemIndex()
+        self.stemCandidates=self.stems.streams
+        self.matches={}
+        self.frame_log=FrameLog()
         if db:
             for context,stream,take,voice,asset in db[0].execute('select context,stream,take,voice,id from npc_asset'):
                 self.npcByStream[int(stream,16)].append((int(context,16),take,voice,asset))
-            from survey import ROOT,ro
-            for kind in ['radio','music']:
-                for x,info in ro(ROOT/kind/'tracks.sqlite').execute('select id,info from tracks'):
-                    obj=json.loads(info)
-                    if kind=='music':items=obj['game_recording']['audio']
-                    elif obj.get('source_category')=='video' or obj['layout']=='speech':continue
-                    else:items=[{'stream':obj.get('stem_id') or obj['stream_id']}]
-                    for i in items:self.stemCandidates[int(i['stream'],16)].add((kind,x))
+            self.stems.load(db[0])
     def process(self,c,t,k,i,j,v):
         if v is None:
             self.live.pop((k,i,j),None)
@@ -283,7 +280,8 @@ class Analysis:
                     self.sources[key][5]=archive_lookup(c,entry,source,self.db,self.cache)
             self.unbound.pop((i,v[0]),None)
         elif k=='station' or k=='source':
-            candidates=c.state['station'].items() if k=='source' else [((i,j),(t,v))]
+            if k=='source' and v[15]>204:candidates=()
+            else:candidates=c.state['station'].items() if k=='source' else [((i,j),(t,v))]
             for (station,_),(at,st) in candidates:
                 if st[2]>204:continue
                 snds=c.state['source'].items() if k=='station' else [((i,j),(t,v))]
@@ -339,7 +337,15 @@ class Analysis:
             src=c.at('source',i)
             if not src:return
             bind=archive_lookup(c,v,src,self.db,self.cache)
-            if v[3]==37:bind=('stream_candidates',sorted(self.stemCandidates.get(v[4],())))
+            if v[3]==37:
+                attr,reason,bind=self.stems.resolve(v,src)
+                if not self.db:reason='no_library'
+                identity=(i,src[0])
+                prev=self.matches.get(identity)
+                if prev and prev[:2]!=(attr,reason):
+                    reason='identity_conflict'
+                    bind=[]
+                self.matches[identity]=(attr,reason,bind)
             if v[4] in self.npcByStream:
                 for (ped,_),(at,p) in c.state['person'].items():
                     if t-at>200:continue
@@ -387,10 +393,17 @@ class Analysis:
                 for q,(a,b) in enumerate(zip(last,v)):
                     if a!=b:self.fields[k,q]=self.fields.get((k,q),0)+1
             self.live[k,i,j]=v
-    def write(self,path):
+    def write(self,path,full=False):
         def table(name,cols,rows):
             with (path/(name+'.csv')).open('w',newline='',encoding='utf-8-sig') as f:
                 w=csv.writer(f);w.writerow(cols.split());w.writerows(rows)
+        def stem_rows():
+            for (i,g),(attr,reason,bind) in sorted(self.matches.items()):
+                ref=bind[0] if bind else ('','')
+                yield (i,g,f'{attr[0]:08x}',*attr[1:],len(self.stemCandidates.get(attr[0],())),
+                       reason,*ref,self.stems.category.get(ref,''),int(ref in self.stems.special))
+        table('exact_stems','node generation stream samples rate channels stream_candidates decision kind asset category special',stem_rows())
+        if full:self.frame_log.write(table)
         table('sources','node generation bank ordinal layout stream control matches_or_candidates observed_sends positive_input',
               ((i,g,*r[:-2],sorted(r[-2]),sorted(r[-1])) for (i,g),r in self.sources.items()))
         table('gaps','ms domain first_or_from next_or_to count elapsed_ms',self.gaps)
@@ -455,7 +468,9 @@ class Analysis:
             routes=r[-1];dsp=any(n.startswith('SpchDsp_') for n in routes)
             suffix='dual_same_tick' if key in self.dual else 'both_separate' if dsp and 'Speech' in routes else 'dsp' if dsp else 'speech' if 'Speech' in routes else 'other_or_missing'
             self.evidence['+'.join(kinds)+'/'+suffix]+=1
-        return dict(observed_values={k:sorted(v) for k,v in self.observed.items()},matched_input_evidence=self.evidence,
+        exact=dict(catalog_keys=len(self.stems.keys),ambiguous_keys=sum(len(x)>1 for x in self.stems.keys.values()),
+                   special_assets=len(self.stems.special),decisions=collections.Counter(r[1] for r in self.matches.values()))
+        return dict(exact_stems=exact,observed_values={k:sorted(v) for k,v in self.observed.items()},matched_input_evidence=self.evidence,
                     simultaneous_positive_dual_inputs=len(self.dual),node_changes=self.kinds,layer_instances_with_keys=len(self.layers),station_control_candidates=len(self.controls),
                     directory_streams_seen=sum(self.directory.values()),final_audibility='unknown',
                     sources_with_catalog_rows=sum(isinstance(r[5],list) and bool(r[5]) for r in self.sources.values()),
@@ -484,7 +499,12 @@ def main(argv=None):
         db.execute('delete from events')
     totals=collections.Counter();worst=collections.Counter();reasons=collections.Counter()
     if args.at is not None and args.action!='replay':parser.error('--at requires replay')
+    full=audit is not None and all(getattr(args,n) is None for n in ('kind','instance','resource','person','bus','category','start','end','at'))
+    prev_tick=None
     for t,k,i,j,v in c.events():
+        if full and k=='clock':
+            if prev_tick is not None:audit.frame_log.record(c,prev_tick)
+            prev_tick=t
         if args.at is not None:
             if t>args.at:break
             continue
@@ -531,11 +551,11 @@ def main(argv=None):
         for k,objects in c.state.items():
             for (i,j),(t,v) in sorted(objects.items()):
                 if match(args,c,k,i,j,v):print(json.dumps([t,k,i,j,labels(k,v)],separators=(',',':')))
-    if (args.action=='verify' or audit and args.end is None) and c.meta.get('closed'):
+    if args.action=='verify' or audit and args.end is None:
         if totals['drops'] or totals['miss']:c.warnings.append('capture lost data; see clock rows')
-        if totals['drops']!=c.meta['dropped_ticks']:c.warnings.append('tail drops or ledger mismatch')
-        if totals['miss']!=c.meta['skipped_rows']:c.warnings.append('row count mismatch')
-        if c.meta['bytes']!=(args.session/'capture.lcad').stat().st_size:c.warnings.append('byte count mismatch')
+        if c.meta.get('closed') and totals['drops']!=c.meta['dropped_ticks']:c.warnings.append('tail drops or ledger mismatch')
+        if c.meta.get('closed') and totals['miss']!=c.meta['skipped_rows']:c.warnings.append('row count mismatch')
+        if c.meta.get('closed') and c.meta['bytes']!=(args.session/'capture.lcad').stat().st_size:c.warnings.append('byte count mismatch')
         try:
             with (args.session/'capture.index').open() as index:
                 reader=csv.reader(index);next(reader,None)
@@ -565,12 +585,16 @@ def main(argv=None):
         totals['diagnostic_cores']=round((totals['cpu_us']+totals['writer_cpu_us'])/(1000*c.time),4)
     report=dict(session=c.meta,coverage=coverage,blocks=c.blocks,duration_ms=c.time,changes=c.counts,perf=totals,worst_sweep_ms=worst,
                 missing_refs=c.unresolved,faults=reasons,warnings=c.warnings)
-    if audit:report.update(audit.write(out))
+    if full and prev_tick is not None:audit.frame_log.record(c,prev_tick)
+    if audit:report.update(audit.write(out,full))
+    if full and audit.db:
+        from broadcast_filter import classify
+        report['selection']=classify(out,audit.db[3])
     if db:db.commit();db.close()
     text=json.dumps(report,ensure_ascii=False,indent=2)
     if audit or db:
         (out/'report.json').write_text(text,encoding='utf8')
-        (out/'report.md').write_text('# Leonida Cue 0.7.2\n\nObserved routing only. Final audibility is unverified. Graph combines observations over time.\n\n~~~json\n'+text+'\n~~~\n',encoding='utf8')
+        (out/'report.md').write_text('# Leonida Cue 0.7.3 offline analysis of 0.7.2\n\nObserved routing only. Final audibility is unverified. Graph combines observations over time.\n\n~~~json\n'+text+'\n~~~\n',encoding='utf8')
     if args.action!='replay':print(text)
     return int(bool((args.action=='verify' or args.action=='analyze' and args.end is None) and (c.warnings or not c.blocks or c.unresolved)))
 if __name__=='__main__':
