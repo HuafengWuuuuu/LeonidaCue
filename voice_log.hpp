@@ -1,5 +1,6 @@
 #pragma once
 #include "native_priority.hpp"
+#include "mix_probe.hpp"
 #include <cstdio>
 #include <string>
 namespace voice {
@@ -15,6 +16,7 @@ struct Log {
     P next{},summary{},serial{};
     std::wstring path;
     Native previous;
+    Meters meters{};
     template<class Reader> void poll(P base,P now,const wchar_t* status,Reader read) {
         if(now<next)return;
         next=now+25;
@@ -34,6 +36,8 @@ struct Log {
                 ",\"pending\":"+std::to_string(native.pending)+",\"uniqueStrings\":"+std::to_string(lines.size())+"}\n";
             previous=native;
         }
+        Mix mix;
+        bool attempted=false,valid=false;
         auto stats=scan(base,now,read,[&](const Frame& f){
             auto& t=history[f.id.voice];
             if(t.last.ms==now)return;
@@ -43,7 +47,8 @@ struct Log {
             bool changed=!t.serial||t.last.id!=f.id||t.last.sample>f.sample;
             if(changed)t.serial=++serial;
             t.last=f;
-            if(!changed && t.native==native && t.route==link && t.state && !std::strcmp(state,t.state) && now-t.logged<250)return;
+            bool reading=f.source && !std::strcmp(state,"read");
+            if(!changed && t.native==native && t.route==link && t.state && !std::strcmp(state,t.state) && now-t.logged<(reading?50:250))return;
             t.state=state;t.logged=now;t.native=native;t.route=link;
             char dir[81]{},buf[640]{};
             constexpr char hex[]="0123456789abcdef";
@@ -57,6 +62,11 @@ struct Log {
                 t.serial,now,state,dir,U(f.id.ord),f.id.stream,f.id.size,f.id.length,U(f.id.rate),
                 U(f.slotRate),f.sample,f.id.origin,f.head,f.queued,f.id.capacity,f.mixTick,
                 f.total,U(f.source),f.source?"null":gain,native.visible,native.pending,U(link.control),U(link.channel),link.paused);
+            if(reading){
+                if(!attempted){attempted=true;valid=mix.begin(base,read);}
+                if(valid)out+=mixLine(now,t.serial,mix.sample(f,t.serial,meters,read));
+                else out+=mixLine(now,t.serial,{});
+            }
             if(n>0 && n<sizeof buf){out.append(buf,n);out+='\n';}
         });
         for(auto i=history.begin();i!=history.end();){

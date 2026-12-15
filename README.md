@@ -1,6 +1,6 @@
 # Leonida Cue Native
 
-面向 GTA VI 1.0.2.1、VISE 和 VODKA 0.7.0 1816 的独立诊断插件。当前版本 0.6 只观察，不发送字幕。F11 切换状态窗口。进入可操作场景按 F11 后采集，不录制声音。
+面向 GTA VI 1.0.2.1、VISE 和 VODKA 0.7.0 1816 的独立诊断插件。当前版本 0.7 只观察，不发送字幕。F11 切换状态窗口。进入可操作场景按 F11 后采集，不录制声音。
 
 ## 构建和运行
 
@@ -99,3 +99,22 @@ native_priority.hpp 读取原生显示 ID 和等待队列，可排除本插件�
 
     cl.exe /std:c++20 /utf-8 /O2 /MT /EHsc /Fobuild\test_priority.obj /Fe:build\test_priority.exe test_priority.cpp
     ./build/test_priority.exe
+
+## 0.7 语音通路与电平诊断
+
+1.0.2.1 的 0x5cb2830 注册 ScannerPos、ScannerFE、Speech 和 Radio。0xb99f80 中 ScannerPos 有听者距离平方与半径平方检查，仅决定该分支是否创建声音。Speech 只确认普通语音，警员身份还需要单独证据。Radio 不作为警频证据。SpchDsp 可能间接进入其他通路，无法确认直连时保留未知。
+
+F11 开启后，消费中的独立音源按节点、解码器、条目和输出缓冲交叉核对混音输入。0x4dcd260 写入历史环，0x4dcc8f0 处理发送。插件临时读取最近 256 个采样计算峰值和均方根，只写数值和滤波参数。通路名称要求动态编号和名称哈希一致。离线汇总要求唯一资源、未暂停、100 毫秒内连续两次同一直接通路且无竞争路由。共享资源保留原始观测，不强行归类。
+
+仅在支持的稳定分支用输入 RMS 乘最大声道增益估计直接发送电平。任一声道增益变化、替代滤波路径、环停滞或采样不完整时跳过估算。通路总表可能包含其他音源。1e-5 是特定混音分支的系数判断，不能用作字幕可听阈值。尚未验证遮挡效果、下游混音、实际可听范围或运行开销。没有自动提交字幕。
+
+在项目根目录运行，离线原生测试需要本机游戏文件和 Unicorn，模拟测试需要先编译 test_voice 和 test_mix。
+
+    python test_native.py
+    cl.exe /std:c++20 /utf-8 /O2 /MT /EHsc /Fobuild\test_mix.obj /Fe:build\test_mix.exe test_mix.cpp
+    ./build/test_mix.exe
+    cl.exe /std:c++20 /utf-8 /O2 /MT /EHsc /Fobuild\test_voice.obj /Fe:build\test_voice.exe test_voice.cpp
+    python test_voice.py
+    python mix_report.py E:\Game\vodka-win64-070-1816\app\leonida-voices.log --timeline
+
+level 行依次为会话、毫秒、播放实例、通路、输入编号、输入 RMS、最大增益、估计线性 RMS、滤波状态。末尾的 dBFS 为观测到的最高估计值。

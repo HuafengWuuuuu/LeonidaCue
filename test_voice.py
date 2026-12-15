@@ -106,6 +106,38 @@ def fixture(db,b,i):
     node(0xc0,'I',1)
     node(0xd8,'III',u(m,fmt),u(m,fmt),size)
     node(0x117,'B',2)
+    node(8,'H',7)
+    node(0x34,'H',0xffff)
+    node(0x37,'B',255)
+    obj(base+0xa924088,8)(0,'Q',0x120000)
+    mixer=obj(0x120000,0x1550)
+    mixer(0x14,'IQ',3,0x130000)
+    mixer(0x28,'Q',0x140000)
+    mixer(0x1540,'B',1)
+    inp=obj(0x140000,0x600)
+    obj(base+0x9aea944,12)(0,'III',1,0,0)
+    inp(0x14,'BB',4,1)
+    inp(0xa8,'5f',.25,0.,0.,0.,0.)
+    inp(0x5b0,'I',1)
+    inp(0x5f4,'IHH',7,0,0)
+    inp(0x230,'II',2,2)
+    inp(0x240,'Q',0x150000)
+    sends=obj(0x150000,288)
+    for j,(slot,name) in enumerate(((0xaa36930,0xa610d2d8),(0xaa36934,0x09bbf7c4)),1):
+        obj(base+slot,2)(0,'H',j)
+        bus=obj(0x130000+0x820*j,0x820)
+        bus(0x7d0,'IIII',1,j,0,2)
+        bus(0x810,'I',name)
+        bus(0x7f8,'I',1)
+        bus(0x806,'B',1)
+        bus(0x80c,'B',1)
+        bus(0x90,'f',.25)
+        bus(0x2d0,'f',.75)
+        obj(base+0x9ac81c0+j*32+24,4)(0,'I',0x80000000|(j<<16))
+        offset=(j-1)*144
+        sends(offset,'f',.125 if j==1 else 0.)
+        sends(offset+64,'f',.0625 if j==1 else 0.)
+        sends(offset+128,'H',j)
     frame(100,0,0)
     node(0x60,'Q',0x60000)
     frame(130,0,0)
@@ -123,13 +155,50 @@ def fixture(db,b,i):
     node(0x40,'Q',2880)
     node(0xac,'I',2600)
     frame(310,0,4160)
+    # Qualify one new history block only after the same voice is observed twice.
+    inp(0x5e0,'QI',0x160000,4352)
+    ring_history=obj(0x160000,9216)
+    ring_history(4352*2,'256h',*([16384,-16384]*128))
+    node(0x40,'Q',3840)
+    node(0xac,'I',3560)
+    frame(360,0,6080)
+    inp(0x5e8,'I',0)
+    node(0x40,'Q',4800)
+    node(0xac,'I',4520)
+    frame(420,0,8000)
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run([str(Path('build/test_voice.exe').resolve())],cwd=tmp,input=payload,check=True)
         events=[json.loads(x) for x in Path(tmp,'leonida-voices.log').read_text().splitlines()]
     obs=[e for e in events if 'voice' in e]
-    assert [e['state'] for e in obs]==['no_decoder','start','idle','read','unconfirmed','inactive','start','discontinuity'],events
+    assert [e['state'] for e in obs]==['no_decoder','start','idle','read','unconfirmed','inactive','start','discontinuity','read','read'],events
     assert obs[3]['gain'] is None and resolve(db,cat,obs[3])==expected
-    print('PASS both node types',rate,expected)
+    sends,before,after=[e['sends'] for e in events if 'mix' in e]
+    assert before[0]['inputRms']==-1
+    assert abs(after[0]['inputRms']-.5)<.0001
+    assert after[0]['busRms']==.25
+    assert [x['name'] for x in sends]==['ScannerPos','Speech'],sends
+    assert sends[0]['filters']==[[0,1,4,.25,0,0,0,0]]
+    assert sends[0]['target']==.125 and sends[0]['prior']==.0625
+    assert sends[1]['busPeak']==.75 and sends[1]['busRms']==.25 and sends[1]['target']==0
+    from mix_report import classify,direct
+    # Same ramp, a quiet input, a very loud unrelated bus, and conflicting routes.
+    assert classify(sends)=='ScannerPos'
+    assert direct(sends[0]) is None
+    assert sends[0]['ramping'] and not sends[1]['ramping']
+    a=dict(sends[0],prior=.125,inputRms=.5,ramping=0)
+    assert direct(dict(a,ramping=1)) is None
+    b=dict(sends[1],inputRms=.125,busRms=1.)
+    assert direct(a)==.0625 and direct(b)==0
+    assert direct(dict(a,inputRms=0))==0
+    assert direct(dict(a,alternate=1)) is None
+    assert direct(dict(a,blocked=1)) is None
+    assert classify([dict(a,name='ScannerFE')])=='ScannerFE'
+    assert classify([a,dict(b,target=.2,prior=.2)])=='ambiguous'
+    assert classify([dict(a,name='Speech')])=='Speech'
+    assert classify([dict(a,name='Radio')])=='Radio'
+    assert classify([dict(a,name='unknown')])=='ambiguous'
+    assert classify([dict(a,blocked=1)])=='no_direct_route'
+    print('PASS both nodes and simultaneous bus sends',rate,expected)
 
 if __name__=='__main__':
     db=sqlite3.connect('file:leonida.sqlite?mode=ro',uri=True)

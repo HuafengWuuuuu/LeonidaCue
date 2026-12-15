@@ -18,7 +18,7 @@ def run():
               for i in range(struct.unpack_from('<H',image,pe+6)[0])]
     em=Uc(UC_ARCH_X86,UC_MODE_64)
     for page in {x&~4095 for x in (0x4ee8580,0x4e646a0,0x4d9fae0,0x55945f0,0x524edb,
-                                      0x4f5f2f0,0x65f4730,0x4ef17e0,0x4da9610)}:
+                                      0x4f5f2f0,0x65f4730,0x4ef17e0,0x4da9610,0x4dccaf0,0x4eef150,0x4fc21d0,0x65b23b0,0x4eee340,0x4dcbb80,0x4dcd540,0x7aa4e)}:
         offset,=[raw+page-rva for _,_,rva,size,raw in sections if rva<=page<rva+size]
         em.mem_map(base+page,4096)
         em.mem_write(base+page,image[offset:offset+4096])
@@ -37,6 +37,47 @@ def run():
         em.emu_start(base+start,end,count=500)
         assert em.reg_read(UC_X86_REG_RIP)==end
         return em.reg_read(UC_X86_REG_EAX)
+    # Invoke original edge table, mixer index and name conversion routines.
+    put(base+0xa924088,'Q',0x80000)
+    put(0x80014,'IQ',18,0x90000)
+    for i in range(18):
+        addr=call(0x4dccaf0,i)
+        assert addr==0x90000+i*0x820 and call(0x4eef150,0x90000,addr)==i
+    assert call(0x4dccaf0,18)==0
+    for i in [0,1,37,4095]:
+        call(0x4dccae0,i)
+        link=em.reg_read(UC_X86_REG_RAX)
+        assert link==base+0x9ac81c0+i*32 and call(0x4eee340,link)==i
+    assert call(0x4dccae0,4096)==0
+    assert call(0x4dcbb80,0x60000,0x60000+0x600*25)==25
+    def raw(rva):
+        return next(o+rva-v for _,_,v,n,o in sections if v<=rva<v+n)
+    # Check original 7aa4e buffer binding with one selected channel.
+    put(0x30000+0x5fa,'H',1)
+    put(0x40000+8,'HH',13,37)
+    call(0x7aa4e,0,stop=0x7aa64,RSI=0x30000,RBX=0x40000)
+    assert get(0x30000+0x5f4)==37
+    # Engine ring offsets, including a boundary crossing and missing delay.
+    for cursor in range(0,4608,256):
+        assert call(0x4dcd540,0x50000,cursor,R8=256)==0x50000+2*((cursor-256)%4608)
+    assert call(0x4dcd540,0x50000,0,R8=65535)==0
+    def f32(rva):
+        return struct.unpack_from('<f',image,raw(rva))[0]
+    assert f32(0x4dcd4d1+0x138e483)==32767.
+    assert f32(0x4e5e6ae+0x12fb84a)==1/256
+    assert abs(f32(0x4dce037+0x11f8edd)-1e-5)<1e-11
+    print('PASS native channel selection, delay ring arithmetic and mixer constants')
+    for name,lea,store,slot in [
+        ('ScannerPos',0x5cb2848,0x5cb288f,0xaa36930),
+        ('ScannerFE',0x5cb2994,0x5cb29cb,0xaa3692e)]:
+        assert image[raw(lea):raw(lea)+3]==bytes.fromhex('488d15')
+        off=raw(lea+7+struct.unpack_from('<i',image,raw(lea)+3)[0])
+        assert image[off:off+len(name)+1]==name.encode()+b'\0'
+        assert image[raw(store):raw(store)+3]==bytes.fromhex('668905')
+        assert store+7+struct.unpack_from('<i',image,raw(store)+3)[0]==slot
+    for name in ('ScannerPos','ScannerFE','Speech','Radio','Spatial_Reverb','SFX Mix','Filtered Bandpass'):
+        em.mem_write(0x80080,name.encode()+b'\0')
+        print(name,hex(call(0x4fc21d0,0x80080)),hex(call(0x4fc2270,0x80080)))
     v,d,c,bank,r,adat=0x20000,0x30000,0x40000,0x50000,0x60000,0x70000
     put(base+0x9af29f8,'QII',v,1280,0x300)
     assert call(0x4da9610,5)==v+5*0x300
