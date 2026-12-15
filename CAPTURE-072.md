@@ -82,3 +82,15 @@ python test_capture.py
 ~~~
 
 合成测试涵盖已知解码器、双声道、槽位轮换、父代次、300 节点、800 项中断续扫、混音环路、两次独立会话、错误版本、写入失败、容量与队列、断尾及校验损坏。旧版声音、原生优先级及混音回归单独运行。0.7.3 用真实数据分析证据，0.7.4 再决定保留的统一播放接口字段，0.8 才恢复字幕开发。
+
+## 非正常结束和联合复核
+
+若忘记停止直接退出，保留初始 session.json。以下两个命令不会改写原始会话。checkpoints.py 逐块核对 CRC 和索引并保存 recovery.json 与检查点连接表，不替代增量重建。capture.py analyze 执行完整重建，即使异常关闭仍保留可验证的成果。见到 no clean shutdown 时返回非零，先核对块数、尾部、引用及缺口再使用。crosscheck.py 针对默认 analysis 目录，将精确目录匹配、代次、正输入、原生句柄出现时间与本机字幕库关联。句柄复用或多候选不会授权直接去重。
+
+~~~powershell
+python checkpoints.py $s
+python capture.py analyze $s
+python crosscheck.py $s
+~~~
+
+本次结果见 [0.7.2 实机采集与恢复报告](SESSION-072.md)。

@@ -213,6 +213,14 @@ class Analysis:
         self.layers={}
         self.controls=set()
         self.screens=set()
+        self.instances={}
+        self.connections=collections.Counter()
+        self.touches=collections.Counter()
+        self.tracks_seen={}
+        self.observed=collections.defaultdict(set)
+        self.fault_ids=collections.defaultdict(collections.Counter)
+        self.stable_inputs=collections.defaultdict(set)
+        self.evidence=collections.Counter()
         self.dual=set()
         self.positive=collections.defaultdict(dict)
         self.kinds=collections.Counter()
@@ -250,7 +258,17 @@ class Analysis:
             self.live.pop((k,i,j),None)
             if k=='ring':self.ring.pop((i,j),None)
             return
-        if k=='gap':self.gaps.append((t,DOMAINS[i],*v[1:]))
+        if k=='source' or k=='layer':
+            obs=self.instances.setdefault((k,i,v[0]),[t,t,0,0,0])
+            obs[1]=t
+            if k=='source':
+                obs[2]+=int(v[17]==1)
+                self.observed['source_codec'].add(v[23] if len(v)>23 else v[3])
+            elif v[15]:self.observed['layer_codec'].add(v[7])
+        elif k=='fault':self.fault_ids[v[1]][v[2]]+=1
+        elif k=='bank':self.observed['bank_layout'].add(v[2])
+        elif k=='decoder':self.observed['decoder_family'].add(v[3])
+        elif k=='gap':self.gaps.append((t,DOMAINS[i],*v[1:]))
         if k=='fault':self.faults[DOMAINS[v[0]],v[1]]+=1
         if k=='clock' and v[7]:self.gaps.append((t,'all',v[8],v[9],v[7],v[9]-v[8]))
         if k=='bus':self.bus[i]=busname(v[1])
@@ -280,6 +298,11 @@ class Analysis:
                 ref=self.db[3].get(track) if self.db else None
                 ok=bool(ref and dur and abs(dur*1000-ref[1])<=2)
                 self.tracks.add((track,ref[0] if ref else '',ok))
+                x=self.tracks_seen.setdefault(track,[t,t,pos,pos,0,0])
+                x[1]=t
+                if pos is not None and x[3] is not None:
+                    x[4]+=int(pos>x[3]);x[5]+=int(pos<x[3])
+                x[3]=pos
                 if ok and pos is not None and 0<=pos<dur:self.stats['clock_position_valid']+=1
         elif k=='marker':self.timeline.append((t,*v))
         elif k=='vehicle':self.levels.add((i,floats(v[2]),v[3],v[4],v[5]))
@@ -306,6 +329,8 @@ class Analysis:
                 diff=2*(pos-old[2])
                 if 0<diff<v[7] and (old[3]+diff)%v[7]==v[3]:
                     self.stats['layer_ring_agreement' if slot else 'source_ring_agreement']+=1
+                    x=self.instances.get(('layer' if slot else 'source',i,source[0]))
+                    if x:x[3]+=1
         elif k=='entry':
             if j:
                 layer=c.at('layer',i)
@@ -339,13 +364,23 @@ class Analysis:
                 gains=[floats(x) for x in s[7:]]
                 if None in gains or min(max(gains[:s[3]]),max(gains[s[3]:]))<=1e-5:continue
                 label=busname(bus[1]);ref[-2].add(label)
+                self.touches[label]+=1
                 if (floats(inp[9]) or 0)>0:
                     ref[-1].add(label)
                     key=node,src[0]
+                    obs=self.instances.get(('source',node,src[0]))
+                    if obs:obs[4]=max(obs[4],floats(inp[9]) or 0)
+                    self.stable_inputs[label].add(key)
                     route='dsp' if label.startswith('SpchDsp_') else 'speech' if label=='Speech' else ''
                     if route:
                         self.positive[key][route]=(t,inp[10])
                         if len(self.positive[key])==2 and len(set(self.positive[key].values()))==1:self.dual.add(key)
+        if k=='edge' and v[6]:
+            bus=c.at('bus',i);dest=c.at('bus',v[1])
+            if bus and dest:
+                matrix=[floats(x) for x in v[7:]] if v[5] else []
+                mode='unknown' if not matrix or None in matrix else 'nonzero' if any(matrix) else 'zero'
+                self.connections[busname(bus[1]),busname(dest[1]),mode]+=1
         if k in ('extra','slot','layer','category','source','station','levels'):
             last=self.live.get((k,i,j))
             if last:
@@ -360,6 +395,13 @@ class Analysis:
               ((i,g,*r[:-2],sorted(r[-2]),sorted(r[-1])) for (i,g),r in self.sources.items()))
         table('gaps','ms domain first_or_from next_or_to count elapsed_ms',self.gaps)
         table('faults','domain reason count',((*k,n) for k,n in self.faults.items()))
+        table('instances','type object generation first_ms last_change_ms paused_changes ring_agreements peak_input_rms',
+              ((*key,*v) for key,v in self.instances.items()))
+        table('track_clock','track first_ms last_ms first_position last_position advances backwards',
+              ((key,*v) for key,v in self.tracks_seen.items()))
+        table('edge_changes','origin destination matrix changes',((*k,v) for k,v in self.connections.items()))
+        table('route_inputs','route checks instances_with_input',((k,n,len(self.stable_inputs[k]))for k,n in self.touches.items()))
+        table('fault_objects','code distinct_objects common_ids',((k,len(v),v.most_common(12))for k,v in self.fault_ids.items()))
         table('tracks','native_track subtitle_asset duration_match',sorted(self.tracks))
         table('categories','id name parent last_base_db last_dynamic_db last_resolved_db flags',
               ((i,busname(v[0]),v[2],floats(v[3]),floats(v[4]),floats(v[6]),v[5]) for i,v in self.cat.items()))
@@ -406,7 +448,15 @@ class Analysis:
         for r in self.sources.values():
             labels=r[-2];dsp=any(n.startswith('SpchDsp_')for n in labels)
             routing['dual' if dsp and 'Speech'in labels else 'dsp' if dsp else 'speech' if 'Speech'in labels else 'other']+=1
-        return dict(simultaneous_positive_dual_inputs=len(self.dual),node_changes=self.kinds,layer_instances_with_keys=len(self.layers),station_control_candidates=len(self.controls),
+        for key,r in self.sources.items():
+            if not isinstance(r[5],list):continue
+            kinds=sorted(set(row[0] for row in r[5]))
+            if not kinds:continue
+            routes=r[-1];dsp=any(n.startswith('SpchDsp_') for n in routes)
+            suffix='dual_same_tick' if key in self.dual else 'both_separate' if dsp and 'Speech' in routes else 'dsp' if dsp else 'speech' if 'Speech' in routes else 'other_or_missing'
+            self.evidence['+'.join(kinds)+'/'+suffix]+=1
+        return dict(observed_values={k:sorted(v) for k,v in self.observed.items()},matched_input_evidence=self.evidence,
+                    simultaneous_positive_dual_inputs=len(self.dual),node_changes=self.kinds,layer_instances_with_keys=len(self.layers),station_control_candidates=len(self.controls),
                     directory_streams_seen=sum(self.directory.values()),final_audibility='unknown',
                     sources_with_catalog_rows=sum(isinstance(r[5],list) and bool(r[5]) for r in self.sources.values()),
                     observed_sources=len(self.sources),observed_tracks=len(self.tracks),persons=len(self.person),categories=len(self.cat),
@@ -481,7 +531,7 @@ def main(argv=None):
         for k,objects in c.state.items():
             for (i,j),(t,v) in sorted(objects.items()):
                 if match(args,c,k,i,j,v):print(json.dumps([t,k,i,j,labels(k,v)],separators=(',',':')))
-    if args.action=='verify' and c.meta.get('closed'):
+    if (args.action=='verify' or audit and args.end is None) and c.meta.get('closed'):
         if totals['drops'] or totals['miss']:c.warnings.append('capture lost data; see clock rows')
         if totals['drops']!=c.meta['dropped_ticks']:c.warnings.append('tail drops or ledger mismatch')
         if totals['miss']!=c.meta['skipped_rows']:c.warnings.append('row count mismatch')
@@ -522,7 +572,7 @@ def main(argv=None):
         (out/'report.json').write_text(text,encoding='utf8')
         (out/'report.md').write_text('# Leonida Cue 0.7.2\n\nObserved routing only. Final audibility is unverified. Graph combines observations over time.\n\n~~~json\n'+text+'\n~~~\n',encoding='utf8')
     if args.action!='replay':print(text)
-    return int(bool(args.action=='verify' and (c.warnings or not c.blocks or c.unresolved)))
+    return int(bool((args.action=='verify' or args.action=='analyze' and args.end is None) and (c.warnings or not c.blocks or c.unresolved)))
 if __name__=='__main__':
     try:sys.exit(main())
     except (ValueError,struct.error,OSError) as e:sys.exit(str(e))
