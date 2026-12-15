@@ -53,3 +53,8 @@ python test_radio_logic.py
 - 新增 test_stream_native.py。运行 python -m unittest test_control_logic test_station_native test_program_native test_speech_native test_subtitles_native test_stream_native，30 项通过。python test_radio_logic.py 单独通过。python audio_index.py build/control073 输出 6681 条直接边和 2519 处全局访问。
 - python audit_native_catalog.py 只读原始 audio.rpf、movies.rpf 及 FishSub 上游静态目录和字幕。结果 build/control073/catalog.json，可重新生成，未使用 Mod 采集。3,417 条短语音全有单一台名。分轨节目 208 个多来源、130 个无台名。517 跨库共用，中文序列逐字相等仅 24。主资源静态匹配和实际播放保持分离。
 - 继续原程序调度与输出、警频通路、空间处理、字幕实际显示和环境边界。之后才回放历史，集中处理 47/10/538/6292 等待查运行时项。没有打开游戏或改安装。
+
+### 电台称呼索引
+
+- 9c5f5b2 后新增 station_catalog.py 与 test_station_catalog.py。命令 python station_catalog.py build/control073/stations.csv。5,109 项对应 33,728 行，逐句 speaker 非空数为 0。4,718 项静态单一台名或节目来源，338 项多台或未知，53 项视频。可据来源称呼，不猜主持人。该表没有游戏实时状态。
+- 在第五阶段命令末尾加 test_station_catalog 后共 33 项通过。原生主线仍按第五阶段续查。
