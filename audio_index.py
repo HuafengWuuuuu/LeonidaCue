@@ -1,0 +1,117 @@
+"""Local 1.0.2.1 audio evidence. Only references to known audio anchors are exported.
+Function bounds use PE runtime function ranges. Missing ranges, indirect dispatch and
+jump tables mean the graph is a lower bound, never proof that a path is absent.
+"""
+from pathlib import Path
+import bisect, collections, csv, hashlib, mmap, re, struct, sys
+from capstone import Cs, CS_ARCH_X86, CS_MODE_64
+
+GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
+SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
+FUNCTIONS = {
+    0x6d8da0:'mix pass',0x43a6b40:'command drain',0x43a71a0:'node scheduler',
+    0x4e37e50:'node branch',0x4e38230:'standalone without first buffer',
+    0x4e38540:'effective rate',0x4e38ea0:'control pause',0x4e385d0:'control lookup',
+    0x4da42e0:'control sweep',0x4da4380:'control clock',0x4da4540:'schedule gate',
+    0x4da4560:'schedule lookup',0x17e1b60:'allocate control handle',
+    0x17e1b90:'take free control',0x17e1c50:'configure control',0x4ecea30:'reclaim controls',
+    0x6ffe0:'reset control',0x7abd0:'control integer parameter',0x51d3c80:'slot from index',
+    0x4eee430:'standalone command 7',0x4eee370:'standalone command 8',
+    0x4f13050:'repeat eligibility',0x4eef480:'common node defaults',
+    0x245d970:'station table pass',0x50e55f0:'per station',0x219b80:'station control init',
+    0x392ca0:'radio object update',0x9c8b50:'embedded receiver update',
+    0x245d6a0:'mapped receiver pass',0xad7be0:'receiver list pass',
+    0x4eed290:'mixer dispatch',0x4eed300:'input command',0x4eee490:'bus command',
+    0x7a980:'control command',0x4eedab0:'node command',0x4eef280:'node init',
+    0x4eedd80:'node reference',0x34eb0:'standalone process',0x4e38600:'source progress',
+    0x4f2a520:'layer process',0x4ee8a10:'layer init',0x4ee95f0:'decoder creation',
+    0x4ee8580:'directory stream',0x4dcc8f0:'input send',0x4dcd260:'history',
+    0x4eef1e0:'bus link',0x4c07ee0:'player station',0x4c07f20:'player start',
+    0x4fd4560:'station owner lookup',0x4fd45c0:'entity type 2 lookup',
+    0x58cbd30:'entity on',0x4c08f20:'track name',0x5103030:'track object',
+    0xdcd060:'radio manager gate',0xad8590:'radio update',0x2432340:'radio switch candidate',
+    0x2433b00:'station admission',0x262b70:'detach station candidate',
+}
+# These leaf bodies have no PE unwind record. Bounds are exclusive.
+LEAF = {0x4eed290:0x4eed2fe, 0x7a980:0x7a9e4, 0x7abd0:0x7abf6,
+        0x4eedd80:0x4eedd8f,0x4da4540:0x4da455e,0x4da4590:0x4da459d,
+        0x4da9610:0x4da9621,0x4eef370:0x4eef394,0x51d3c80:0x51d3ca7}
+ROOTS = {0x9ae9950:'command queue table',0x9ae9958:'queue count',0xa923120:'audio buffers',
+         0xab5cdf8:'radio',0xab7eca0:'subtitles',0x9af29f8:'nodes',0x9aeb630:'node mask',
+         0xa924088:'mixer',0xa9246e8:'banks',0x9ac81c0:'bus links',0x9ab81c0:'gain table',
+         0xaa282f8:'categories',0x9f148e8:'resolved categories',0x9f15e94:'settings'}
+class Game:
+    def __init__(self):
+        with GAME.open('rb') as f:
+            self.m=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ)
+        if hashlib.sha256(self.m).hexdigest()!=SHA:
+            raise ValueError('GTA VI 1.0.2.1 build mismatch')
+        self.dis=Cs(CS_ARCH_X86,CS_MODE_64)
+        pe=self.u(60)
+        tab=pe+24+self.u(pe+20,'H')
+        self.base=self.u(pe+48,'Q')
+        self.sections=[struct.unpack_from('<8s4I',self.m,tab+40*i) for i in range(self.u(pe+6,'H'))]
+        p,n=struct.unpack_from('<II',self.m,pe+24+112+24)
+        off=self.offset(p)
+        self.ranges={a:b for a,b,_ in struct.iter_unpack('<III',self.m[off:off+n]) if a and b>a}
+        for start,end in LEAF.items():
+            self.ranges.setdefault(start,end)
+        self.starts=sorted(self.ranges)
+    def u(self,p,fmt='I'):
+        return struct.unpack_from('<'+fmt,self.m,p)[0]
+    def offset(self,x):
+        return next(raw+x-r for _,_,r,l,raw in self.sections if r<=x<r+l)
+    def owner(self,x):
+        i=bisect.bisect_right(self.starts,x)-1
+        return self.starts[i] if i>=0 and x<self.ranges[self.starts[i]] else 0
+    def instructions(self,x,n=None):
+        p=self.offset(x)
+        if n is None:
+            n=self.ranges.get(self.owner(x),x+128)-x
+        yield from self.dis.disasm_lite(self.m[p:p+n],x)
+    def _edges(self,targets,rip):
+        # Candidate displacements are checked against actual instructions at a decoded boundary.
+        result={x:[] for x in targets}
+        _,size,start,_,raw=self.sections[0]
+        pat=rb'[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]' if rip else rb'[\xe8\xe9]'
+        hits=collections.defaultdict(dict)
+        for match in re.compile(pat).finditer(self.m,raw,raw+size-4):
+            p=match.start()
+            x=p-raw+start
+            dst=x+5+self.u(p+1,'i')
+            if dst in targets:
+                parent=self.owner(x)
+                if parent:hits[parent][x]=dst
+        for parent,found in hits.items():
+            for a,z,k,v in self.instructions(parent):
+                if a+z-5 not in found:continue
+                dst=found[a+z-5]
+                if rip:
+                    ref=re.search(r'\[rip ([+-]) (0x[0-9a-f]+)\]',v)
+                    valid=ref and a+z+int(ref[1]+ref[2],16)==dst
+                else:
+                    valid=k in ('call','jmp') and v==hex(dst)
+                if valid:result[dst].append((parent,a))
+        return result
+    def callers(self,targets):
+        return self._edges(targets,False)
+    def references(self,targets):
+        return self._edges(targets,True)
+
+def export(path):
+    g=Game()
+    path.mkdir(parents=True,exist_ok=True)
+    edges=g.callers(FUNCTIONS)
+    roots=g.references(ROOTS)
+    with (path/'audio_index.csv').open('w',newline='',encoding='utf-8') as f:
+        w=csv.writer(f)
+        w.writerow(['name','kind','target_rva','caller_range','site','instruction','grade'])
+        for kind,names,rows in [('direct',FUNCTIONS,edges),('global',ROOTS,roots)]:
+            for x,name in names.items():
+                if not rows[x]:w.writerow([name,'no_direct_reference',hex(x),'','','','D'])
+                for p,a in rows[x]:
+                    _,_,k,v=next(g.instructions(a,16))
+                    w.writerow([name,kind,hex(x),hex(p),hex(a),k+' '+v,'B'])
+    print('Direct edges',sum(map(len,edges.values())),'global accesses',sum(map(len,roots.values())))
+if __name__=='__main__':
+    export(Path(sys.argv[1]))
