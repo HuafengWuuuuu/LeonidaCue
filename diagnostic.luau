@@ -1,11 +1,11 @@
 local last = nil
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.0" then last = e end
+    if e.version == "0.8.1" then last = e end
 end)
 vise.ui.on_hud(function()
     local s = last
     if not s or s.state == "off" then return end
-    vise.ui.window("Leonida Cue Native 0.8.0 | F11", function()
+    vise.ui.window("Leonida Cue Native 0.8.1 | F11", function()
         vise.ui.text(s.state .. "   " .. s.seconds .. "s   " .. s.mib .. " MiB")
         vise.ui.text("Nodes " .. s.nodes .. "  Layers " .. s.voices .. "  Dec " .. s.decoders .. "  Cat " .. s.categories)
         vise.ui.text("Station " .. s.station .. "  Track " .. s.track)

@@ -17,6 +17,10 @@ def inspect(path):
         shown=ids('visible');sent=ids('submitted');blocked=ids('native_priority')
         print(label,'候选',len(candidates),'原生优先且未显示',len(blocked-shown),'已提交',len(sent),
               '确认显示',len(shown),'提交后未确认',len(sent-shown),'其他未提交',len(candidates-sent-blocked))
+    confirmed=Counter(r['token'] for r in rows if r['event']=='visible')
+    by_handle=Counter(r['handle'] for r in rows if r['event']=='visible')
+    print('确认过的不同候选',len(confirmed),'跨显示编号的候选',sum(n>1 for n in confirmed.values()),
+          '多行确认组',sum(n>1 for n in by_handle.values()),'最多同时确认',max(by_handle.values(),default=0))
     pending={};delay=[];late=[];wrong=[]
     for r in rows:
         key=r['token'],r['handle']
@@ -29,7 +33,7 @@ def inspect(path):
             d=int(r['ms'])-int(x['ms'])
             delay.append(d)
             if d>=int(x['value']):late.append(key)
-        if r['event'] in ('retired','not_confirmed','reset','text_mismatch'):pending.pop(key,None)
+        if r['event'] in ('retired','replaced','not_confirmed','reset','text_mismatch'):pending.pop(key,None)
     print('提交到确认中位 ms',median(delay) if delay else 'n/a','确认时已过期',len(late),'时长或编号异常',len(wrong),'待确认',len(pending))
     samples=sum(int(r['handle']) for r in rows if r['event']=='scans_us')
     if samples:
@@ -37,6 +41,6 @@ def inspect(path):
               '峰值 ms',max([int(r['value']) for r in rows if r['event']=='peak_us'] or [0])/1000)
     print('仅统计游戏显示列表及文本匹配，不代表玩家目视确认或全游戏覆盖率。')
 if __name__=='__main__':
-    f=Path(sys.argv[1]) if len(sys.argv)>1 else max(ROOT.glob('LC080-*.tsv'),key=lambda p:p.stat().st_mtime_ns,default=None)
-    if not f:raise SystemExit('No 0.8.0 session yet')
+    f=Path(sys.argv[1]) if len(sys.argv)>1 else max(ROOT.glob('LC08[01]-*.tsv'),key=lambda p:p.stat().st_mtime_ns,default=None)
+    if not f:raise SystemExit('No 0.8.x session yet')
     inspect(f)

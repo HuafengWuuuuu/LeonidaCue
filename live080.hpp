@@ -10,11 +10,12 @@ struct Live {
         Frame prev{};
         const cue080::Entry* match{};
         Ticket ticket{};
-        P advanced{},last{};
+        P advanced{},last{},mixed{},measuredToken{};
         bool identified{};
         U station{},control{};
     };
     std::map<U,Source> states;
+    Meters meters{};
     P serial{},lastScan{},summary{},cost{},peak{};
     U scans{},reads{},hits{},progress{},lines{},failures{};
     bool initialized{},disabled{};
@@ -87,7 +88,16 @@ struct Live {
         bool reset=!s.last||f.id!=old.id||f.channels!=old.channels||f.sample<old.sample||
             f.ms-s.last>150||s.control!=control;
         if(reset){
-            s={};s.match=catalog.lookup(key(f,layered));s.control=control;
+            // A rotating decoder is not a new conversation. Only carry identity
+            // across a gap when both native clocks and the resource agree.
+            bool continued=!layered&&s.ticket.line.token&&f.ms>s.last&&f.ms-s.last<=600&&
+                s.control==control&&f.id.node==old.id.node&&f.id.clip==old.id.clip&&
+                f.id.resource==old.id.resource&&f.id.bank==old.id.bank&&key(f,false)==key(old,false)&&
+                f.sample>=old.sample&&f.total>=old.total&&f.total-old.total==f.sample-old.sample&&
+                f.sample-old.sample<=1024+(f.ms-s.last)*f.id.rate*2/1000;
+            if(!continued)s={};
+            else trace.event("same_instance",s.ticket.line,j,f.ms-s.last);
+            s.match=catalog.lookup(key(f,layered));s.control=control;
         }
         auto e=s.match;
         bool moving=!reset&&f.sample>old.sample;
@@ -112,7 +122,14 @@ struct Live {
             }
         }
         if(moving){s.advanced=f.ms;++progress;}
-        if(!s.advanced||f.ms-s.advanced>110)return;
+        if(!s.advanced||f.ms-s.advanced>110){
+            if(ui&&mayHold(s,r,f.ms)&&ui->presenting(s.ticket.line.token)&&
+               pos>=s.ticket.line.start&&pos<s.ticket.line.end){
+                s.ticket.line.position=pos;options.push_back(&s.ticket);
+                trace.event("progress_gap",s.ticket.line,j,f.ms-s.advanced);
+            }
+            return;
+        }
         if(!s.identified){
             cue080::Choice id;
             id.kind=e->kind;id.cue=e->first;id.position=pos;
@@ -128,12 +145,33 @@ struct Live {
         }else c.token=t.line.token;
         t.line=std::move(c);options.push_back(&t);
     }
+    // Bridge an inconclusive read for an existing line only. This cannot create
+    // a candidate, extend a deadline, or overrule pause, seek, reuse or stop.
+    static bool mayHold(const Source& s,const Radio& r,P now){
+        auto& t=s.ticket;
+        return t.line.token&&!t.done&&t.deadline>now&&s.advanced&&now-s.advanced<=145&&
+            (t.line.kind<2||(r.station&&r.station==t.line.station&&r.track==t.line.track&&r.control==s.control));
+    }
+    void retry(U j,const Block<0x200>& n,const Radio& r,std::vector<Ticket*>& options){
+        auto it=states.find(j);if(it==states.end())return;
+        auto& s=it->second;auto& t=s.ticket;
+        if(!mayHold(s,r,trace.now)||!ui->presenting(t.line.token))return;
+        auto& id=s.prev.id;
+        if(n.at<P>(0x60)!=id.decoder||n.at<P>(0x70)!=id.clip||n.at<H>(0x68)!=id.bank||
+           n.at<H>(0x6a)!=id.ord||n.at<H>(0x34)!=s.control||(n.at<B>(0x38)&3)==3||
+           n.at<U>(0xac)<s.prev.sample||n.at<U>(0xac)>=id.length)return;
+        if(t.line.kind<2&&n.at<U>(0xc0)!=1)return;
+        t.line.position=std::max(t.line.position,U(t.line.end-(t.deadline-trace.now)));
+        options.push_back(&t);
+        trace.event("read_gap",t.line,j,trace.now-s.advanced);
+    }
     void scan(const Radio& r,std::vector<Ticket*>& options){
         Pool pool{};Block<256> bits;Block<2048> types;P banks{};
         auto reader=[](P addr,auto& v){return read(addr,v);};
         if(!read(base+0x9af29f8,pool)||!pool.base||!pool.count||pool.count>2048||
            pool.stride<512||pool.stride>65536||!read(base+0x9aeb630,bits)||
            !read(base+0x9aeb630+0xaa8,types)||!read(base+0xa9246e8,banks)||!banks){++failures;return;}
+        Mix mix;bool sampled=false;
         for(U j=0;j<pool.count;++j){
             if(!(bits.bytes[j/8]&(1u<<(j%8)))||types.bytes[j]!=0)continue;
             P node=pool.base+P(j)*pool.stride;Block<0x200> n;
@@ -142,11 +180,30 @@ struct Live {
             bool layered=r.station&&r.control==ctrl&&stem(banks,node,n,f);
             if(!layered){
                 f={};
-                if(n.at<H>(0x78)!=1||!standalone(base,banks,node,trace.now,n,reader,f)||!ready(f))continue;
+                if(n.at<H>(0x78)!=1||!standalone(base,banks,node,trace.now,n,reader,f)){
+                    retry(j,n,r,options);continue;
+                }
+                if(!ready(f))continue;
             }
             auto link=route(base,node,reader);
+            if(link.paused<0){retry(j,n,r,options);continue;}
             if(link.paused||link.control!=ctrl)continue;
+            auto before=options.size();
             ++reads;observe(j,f,layered,ctrl,r,options);
+            if(options.size()!=before&&options.back()->line.kind==0){
+                auto& state=states[j];
+                auto& line=options.back()->line;
+                if(trace.now-state.mixed>=100||state.measuredToken!=line.token){
+                    state.mixed=trace.now;state.measuredToken=line.token;
+                    if(!sampled){sampled=true;mix.begin(base,reader);}
+                    auto sends=mix.sample(f,line.token,meters,reader);
+                    if(sends.empty())trace.event("route_unknown",line,j);
+                    for(auto& a:sends){
+                        trace.event(a.blocked?"route_blocked":"route_gain",line,a.hash,std::bit_cast<U>(a.target));
+                        if(a.source.rms>=0)trace.event("input_rms",line,a.input,std::bit_cast<U>(a.source.rms));
+                    }
+                }
+            }
         }
     }
     void tick(const fs::path& root,P image,P now){
@@ -174,7 +231,7 @@ struct Live {
         }
         previous=radio;
         for(auto it=states.begin();it!=states.end();)
-            if(now-it->second.last>150)it=states.erase(it);else ++it;
+            if(now-it->second.last>600)it=states.erase(it);else ++it;
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){

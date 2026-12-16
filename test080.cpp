@@ -30,6 +30,32 @@ struct FakeUI {
         log.now+=line.end-line.position;v.clear();ui.tick(v,log);
         assert(ui.own_->retiring&&ui.own_->last_removal);
         put(m+12,0u);put(m+0x5c,0u);ui.tick(v,log);assert(!ui.own_);
+        // Two separate NPCs and a song use three independently timed lines.
+        NativeDialogue::Ticket a{line},b{line},song{line};
+        a.line.token=701;b.line.token=702;song.line.token=703;
+        b.line.text="乙";b.line.id="npc_B";b.line.end=line.position+900;
+        song.line.text="♪ 音乐 ♪";song.line.id="song";song.line.kind=3;
+        id=130;put(mem+ui.next_id_rva,id);put(table+16,id);
+        h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;table[0]=h&127;
+        v={&song,&b,&a};
+        for(auto q:v)log.event("candidate",q->line);
+        ui.tick(v,log);
+        assert(ui.own_&&ui.submitted.size()==3);
+        auto combined=ui.own_->text;
+        assert(combined==line.text+"~n~乙~n~♪ 音乐 ♪");
+        put(m+12,1u);put(m+0x5c,1u);put(table+48,P(combined.data()));put(table+56,H(combined.size()));
+        log.now+=50;ui.tick(v,log);
+        assert(ui.own_->seen&&!ui.own_->retiring);
+        auto due=a.deadline;
+        Live::Source src{};src.ticket=a;src.advanced=log.now;
+        assert(Live::mayHold(src,{},log.now+100)&&!Live::mayHold(src,{},log.now+146));
+        log.now+=50;ui.tick(v,log);
+        assert(a.deadline==due&&ui.own_->id==130&&!ui.own_->retiring);
+        log.now+=800;put(mem+ui.next_id_rva,124u);ui.tick(v,log);
+        assert(ui.own_&&ui.own_->id==124&&b.done&&ui.own_->text==line.text+"~n~♪ 音乐 ♪");
+        assert(a.deadline==due&&!a.done&&!song.done);
+        log.now+=30;put(m+0x114,1u);put(m+0x120,124u);
+        ui.tick(v,log);assert(ui.own_&&!ui.own_->retiring&&!a.done);
         VirtualFree(mem,0,MEM_RELEASE);
     }
 };
@@ -40,8 +66,9 @@ static Frame frame(const char* hex,U i,U h,U n,U r,U z){
     id.capacity=65536;f.ms=1000;f.source=f.enabled=true;
     return f;
 }
-static void replay(Live& live){
-    std::ifstream in("build/replay080.txt");
+static void replay(Live& live,const char* path){
+    std::ifstream in(path);assert(in);
+    U frameNpc=0,frameMusic=0,twoNpc=0,combined=0;
     std::string d;
     U j,gen,ord,h,n,r,z,ch,ctrl,layout;
     P ms,prevMs=0;Live::Radio car,last;Frame f{};
@@ -54,19 +81,25 @@ static void replay(Live& live){
         x.ms=ms;x.channels=ch;x.sample=f.sample;x.total=f.total;x.id.capacity=f.id.capacity;
         x.head=f.head;x.id.clip=gen;opts.clear();
         live.trace.now=ms;
-        if(ms!=prevMs){live.previous=last;prevMs=ms;last=car;}
+        if(ms!=prevMs){
+            twoNpc+=frameNpc>1;combined+=frameNpc&&frameMusic;
+            frameNpc=frameMusic=0;
+            live.previous=last;prevMs=ms;last=car;
+        }
         live.observe(j,x,layout==37,ctrl,car,opts);
         if(!opts.empty()){
             auto& v=opts.front()->line;
             assert(v.start<=v.position&&v.position<v.end);
+            frameNpc+=v.kind==1;frameMusic+=v.kind>=2;
             cues[v.kind].insert(v.cue);assets[v.kind].insert(v.id);
         }
     }
+    std::cout<<"concurrent frames npc/npc "<<twoNpc<<" npc/radio "<<combined<<std::endl;
     for(int k=0;k<4;++k)std::cout<<"replay kind "<<k<<" assets "<<assets[k].size()<<" cues "<<cues[k].size()<<std::endl;
 }
-int main(int argc,char**){
+int main(int argc,char** argv){
     Live live;assert(live.catalog.open("build/catalog.bin"));
-    if(argc>1){replay(live);return 0;}
+    if(argc>1){replay(live,argc>2?argv[2]:"build/replay080.txt");return 0;}
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);
@@ -84,7 +117,19 @@ int main(int argc,char**){
         auto& line=opts.front()->line;
         std::cout<<line.id<<" "<<line.text<<std::endl;
         assert(line.kind==(f.id.ord==957?1:f.id.ord==307?0:2));
-        if(line.kind==1)FakeUI::check(line);
+        if(line.kind==1){
+            FakeUI::check(line);
+            auto token=line.token;
+            f.id.decoder=123;
+            opts.clear();f.ms+=55;f.sample+=2400;f.total+=2400;f.head+=4800;
+            live.observe(5,f,false,18,r,opts);
+            assert(live.states[5].ticket.line.token==token);
+            opts.clear();f.ms+=45;f.sample+=2160;f.total+=2160;f.head+=4320;
+            live.observe(5,f,false,18,r,opts);
+            assert(opts.size()==1&&opts[0]->line.token==token);
+            f.id.clip=12345;f.ms+=40;opts.clear();live.observe(5,f,false,18,r,opts);
+            assert(!live.states[5].ticket.line.token&&opts.empty());
+        }
         cue080::Choice ignored;
         if(!line.kind)assert(!live.catalog.resolve(*e,line.end,ignored));
     }

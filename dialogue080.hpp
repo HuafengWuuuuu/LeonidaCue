@@ -34,9 +34,6 @@ class NativeDialogue {
     struct Owner {
         uintptr_t manager{};
         uint32_t id{};
-        uint32_t next_id{};
-        unsigned slot{};
-        uint64_t token{};
         int64_t end_us{};
         int64_t last_removal{};
         bool retiring{};
@@ -60,6 +57,9 @@ class NativeDialogue {
     bool unavailable_{};
     uintptr_t base_{};
     std::optional<Owner> own_;
+    uint32_t outgoing{};
+    uintptr_t outgoingManager{};
+    uint64_t outgoingUntil{};
 
     void log(std::string_view message) const {
         host_->log(host_->ctx, VISE_LOG_INFO, {message.data(), message.size()});
@@ -172,7 +172,7 @@ class NativeDialogue {
             for (uint32_t i = 0; i < count; ++i) {
                 if (own_ && manager == own_->manager && displayed[i] == own_->id)
                     state.own_visible = true;
-                else state.story_visible = true;
+                else if(manager!=outgoingManager||displayed[i]!=outgoing) state.story_visible = true;
             }
         }
         if (own_ && manager == own_->manager) {
@@ -258,26 +258,43 @@ class NativeDialogue {
         return std::string_view(bytes.data(), size) == expected ? TextCheck::match : TextCheck::different;
     }
 
-    cue080::Choice submitted;
+    using Choice=cue080::Choice;
+    std::vector<Choice> submitted;
     uint64_t lastError{};
+    bool contains(uint64_t token) const {
+        return own_&&std::any_of(submitted.begin(),submitted.end(),[&](auto& c){return c.token==token;});
+    }
+    void record(cue080::Trace& trace,const char* event){
+        for(auto& c:submitted)trace.event(event,c,own_->id);
+    }
 public:
     struct Ticket {
-        cue080::Choice line;
+        Choice line;
         bool done{},blocked{},waiting{};
+        uint64_t deadline{};
     };
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
+    bool presenting(uint64_t token) const {return contains(token)&&!own_->retiring;}
+    // A single native row can carry independent timed lines. Keep order stable
+    // across scans; rebuild only on membership change, never on clock updates.
     void tick(std::vector<Ticket*>& options,cue080::Trace& trace){
         if(unavailable_)return;
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}
         if(first)trace.event("manager_bound");
         if(!own_&&options.empty())return;
+        if(trace.now>outgoingUntil)outgoingManager=0;
         Snapshot s;
         if(!inspect(s)){
             if(!lastError||trace.now-lastError>=1000){trace.event("unstable_manager");lastError=trace.now;}
             return;
         }
-        if(own_&&s.manager!=own_->manager){trace.event("reset",submitted,own_->id);own_.reset();}
+        if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();}
+        if(own_&&!own_->seen&&s.own_visible&&s.own_active_record){
+            auto check=record_text(s.own_active_record,own_->text);
+            if(check==TextCheck::match){record(trace,"visible");own_->seen=true;}
+            if(check==TextCheck::different){record(trace,"text_mismatch");own_.reset();return;}
+        }
         bool native=s.story_visible||s.pending>unsigned(s.own_pending_record!=0);
         voice::Lines originals;
         if(native&&std::any_of(options.begin(),options.end(),[](auto p){
@@ -287,70 +304,86 @@ public:
             if(own_)ours.insert(own_->id);
             voice::inspect(base_,[](uint64_t a,auto& v){return read(a,v);},ours,&originals);
         }
-        Ticket* best=nullptr;
+        std::sort(options.begin(),options.end(),[](auto a,auto b){
+            return a->line.kind!=b->line.kind?a->line.kind<b->line.kind:a->line.token<b->line.token;
+        });
+        std::string text;
+        std::vector<Choice> nextLines;
+        uint32_t duration=0;
         for(auto p:options){
-            auto& c=p->line;
+            const auto& c=p->line;
+            if(p->done)continue;
             if(native){
                 if(!p->blocked)trace.event("native_priority",c);
                 p->blocked=true;
                 if(c.kind<2)p->done=true;
-                else if(!p->done&&originals.contains(c.plain)){
+                else if(originals.contains(c.plain)){
                     trace.event("native_same_text",c);p->done=true;
                 }
-                continue;
+                if(s.story_visible||p->done||!contains(c.token))continue;
             }
-            if(!p->done&&(!best||c.kind<best->line.kind||
-                 (c.kind==best->line.kind&&c.token<best->line.token)))best=p;
-        }
-        for(auto p:options)if(!native&&p!=best&&!p->done&&!p->waiting){
-            trace.event("other_cue_priority",p->line);p->waiting=true;
+            if(c.position>=c.end||(p->deadline&&trace.now>=p->deadline)){p->done=true;continue;}
+            if(!contains(c.token)&&c.end-c.position<30){
+                p->done=true;trace.event("too_late",c);continue;
+            }
+            if(std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){
+                return x.cue==c.cue&&x.id==c.id&&(std::max(x.position,c.position)-std::min(x.position,c.position))<100;
+            }))continue;
+            if(text.size()+c.text.size()+(text.empty()?0:3)>999){
+                if(!p->waiting)trace.event("text_limit",c);
+                p->waiting=true;continue;
+            }
+            if(!text.empty())text+="~n~";
+            text+=c.text;
+            nextLines.push_back(c);
+            // Never extend the original expiry when a different speaker joins.
+            auto end=trace.now+c.end-c.position;
+            if(!p->deadline||end<p->deadline)p->deadline=end;
+            duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-trace.now));
         }
         auto now=int64_t(trace.now)*1000;
         if(own_){
             auto& o=*own_;
-            bool same=best&&best->line.token==o.token;
-            if(!o.seen&&s.own_visible&&s.own_active_record){
-                auto check=record_text(s.own_active_record,o.text);
-                if(check==TextCheck::match){
-                    trace.event("visible",submitted,o.id);o.seen=true;
-                }else if(check==TextCheck::different){
-                    trace.event("text_mismatch",submitted,o.id);own_.reset();return;
+            bool same=text==o.text&&nextLines.size()==submitted.size()&&
+                std::equal(nextLines.begin(),nextLines.end(),submitted.begin(),
+                    [](auto& a,auto& b){return a.token==b.token;});
+            bool present=s.own_active_record||s.own_pending_record;
+            if(present&&same&&!o.retiring&&now<o.end_us)return;
+            if(present){
+                o.retiring=true;
+                if(s.own_pending_record)return;
+                remove_ours(s,now);
+                if(unavailable_){record(trace,"remove_fault");return;}
+                if(!o.last_removal||nextLines.empty()||native||s.pending)return;
+                // Removal and replacement go to separate native queues in this
+                // callback. Ignore only the exact outgoing ID during the swap.
+                outgoing=o.id;outgoingManager=o.manager;outgoingUntil=trace.now+250;
+                record(trace,"replaced");
+            }else{
+                record(trace,o.seen?"retired":"not_confirmed");
+                if(same&&!o.retiring){
+                    for(auto p:options)if(contains(p->line.token))p->done=true;
+                    own_.reset();return;
                 }
             }
-            if(!same||now>=o.end_us)o.retiring=true;
-            if(!same&&o.slot<2){
-                for(auto p:options)if(p->line.token==o.token)p->done=true;
-            }
-            if(same&&now>=o.end_us)best->done=true;
-            if(s.own_active_record||s.own_pending_record){
-                if(o.retiring){
-                    remove_ours(s,now);
-                    if(unavailable_)trace.event("remove_fault",submitted,o.id);
-                }
-                return;
-            }
-            trace.event(o.seen?"retired":"not_confirmed",submitted,o.id);
-            if(same&&!o.retiring)best->done=true;
             own_.reset();
         }
-        if(!best||best->done||s.pending||!s.remove_queue_has_room)return;
-        auto& c=best->line;
+        if(nextLines.empty()||native||s.pending||!s.remove_queue_has_room||duration<30)return;
         uint32_t next{},queued{},id{};
         uintptr_t manager{};
         if(!read(base_+next_id_rva,next)||next!=s.next_id||
            !read(base_+manager_rva,manager)||manager!=s.manager||
            !read(manager+0x114,queued)||queued)return;
-        auto ms=c.end-c.position;
-        if(ms<30){best->done=true;trace.event("too_late",c);return;}
 #ifdef LC_TEST
         id=next;
 #else
-        if(!game_add(base_,manager,c.text.c_str(),ms,id)){
-            unavailable_=true;trace.event("add_fault",c);return;
+        if(!game_add(base_,manager,text.c_str(),duration,id)){
+            unavailable_=true;trace.event("add_fault",nextLines.front());return;
         }
 #endif
-        submitted=c;
-        own_.emplace(Owner{manager,id,id+1u,c.kind,c.token,now+1000LL*ms,0,false,false,c.text});
-        trace.event("submitted",c,id,ms);
+        submitted=std::move(nextLines);
+        own_.emplace(Owner{manager,id,now+1000LL*duration,0,false,false,text});
+        for(auto& c:submitted)trace.event("submitted",c,id,c.end-c.position);
+        if(submitted.size()>1)trace.event("multiline",{},id,submitted.size());
     }
 };

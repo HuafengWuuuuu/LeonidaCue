@@ -6,7 +6,7 @@ from broadcast import radio_frame
 import csv,sys,collections,struct
 
 def main(path):
-    root=path/'analysis-073'
+    root=Path(sys.argv[2]) if len(sys.argv)>2 else path/'analysis-073'
     def rows(name):
         with (root/(name+'.csv')).open(encoding='utf-8-sig') as f:yield from csv.DictReader(f)
     sources={(int(r['node']),int(r['generation'])):r for r in rows('source_selection') if r['asset'] and r['kind'] in ('music','npc','police','radio')}
@@ -18,7 +18,7 @@ def main(path):
             if h==int(r['stream'],16):dirs[key]=d
     counts=collections.Counter()
     c=Capture(path)
-    with open('build/replay080.txt','w') as out:
+    with open(root/'replay081.txt' if len(sys.argv)>2 else 'build/replay080.txt','w') as out:
         def snapshots():
             prev=None
             for now,name,j,sub,v in c.events():
