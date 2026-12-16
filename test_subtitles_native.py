@@ -84,6 +84,41 @@ class NativeSubtitleTests(unittest.TestCase):
             m.call(0x2a9d320,end=0x2a9d3c3,RSI=self.obj)
             self.assertEqual(m.get(self.obj+0x28),key)
 
+    def test_voice_setup_does_not_require_text_key(self):
+        # Synthetic positive voice choice. Stop at call boundaries, not playback.
+        m=AudioMachine(self.image,(0x2a9d1c4,0x2a9cd5d,0x142ddd2,0x8dd81f,0x2a90d76))
+        rec,outer,request,table=0x24000,0x30000,0x40000,0x50000
+        m.put(request,'Q',table)
+        for flag,text in ((0,0),(1,0),(0,123),(1,123)):
+            m.put(rec+0xb0,'I',flag)
+            m.put(rec+0x28,'I',text)
+            m.call(0x2a9d1c4,end=0x2a9cd5d,RBP=1,RSI=rec,RDI=1)
+            m.call(0x142ddd2,end=0x142ddee,RSI=outer,RDI=rec,RBX=request,RAX=request)
+            self.assertEqual(m.get(outer+0x1c8,'Q'),request)
+            self.assertEqual((m.reg('RCX'),m.reg('R8')),(request,rec))
+            m.call(0x142de10,end=0x142de1a,RSI=outer,RDI=rec)
+            ctrl=m.reg('RCX')
+            self.assertEqual((ctrl,m.reg('RDX')),(outer+0xb0,rec))
+            m.put(ctrl+0x48,'I',flag)
+            m.put(ctrl+0x2c,'I',text)
+            m.call(0x8dd81f,end=0x8dd833 if flag and text else 0x8dda60,RSI=ctrl)
+            self.assertEqual(m.get(outer+0x1c8,'Q'),request)
+
+    def test_language_lookup_miss(self):
+        m=AudioMachine(self.image,(0x2a90d76,))
+        for found,flags in [(0,0),(1,0),(0,0x20)]:
+            m.put(self.obj+0x64,'B',flags)
+            m.call(0x2a90d76,end=0x2a90d85 if found or flags else 0x2a90dd9,
+                   RSI=self.obj,RAX=found)
+
+    def test_real_asset_and_cross_catalog_collision(self):
+        from audit_speech_bindings import key, seed
+        self.assertEqual(seed('listening22_part3_setup_bored'),0x0e043d8e)
+        self.assertEqual(key(0x1464f868,0x0e043d8e,1),0xbff882fe)
+        self.assertEqual(key(0x1464f868,0xedf87aed,2),0xfb18fadc)
+        self.assertEqual(key(0x14b436bf,0x4cce4cec,1),0x6d48a543)
+        self.assertEqual(key(0x07446606,0x60e19eae,12),0x6d48a543)
+
     def test_position_selects_line(self):
         m=AudioMachine(self.image,(0x1fbf780,0x6285d0,0x4da31b0,0x5216f80))
         m.cpu.mem_map(m.base+0xab73000,4096)
