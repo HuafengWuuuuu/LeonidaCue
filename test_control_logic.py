@@ -27,12 +27,12 @@ class AudioMachine:
     def reg(self,name):
         return self.cpu.reg_read(getattr(x86_const,'UC_X86_REG_'+name))
 
-    def call(self,start,rcx=0,rdx=0,end=None,**args):
+    def call(self,start,rcx=0,rdx=0,end=None,*,limit=500,**args):
         stop=self.base+end if end is not None else 0x10100
         self.put(0x10f008,'Q',stop)
         for name,value in dict(RSP=0x10f008,RCX=rcx,RDX=rdx,**args).items():
             self.cpu.reg_write(getattr(x86_const,'UC_X86_REG_'+name),value)
-        self.cpu.emu_start(self.base+start,stop,count=500)
+        self.cpu.emu_start(self.base+start,stop,count=limit)
         if self.reg('RIP')!=stop:raise AssertionError((hex(start),hex(self.reg('RIP'))))
         return self.reg('RAX')
 

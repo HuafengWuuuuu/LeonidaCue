@@ -58,3 +58,9 @@ python test_radio_logic.py
 
 - 9c5f5b2 后新增 station_catalog.py 与 test_station_catalog.py。命令 python station_catalog.py build/control073/stations.csv。5,109 项对应 33,728 行，逐句 speaker 非空数为 0。4,718 项静态单一台名或节目来源，338 项多台或未知，53 项视频。可据来源称呼，不猜主持人。该表没有游戏实时状态。
 - 在第五阶段命令末尾加 test_station_catalog 后共 33 项通过。原生主线仍按第五阶段续查。
+
+### 第六阶段 · 独立节点
+
+- 用户以电台、片段、说话人为目标，无需命名物理设备。优先原程序，勿提前用 Mod 采集倒推字段。
+- 43d29d0 的声音 +126 已接到节点池，+108/+10a 经 b14f6259 进入节点 +68。读头提交与复制量不同，详见 NATIVE-073.md。测试命令在前一阶段基础上加 test_node_native，共 39 项通过，独立电台测试通过。索引 6922 直接边、2519 全局访问。
+- 续查 4e37e50 → 池结果 +c 位 20 → 4dcc370 输入门控，7aa00 声道绑定及节点回收，再追踪 4dcc8f0 发送。历史回放仍未开始。

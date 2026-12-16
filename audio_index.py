@@ -9,6 +9,20 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x13f3a0:'request node',0x4ed8b00:'take node',0x4fffa50:'request wrapper',
+    0x4fffa40:'parameter wrapper',0x4fffa60:'node parameter',0x4e52f40:'enqueue',
+    0x4dcbb90:'queue by thread',0x4dcbbd0:'queue append',0x4eef370:'publish node',
+    0x4eef3a0:'standalone defaults',0x4eef9a0:'standalone parameter',0x7ab50:'replace resource',
+    0x4deca10:'store row pair',0x4f12bf0:'load format',0x4f13600:'alternate format check',
+    0x7fc70:'standalone decoder',0x78560:'layer decoder',0x4da9610:'node by index',
+    0x4da9630:'live node test',0x4fb9a80:'retain node by reference',0x4fb9ae0:'retain node',
+    0x4de13c0:'release reference',0x5026b60:'return node',0x5026720:'cleanup',
+    0x4dad110:'ring copy',0x4dad1c0:'split read',0x4d9fb20:'commit cursor',
+    0x4d9fb90:'cursor lookup',0x4d9fae0:'codec 11 commit',0x4e627f0:'codec 5 commit',
+    0x43aa230:'direct commit',0x4e37f70:'node result',0x4dcc370:'input execution',
+    0x4dcc4b0:'input node status',0x4dcc4d0:'node status',0x4eefc40:'input binding',
+    0x7aa00:'assign input buffer',0x43a9e60:'request channels',0x55cbe20:'channel eligibility',
+    0x4e59e00:'take buffer',0x4dcc500:'input filter',
     0x43d24f0:'speech initialization',0x43d2860:'speech resource dispatch',
     0x43d29d0:'speech directory bind',0x51ab740:'package state by kind',
     0x51ab760:'alternate package check',0x4ed29a0:'single key package state',
@@ -71,7 +85,9 @@ FUNCTIONS = {
     0x2433b00:'station admission',0x262b70:'detach station candidate',
 }
 # These leaf bodies have no PE unwind record. Bounds are exclusive.
-LEAF = {0x51ab740:0x51ab752,0x4ed29a0:0x4ed29fc,0x7c640:0x7c661,
+LEAF = {0x4fffa40:0x4fffa45,0x4fffa50:0x4fffa55,0x4eef9a0:0x4eefc10,
+        0x4d9fb90:0x4d9fba6,0x43aa230:0x43aa23e,0x4deca10:0x4deca13,
+        0x51ab740:0x51ab752,0x4ed29a0:0x4ed29fc,0x7c640:0x7c661,
         0x4ee8690:0x4ee86ad,0x4f131b0:0x4f131cc,0x4f13210:0x4f1325d,
         0x11b0bc0:0x11b0bc9,0x5216f80:0x5216f8c,0x55abf30:0x55abf76,0x5335960:0x5335973,
         0x43d2dc0:0x43d2def,0x1419560:0x141957f,0x116f130:0x116f159,

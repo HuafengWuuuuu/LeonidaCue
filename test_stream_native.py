@@ -9,7 +9,10 @@ class StreamTests(unittest.TestCase):
         cls.g=Game()
 
     def setUp(self):
-        m=self.m=AudioMachine(self.g,(0x43d2860,0x4de1542,0x65f93a0,0x51ab740,0x2eabb0,
+        self.setup_directory()
+
+    def setup_directory(self,pages=()):
+        m=self.m=AudioMachine(self.g,(*pages,0x43d2860,0x4de1542,0x65f93a0,0x51ab740,0x2eabb0,
               0x4ed29a0,0x7c640,0x4fffa90,0x50267e0,0x4ee8620,0x4f13090,0x259f7c0,0x1107c0,0x1f8b8d0))
         for page in (0x9ab8000,0xa924000,0xab73000):
             m.cpu.mem_map(m.base+page,4096)
