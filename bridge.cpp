@@ -7,6 +7,9 @@ static const vise_host_api_v1* host;
 static vise_handle_t tickToken;
 static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
 struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
+}
+#include "live080.hpp"
+namespace lc {
 struct Collector:Probe {
  Handle player{},car{},previousCar{};
  std::unordered_set<U> seenCars;
@@ -177,6 +180,7 @@ struct Collector:Probe {
  }
 };
 struct Runtime {
+ Live live;
  fs::path root;std::unique_ptr<Session> session;std::unique_ptr<Collector> probe;
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
@@ -193,7 +197,7 @@ struct Runtime {
   auto p=probe.get();auto s=session.get();
   char buf[800],vol[32]="n/a";
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.7.2","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u})",
+  sprintf_s(buf,R"({"version":"0.8.0","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0);
@@ -209,6 +213,11 @@ struct Runtime {
   auto now=us()/1000;
   bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+  vise_target_image_info_v1 image{sizeof image};
+  if(host->target_image(host->ctx,&image)==VISE_OK&&supported(image)){
+   try{live.tick(root,image.base_address,now);}
+   catch(...){live.disabled=true;live.trace.event("live_exception");}
+  }
   process(now,toggle(down,pid==GetCurrentProcessId()));
  }
  void process(P now,bool edge){
@@ -256,7 +265,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
  if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();
- *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.7.2"),sv("Leonida")};
+ *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.0"),sv("Leonida")};
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
  if(result!=VISE_OK){delete rt;rt=nullptr;}return result;
 }

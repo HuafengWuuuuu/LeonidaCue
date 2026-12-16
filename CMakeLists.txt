@@ -5,3 +5,7 @@ add_library(LeonidaAudioBridge MODULE bridge.cpp)
 target_include_directories(LeonidaAudioBridge PRIVATE "${VISE_DIR}")
 target_compile_features(LeonidaAudioBridge PRIVATE cxx_std_20)
 set_target_properties(LeonidaAudioBridge PROPERTIES SUFFIX ".asi" MSVC_RUNTIME_LIBRARY MultiThreaded)
+
+if(MSVC)
+  target_compile_options(LeonidaAudioBridge PRIVATE /utf-8)
+endif()

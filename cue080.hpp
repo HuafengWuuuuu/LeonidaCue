@@ -1,0 +1,111 @@
+#pragma once
+#include <windows.h>
+#include <filesystem>
+#include <string>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+#include <optional>
+#include <vector>
+namespace cue080 {
+using U=uint32_t;
+using P=uint64_t;
+struct Key {
+    unsigned char dir[40]{};
+    U ordinal{},stream{},samples{},rate{},extent{},layout{};
+    bool operator==(const Key&) const=default;
+};
+struct Entry {Key key; U first,count,kind,track;};
+struct Cue {U start,end,offset,size;};
+static_assert(sizeof(Entry)==80&&sizeof(Cue)==16);
+struct Choice {
+    P token{};
+    U kind{},cue{},position{},start{},end{},station{},track{};
+    std::string id,text,plain;
+};
+struct Trace {
+    FILE* f{};
+    P start{},now{},written{};
+    ~Trace(){if(f)fclose(f);}
+    void open(std::filesystem::path root,P t){
+        now=start=t;
+        SYSTEMTIME s;GetLocalTime(&s);
+        wchar_t name[128];
+        swprintf_s(name,L"LC080-%04u%02u%02u-%02u%02u%02u-%lu.tsv",s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond,GetCurrentProcessId());
+        std::error_code ec;
+        std::filesystem::create_directories(root,ec);
+        if(!ec&&!_wfopen_s(&f,(root/name).c_str(),L"wb"))
+            fprintf(f,"ms\tevent\ttoken\tkind\tasset\tcue\tpos\tstart\tend\tstation\ttrack\thandle\tvalue\n");
+    }
+    void event(const char* what,const Choice& c={},U handle=0,P value=0){
+        if(!f||written>=16*1024*1024)return;
+        int n=fprintf(f,"%llu\t%s\t%llu\t%u\t%s\t%u\t%u\t%u\t%u\t%08x\t%08x\t%u\t%llu\n",now-start,what,c.token,c.kind,c.id.c_str(),c.cue,c.position,c.start,c.end,c.station,c.track,handle,value);
+        if(n<0||fflush(f)) {fclose(f);f=nullptr;}
+        else written+=n;
+    }
+};
+class Catalog {
+    const unsigned char* view{};
+    const Entry* entries{};
+    const Cue* cues{};
+    const char* pool{};
+    P bytes{};
+    U n{},rows{};
+public:
+    Catalog()=default;
+    Catalog(const Catalog&)=delete;
+    ~Catalog(){if(view)UnmapViewOfFile(view);}
+    bool open(const std::filesystem::path& path){
+        HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        if(f==INVALID_HANDLE_VALUE)return false;
+        LARGE_INTEGER size{};
+        HANDLE mapping=GetFileSizeEx(f,&size)&&size.QuadPart>=16?CreateFileMappingW(f,nullptr,PAGE_READONLY,0,0,nullptr):nullptr;
+        CloseHandle(f);
+        if(!mapping)return false;
+        view=(const unsigned char*)MapViewOfFile(mapping,FILE_MAP_READ,0,0,0);
+        CloseHandle(mapping);
+        if(!view||memcmp(view,"LC080v1",8))return false;
+        memcpy(&n,view+8,4);memcpy(&rows,view+12,4);
+        P offset=16+sizeof(Entry)*P(n)+sizeof(Cue)*P(rows);
+        if(!n||!rows||offset>=P(size.QuadPart))return false;
+        entries=(const Entry*)(view+16);cues=(const Cue*)(entries+n);
+        pool=(const char*)view+offset;bytes=size.QuadPart-offset;
+        return true;
+    }
+    const Entry* lookup(const Key& key)const{
+        auto e=std::lower_bound(entries,entries+n,key,[](const Entry& a,const Key& b){
+            return memcmp(&a.key,&b,sizeof(Key))<0;
+        });
+        if(e==entries+n||e->key!=key||!e->count||e->kind>3||P(e->first)+e->count>rows)return nullptr;
+        // A shared resource alone cannot tell us which version or speaker to use.
+        for(auto p=e+1;p!=entries+n&&p->key==key;++p)
+            if(p->kind!=e->kind||p->first!=e->first)return nullptr;
+        return e;
+    }
+    bool resolve(const Entry& e,U pos,Choice& out)const{
+        auto first=cues+e.first;
+        auto q=std::upper_bound(first,first+e.count,pos,[](U a,const Cue& b){return a<b.start;});
+        if(q==first)return false;
+        --q;
+        if(pos>=q->end||q->size>4096||P(q->offset)+q->size>bytes)return false;
+        std::string_view data(pool+q->offset,q->size);
+        auto a=data.find('\0'),b=data.find('\0',a+1);
+        if(a==std::string_view::npos||b==std::string_view::npos||b+1>=data.size())return false;
+        std::string role(data.substr(a+1,b-a-1)),zh(data.substr(b+1));
+        if(role=="instrumental")return false;
+        out.plain=zh;out.id=data.substr(0,a);out.kind=e.kind;out.cue=U(q-cues);
+        out.position=pos;out.start=q->start;out.end=q->end;
+        if(e.kind==3)out.text="♪ "+zh+" ♪";
+        else {
+            if(role.empty())role=e.kind==2?"电台":e.kind?"路人":"警务语音";
+            if(role=="警用无线电")role="警务语音";
+            auto color=e.kind==2?"20D8288E":e.kind?"30a77f66":role.starts_with("调度")?"96085f9c":"142600a0";
+            out.text=std::string("~HC_0x")+color+"~"+role+":~s~ "+zh;
+        }
+        std::replace(out.text.begin(),out.text.end(),'\n',' ');
+        std::replace(out.text.begin(),out.text.end(),'\r',' ');
+        return out.text.size()<990&&out.text.find('\0')==std::string::npos;
+    }
+};
+}
