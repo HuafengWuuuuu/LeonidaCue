@@ -9,6 +9,13 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x11b1900:'program class 2 initialization',0x2459cc0:'program voice override or station fallback',
+    0x2459d50:'program context choice',0x2459e10:'program variation checks',
+    0x149dbd0:'station voice descriptor',0x12df150:'station reference resolution',
+    0x1cb460:'select conditional member',0x1cb630:'evaluate members',
+    0x1cbb70:'enumerate conditional records',0x1cbc20:'conditional record size',
+    0x4dd3460:'descriptor kind',0x4dd33e0:'check descriptor kind',0x4dd3550:'typed lookup',
+    0x51a7560:'voice and context lookup',
     0x2a9c100:'speech processor list',0x2a9c2e0:'speech processor cache',
     0x180e440:'register processor bus',0x840aa0:'retain keyed processor bus',
     0x8440c0:'increment processor use',0x5513000:'processor reference count',
@@ -112,7 +119,8 @@ FUNCTIONS = {
     0x2433b00:'station admission',0x262b70:'detach station candidate',
 }
 # These leaf bodies have no PE unwind record. Bounds are exclusive.
-LEAF = {0x8440c0:0x8440c5,0x5513000:0x5513004,
+LEAF = {0x1cbc20:0x1cbc50,0x4dd3460:0x4dd347b,
+        0x8440c0:0x8440c5,0x5513000:0x5513004,
         0x4da28f0:0x4da2914,0x4dc3790:0x4dc37b4,0x4ea6020:0x4ea603f,
         0x4daf250:0x4daf26f,0x5271650:0x527166e,0x4eef150:0x4eef169,
         0x4ee89c0:0x4ee89d2,0x55cbed0:0x55cbed7,0x55cbee0:0x55cbee8,0x43aba00:0x43aba08,

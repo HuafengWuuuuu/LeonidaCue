@@ -28,7 +28,7 @@ def ident(value):
     return f'{value:08x}'
 
 
-def parse():
+def table():
     """Only follow typed references. Keep unreferenced playlists separate."""
     require(tuple(hashlib.sha256(x).hexdigest() for x in (raw.b,raw.w)) == DIGEST,
             'unverified radio tables')
@@ -54,6 +54,13 @@ def parse():
         row=u(p)
         require(row<u(refs-4) and u(refs+8*row+4)==tag,'reference kind')
         return u(refs+8*row)
+    return index,resolve
+
+
+def parse():
+    index,resolve=table()
+    b=raw.b
+    u=lambda p: raw.u(b,p)
     stations,groups,descriptors={},{},{}
     for k,(p,q) in index.items():
         kind=b[p]
