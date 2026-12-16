@@ -128,7 +128,7 @@ struct Send {
     U input{},dest{},hash{},channels{},contributors{},mode{},fx{};
     const char* label="unknown";
     float target{},prior{},peak=-1,rms=-1;
-    bool meter{},blocked{},invert{},alternate{},ramping{};
+    bool meter{},blocked{},phaseClosed{},idle{},invert{},alternate{},ramping{};
 };
 struct Mix {
     P base{},mixer{},inputs{},outputs{};
@@ -205,7 +205,9 @@ struct Mix {
                    info.at<U>(0)!=a.channels)return {};
                 a.hash=info.at<U>(64);a.mode=info.at<U>(40);
                 a.contributors=info.at<U>(12);
-                a.blocked=info.at<int>(20)<0||info.at<B>(50)!=0;
+                a.blocked=info.at<int>(20)<0;
+                a.phaseClosed=info.at<B>(50)!=0;
+                a.idle=info.at<B>(58)!=0;
                 for(auto& name:buses){
                     H slot{};
                     if((a.hash==name.folded||a.hash==name.exact)&&

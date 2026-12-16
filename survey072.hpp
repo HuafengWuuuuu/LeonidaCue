@@ -140,6 +140,23 @@ struct Probe {
   row(Node,j,0,{gen,kind,vt,output(8),output(10),output(12),output(14)});
   if(kind==1&&vt==0x65f4ad0)stageNodes.push_back(j);
   if(!standalone){
+   if(kind==3&&n.at<B>(0x36)==3&&pool.stride>=0x244){
+    // 4dcee00 reads up to 32 fixed descriptors. Store only bus ID,
+    // selected channels and half-precision gain. No raw sound or pointers.
+    Block<0x244> a,b;
+    if(!rd(p,a)||!rd(p,b)||a.at<P>(0)!=n.at<P>(0)||b.at<P>(0)!=n.at<P>(0)||
+       a.at<B>(0x36)!=3||b.at<B>(0x36)!=3||a.at<U>(0x240)>32||
+       a.at<U>(0x240)!=b.at<U>(0x240)||a.at<H>(8)!=b.at<H>(8)||
+       a.at<B>(0x38)!=b.at<B>(0x38)||
+       std::memcmp(a.bytes.data()+0x40,b.bytes.data()+0x40,16*a.at<U>(0x240))){
+        bad(34,j);return;
+    }
+    row(Extra,j,0x100,{0x240,gen,a.at<U>(0x240),a.at<H>(8),a.at<B>(0x38)});
+    for(U slot=0;slot<a.at<U>(0x240);++slot){
+     U off=0x40+16*slot;
+     row(Extra,j,0x200+slot,{off,gen,a.at<H>(off+10),a.at<U>(off),a.at<U>(off+4),a.at<H>(off+8)});
+    }
+   }
    if(kind==0)bad(21,j);
    if(kind==1&&vt==0x65f4ad0)row(Extra,j,8,{0x108,n.at<U>(0x108),n.at<U>(0x10c),n.at<U>(0x1ec)});
    return;
@@ -274,9 +291,10 @@ struct Probe {
   if(!rd(addr,b)){bad(50,i);return;}
   U n=b.at<U>(0x7cc),ch=b.at<U>(0x7d0),id=b.at<U>(0x7d4);
   auto& r=row(Bus,i,0,{id,b.at<U>(0x810),ch,n,b.at<U>(0x7dc),b.at<U>(0x7f8),
-   U(b.at<int>(0x7e4)<0||b.at<B>(0x802)),b.at<B>(0x806),b.at<B>(0x80c),mixTick});
+   U(b.at<int>(0x7e4)<0),b.at<B>(0x806),b.at<B>(0x80c),mixTick});
   if(id!=i||ch>16||n>16){bad(51,i);return;}
   for(U o:{0x90u,0x2d0u})for(U c=0;c<ch;c++)r.x[r.n++]=b.at<U>(o+4*c);
+  row(Extra,i,0x300,{0x802,b.at<B>(0x802),b.at<B>(0x80a),b.at<U>(0x7e4),mixTick});
   for(U j=0;j<n;j++){
    U edge=b.at<H>(0x4e8+2*j);Block<12> a,check;
    P link=base+0x9ac81c0+32*edge+20;

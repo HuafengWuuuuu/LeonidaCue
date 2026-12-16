@@ -60,6 +60,16 @@ void exercise(){
  p.banks=bank.ptr();p.pool={node.ptr(),1,512};p.active.bytes[0]=1;
  p.bankCount=1;p.bank(0);assert(read(DirectoryPage).x[5]==0x1b823fb8);
  p.node(0);assert(read(Entry).x[4]==0x1b823fb8&&read(RingState,1).x[3]==200&&read(Source).x[4]==2);
+ f->init(42);
+ Obj<0x2f0> ret{};ret.set(0,base+0x1234);ret.set(0x36,B(3));ret.set(8,H(15));
+ ret.set(0x240,1u);ret.set(0x40,1u);ret.set(0x48,H(0x3c00));ret.set(0x4a,H(118));
+ p.pool={ret.ptr(),1,0x2f0};p.kinds.bytes[0]=3;p.node(0);
+ assert(read(Extra,0x100).x[3]==15&&read(Extra,0x200).x[2]==118&&read(Extra,0x200).x[5]==0x3c00);
+ f->init(43);ret.set(0x240,33u);p.node(0);assert(read(Fault).x[1]==34);
+ f->init(44);p.domain=Buses;
+ Obj<0x820> bus{};p.outputs=bus.ptr();bus.set(0x802,B(1));bus.set(0x80a,B(0));
+ p.bus(0);assert(read(Bus).x[6]==0&&read(Extra,0x300).x[1]==1);
+ f->init(45);bus.set(0x7e4,-1);p.bus(0);assert(read(Bus).x[6]==1);
  f->init(50);Obj<0x118> v;Obj<0x60> c;Obj<32> fmt;P addr=v.ptr();
  p.domain=Layers;p.layers.push_back({0,0,0,11,v.ptr(),P(&addr),999});
  c.set(0x30,fmt.ptr());fmt.set(28,B(5));fmt.set(8,H(32000));v.set(0xd0,c.ptr());v.set(0xc8,B(1));

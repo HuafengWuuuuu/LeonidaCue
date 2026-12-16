@@ -80,6 +80,46 @@ static Frame frame(const char* hex,U i,U h,U n,U r,U z){
     id.capacity=65536;f.ms=1000;f.source=f.enabled=true;
     return f;
 }
+// 0.8.1 session, node 152 generation 8453. These are control values only.
+static void outputReturn(Live& live,bool previouslyVisible){
+    auto f=frame("41444154010002ff83020000c496000025ee0be05c88f9ffe4d7002001000036c496000000020055",
+                 442,378399725,392321,48000,59392);
+    f.id.capacity=11520;f.id.clip=8454;f.id.decoder=416;
+    std::vector<Live::Ticket*> opts;
+    live.states.erase(152);
+    auto step=[&](U t,U sample,U head){
+        opts.clear();live.trace.now=f.ms=t;f.sample=sample;f.total=sample;f.head=head;
+        live.observe(152,f,false,65535,{},opts);
+    };
+    step(22048,52208,736);step(22092,54000,4320);step(22139,56816,9952);
+    assert(opts.size()==1&&opts.front()->line.end==1920);
+    auto first=opts.front()->line.token;
+    opts.front()->deadline=f.ms+1920-opts.front()->line.position;
+    Block<0x200> gap{};
+    auto set=[&](U o,auto v){std::memcpy(gap.bytes.data()+o,&v,sizeof v);};
+    set(8,H(0xffff));set(0x70,f.id.clip);set(0x68,f.id.bank);set(0x6a,f.id.ord);
+    set(0x34,H(65535));set(0xbc,f.id.rate);set(0xd8,f.id.length);set(0xc0,1u);
+    const U silent[][2]={{22188,58864},{22240,61168},{22289,63216},{22329,65008},
+        {22383,67824},{22431,70128},{22478,72432},{22525,74480},{22569,77296},
+        {22618,79088},{22665,81648},{22708,83440},{22752,85744}};
+    for(auto& pair:silent){
+        live.trace.now=pair[0];set(0x40,P(pair[1]));set(0xac,pair[1]);
+        if(pair[0]==22188){
+            set(8,H(1));assert(!live.noteSilent(152,gap,true));set(8,H(0xffff));
+            set(0x40,P(pair[1]+1));assert(!live.noteSilent(152,gap,true));set(0x40,P(pair[1]));
+        }
+        assert(live.noteSilent(152,gap,pair[0]==22188&&previouslyVisible)==previouslyVisible);
+    }
+    f.id.decoder=223;
+    step(22802,87024,0);assert(opts.empty());
+    step(22851,89328,4608);
+    assert(opts.size()==1&&opts[0]->line.position==1861&&opts[0]->done==previouslyVisible);
+    assert((opts[0]->line.token==first)==previouslyVisible);
+    step(22884,90864,7680);assert(opts[0]->done==previouslyVisible);
+    step(22917,92400,10752);
+    assert(opts.size()==1&&!opts[0]->done&&opts[0]->line.token!=first&&opts[0]->line.start==1920);
+    live.states.erase(152);
+}
 static void replay(Live& live,const char* path){
     std::ifstream in(path);assert(in);
     U frameNpc=0,frameMusic=0,twoNpc=0,combined=0;
@@ -136,6 +176,7 @@ int main(int argc,char** argv){
     Live live;assert(live.catalog.open("build/catalog.bin"));
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay080.txt");return 0;}
+    outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);

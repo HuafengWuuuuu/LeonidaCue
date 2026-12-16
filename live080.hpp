@@ -11,7 +11,7 @@ struct Live {
         const cue080::Entry* match{};
         Ticket ticket{};
         P advanced{},last{},mixed{},measuredToken{};
-        bool identified{};
+        bool identified{},silentRun{};
         U station{},control{};
     };
     std::map<U,Source> states;
@@ -111,8 +111,14 @@ struct Live {
                 f.id.resource==old.id.resource&&f.id.bank==old.id.bank&&key(f,false)==key(old,false)&&
                 f.sample>=old.sample&&f.total>=old.total&&f.total-old.total==f.sample-old.sample&&
                 f.sample-old.sample<=1024+(f.ms-s.last)*f.id.rate*2/1000;
-            if(!continued)s={};
-            else trace.event("same_instance",s.ticket.line,j,f.ms-s.last);
+            if(!continued||(s.silentRun&&f.ms-s.last>150))s={};
+            else if(s.silentRun){
+                // Do not re-issue the tail of an already displayed spoken line
+                // after a verified no-output interval. A new cue gets a new ticket.
+                s.ticket.done=true;
+                s.silentRun=false;
+                trace.event("output_return",s.ticket.line,j,f.sample);
+            }else trace.event("same_instance",s.ticket.line,j,f.ms-s.last);
             s.match=catalog.lookup(key(f,layered));s.control=control;
         }
         auto e=s.match;
@@ -202,6 +208,32 @@ struct Live {
             options.push_back(&t);
         }
     }
+    // A type-0 node with no output buffer can keep counting samples.
+    // Follow that identity for deduplication only. Never submit from this path.
+    bool noteSilent(U j,const Block<0x200>& n,bool confirmed){
+        auto it=states.find(j);
+        if(it==states.end())return false;
+        auto& s=it->second;
+        auto& t=s.ticket;
+        const auto& id=s.prev.id;
+        U sample=n.at<U>(0xac);
+        P total=n.at<P>(0x40);
+        if(!t.line.token||t.done||t.line.kind>=2||t.deadline<=trace.now||
+           (!s.silentRun&&!confirmed)||!s.prev.source||n.at<H>(8)!=0xffff||
+           n.at<P>(0x60)||n.at<P>(0x70)!=id.clip||n.at<H>(0x68)!=id.bank||
+           n.at<H>(0x6a)!=id.ord||n.at<H>(0x34)!=s.control||n.at<H>(0xbc)!=id.rate||
+           n.at<U>(0xd8)!=id.length||n.at<U>(0xc0)!=1||(n.at<B>(0x38)&3)==3||
+           trace.now<=s.last||trace.now-s.last>150||sample<=s.prev.sample||sample>=id.length||
+           total<s.prev.total||total-s.prev.total!=sample-s.prev.sample||
+           sample-s.prev.sample>1024+(trace.now-s.last)*id.rate*2/1000)return false;
+        if(!s.silentRun)trace.event("output_detached",t.line,j,sample);
+        s.silentRun=true;
+        s.advanced=0;
+        s.last=s.prev.ms=trace.now;
+        s.prev.sample=sample;s.prev.total=total;
+        s.prev.id.decoder=0;s.prev.initial=true;
+        return true;
+    }
     void scan(const Radio& r,std::vector<Ticket*>& options){
         Pool pool{};Block<256> bits;Block<2048> types;P banks{};
         auto reader=[](P addr,auto& v){return read(addr,v);};
@@ -212,7 +244,20 @@ struct Live {
         for(U j=0;j<pool.count;++j){
             if(!(bits.bytes[j/8]&(1u<<(j%8)))||types.bytes[j]!=0)continue;
             P node=pool.base+P(j)*pool.stride;Block<0x200> n;
-            if(!read(node,n)||n.at<P>(0)!=base+0x65f4e20||!n.at<P>(0x60))continue;
+            if(!read(node,n)||n.at<P>(0)!=base+0x65f4e20)continue;
+            if(!n.at<P>(0x60)){
+                auto it=states.find(j);
+                if(it!=states.end()&&it->second.prev.id.node==node&&n.at<H>(8)==0xffff){
+                    auto token=it->second.ticket.line.token;
+                    Block<0xe0> again;
+                    if(token&&it->second.ticket.line.kind<2&&read(node,again)&&again.at<P>(0)==n.at<P>(0)&&
+                       again.at<H>(8)==0xffff&&!again.at<P>(0x60)&&
+                       again.at<P>(0x70)==n.at<P>(0x70)&&again.at<U>(0x68)==n.at<U>(0x68)&&
+                       again.at<P>(0x40)==n.at<P>(0x40)&&again.at<U>(0xac)==n.at<U>(0xac))
+                        noteSilent(j,n,ui&&ui->confirmed(token));
+                }
+                continue;
+            }
             U ctrl=n.at<H>(0x34);Frame f{};
             bool layered=r.station&&r.control==ctrl&&stem(banks,node,n,f);
             if(!layered){
@@ -241,6 +286,7 @@ struct Live {
                     if(sends.empty())trace.event("route_unknown",line,j);
                     for(auto& a:sends){
                         trace.event(a.blocked?"route_blocked":"route_gain",line,a.hash,std::bit_cast<U>(a.target));
+                        if(a.phaseClosed)trace.event(a.idle?"bus_idle":"bus_closed",line,a.hash,mix.tick);
                         if(a.source.rms>=0)trace.event("input_rms",line,a.input,std::bit_cast<U>(a.source.rms));
                     }
                 }

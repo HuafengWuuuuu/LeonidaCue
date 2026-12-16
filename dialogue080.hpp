@@ -275,6 +275,7 @@ public:
         bool resume{};
     };
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
+    bool confirmed(uint64_t token) const {return contains(token)&&own_->seen&&!own_->retiring;}
     bool presenting(uint64_t token) const {return contains(token)&&!own_->retiring;}
     // A single native row can carry independent timed lines. Keep order stable
     // across scans; rebuild only on membership change, never on clock updates.
