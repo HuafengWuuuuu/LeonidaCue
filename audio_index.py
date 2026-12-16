@@ -9,6 +9,10 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x2a9c100:'speech processor list',0x2a9c2e0:'speech processor cache',
+    0x180e440:'register processor bus',0x840aa0:'retain keyed processor bus',
+    0x8440c0:'increment processor use',0x5513000:'processor reference count',
+    0x8417c0:'configure processor bus',
     0x5cb2830:'scanner bus setup',0x5cb2ce0:'speech DSP loop',0x5cb1b50:'speech bus setup',
     0x5cb1ab0:'SFX mix setup',0x5cb2140:'reflection setup',0x5cb1c70:'spatial reverb setup',
     0x180e380:'create named bus',0x180e2b0:'queue output route',0x5271650:'encode bus command',
@@ -108,7 +112,8 @@ FUNCTIONS = {
     0x2433b00:'station admission',0x262b70:'detach station candidate',
 }
 # These leaf bodies have no PE unwind record. Bounds are exclusive.
-LEAF = {0x4da28f0:0x4da2914,0x4dc3790:0x4dc37b4,0x4ea6020:0x4ea603f,
+LEAF = {0x8440c0:0x8440c5,0x5513000:0x5513004,
+        0x4da28f0:0x4da2914,0x4dc3790:0x4dc37b4,0x4ea6020:0x4ea603f,
         0x4daf250:0x4daf26f,0x5271650:0x527166e,0x4eef150:0x4eef169,
         0x4ee89c0:0x4ee89d2,0x55cbed0:0x55cbed7,0x55cbee0:0x55cbee8,0x43aba00:0x43aba08,
         0x4dcc4b0:0x4dcc4c7,0x4dcc4d0:0x4dcc4f8,0x4dccae0:0x4dccae5,
@@ -122,7 +127,7 @@ LEAF = {0x4da28f0:0x4da2914,0x4dc3790:0x4dc37b4,0x4ea6020:0x4ea603f,
         0x4da31b0:0x4da323a,0x4eed290:0x4eed2fe, 0x7a980:0x7a9e4, 0x7abd0:0x7abf6,
         0x4eedd80:0x4eedd8f,0x4da4540:0x4da455e,0x4da4590:0x4da459d,
         0x4da9610:0x4da9621,0x4eef370:0x4eef394,0x51d3c80:0x51d3ca7}
-ROOTS = {0xaa3692e:'ScannerFE slot',0xaa36930:'ScannerPos slot',0xaa36934:'Speech slot',
+ROOTS = {0xaa368e8:'SpchDsp bus pool',0xaa3692e:'ScannerFE slot',0xaa36930:'ScannerPos slot',0xaa36934:'Speech slot',
          0xaa36932:'SFX Mix slot',0xaa36924:'Spatial_Reverb slot',0xaa36928:'Delay_Reflection slot',
          0xab73c10:'listener groups',0x7c331c8:'selector flags',0xab73aa0:'audio handle pools',0xab73a88:'pool stride',0x9ae9950:'command queue table',0x9ae9958:'queue count',0xa923120:'audio buffers',
          0xab5cdf8:'radio',0xab7eca0:'subtitles',0x9af29f8:'nodes',0x9aeb630:'node mask',

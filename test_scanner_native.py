@@ -15,7 +15,7 @@ class ScannerTests(unittest.TestCase):
         cls.g=Game()
 
     def setUp(self):
-        self.m=m=AudioMachine(self.g,(0x5cb2830,0x5cb1ab0,0x180e2b0,0x5271650,0x4dcbb90,
+        self.m=m=AudioMachine(self.g,(0x840aa0,0x8440c0,0x2a9c2e0,0x5cb2830,0x5cb1ab0,0x180e2b0,0x5271650,0x4dcbb90,
              0x4eed290,0x4eee490,0x6767128,0x7ee40,0x20cdde0,0x4dccae0,0x4eef150,
              0xb99f80,0xb9a000,0x4da28f0,0x4ea5f40,0x4ea6020,0x4daf1a0,0x4ea5f69+0x1120fe7))
         for page in (0xaa36000,0xaa34000,0xa924000,0x7c33000,0x9ac8000):
@@ -81,6 +81,35 @@ class ScannerTests(unittest.TestCase):
         m.call(0x7efb6,end=0x7efc9,RSI=self.src,RBP=3,RBX=1)
         self.assertEqual(m.get(self.src+0x4e8,'H'),3)
         self.assertEqual(self.g.u(self.g.offset(0x7efd2+0x5f47f06),'f'),1.)
+
+    def test_speech_dsp_pool_keys(self):
+        m=self.m
+        pool=m.base+0xaa368e8
+        slots=0x77000
+        m.put(pool,'IIIIQQQHH',8,0,0,0,0x73000,0x74000,slots,0,8)
+        for i in range(8):
+            m.put(0x73000+4*i,'I',i)
+            m.call(0x5cb2e8a,end=0x5cb2e99,R14=pool,R15=self.src+i*0x820,RSI=i)
+            row=slots+0x28*i
+            self.assertEqual(m.get(row,'Q'),self.src+i*0x820)
+            self.assertEqual(m.get(row+0x10),0x6b+i)
+            self.assertEqual(m.get(row+0x18),i)
+        self.assertEqual(m.get(pool+8),8)
+        req=0x90000
+        m.put(req+0xa30,'I',101)
+        for i in (1,2):
+            m.put(req+0xa38,'I',i)
+            m.call(0x2a9c36e,end=0x2a9c37e,RBX=req,RAX=202)
+            self.assertEqual((m.reg('RCX'),m.reg('EDX'),m.reg('R8D')),(pool,101,202))
+            self.assertEqual(m.call(0x840aa0,pool,101,R8=202),slots)
+            self.assertEqual(m.get(slots+0x1c,'B'),i)
+        self.assertEqual(m.get(pool+4),1)
+        self.assertEqual(m.call(0x840aa0,pool,101,R8=203),slots+0x28)
+        self.assertEqual(m.call(0x840aa0,pool,102,R8=202),slots+0x50)
+        for i in range(3,8):
+            self.assertEqual(m.call(0x840aa0,pool,0,R8=202),slots+0x28*i)
+        self.assertEqual(m.call(0x840aa0,pool,0,R8=202),0)
+        self.assertEqual(m.call(0x840aa0,pool,101,R8=202),slots)
 
     def test_selector_and_request_fields(self):
         m=self.m
