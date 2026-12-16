@@ -9,6 +9,9 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x12deb60:'station request fallback',0x12dec30:'station group choice',
+    0x12df1a0:'lookup track in station lists',0x12df000:'alternate group search',
+    0x242ecb0:'station group setup',0x5086440:'typed descriptor',
     0x4dccae0:'resolve link',0x4dccaf0:'bus by index',0x4dccb20:'link slot',
     0x4dccb50:'alternate filter branch',0x4dcd240:'index equality',0x4dccc10:'input bus gate',
     0x4dcced0:'input bus prepare',0x4e59680:'bus by stage',0x4e597a0:'idle predicate',

@@ -70,3 +70,8 @@ python test_radio_logic.py
 - 已验证节点回收、声道选择、结果 +c 位 20、连接编码、发送计数反例、总线分级与休眠。详见 NATIVE-073.md。跟踪应先绑定同一轮节点和输入，+7dc 不能单独证明写入。程序地址为原程序 RVA。未更改 Mod 和安装。
 - python -m unittest test_control_logic test_station_native test_program_native test_speech_native test_subtitles_native test_stream_native test_station_catalog test_node_native test_mix_native 共 49 项通过，python test_radio_logic.py 通过，python audio_index.py build/control073 为 7071 直接边和 2523 全局访问。
 - 续查节目条目到下层资源及分层节点、Scanner 与直接语音路径、空间分类和原生字幕显示。设备类型不再列为阻塞条件。保持原程序优先。
+
+### 第八阶段 · 台号和分组
+
+- 12df1a0 原程序确认台 +360 描述 +3c/+40、分组直接与间接列表。native_station_graph.py 用旧映射中的单一来源为台名依据，20 台有多条支持。全部 208 条共用广告静态候选集合吻合，无需设备名称。测试命令再加 test_native_station_graph 后 53 项通过。索引 7186 直接边、2523 全局访问。
+- 重要新线索。旧 radio_map.records 按固定 +27 和 +31 读后续字段，实际应从类型 08 声音相对十进制 21 读引用，经 w 表 bf49cb 查类型 0c。0c11 布局需按 +5/+9 读，0c00 按 +2/+6。待保存独立解析和回归，沿 402 串场、6 台呼、130 新闻核对。暂不改旧安装。
