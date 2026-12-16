@@ -176,9 +176,9 @@ class DecoderReadTests(unittest.TestCase):
     def setUpClass(cls):
         cls.g=Game()
 
-    def setup_ring(self,codec,read,avail,base=0,state=1):
+    def setup_ring(self,codec,read,avail,base=0,state=1,pages=()):
         self.m=m=AudioMachine(self.g,(0x65f4730,0x65f5018,0x55945f0,0x4d9fae0,0x4dad0c0,
-           0x4e627f0,0x43aa230,0x55cbdc0,0x3521c,0x4e38600,0x4f131b0))
+           0x4e627f0,0x43aa230,0x55cbdc0,0x3521c,0x4e38600,0x4f131b0,*pages))
         self.dec=dec=0x40000
         vtable,offset={11:(0x65f4730,0x100),5:(0x65f4fc0,0x10),3:(0x65f4f30,0x10)}[codec]
         m.put(dec,'Q',m.base+vtable)

@@ -81,3 +81,8 @@ python test_radio_logic.py
 - 运行 python native_program_map.py build/control073。538 个单一静态候选，含 402 串场、6 台呼、130 新闻。50 个还有上游完整包对集合核验，488 个缺少这项核验。旧 1899 个映射保持原样。七个同流号例子见 NATIVE-073.md。程序只读，不使用采集文件。新闻组 5e40d848，7 条多余未强配。
 - python -m unittest test_control_logic test_station_native test_program_native test_speech_native test_subtitles_native test_stream_native test_station_catalog test_node_native test_mix_native test_native_station_graph test_native_program_map 通过 57 项，python test_radio_logic.py 另通过。上一阶段索引规模未变。
 - 仍按原程序优先，未进入 Mod 交叉验证。下阶段可从 4f2a520、4ee8a10 看分层轮换、实际消费和结果位，以及 5cb2d86 附近的通路，再补空间、原生字幕与普通音效边界。若后续回放，保留 538 项候选等级，不要覆盖旧表。无需用户进游戏。
+
+### 第十阶段 · 分层消费
+
+- 新增 test_layer_native.py，完整测试在第九阶段命令末尾加 test_layer_native，共 65 项通过，独立电台测试通过。索引 7226 直接边、2523 全局访问。4f2a520 → 96370 → 4f4f9c0 → 524a00。+c3 当前、+c4 前槽。524f11、525265 的 +1c 在供应不足时可大于实际提交，4e626e0 分支仍可在局部比较量为零时消费。三段 SIMD 标量运算复算范围见 NATIVE-073.md。
+- 下一步继续原程序警频、现场语音和总线路由，空间分类、字幕显示、环境音边界。暂不实机。正式显示前要求同代同轮数据。电台用节目归属，无需区分设备。
