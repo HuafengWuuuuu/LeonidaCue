@@ -10,9 +10,9 @@ struct Meter {
     P voice{},ring{},ms{};
     U offset{};
 };
-struct Level {float peak=-1,rms=-1;};
+struct Level {float peak=-1,rms=-1,first=0,second=0;};
 template<class Read>
-Level measure(P input,P serial,P now,P ring,U cursor,Meter& prior,Read& read){
+Level measure(P input,P serial,P now,P ring,U cursor,Meter& prior,Read& read,bool moments=false){
     Meter old=prior;
     prior={serial,ring,now,cursor};
     if(!ring||cursor>=4608||cursor%256||old.ring!=ring||old.voice!=serial||
@@ -21,13 +21,18 @@ Level measure(P input,P serial,P now,P ring,U cursor,Meter& prior,Read& read){
     if(!read(ring+2*(cursor?cursor-256:4352),block))return {};
     P again{};U end{};
     if(!read(input+0x5e0,again)||again!=ring||!read(input+0x5e8,end)||cursor!=end)return {};
-    double power=0;
+    double power=0,first=0,second=0;
+    int i=0;
     int peak=0;
     for(int x:block){
-        power+=double(x)*x;
+        double e=double(x)*x;
+        power+=e;
+        // Mode 1 interpolates at (index+1)/256. No samples leave this call.
+        if(moments){double t=++i/256.;first+=e*t;second+=e*t*t;}
         if(std::abs(x)>peak)peak=std::abs(x);
     }
-    return {peak/32767.f,float(std::sqrt(power/256)/32767)};
+    return {peak/32767.f,float(std::sqrt(power/256)/32767),
+            power?float(first/power):0.f,power?float(second/power):0.f};
 }
 using Meters=std::array<Meter,256>;
 struct BusName { U slot,folded,exact; const char* label; };

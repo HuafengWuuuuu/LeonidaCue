@@ -287,10 +287,11 @@ struct Probe {
   U n=v.at<U>(0x234),node=v.at<H>(0x5f8),buffer=v.at<U>(0x5f4),ch=v.at<H>(0x5fa);
   U gen=generation(Input,i,0,node,buffer,ch);
   auto read=reader();
-  auto l=measure(addr,gen,ms,v.at<P>(0x5e0),v.at<U>(0x5e8),meters[i],read);
+  auto l=measure(addr,gen,ms,v.at<P>(0x5e0),v.at<U>(0x5e8),meters[i],read,true);
   U before=page->count;
   row(Input,i,0,{gen,node,buffer,ch,v.at<U>(0x5b0),v.at<B>(0x5fc),n,v.at<U>(0x5e8),bits(l.peak),bits(l.rms),mixTick,
     masks.at<U>(0),masks.at<U>(4),masks.at<U>(8)});
+  if(l.rms>=0)row(Extra,i,0x800,{0x5e8,gen,mixTick,v.at<U>(0x5e8),bits(l.first),bits(l.second)});
   for(U j=0;j<7;j++){
    U o=j*24;
    if(!v.at<B>(o+21))continue;
@@ -339,17 +340,24 @@ struct Probe {
    if(b.at<H>(0x628+2*c)!=0xffff)valid|=1u<<c;
   }
   row(Extra,i,0x300,{0x802,b.at<B>(0x802),b.at<B>(0x80a),b.at<U>(0x7e4),mixTick,b.at<B>(0x808),b.at<B>(0x809),present,valid});
+  // The 36 processor slots belong to the shared bus. Record presence
+  // only. A populated slot is not proof of an enabled effect.
+  P processors=0;
+  for(U j=0;j<36;++j)if(b.at<P>(0x508+8*j))processors|=P(1)<<j;
+  row(Extra,i,0x801,{0x508,mixTick,U(processors),U(processors>>32),U(b.at<P>(0x7b0)!=0),
+      b.at<B>(0x807),b.at<B>(0x804),b.at<B>(0x805),b.at<U>(0x7fc)});
   for(U j=0;j<n;j++){
-   U edge=b.at<H>(0x4e8+2*j);Block<12> a,check;
-   P link=base+0x9ac81c0+32*edge+20;
-   if(edge>=4096||!rd(link,a)||a.at<H>(4)!=i){bad(52,i);continue;}
-   U dst=a.at<B>(6),flags=a.at<B>(7),idx=a.at<H>(0);
+   U edge=b.at<H>(0x4e8+2*j);Block<32> a,check;
+   P link=base+0x9ac81c0+32*edge;
+   if(edge>=4096||!rd(link,a)||a.at<H>(24)!=i){bad(52,i);continue;}
+   U dst=a.at<B>(26),flags=a.at<B>(27),idx=a.at<H>(20);
    Block<64> gains,again;
    P p=base+0x9ab81c0+64*idx;
    bool simple=!(flags&0x38)&&idx<1024&&rd(p,gains)&&rd(p,again)&&gains==again;
    H edgeNow{};
    if(!rd(link,check)||a!=check||!rd(addr+0x4e8+2*j,edgeNow)||edgeNow!=edge){bad(53,i);continue;}
-   auto& e=row(Edge,i,j,{edge,dst,flags,idx,a.at<H>(2),U(simple),U(dst<busCount)});
+   row(Extra,i,0x900+j,{0x4e8+2*j,mixTick,edge,dst,a.at<U>(0),a.at<U>(4),a.at<U>(8),a.at<U>(12)});
+   auto& e=row(Edge,i,j,{edge,dst,flags,idx,a.at<H>(22),U(simple),U(dst<busCount)});
    if(simple)for(U k=0;k<16;k++)e.x[e.n++]=gains.at<U>(4*k);
   }
  }

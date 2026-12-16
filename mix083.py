@@ -91,7 +91,7 @@ def selectors(cap, i, t, v, last):
     return json.dumps(entries,separators=(',',':'))
 
 
-def analyze(session, folder):
+def analyze(session, folder, observer=None):
     cap=Capture(session)
     root=Path(folder)
     with (root/'source_selection.csv').open(encoding='utf-8-sig') as f:
@@ -112,6 +112,8 @@ def analyze(session, folder):
                 if node[1]==3:kind='return3'
                 if not kind:continue
                 if node[1]==0 and (v[3]>=4 or node[3+v[3]]!=v[2]):continue
+                if observer is not None and kind!='return3':
+                    observer(cap,t,i,v,node,kind)
                 link=returns(cap,obj,node[0],v[2]) if node[1]==3 else None
                 gate,last=dispatch(cap,t,v[10])
                 post=post_branch(cap,t,v[10])
