@@ -1,7 +1,7 @@
 """Original radio voice selection fragments and independent static identity checks."""
 import unittest
 
-from native_radio_voice import collect,lookup,station_voices
+from native_radio_voice import collect,lookup,station_voices,initial_stations
 from native_station_graph import table,raw
 from test_control_logic import AudioMachine,Game
 
@@ -11,6 +11,19 @@ class RadioVoiceTests(unittest.TestCase):
     def setUpClass(cls):
         cls.image=Game()
         cls.summary,cls.records=collect()
+
+    def test_station_initialization(self):
+        m=AudioMachine(self.image,(0x1984660,0x242ed02,0xf2130))
+        station=0x50000
+        m.put(station,'Q',0x12345678)
+        m.call(0x1984660,station,end=0x1984672)
+        self.assertEqual(m.get(station,'Q'),0)
+        m.call(0x242ed02,RSI=station,rdx=station,end=0x242ed11)
+        self.assertEqual(m.get(station,'Q'),station)
+        index,_=table()
+        described={k for k,(p,q) in index.items() if raw.b[p]==16}
+        self.assertEqual(described-initial_stations(),{0x913d61f1,0x23f2399c})
+        self.assertEqual(self.summary['initial_station_count'],141)
 
     def test_station_references(self):
         voices=station_voices()
@@ -61,8 +74,8 @@ class RadioVoiceTests(unittest.TestCase):
         m.call(0x11b1900,entry,req,end=0x11b195f)
         self.assertEqual(m.get(entry+0x108),0xa1b2c3d4)
         m.put(entry+0x78,'Q',0x50000)
-        m.put(0x50000,'Q',0x51000)
-        m.put(0x51000+0x360,'Q',0x60000)
+        m.put(0x50000,'Q',0x50000)
+        m.put(0x50000+0x360,'Q',0x60000)
         m.put(0x60000+0x1c,'I',0x2866)
         m.call(0x2459cc0,entry-16,0,end=0x149dbfc)
         self.assertEqual(m.reg('RCX'),0x2866)

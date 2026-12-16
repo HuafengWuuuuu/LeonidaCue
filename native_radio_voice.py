@@ -1,5 +1,5 @@
 """Static radio speech references. No live device, playback or speaker inference."""
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 import argparse
 import csv
@@ -8,6 +8,18 @@ import json
 from audit_native_catalog import suffix_key, MASK, directory
 from native_station_graph import raw, build, table, ident, require, read_db
 from audio_index import GAME
+
+
+def initial_stations():
+    index,resolve=table()
+    b=raw.b
+    lists={k:(p,q) for k,(p,q) in index.items() if b[p]==14}
+    require(set(lists)=={name_key('radio_stations_01')},'station lists')
+    (p,q),=lists.values()
+    require(q-p==8+4*b[p+5],'list bounds')
+    ids=[resolve(i) for i in range(p+8,q,4)]
+    require(len(set(ids))==len(ids) and all(b[index[k][0]]==16 for k in ids),'station refs')
+    return set(ids)
 
 
 def station_voices():
@@ -71,6 +83,8 @@ def collect():
     graph=build()
     names=graph[8]
     owners=station_voices()
+    initial=initial_stations()
+    require(all(s in initial for s,_,_ in owners.values()),'unlisted station voice')
     by_name={names[s]:s for s,_,_ in owners.values()}
     require(len(by_name)==18,'station names')
     banks={}
@@ -123,7 +137,7 @@ def collect():
     require(len(keys)==len(linked),'voice and stream collision')
     require(len({(r['bank'],r['stream']) for r in result})==len(result),'bank and stream collision')
     require(len(result)==3417,'speech coverage')
-    summary=dict(total=len(result),linked=len(linked),banks=len(banks),stations=len(by_name),
+    summary=dict(initial_station_count=len(initial),total=len(result),linked=len(linked),banks=len(banks),stations=len(by_name),
                  voices=len(owners),name_checks=dict(Counter(r['name_check'] for r in result)),
                  multiple_voices=[names[s] for s,n in sorted(Counter(v[0] for v in owners.values()).items()) if n>1],
                  ambiguous_station_stream=sum(n>1 for n in counts.values()),

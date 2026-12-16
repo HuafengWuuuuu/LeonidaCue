@@ -9,6 +9,8 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x1dff060:'station list setup',0x1984310:'enumerate station list',
+    0x1984410:'initialize station descriptor',0x1984660:'clear station owner',
     0x11b1900:'program class 2 initialization',0x2459cc0:'program voice override or station fallback',
     0x2459d50:'program context choice',0x2459e10:'program variation checks',
     0x149dbd0:'station voice descriptor',0x12df150:'station reference resolution',
