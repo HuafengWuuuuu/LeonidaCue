@@ -75,3 +75,9 @@ python test_radio_logic.py
 
 - 12df1a0 原程序确认台 +360 描述 +3c/+40、分组直接与间接列表。native_station_graph.py 用旧映射中的单一来源为台名依据，20 台有多条支持。全部 208 条共用广告静态候选集合吻合，无需设备名称。测试命令再加 test_native_station_graph 后 53 项通过。索引 7186 直接边、2523 全局访问。
 - 重要新线索。旧 radio_map.records 按固定 +27 和 +31 读后续字段，实际应从类型 08 声音相对十进制 21 读引用，经 w 表 bf49cb 查类型 0c。0c11 布局需按 +5/+9 读，0c00 按 +2/+6。待保存独立解析和回归，沿 402 串场、6 台呼、130 新闻核对。暂不改旧安装。
+
+### 第九阶段 · 附加节目
+
+- 运行 python native_program_map.py build/control073。538 个单一静态候选，含 402 串场、6 台呼、130 新闻。50 个还有上游完整包对集合核验，488 个缺少这项核验。旧 1899 个映射保持原样。七个同流号例子见 NATIVE-073.md。程序只读，不使用采集文件。新闻组 5e40d848，7 条多余未强配。
+- python -m unittest test_control_logic test_station_native test_program_native test_speech_native test_subtitles_native test_stream_native test_station_catalog test_node_native test_mix_native test_native_station_graph test_native_program_map 通过 57 项，python test_radio_logic.py 另通过。上一阶段索引规模未变。
+- 仍按原程序优先，未进入 Mod 交叉验证。下阶段可从 4f2a520、4ee8a10 看分层轮换、实际消费和结果位，以及 5cb2d86 附近的通路，再补空间、原生字幕与普通音效边界。若后续回放，保留 538 项候选等级，不要覆盖旧表。无需用户进游戏。
