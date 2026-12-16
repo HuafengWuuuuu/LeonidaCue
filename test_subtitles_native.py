@@ -43,6 +43,69 @@ class NativeSubtitleTests(unittest.TestCase):
             m.call(0x14194c0,s,obj,R8=543)
             self.assertEqual(m.get(s+0x114),0)
 
+    def test_speech_binding(self):
+        # Ordinary path with no translation hit. Parameters from NPC stream 008ad557.
+        m=AudioMachine(self.image,(0x2a9d320,0x5c34ff2,0x5c35000,0x4fc2180,0x65b23b0,
+                                   0x2a9b5a2,0xc257a5,0x8dd6a0))
+        m.cpu.mem_map(m.base+0x99fe000,4096)
+        m.put(m.base+0x99fed18,'Q',0x60000)
+        m.call(0x5c34ff2,end=0x5c3501d)
+        self.assertEqual(m.get(0x60028,'Q'),m.base+0x4fc21c0)
+        rec,outer,request=0x22000,0x30000,0x40000
+        voice,context,take=0x1464f868,0xedf87aed,2
+        for off,value in [(0x118,voice),(0x130,context),(0x154,take),(0xb0,1)]:
+            m.put(rec+off,'I',value)
+        m.call(0x2a9d320,end=0x2a9d365,RSI=rec)
+        self.assertEqual([m.get(m.reg(reg)) for reg in ('RCX','RDX','R8')],[voice,context,take])
+        # Resume after variant remapping with the original triple.
+        m.call(0x2a9d36a,end=0x2a9d3a7,RBX=m.reg('RBX'),RDI=m.reg('RDI'),RSI=rec)
+        fmt=self.image.offset(m.reg('RDX')-m.base)
+        self.assertEqual(self.image.m[fmt:fmt+8],b'%X_%02d\0')
+        label=('%X_%02d'%(m.reg('R8D'),m.reg('R9D'))).encode()
+        self.assertEqual(label,b'44C39DB7_02')
+        m.cpu.mem_write(m.reg('RDI'),label+b'\0')
+        m.call(0x2a9d3ac,end=0x2a9d3c3,RSI=rec,RDI=m.reg('RDI'),RBX=m.reg('RBX'))
+        self.assertEqual(m.get(rec+0x24),voice)
+        self.assertEqual(m.get(rec+0x28),0xfb18fadc)
+        m.cpu.mem_write(0x28000,b'_02\0')
+        self.assertEqual(m.call(0x4fc21d0,0x28000,context),0x608ad557)
+        m.call(0xc257a5,end=0xc257d5,RDI=request,RSI=rec)
+        self.assertEqual([m.get(request+off) for off in (0xa30,0xa3c,0xa40)],[voice,context,take])
+        m.call(0x8dd6a0,outer,end=0x8dd7e0)
+        self.assertEqual((m.reg('RCX'),m.reg('RDX')),(outer+0xb0,outer))
+        m.call(0x2a9b5a2,end=0x2a9b5ae,RDI=rec,RSI=outer+0xb0)
+        self.assertEqual((m.get(outer+0xd8),m.get(outer+0xdc)),(voice,0xfb18fadc))
+
+    def test_supplied_key_and_disabled_generation(self):
+        m=AudioMachine(self.image,(0x2a9d320,))
+        for key,flag in [(123,1),(0,0)]:
+            m.put(self.obj+0x28,'I',key)
+            m.put(self.obj+0xb0,'I',flag)
+            m.call(0x2a9d320,end=0x2a9d3c3,RSI=self.obj)
+            self.assertEqual(m.get(self.obj+0x28),key)
+
+    def test_position_selects_line(self):
+        m=AudioMachine(self.image,(0x1fbf780,0x6285d0,0x4da31b0,0x5216f80))
+        m.cpu.mem_map(m.base+0xab73000,4096)
+        ctrl,lines,request=0x21000,0x22000,0x23000
+        m.put(request+0x1c8,'IHB',777,4,0)
+        m.put(m.base+0xab73aa0,'Q',0x30000)
+        m.put(m.base+0xab73a88,'I',0x200)
+        m.put(0x30000+0x6208+16,'I',777)
+        m.put(0x30000+0x8ab8,'Q',0x60000)
+        m.put(ctrl,'QH',lines,2)
+        m.put(lines+0x10,'III',0,100,1000)
+        m.put(lines+0x30,'III',0,1000,2000)
+        for t,handle,expected in [(-1,0,0),(99,0,0),(100,0,lines),(500,0,lines),
+                                  (501,0,0),(501,12,lines),(1000,12,lines+32),
+                                  (1500,0,lines+32),(1501,0,0),(2001,0,0)]:
+            m.put(0x60800+0x114,'i',t)
+            m.put(lines+0x10,'I',handle)
+            position=m.call(0x6285d0,request)
+            self.assertEqual(position,t&0xffffffff)
+            m.call(0x1fbf794,end=0x1fbf7f0,RSI=ctrl,RAX=position,RBX=0)
+            self.assertEqual(m.reg('RCX'),expected,(t,handle))
+
     def test_cancel(self):
         m,s=self.m,self.manager
         for h in [34,35]:
