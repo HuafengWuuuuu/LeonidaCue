@@ -64,3 +64,9 @@ python test_radio_logic.py
 - 用户以电台、片段、说话人为目标，无需命名物理设备。优先原程序，勿提前用 Mod 采集倒推字段。
 - 43d29d0 的声音 +126 已接到节点池，+108/+10a 经 b14f6259 进入节点 +68。读头提交与复制量不同，详见 NATIVE-073.md。测试命令在前一阶段基础上加 test_node_native，共 39 项通过，独立电台测试通过。索引 6922 直接边、2519 全局访问。
 - 续查 4e37e50 → 池结果 +c 位 20 → 4dcc370 输入门控，7aa00 声道绑定及节点回收，再追踪 4dcc8f0 发送。历史回放仍未开始。
+
+### 第七阶段 · 混音门控
+
+- 已验证节点回收、声道选择、结果 +c 位 20、连接编码、发送计数反例、总线分级与休眠。详见 NATIVE-073.md。跟踪应先绑定同一轮节点和输入，+7dc 不能单独证明写入。程序地址为原程序 RVA。未更改 Mod 和安装。
+- python -m unittest test_control_logic test_station_native test_program_native test_speech_native test_subtitles_native test_stream_native test_station_catalog test_node_native test_mix_native 共 49 项通过，python test_radio_logic.py 通过，python audio_index.py build/control073 为 7071 直接边和 2523 全局访问。
+- 续查节目条目到下层资源及分层节点、Scanner 与直接语音路径、空间分类和原生字幕显示。设备类型不再列为阻塞条件。保持原程序优先。

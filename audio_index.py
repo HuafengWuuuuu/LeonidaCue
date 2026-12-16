@@ -9,6 +9,12 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x4dccae0:'resolve link',0x4dccaf0:'bus by index',0x4dccb20:'link slot',
+    0x4dccb50:'alternate filter branch',0x4dcd240:'index equality',0x4dccc10:'input bus gate',
+    0x4dcced0:'input bus prepare',0x4e59680:'bus by stage',0x4e597a0:'idle predicate',
+    0x4e598d0:'pull incoming links',0x4e59ee0:'bus pair',0x4e59a10:'bus processors',
+    0x4e5a2e0:'link coefficients',0x4e4c8a0:'bus reset',0x4e4c970:'roll coefficients',
+    0x4e4c9d0:'gain by index',0x4e94fd0:'input release pass',
     0x13f3a0:'request node',0x4ed8b00:'take node',0x4fffa50:'request wrapper',
     0x4fffa40:'parameter wrapper',0x4fffa60:'node parameter',0x4e52f40:'enqueue',
     0x4dcbb90:'queue by thread',0x4dcbbd0:'queue append',0x4eef370:'publish node',
@@ -85,7 +91,9 @@ FUNCTIONS = {
     0x2433b00:'station admission',0x262b70:'detach station candidate',
 }
 # These leaf bodies have no PE unwind record. Bounds are exclusive.
-LEAF = {0x4fffa40:0x4fffa45,0x4fffa50:0x4fffa55,0x4eef9a0:0x4eefc10,
+LEAF = {0x4dcc4b0:0x4dcc4c7,0x4dcc4d0:0x4dcc4f8,0x4dccae0:0x4dccae5,
+        0x4dccaf0:0x4dccb11,0x4dccb20:0x4dccb41,0x4dcd240:0x4dcd251,0x4e4c9d0:0x4e4c9e2,
+        0x4fffa40:0x4fffa45,0x4fffa50:0x4fffa55,0x4eef9a0:0x4eefc10,
         0x4d9fb90:0x4d9fba6,0x43aa230:0x43aa23e,0x4deca10:0x4deca13,
         0x51ab740:0x51ab752,0x4ed29a0:0x4ed29fc,0x7c640:0x7c661,
         0x4ee8690:0x4ee86ad,0x4f131b0:0x4f131cc,0x4f13210:0x4f1325d,
