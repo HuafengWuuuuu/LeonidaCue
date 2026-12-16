@@ -9,6 +9,15 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 GAME = Path(r'E:\Game\Grand Theft Auto VI\game_scarlett_master.exe')
 SHA = 'e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993'
 FUNCTIONS = {
+    0x5cb2830:'scanner bus setup',0x5cb2ce0:'speech DSP loop',0x5cb1b50:'speech bus setup',
+    0x5cb1ab0:'SFX mix setup',0x5cb2140:'reflection setup',0x5cb1c70:'spatial reverb setup',
+    0x180e380:'create named bus',0x180e2b0:'queue output route',0x5271650:'encode bus command',
+    0x4eef150:'bus index',0x7ee40:'wire bus pair',0x1633970:'make bus link',0x20cdde0:'append incoming',
+    0x7b360:'write link coefficients',0xb99f80:'scanner request branches',
+    0xb99f40:'scanner selector A',0xc034e0:'scanner selector B',0x4da28f0:'lookup mode 2',
+    0x506c6b0:'related mode',0x4ea5f40:'nearest point across groups',
+    0x4ea6020:'listener group slot',0x4daf1a0:'nearest point in group',0x4daf250:'squared XYZ',
+    0x4a75b0:'request from selector',
     0x4f2a750:'layer group synchronization',0x96370:'group render',
     0x4f4f9c0:'voice dispatch',0x4f5f2f0:'voice readiness',0x524a00:'compressed voice',
     0x43aba50:'alternate voice',0x78fe0:'rotate voice slots',0x4e626e0:'advance without mix',
@@ -99,7 +108,9 @@ FUNCTIONS = {
     0x2433b00:'station admission',0x262b70:'detach station candidate',
 }
 # These leaf bodies have no PE unwind record. Bounds are exclusive.
-LEAF = {0x4ee89c0:0x4ee89d2,0x55cbed0:0x55cbed7,0x55cbee0:0x55cbee8,0x43aba00:0x43aba08,
+LEAF = {0x4da28f0:0x4da2914,0x4dc3790:0x4dc37b4,0x4ea6020:0x4ea603f,
+        0x4daf250:0x4daf26f,0x5271650:0x527166e,0x4eef150:0x4eef169,
+        0x4ee89c0:0x4ee89d2,0x55cbed0:0x55cbed7,0x55cbee0:0x55cbee8,0x43aba00:0x43aba08,
         0x4dcc4b0:0x4dcc4c7,0x4dcc4d0:0x4dcc4f8,0x4dccae0:0x4dccae5,
         0x4dccaf0:0x4dccb11,0x4dccb20:0x4dccb41,0x4dcd240:0x4dcd251,0x4e4c9d0:0x4e4c9e2,
         0x4fffa40:0x4fffa45,0x4fffa50:0x4fffa55,0x4eef9a0:0x4eefc10,
@@ -111,7 +122,9 @@ LEAF = {0x4ee89c0:0x4ee89d2,0x55cbed0:0x55cbed7,0x55cbee0:0x55cbee8,0x43aba00:0x
         0x4da31b0:0x4da323a,0x4eed290:0x4eed2fe, 0x7a980:0x7a9e4, 0x7abd0:0x7abf6,
         0x4eedd80:0x4eedd8f,0x4da4540:0x4da455e,0x4da4590:0x4da459d,
         0x4da9610:0x4da9621,0x4eef370:0x4eef394,0x51d3c80:0x51d3ca7}
-ROOTS = {0xab73aa0:'audio handle pools',0xab73a88:'pool stride',0x9ae9950:'command queue table',0x9ae9958:'queue count',0xa923120:'audio buffers',
+ROOTS = {0xaa3692e:'ScannerFE slot',0xaa36930:'ScannerPos slot',0xaa36934:'Speech slot',
+         0xaa36932:'SFX Mix slot',0xaa36924:'Spatial_Reverb slot',0xaa36928:'Delay_Reflection slot',
+         0xab73c10:'listener groups',0x7c331c8:'selector flags',0xab73aa0:'audio handle pools',0xab73a88:'pool stride',0x9ae9950:'command queue table',0x9ae9958:'queue count',0xa923120:'audio buffers',
          0xab5cdf8:'radio',0xab7eca0:'subtitles',0x9af29f8:'nodes',0x9aeb630:'node mask',
          0xa924088:'mixer',0xa9246e8:'banks',0x9ac81c0:'bus links',0x9ab81c0:'gain table',
          0xaa282f8:'categories',0x9f148e8:'resolved categories',0x9f15e94:'settings'}
