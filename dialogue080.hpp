@@ -272,6 +272,7 @@ public:
         Choice line;
         bool done{},blocked{},waiting{};
         uint64_t deadline{};
+        bool resume{};
     };
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool presenting(uint64_t token) const {return contains(token)&&!own_->retiring;}
@@ -295,7 +296,10 @@ public:
             if(check==TextCheck::match){record(trace,"visible");own_->seen=true;}
             if(check==TextCheck::different){record(trace,"text_mismatch");own_.reset();return;}
         }
-        bool native=s.story_visible||s.pending>unsigned(s.own_pending_record!=0);
+        // Native requests can be cancelled or rejected without ever entering
+        // a display vector. A queued ID must not retire an active line.
+        const bool native=s.story_visible;
+        const bool queuedOther=s.pending>unsigned(s.own_pending_record!=0);
         voice::Lines originals;
         if(native&&std::any_of(options.begin(),options.end(),[](auto p){
             return !p->done&&p->line.kind>=2;
@@ -313,14 +317,21 @@ public:
         for(auto p:options){
             const auto& c=p->line;
             if(p->done)continue;
+            if(p->resume&&native)continue;
+            p->resume=false;
             if(native){
-                if(!p->blocked)trace.event("native_priority",c);
+                if(!p->blocked)trace.event(c.kind<2?"native_priority":"native_overlap",c);
                 p->blocked=true;
                 if(c.kind<2)p->done=true;
                 else if(originals.contains(c.plain)){
                     trace.event("native_same_text",c);p->done=true;
                 }
-                if(s.story_visible||p->done||!contains(c.token))continue;
+                if(p->done)continue;
+            }
+            // Wait for unrelated pending requests before adding a new line.
+            if(queuedOther&&!contains(c.token)){
+                if(!p->waiting)trace.event("queue_wait",c);
+                p->waiting=true;continue;
             }
             if(c.position>=c.end||(p->deadline&&trace.now>=p->deadline)){p->done=true;continue;}
             if(!contains(c.token)&&c.end-c.position<30){
@@ -350,11 +361,18 @@ public:
             bool present=s.own_active_record||s.own_pending_record;
             if(present&&same&&!o.retiring&&now<o.end_us)return;
             if(present){
+                if(!o.retiring){
+                    for(const auto& old:submitted){
+                        bool kept=std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){return x.token==old.token;});
+                        if(!kept)trace.event(native&&old.kind<2?"end_native":
+                            now>=o.end_us?"end_timer":"end_selection",old,o.id);
+                    }
+                }
                 o.retiring=true;
                 if(s.own_pending_record)return;
                 remove_ours(s,now);
                 if(unavailable_){record(trace,"remove_fault");return;}
-                if(!o.last_removal||nextLines.empty()||native||s.pending)return;
+                if(!o.last_removal||nextLines.empty()||s.pending)return;
                 // Removal and replacement go to separate native queues in this
                 // callback. Ignore only the exact outgoing ID during the swap.
                 outgoing=o.id;outgoingManager=o.manager;outgoingUntil=trace.now+250;
@@ -362,13 +380,19 @@ public:
             }else{
                 record(trace,o.seen?"retired":"not_confirmed");
                 if(same&&!o.retiring){
+                    if(native&&std::all_of(nextLines.begin(),nextLines.end(),[](auto& c){return c.kind>=2;})){
+                        // If the game evicts a background row, do not fight it.
+                        // Retry on the current position after the story ends.
+                        for(auto p:options)if(contains(p->line.token))p->resume=true;
+                        own_.reset();return;
+                    }
                     for(auto p:options)if(contains(p->line.token))p->done=true;
                     own_.reset();return;
                 }
             }
             own_.reset();
         }
-        if(nextLines.empty()||native||s.pending||!s.remove_queue_has_room||duration<30)return;
+        if(nextLines.empty()||s.pending||!s.remove_queue_has_room||duration<30)return;
         uint32_t next{},queued{},id{};
         uintptr_t manager{};
         if(!read(base_+next_id_rva,next)||next!=s.next_id||

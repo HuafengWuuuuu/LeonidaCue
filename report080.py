@@ -41,6 +41,6 @@ def inspect(path):
               '峰值 ms',max([int(r['value']) for r in rows if r['event']=='peak_us'] or [0])/1000)
     print('仅统计游戏显示列表及文本匹配，不代表玩家目视确认或全游戏覆盖率。')
 if __name__=='__main__':
-    f=Path(sys.argv[1]) if len(sys.argv)>1 else max(ROOT.glob('LC08[01]-*.tsv'),key=lambda p:p.stat().st_mtime_ns,default=None)
+    f=Path(sys.argv[1]) if len(sys.argv)>1 else max(ROOT.glob('LC08[012]-*.tsv'),key=lambda p:p.stat().st_mtime_ns,default=None)
     if not f:raise SystemExit('No 0.8.x session yet')
     inspect(f)

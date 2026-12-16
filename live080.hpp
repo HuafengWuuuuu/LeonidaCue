@@ -23,6 +23,7 @@ struct Live {
     struct Radio {
         U station{},track{},control=NA,ms=NA,duration{};
         Handle car{};
+        U tuned{};
     } previous;
     static bool read(P addr,auto& v){
         SIZE_T n{};
@@ -44,14 +45,14 @@ struct Live {
         U station=one(0x0329d4db2fc4c2d5ull);
         U tuned=one(0x54a9d57abe784094ull,{car.a,car.b});
         if(!station||station==NA||one(0x383462bd52ad0e50ull,{car.a,car.b})!=station||
-            (tuned&&tuned!=station))return {};
+            tuned==NA)return {};
         P mgr{},vt{},st{},asset{},again{};U name{};H ctrl{};B on{};
         if(!read(base+0xab5cdf8,mgr)||!read(mgr,vt)||vt!=base+0x61da110||
            !read(mgr+0xf60,st)||!read(mgr+0x1000,on)||on!=1||
            !read(st+0x360,asset)||!read(asset+8,name)||name!=station||
            !read(st+8,ctrl)||ctrl>204||!read(mgr+0xf60,again)||st!=again)return {};
         Radio r{station,one(0x82c12348be8ef532ull,{station}),ctrl};
-        r.car=car;
+        r.car=car;r.tuned=tuned;
         float t=std::bit_cast<float>(one(0x9f04fc8ddb7dc4caull,{station}));
         float d=std::bit_cast<float>(one(0xbd161dcea2827a85ull,{station}));
         if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
@@ -83,10 +84,25 @@ struct Live {
         k.extent=layered?f.channels:id.size;k.layout=layered?37:2;
         return k;
     }
+    static bool podcast(const Radio& r,const cue080::Entry& e,const Frame& f){
+        // In the observed podcast player the car retains the last tuned FM
+        // station. Require a matching live program, duration and clock instead.
+        if(r.station!=0x48548c26||r.control!=153||e.kind!=2||!e.track||
+           e.track!=r.track||r.ms==NA||!r.duration||!f.id.rate||!f.channels)return false;
+        P expected=P(f.id.length)*1000/(P(f.id.rate)*f.channels);
+        return expected<=P(r.duration)+2&&P(r.duration)<=expected+2;
+    }
     void observe(U j,const Frame& f,bool layered,U control,const Radio& r,std::vector<Ticket*>& options){
         auto& s=states[j];auto& old=s.prev;
         bool reset=!s.last||f.id!=old.id||f.channels!=old.channels||f.sample<old.sample||
             f.ms-s.last>150||s.control!=control;
+        if(reset&&s.last&&layered&&s.match&&s.match->track&&s.match->track==r.track&&
+           s.match->key==key(f,true)&&s.station==r.station&&r.car==previous.car&&
+           s.control==control&&s.advanced&&f.ms-s.advanced<=145&&previous.ms!=NA&&
+           r.ms!=NA&&r.ms>previous.ms&&r.ms-previous.ms<=300){
+            // A new decoder for the same stem keeps the original ticket.
+            old=f;s.last=f.ms;reset=false;
+        }
         if(reset){
             // A rotating decoder is not a new conversation. Only carry identity
             // across a gap when both native clocks and the resource agree.
@@ -105,16 +121,18 @@ struct Live {
         old=f;s.last=f.ms;
         if(!e)return;
         ++hits;
-        U pos=U(P(f.sample)*1000/f.id.rate);
+        // ADAT stems count interleaved samples, including both stereo channels.
+        U pos=U(P(f.sample)*1000/(P(f.id.rate)*(layered?f.channels:1)));
         if(e->kind>=2){
-            if(!r.station||r.control!=control||(e->track&&r.track!=e->track)){
+            if(!r.station||r.control!=control||(e->track&&r.track!=e->track)||
+               (r.tuned&&r.tuned!=r.station&&!(layered&&podcast(r,*e,f)))){
                 s.ticket={};s.advanced=0;return;
             }
             if(s.station!=r.station||previous.car!=r.car||previous.track!=r.track){
                 s.ticket={};s.advanced=0;moving=false;
             }
             s.station=r.station;
-            if(e->kind==3){
+            if(e->kind==3||(e->kind==2&&e->track&&layered)){
                 if(r.ms==NA||previous.ms==NA||!e->track)return;
                 if(r.ms<previous.ms||r.ms-previous.ms>1200){s.advanced=0;s.ticket={};return;}
                 moving=moving&&r.ms>previous.ms;
@@ -165,6 +183,25 @@ struct Live {
         options.push_back(&t);
         trace.event("read_gap",t.line,j,trace.now-s.advanced);
     }
+    // Keep an already verified program across a short decoder hand-off only.
+    // Never start a track from the station clock or advance it with wall time.
+    void retainProgram(const Radio& r,std::vector<Ticket*>& options){
+        if(!r.station||!r.track||r.ms==NA||previous.ms==NA||r.ms<=previous.ms||
+           r.ms-previous.ms>300||r.track!=previous.track||r.station!=previous.station||
+           r.control!=previous.control||r.car!=previous.car)return;
+        for(auto& [j,s]:states){
+            auto& t=s.ticket;
+            if(!s.match||s.match->kind<2||s.match->track!=r.track||!mayHold(s,r,trace.now)||
+               !ui->presenting(t.line.token)||r.ms<t.line.start||r.ms>=t.line.end||
+               (r.tuned&&r.tuned!=r.station&&!podcast(r,*s.match,s.prev)))continue;
+            if(std::any_of(options.begin(),options.end(),[&](auto p){
+                return p==&t||p->line.id==t.line.id;
+            }))continue;
+            t.line.position=r.ms;
+            trace.event("program_clock",t.line,j,trace.now-s.advanced);
+            options.push_back(&t);
+        }
+    }
     void scan(const Radio& r,std::vector<Ticket*>& options){
         Pool pool{};Block<256> bits;Block<2048> types;P banks{};
         auto reader=[](P addr,auto& v){return read(addr,v);};
@@ -187,15 +224,19 @@ struct Live {
             }
             auto link=route(base,node,reader);
             if(link.paused<0){retry(j,n,r,options);continue;}
-            if(link.paused||link.control!=ctrl)continue;
+            if(link.paused||link.control!=ctrl){
+                if(auto it=states.find(j);it!=states.end())it->second.advanced=0;
+                continue;
+            }
             auto before=options.size();
             ++reads;observe(j,f,layered,ctrl,r,options);
             if(options.size()!=before&&options.back()->line.kind==0){
                 auto& state=states[j];
                 auto& line=options.back()->line;
-                if(trace.now-state.mixed>=100||state.measuredToken!=line.token){
+                if(trace.now-state.mixed>=40||state.measuredToken!=line.token){
                     state.mixed=trace.now;state.measuredToken=line.token;
-                    if(!sampled){sampled=true;mix.begin(base,reader);}
+                    if(!sampled)sampled=mix.begin(base,reader);
+                    if(!sampled){trace.event("route_unknown",line,j);continue;}
                     auto sends=mix.sample(f,line.token,meters,reader);
                     if(sends.empty())trace.event("route_unknown",line,j);
                     for(auto& a:sends){
@@ -222,7 +263,7 @@ struct Live {
         if(one(0x6f9a64f38e2b40a7ull)==0&&one(0xe140157f368c1995ull)!=1){
             auto player=query(0x6471f11ff69d8a77ull,{},2);
             if(player.a&&one(0xd1f0e9882bd42914ull,{player.a,player.b})==1){
-                radio=carRadio(player);scan(radio,options);
+                radio=carRadio(player);scan(radio,options);retainProgram(radio,options);
             }
         }
         if(radio.station!=previous.station||radio.track!=previous.track){

@@ -46,6 +46,10 @@ struct FakeUI {
         put(m+12,1u);put(m+0x5c,1u);put(table+48,P(combined.data()));put(table+56,H(combined.size()));
         log.now+=50;ui.tick(v,log);
         assert(ui.own_->seen&&!ui.own_->retiring);
+        // An unrelated request may be cancelled before the next draw.
+        put(m+0x114,1u);put(m+0x120,901u);
+        ui.tick(v,log);assert(!a.done&&!song.done&&!ui.own_->retiring);
+        put(m+0x114,0u);
         auto due=a.deadline;
         Live::Source src{};src.ticket=a;src.advanced=log.now;
         assert(Live::mayHold(src,{},log.now+100)&&!Live::mayHold(src,{},log.now+146));
@@ -56,6 +60,16 @@ struct FakeUI {
         assert(a.deadline==due&&!a.done&&!song.done);
         log.now+=30;put(m+0x114,1u);put(m+0x120,124u);
         ui.tick(v,log);assert(ui.own_&&!ui.own_->retiring&&!a.done);
+        // Genuine story dialogue takes precedence over speech, not music.
+        put(m+0x114,0u);put(m+0x5c,0u);id=500;put(mem+ui.next_id_rva,501u);
+        v={&song};log.now+=50;ui.tick(v,log);
+        assert(ui.own_&&ui.own_->text==song.line.text&&!song.done);
+        U displayed[2]={500,501};put(m+8,2u);put(m+12,2u);put(m+16,P(displayed));
+        put(m+0x5c,1u);id=501;put(table+16,id);
+        h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;table[0]=h&127;
+        put(table+48,P(song.line.text.data()));put(table+56,H(song.line.text.size()));
+        log.now+=40;ui.tick(v,log);
+        assert(ui.own_&&ui.own_->seen&&!ui.own_->retiring&&!song.done);
         VirtualFree(mem,0,MEM_RELEASE);
     }
 };
@@ -97,8 +111,30 @@ static void replay(Live& live,const char* path){
     std::cout<<"concurrent frames npc/npc "<<twoNpc<<" npc/radio "<<combined<<std::endl;
     for(int k=0;k<4;++k)std::cout<<"replay kind "<<k<<" assets "<<assets[k].size()<<" cues "<<cues[k].size()<<std::endl;
 }
+static void radioReplay(Live& live,const char* file){
+    std::ifstream in(file);assert(in);
+    Live::Radio r{},last{};
+    Frame f{};U node{},gen{};P prevMs{};
+    f.id.ord=1;
+    std::map<U,std::set<U>> seen;
+    while(in>>f.ms>>node>>gen>>f.id.stream>>f.id.length>>f.id.rate>>f.channels>>f.sample>>
+          r.control>>r.station>>r.tuned>>r.track>>r.ms>>r.duration>>r.car.a){
+        if(f.ms!=prevMs){live.previous=last;last=r;prevMs=f.ms;}
+        f.id.clip=gen;
+        live.trace.now=f.ms;
+        std::vector<NativeDialogue::Ticket*> opts;
+        live.observe(node,f,true,r.control,r,opts);
+        for(auto t:opts){
+            auto& v=t->line;
+            if(live.states[node].match->track)assert(v.position==r.ms);
+            seen[r.track].insert(v.cue);
+        }
+    }
+    for(auto& [track,lines]:seen)std::cout<<std::hex<<track<<std::dec<<" "<<lines.size()<<" cues"<<std::endl;
+}
 int main(int argc,char** argv){
     Live live;assert(live.catalog.open("build/catalog.bin"));
+    if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay080.txt");return 0;}
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
@@ -142,6 +178,19 @@ int main(int argc,char** argv){
     };
     run(12);run(12);assert(opts.empty());run(13);run(13);assert(opts.size()==1);
     assert(opts.front()->line.text.starts_with("♪ ")&&opts.front()->line.id=="1c5fa59e");
+    auto songToken=opts.front()->line.token;
+    f.id.decoder=123456;run(13);
+    assert(opts.size()==1&&opts.front()->line.token==songToken);
     ++r.track;run(13);assert(opts.empty());
+    f.id.stream=0x110a98de;f.id.length=58002944;f.sample=23624640;
+    r={3419052712u,0xabe3d7fd,29,246218,604197};
+    run(29);run(29);assert(opts.size()==1&&opts.front()->line.position==246258);
+    r.tuned=999;run(29);assert(opts.empty());
+    f.id.stream=0x105a2f88;f.id.length=31953966;f.sample=480000;f.ms+=100;
+    r={0x48548c26,0xe7eeafb7,153,5100,332853};r.tuned=4060620853u;
+    run(153);run(153);assert(opts.size()==1&&opts.front()->line.position==5140);
+    ++r.track;run(153);assert(opts.empty());--r.track;r.duration+=500;
+    run(153);assert(opts.empty());r.duration-=500;r.station=44;
+    run(153);assert(opts.empty());
     std::cout<<"PASS real keys, consumption, background exclusion, lyrics, native priority and visibility\n";
 }
