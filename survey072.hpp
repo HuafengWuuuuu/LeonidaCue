@@ -128,6 +128,58 @@ struct Probe {
       U(a.read<cap&&a.write<cap&&a.available<=cap&&!(a.read&1))});
   }
  }
+ // Bus sweeps are less frequent than input sweeps. Sample only the
+ // referenced stages here, inside the interval bracketed by mixTick.
+ std::array<bool,256> requested{};
+ void routeBuses(){
+  for(U i=0;i<requested.size()&&i<busCount;i++){
+   if(!requested[i])continue;
+   if(expired()){bad(59,i);break;}
+   Block<0x1a4> b;
+   if(!rd(outputs+P(i)*0x820+0x670,b)||b.at<U>(0x164)!=i||b.at<U>(0x160)>16){
+    bad(49,i);continue;
+   }
+   U present=0;
+   for(U c=0;c<b.at<U>(0x160);++c)if(b.at<P>(c*8))present|=1u<<c;
+   row(Extra,i,0x700,{0x7e4,mixTick,b.at<U>(0x1a0),b.at<U>(0x160),
+       b.at<U>(0x174),present,b.at<U>(0x188)});
+  }
+ }
+ // For inputs, bind to the input generation and buffer read during this
+ // sweep. A previous node scan may be tens of milliseconds out of date.
+ void selectors(P p,U id,U gen,bool inputPass,U buffer=NA){
+  Block<0x24c> a,b;
+  if(pool.stride<sizeof a||!rd(p,a)||a.at<P>(0)!=base+0x65f4d30||
+     a.at<B>(0x36)!=3||a.at<U>(0x240)>32||
+     (inputPass&&buffer!=a.at<H>(8))||!rd(p,b)||b.at<P>(0)!=a.at<P>(0)||
+     b.at<B>(0x36)!=3||a.at<U>(0x240)!=b.at<U>(0x240)||a.at<H>(8)!=b.at<H>(8)||
+     a.at<U>(0x248)!=b.at<U>(0x248)||a.at<B>(0x38)!=b.at<B>(0x38)||
+     std::memcmp(a.bytes.data()+0x40,b.bytes.data()+0x40,16*a.at<U>(0x240))){
+    bad(inputPass?48:34,id);return;
+  }
+  U sub=inputPass?0x500:0x100;
+  row(Extra,id,sub,{0x240,gen,a.at<U>(0x240),a.at<H>(8),a.at<B>(0x38),a.at<U>(0x248)});
+  for(U slot=0;slot<a.at<U>(0x240);++slot){
+   U off=0x40+16*slot;
+   U upstream=a.at<H>(off+10);
+   if(inputPass&&upstream<requested.size())requested[upstream]=true;
+   row(Extra,id,sub+0x100+slot,{off,gen,a.at<H>(off+10),a.at<U>(off),a.at<U>(off+4),a.at<H>(off+8)});
+  }
+ }
+ // Observe dispatch conditions, not a claim that the output call occurred.
+ void outputBranch(){
+  P vt{},fn{},sink{},out{},post{};U last{},tick{},count=NA;Block<2> switches;
+  Block<2> conditions;U ba=NA,bb=NA;
+  if(!rd(mixer,vt)||!vt||!rd(vt+0xa8,fn)||!rd(mixer+8,sink)||
+     !rd(mixer+0x3cdfa,switches)||!rd(mixer+0x154c,last)||
+     !rd(mixer+0x18,out)||out!=outputs||!rd(vt+0x80,post)){bad(57);return;}
+  if(vt==base+0x65f48b0&&post==base+0x5267350){
+   if(!rd(mixer+0x3ceba,conditions)||!rd(mixer+0x3d3fc,count)){bad(58);return;}
+   ba=conditions.at<B>(0);bb=conditions.at<B>(1);
+  }
+  if(!rd(mixer+0x1548,tick)){bad(57);return;}
+  row(Extra,0,0x400,{0x3cdfa,mixTick,tick,rva(fn),switches.at<B>(0),switches.at<B>(1),U(sink!=0),last,rva(post),ba,bb,count});
+ }
  void node(U j){
   if(!(active.bytes[j/8]&(1u<<(j%8))))return;
   ++nNodes;P p=pool.base+P(j)*pool.stride;
@@ -140,23 +192,7 @@ struct Probe {
   row(Node,j,0,{gen,kind,vt,output(8),output(10),output(12),output(14)});
   if(kind==1&&vt==0x65f4ad0)stageNodes.push_back(j);
   if(!standalone){
-   if(kind==3&&n.at<B>(0x36)==3&&pool.stride>=0x244){
-    // 4dcee00 reads up to 32 fixed descriptors. Store only bus ID,
-    // selected channels and half-precision gain. No raw sound or pointers.
-    Block<0x244> a,b;
-    if(!rd(p,a)||!rd(p,b)||a.at<P>(0)!=n.at<P>(0)||b.at<P>(0)!=n.at<P>(0)||
-       a.at<B>(0x36)!=3||b.at<B>(0x36)!=3||a.at<U>(0x240)>32||
-       a.at<U>(0x240)!=b.at<U>(0x240)||a.at<H>(8)!=b.at<H>(8)||
-       a.at<B>(0x38)!=b.at<B>(0x38)||
-       std::memcmp(a.bytes.data()+0x40,b.bytes.data()+0x40,16*a.at<U>(0x240))){
-        bad(34,j);return;
-    }
-    row(Extra,j,0x100,{0x240,gen,a.at<U>(0x240),a.at<H>(8),a.at<B>(0x38)});
-    for(U slot=0;slot<a.at<U>(0x240);++slot){
-     U off=0x40+16*slot;
-     row(Extra,j,0x200+slot,{off,gen,a.at<H>(off+10),a.at<U>(off),a.at<U>(off+4),a.at<H>(off+8)});
-    }
-   }
+   if(kind==3)selectors(p,j,gen,false);
    if(kind==0)bad(21,j);
    if(kind==1&&vt==0x65f4ad0)row(Extra,j,8,{0x108,n.at<U>(0x108),n.at<U>(0x10c),n.at<U>(0x1ec)});
    return;
@@ -270,6 +306,7 @@ struct Probe {
    if(id>=4096||!rd(base+0x9ac81c0+id*32+24,w)||(w&65535)!=i){bad(44,i);continue;}
    U dst=w>>16&255,channels=1+(w>>24&63);
    if(channels>16||dst>=busCount){bad(45,i);continue;}
+   requested[dst]=true;
    U ramp=0,inv=w>>30&1;
    for(U c=0;c<channels;c++){
     float a=s.at<float>(4*c),b=s.at<float>(64+4*c);
@@ -280,6 +317,8 @@ struct Probe {
    auto& r=row(SendState,i,j,{gen,id,dst,channels,w,inv,ramp});
    for(U o:{0u,64u})for(U c=0;c<channels;c++)r.x[r.n++]=s.at<U>(o+c*4);
   }
+  if(buffer<65535&&node<pool.count&&node<kinds.bytes.size()&&kinds.bytes[node]==3)
+   selectors(pool.base+P(node)*pool.stride,i,gen,true,buffer);
   P again{};Block<16> tail;
   if(!rd(addr+0x240,again)||again!=table||!rd(addr+0x5f0,tail)||std::memcmp(tail.bytes.data(),v.bytes.data()+0x5f0,16)){
    page->count=before;bad(47,i);
@@ -294,7 +333,12 @@ struct Probe {
    U(b.at<int>(0x7e4)<0),b.at<B>(0x806),b.at<B>(0x80c),mixTick});
   if(id!=i||ch>16||n>16){bad(51,i);return;}
   for(U o:{0x90u,0x2d0u})for(U c=0;c<ch;c++)r.x[r.n++]=b.at<U>(o+4*c);
-  row(Extra,i,0x300,{0x802,b.at<B>(0x802),b.at<B>(0x80a),b.at<U>(0x7e4),mixTick});
+  U present=0,valid=0;
+  for(U c=0;c<ch;++c){
+   if(b.at<P>(0x670+8*c))present|=1u<<c;
+   if(b.at<H>(0x628+2*c)!=0xffff)valid|=1u<<c;
+  }
+  row(Extra,i,0x300,{0x802,b.at<B>(0x802),b.at<B>(0x80a),b.at<U>(0x7e4),mixTick,b.at<B>(0x808),b.at<B>(0x809),present,valid});
   for(U j=0;j<n;j++){
    U edge=b.at<H>(0x4e8+2*j);Block<12> a,check;
    P link=base+0x9ac81c0+32*edge+20;
@@ -404,8 +448,11 @@ struct Probe {
     !rd(mixer+0x1540,inCount)||!rd(mixer+0x1548,mixTick)){bad(54);break;}
    if(mod==Inputs){
     if(!rd(base+0x9aea944,masks)){masks={};bad(56);}
+    requested.fill(false);requested[0]=true;
     row(MixerState,0,0,{inCount,busCount,mixTick});
     sweep(U(inCount)+205,level>=5?50:25,[&](U i){if(i<inCount)input(i);else control(i-inCount);});
+    routeBuses();
+    outputBranch();
    }else sweep(busCount,level>=4?150:50,[&](U i){bus(i);});
    break;
   case Cats:
