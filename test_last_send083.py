@@ -82,6 +82,21 @@ class LastSend(unittest.TestCase):
         self.assertEqual(self.ins(0x4de64c1), ('vmovaps', 'xmm1, xmm7'))
         self.assertEqual(self.ins(0x4de64c5), ('vmovaps', 'xmm2, xmm6'))
 
+    def test_meter_guards_match_local_image(self):
+        import re
+        from pathlib import Path
+        text = Path('level083.hpp').read_text(encoding='utf-8-sig')
+        checks = re.findall(r'matches\((0x[0-9a-f]+),\{([^}]+)\}', text)
+        self.assertEqual(len(checks), 4)
+        for rva, data in checks:
+            pos = self.g.offset(int(rva, 16))
+            expected = bytes(int(b, 0) for b in data.split(','))
+            self.assertEqual(self.g.m[pos:pos+len(expected)], expected)
+        from capture import joaat
+        for group in ('SpchDsp', 'RadioDjSc'):
+            for i in range(8):
+                self.assertIn(hex(joaat(f'{group}_{i}')), text)
+
     def test_filter_order(self):
         masks = []
         for a, n, op, v in self.g.instructions(0x4dcc3ef, 0x52):

@@ -11,10 +11,17 @@ Push-Location $PSScriptRoot
 try {
     $opts=@('/nologo','/EHsc','/std:c++20','/utf-8','/O2','/MT','/W3')
     New-Item -ItemType Directory -Force build | Out-Null
-    foreach($unit in 'bridge','test_capture','test080','test_voice','test_priority','test_mix'){
+    $mh=@()
+    foreach($part in 'buffer','hook','trampoline','hde/hde64'){
+        $obj="build\mh_$($part.Split('/')[-1]).obj"
+        & cl.exe /nologo /c /O2 /MT /W3 "third_party/minhook/src/$part.c" "/Fo$obj"
+        if($LASTEXITCODE){throw "MinHook build failed: $part"}
+        $mh+=$obj
+    }
+    foreach($unit in 'test_level','bridge','test_capture','test080','test_voice','test_priority','test_mix'){
         if($TestOnly -and $unit -ne 'test080'){continue}
         [string[]]$flags=if($unit -eq 'bridge'){@('/LD','/link','/OUT:build\LeonidaAudioBridge.asi','/IMPLIB:build\bridge.lib')}else{@("/Febuild\$unit.exe")}
-        & cl.exe @opts "$unit.cpp" "/Fobuild\$unit.obj" @flags
+        & cl.exe @opts "$unit.cpp" @mh "/Fobuild\$unit.obj" @flags
         if($LASTEXITCODE){throw "build failed: $unit"}
     }
 }finally{Pop-Location}

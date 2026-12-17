@@ -184,7 +184,22 @@ struct Runtime {
  fs::path root;std::unique_ptr<Session> session;std::unique_ptr<Collector> probe;
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
- bool held{},unsupported{};
+ bool held{},unsupported{},panel{};
+ bool keysHeld[5]{};
+ bool controls(bool local,bool f11,bool up,bool down,bool home,bool end,bool record){
+  if(toggle(f11,local)){panel=!panel;notify=0;}
+  bool keys[]={up,down,home,end,record};
+  bool hit[5]{};
+  for(int i=0;i<5;i++){
+   hit[i]=keys[i]&&!keysHeld[i]&&local&&panel;keysHeld[i]=keys[i];
+  }
+  if(hit[0]||hit[1]||hit[2]||hit[3]){
+   live.threshold.change(2*(int(hit[0])-int(hit[1])),hit[2],hit[3]);
+   live.trace.event("level_setting",{},live.threshold.enabled,U(-live.threshold.db));
+   notify=0;
+  }
+  return hit[4];
+ }
  void begin(P now){
   probe=std::make_unique<Collector>();session=std::make_unique<Session>();
   auto ini=(root/L"leonida-diagnostics.ini").wstring();
@@ -195,12 +210,15 @@ struct Runtime {
  }
  void status(P now,const char* state){
   auto p=probe.get();auto s=session.get();
-  char buf[800],vol[32]="n/a";
+  char buf[1250],vol[32]="n/a";
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.3","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u})",
+  sprintf_s(buf,R"({"version":"0.8.3","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"enabled":%u,"meter":%u,"hook":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
-   s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0);
+   s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
+   U(panel),live.threshold.db,U(live.threshold.enabled),U(level::running.load()),live.hookStatus,
+   live.measured,live.suppressed,live.unknown,live.levels[0],live.levels[1],live.levels[2],live.levels[3],
+   level::faults.load(),level::skipped.load());
   host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+250;
  }
  bool toggle(bool down,bool local){
@@ -213,12 +231,18 @@ struct Runtime {
   auto now=us()/1000;
   bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+  auto key=[](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;};
+  bool old=panel;
+  bool capture=controls(pid==GetCurrentProcessId(),down,key(VK_PRIOR),key(VK_NEXT),
+       key(VK_HOME),key(VK_END),key(VK_CONTROL)&&key('R'));
   vise_target_image_info_v1 image{sizeof image};
   if(host->target_image(host->ctx,&image)==VISE_OK&&supported(image)){
    try{live.tick(root,image.base_address,now);}
    catch(...){live.disabled=true;live.trace.event("live_exception");}
   }
-  process(now,toggle(down,pid==GetCurrentProcessId()));
+  process(now,capture);
+  if(panel!=old&&!panel)status(now,"off");
+  else if(panel&&!session&&now>=notify)status(now,hide>now?(displayError?"error":"saved"):"ready");
  }
  void process(P now,bool edge){
   if(!session&&!edge){if(hide&&now>=hide){status(now,"off");hide=0;}return;}
@@ -230,7 +254,7 @@ struct Runtime {
   if(!session){begin(now);edge=false;}
   auto& s=*session;
   if(s.finished){
-   status(now,s.error?"error":"saved");hide=now+6000;session.reset();probe.reset();return;
+   displayError=s.error.load();status(now,s.error?"error":"saved");hide=now+6000;session.reset();probe.reset();return;
   }
   if(edge||now-began>=1800000)s.stop=true;
   if(s.stop||!s.opened){if(edge||now>=notify)status(now,s.stop?"saving":"starting");return;}
@@ -270,6 +294,6 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  if(result!=VISE_OK){delete rt;rt=nullptr;}return result;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
- api->unregister_tick(api->ctx,lc::tickToken);delete lc::rt;lc::rt=nullptr;
+ api->unregister_tick(api->ctx,lc::tickToken);lc::level::stop();delete lc::rt;lc::rt=nullptr;
 }
 

@@ -272,7 +272,7 @@ public:
         Choice line;
         bool done{},blocked{},waiting{};
         uint64_t deadline{};
-        bool resume{};
+        bool resume{},quiet{};
     };
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool confirmed(uint64_t token) const {return contains(token)&&own_->seen&&!own_->retiring;}
@@ -329,6 +329,7 @@ public:
                 }
                 if(p->done)continue;
             }
+            if(p->quiet)continue;
             // Wait for unrelated pending requests before adding a new line.
             if(queuedOther&&!contains(c.token)){
                 if(!p->waiting)trace.event("queue_wait",c);

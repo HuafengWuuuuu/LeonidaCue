@@ -20,7 +20,7 @@ foreach($dir in 'plugins','scripts'){
 foreach($old in 'plugins\fishsub-audio.asi','scripts\fishsub_audio.luau'){
     if(Test-Path -LiteralPath "$app\$old"){throw "Another subtitle module is active: $old"}
 }
-$files=[ordered]@{'build\catalog.bin'='plugins\LeonidaCue\catalog.bin';'diagnostic.luau'='scripts\diagnostic.luau';'build\LeonidaAudioBridge.asi'='plugins\LeonidaAudioBridge.asi'}
+$files=[ordered]@{'build\catalog.bin'='plugins\LeonidaCue\catalog.bin';'third_party\minhook\LICENSE.txt'='plugins\LeonidaCue\MinHook-LICENSE.txt';'diagnostic.luau'='scripts\diagnostic.luau';'build\LeonidaAudioBridge.asi'='plugins\LeonidaAudioBridge.asi'}
 foreach($src in $files.Keys){
     $null=Get-FileHash -LiteralPath "$PSScriptRoot\$src"
 }
@@ -29,6 +29,8 @@ if($folder.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected
 foreach($src in $files.Keys){
     $target=Join-Path $app $files[$src]
     if((Test-Path -LiteralPath $target) -and ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected linked file'}
+    if((Test-Path -LiteralPath $target -PathType Leaf) -and
+       (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath "$PSScriptRoot\$src").Hash){continue}
     $stage=$target+'.lc080-tmp'
     if(Test-Path -LiteralPath $stage){throw "Already staged: $stage"}
     Copy-Item -LiteralPath "$PSScriptRoot\$src" -Destination $stage

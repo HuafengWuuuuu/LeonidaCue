@@ -1,0 +1,141 @@
+#define LC_TEST
+#include "bridge.cpp"
+#include <cassert>
+#include <iostream>
+#include <random>
+using namespace lc;
+using namespace lc::level;
+
+static void put(P addr,U off,auto val){std::memcpy((void*)(addr+off),&val,sizeof val);}
+static U calls;
+static P got[6];
+__declspec(noinline) static void fakeSend(P input,U n,const float* x,P bus,const float* a,const float* b){
+    ++calls;got[0]=input;got[1]=n;got[2]=P(x);got[3]=bus;got[4]=P(a);got[5]=P(b);
+}
+static void checkEnergy(){
+    Block<0x820> target;
+    P bus=P(&target);
+    put(bus,0x7d0,16u);put(bus,0x7f8,1u);
+    for(U i=0;i<16;i++)put(bus,0x670+8*i,P(i+1));
+    float x[256]{},p[16]{},q[16]{};
+    x[0]=1;q[0]=1;
+    assert(energy(x,1,bus,q,p)==1.f/(256*256*256));
+    x[0]=0;x[255]=1;assert(energy(x,1,bus,q,p)==1.f/256);
+    q[0]=1e-5f;assert(energy(x,1,bus,q,p)==0);
+    q[0]=-1;assert(energy(x,1,bus,q,p)==0);
+    q[0]=1;
+    for(U offset:{0x802u,0x807u}){
+        put(bus,offset,B(1));assert(energy(x,1,bus,q,p)<0);put(bus,offset,B(0));
+    }
+    put(bus,0x670,P(0));assert(energy(x,1,bus,q,p)<0);put(bus,0x670,P(1));
+    assert(energy(x,17,bus,q,p)<0);
+    std::mt19937 rnd(83);std::uniform_real_distribution<float> val(-1,1);
+    for(int j=0;j<1000;j++){
+        U n=1+rnd()%16;
+        for(auto& v:x)v=val(rnd);
+        double best=0;
+        for(U i=0;i<n;i++){
+            q[i]=val(rnd);p[i]=j%2?q[i]:val(rnd);
+            if(std::max(p[i],q[i])<=1e-5f)continue;
+            double power=0;
+            for(int k=0;k<256;k++){
+                double y=x[k]*(p[i]+(double(q[i])-p[i])*(k+1)/256);
+                power+=y*y;
+            }
+            best=std::max(best,power/256);
+        }
+        assert(std::abs(energy(x,n,bus,q,p)-best)<1e-6);
+    }
+    std::cout<<"PASS 1000 ordinary sends versus sample-by-sample reference, ramp and exclusions\n";
+}
+static void checkPolicy(){
+    level::Decision d;level::Settings s;
+    Batch loud{.01f,1},soft{1e-9f,1},silence{0,1};
+    assert(!d.allow(1,1,{},s)&&!d.allow(1,50,soft,s));
+    assert(d.allow(1,100,loud,s));
+    assert(d.allow(1,150,silence,s)&&d.allow(1,200,{},s));
+    for(U t=250;t<=550;t+=50)assert(d.allow(1,t,soft,s));
+    assert(!d.allow(1,600,soft,s));
+    assert(d.allow(1,650,loud,s));
+    s.change(44);assert(!d.allow(1,700,loud,s));
+    s.change(-44);assert(d.allow(1,750,loud,s));
+    assert(!d.allow(2,800,{},s)&&d.allow(2,901,{},s));
+    s.change(0,true);assert(d.allow(3,1000,soft,s));
+    s.change(0,false,true);assert(!d.allow(3,1030,soft,s));
+    Runtime panel;
+    auto key=[&](bool local,bool f,bool up,bool down,bool home,bool reset,bool capture){
+        return panel.controls(local,f,up,down,home,reset,capture);
+    };
+    assert(!key(true,true,false,false,false,false,false)&&panel.panel&&!panel.session);
+    key(true,true,true,false,false,false,false);
+    key(true,false,true,false,false,false,false);
+    assert(panel.live.threshold.db==-58);
+    key(false,false,false,true,false,false,false);
+    assert(panel.live.threshold.db==-58);
+    key(true,false,false,false,true,false,false);
+    assert(!panel.live.threshold.enabled);
+    assert(key(true,false,false,false,false,true,true));
+    assert(panel.live.threshold.enabled&&panel.live.threshold.db==-60);
+    assert(!key(true,true,false,false,false,false,true)&&!panel.panel);
+    std::cout<<"PASS independent attack, release, gap, cue turnover and F11 settings\n";
+}
+static void checkIntegration(){
+    assert(!signatures(0));
+    assert(MH_Initialize()==MH_OK);
+    assert(MH_CreateHook((void*)&fakeSend,(void*)&onSend,(void**)&original)==MH_OK);
+    assert(MH_EnableHook((void*)&fakeSend)==MH_OK);
+    SendFn volatile dispatch=fakeSend;
+    Pool pool;
+    Block<512> nodes[4];
+    pool={P(nodes),4,512};image=P(&pool)-0x9af29f8;
+    Live live;
+    Block<0x820> target;
+    P bus=P(&target);
+    put(bus,0x7d0,3u);put(bus,0x7f8,1u);put(bus,0x670,P(1));
+    alignas(32) float x[256],g[16]{};
+    std::fill_n(x,256,.5f);
+    Block<0x600> input;
+    P in=P(&input);
+    put(in,0x5f4,7u);
+    running=true;
+    std::vector<Live::Ticket*> options;
+    for(U i=0;i<4;i++){
+        P node=P(&nodes[i]);
+        put(node,0,image+0x65f4e20);put(node,8,H(7));
+        auto& s=live.states[i];auto& id=s.prev.id;
+        id.node=node;id.clip=50+i;id.decoder=60+i;id.ord=1;
+        put(node,0x60,id.decoder);put(node,0x70,id.clip);put(node,0x68,65536u);
+        s.ticket.line.kind=i;s.ticket.line.token=i+1;
+        options.push_back(&s.ticket);
+    }
+    auto sample=[&](){live.trace.now=us()/1000;live.applyLevels(options);};
+    sample();
+    U routes[]={hash("spchdsp_2"),hash("speech"),hash("radiodjsc_7"),hash("radiodjsc_3")};
+    for(U i=0;i<4;i++){
+        put(in,0x5f8,H(i));
+        put(bus,0x810,hash("delay_reflection"));
+        g[0]=1;dispatch(in,3,x,bus,g,g);
+        put(bus,0x810,routes[i]);
+        g[0]=i%2?.5f:.00001f;
+        dispatch(in,3,x,bus,g,g);
+        assert(got[0]==in&&got[1]==3&&got[2]==P(x)&&got[3]==bus&&got[4]==P(g)&&got[5]==P(g));
+    }
+    sample();
+    assert(calls==8&&live.measured==4&&live.suppressed==2&&!faults.load());
+    for(U i=0;i<4;i++)assert(options[i]->quiet==(i%2==0));
+    put(bus,0x802,B(1));
+    dispatch(in,3,x,bus,g,g);sample();
+    assert(live.measured==1&&live.levels[3]==-120);
+    put(bus,0x802,B(0));
+    put(bus,0x807,B(1));
+    dispatch(in,3,x,bus,g,g);sample();assert(!live.measured);
+    put(bus,0x807,B(0));
+    put(P(&nodes[3]),0x70,P(999));
+    dispatch(in,3,x,bus,g,g);sample();assert(!live.measured);
+    running=false;sample();for(auto t:options)assert(!t->quiet);
+    assert(MH_DisableHook((void*)&fakeSend)==MH_OK);
+    dispatch(in,3,x,bus,g,g);assert(calls==12);
+    assert(MH_Uninitialize()==MH_OK);
+    std::cout<<"PASS local send callback, all 4 kinds, simultaneous levels, reuse, bypass and unchanged forwarding\n";
+}
+int main(){checkEnergy();checkPolicy();checkIntegration();}

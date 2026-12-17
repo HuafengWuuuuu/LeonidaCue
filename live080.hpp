@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue080.hpp"
+#include "level083.hpp"
 namespace lc {
 struct Live {
     using Ticket=NativeDialogue::Ticket;
@@ -7,6 +8,8 @@ struct Live {
     cue080::Trace trace;
     std::unique_ptr<NativeDialogue> ui;
     struct Source {
+        level::Decision volume;
+        P logged{};
         Frame prev{};
         const cue080::Entry* match{};
         Ticket ticket{};
@@ -16,6 +19,37 @@ struct Live {
     };
     std::map<U,Source> states;
     Meters meters{};
+    level::Settings threshold;
+    U hookStatus=99,measured{},suppressed{},unknown{};
+    int levels[4]{-121,-121,-121,-121};
+    void applyLevels(std::vector<Ticket*>& options){
+        std::fill_n(levels,4,-121);
+        measured=suppressed=unknown=0;
+        for(auto t:options){
+            t->quiet=false;
+            if(t->done||!level::running||t->line.kind>3)continue;
+            for(auto& [index,s]:states){
+                if(&s.ticket!=t||index>=2048)continue;
+                auto& c=t->line;
+                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),c.token,trace.now);
+                auto& d=s.volume;
+                bool newLine=d.token!=c.token,was=d.visible,known=d.known;
+                bool allowed=d.allow(c.token,trace.now,b,threshold);
+                t->quiet=!allowed;
+                if(b.count){
+                    ++measured;
+                    levels[c.kind]=std::max(levels[c.kind],int(std::round(10*std::log10(std::max(1e-12f,b.power)))));
+                }else ++unknown;
+                if(!allowed)++suppressed;
+                if(newLine||was!=allowed||known!=d.known||trace.now-s.logged>=500){
+                    trace.event(!threshold.enabled?"level_off":!b.count?"level_unknown":
+                        allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
+                    s.logged=trace.now;
+                }
+                break;
+            }
+        }
+    }
     P serial{},lastScan{},summary{},cost{},peak{};
     U scans{},reads{},hits{},progress{},lines{},failures{};
     bool initialized{},disabled{};
@@ -303,6 +337,10 @@ struct Live {
                 disabled=true;trace.event("catalog_error");return;
             }
             ui=std::make_unique<NativeDialogue>(host);trace.event("ready");
+#ifndef LC_TEST
+            hookStatus=level::start(image);
+            trace.event("level_init",{},hookStatus,U(-threshold.db));
+#endif
         }
         std::vector<Ticket*> options;
         Radio radio{};
@@ -319,6 +357,7 @@ struct Live {
         previous=radio;
         for(auto it=states.begin();it!=states.end();)
             if(now-it->second.last>600)it=states.erase(it);else ++it;
+        applyLevels(options);
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){

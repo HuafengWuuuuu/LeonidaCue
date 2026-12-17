@@ -126,6 +126,13 @@ static void simulatedHost(fs::path root){
  host=&api;Runtime r;r.root=root;P t=10000;
  r.process(t,true);assert(!r.session&&!simulation.calls&&simulation.status.find("unsupported")!=std::string::npos);
  simulation.supported=true;
+ assert(!r.controls(true,true,false,false,false,false,false)&&r.panel&&!r.session);
+ r.controls(true,false,true,false,false,false,false);
+ r.status(t,"ready");
+ assert(simulation.status.find("\"panel\":1")!=std::string::npos);
+ assert(simulation.status.find("\"threshold\":-58")!=std::string::npos);
+ assert(simulation.status.find("\"meter\":0")!=std::string::npos);
+ assert(!r.session);
  for(int n=0;n<2;n++){
   r.process(t+=300,true);assert(r.session);
   while(!r.session->opened&&!r.session->finished)Sleep(2);

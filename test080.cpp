@@ -30,6 +30,24 @@ struct FakeUI {
         log.now+=line.end-line.position;v.clear();ui.tick(v,log);
         assert(ui.own_->retiring&&ui.own_->last_removal);
         put(m+12,0u);put(m+0x5c,0u);ui.tick(v,log);assert(!ui.own_);
+        // Suppressed lines never acquire a ticket in the game queue.
+        // Reopening at a later position can only use the remaining time.
+        {
+            NativeDialogue filtered(nullptr);filtered.base_=P(mem);
+            NativeDialogue::Ticket quiet{line},heard{line};
+            quiet.quiet=true;quiet.line.token=500;quiet.line.id="quiet";
+            heard.line.id="heard";heard.line.token=501;heard.line.text="loud";
+            std::vector<NativeDialogue::Ticket*> choices{&quiet};
+            filtered.tick(choices,log);
+            assert(!filtered.own_&&!quiet.deadline&&!quiet.done);
+            choices.push_back(&heard);
+            filtered.tick(choices,log);
+            assert(filtered.own_&&filtered.own_->text=="loud"&&!quiet.deadline);
+            NativeDialogue restored(nullptr);restored.base_=P(mem);
+            quiet.quiet=false;quiet.line.position=quiet.line.end-130;
+            choices={&quiet};restored.tick(choices,log);
+            assert(restored.own_&&quiet.deadline==log.now+130);
+        }
         // Two separate NPCs and a song use three independently timed lines.
         NativeDialogue::Ticket a{line},b{line},song{line};
         a.line.token=701;b.line.token=702;song.line.token=703;
