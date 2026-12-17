@@ -82,6 +82,37 @@ class LastSend(unittest.TestCase):
         self.assertEqual(self.ins(0x4de64c1), ('vmovaps', 'xmm1, xmm7'))
         self.assertEqual(self.ins(0x4de64c5), ('vmovaps', 'xmm2, xmm6'))
 
+    def test_filter_order(self):
+        masks = []
+        for a, n, op, v in self.g.instructions(0x4dcc3ef, 0x52):
+            if op == 'lea' and v.startswith('r9, [rip + '):
+                masks.append(a+n+int(v.split(' + ')[1][:-1], 16))
+        self.assertEqual(masks, [0x9aea944, 0x9aea94c, 0x9aea948])
+        self.assertEqual(self.ins(0x4dcc593), ('cmp', 'rsi, 6'))
+        self.assertEqual(self.ins(0x4dcc5a5), ('cmp', 'byte ptr [r14 + rcx*8 + 0x15], 1'))
+
+    def test_one_descriptor_before_channel_dispatch(self):
+        # Run from the real entry, including the stack probe and the
+        # non-delay path in 4dcced0. No samples or game objects required.
+        from unicorn.x86_const import UC_X86_REG_GS_BASE
+        m = AudioMachine(self.g, [0x4dccc10, 0x4dcd240, 0x5647140])
+        m.cpu.reg_write(UC_X86_REG_GS_BASE, 0x70000)
+        m.put(0x70010, 'Q', 0x100000)
+        for page in (0xaa34000, 0xaa36000):
+            m.cpu.mem_map(m.base+page, 4096)
+        inp, bus, src, current, previous = 0x20000, 0x30000, 0x40000, 0x50000, 0x60000
+        m.put(bus+0x7d4, 'I', 79)
+        m.put(bus+0x7f8, 'I', 1)
+        m.put(0x10f008+0x28, 'QQ', current, previous)
+        for count in (1, 3, 16):
+            m.call(0x4dccc10, inp, count, R8=src, R9=bus, end=0x4dcccc4)
+            self.assertEqual((m.reg('R12'), m.reg('RDI'), m.reg('EBX')), (inp, bus, count))
+            self.assertEqual(m.reg('R15'), current)
+            self.assertEqual(m.get(m.reg('RBP')+0x78, 'Q'), previous)
+            table = m.reg('RSI')
+            self.assertEqual(m.get(m.reg('R14')+8, 'Q'), table)
+            self.assertEqual([m.get(table+16*i, 'Q') for i in range(count)], [src]*count)
+
     def test_preconditions_and_dispatch(self):
         m, bus = self.m, 0x30000
         for source, blocked in [(0, 0), (0x40000, 1), (0x40000, 0)]:

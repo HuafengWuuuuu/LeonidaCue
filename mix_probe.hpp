@@ -45,6 +45,15 @@ constexpr BusName buses[]={
     {0xaa36932,0x80474388,0xe37b5d57,"SFX Mix"},
     {0xaa3693c,0xe1a71512,0xb63f565a,"Filtered Bandpass"}
 };
+// 4dcc406 / 425 / 43c use mask offsets 0 / 8 / 4. The serialized
+// filters[].stage field keeps the original memory-order bits for compatibility.
+// Only slots 0..5 with enabled == 1 enter the loop at 4dcc599.
+inline bool alternateCandidate(const Block<0x600>& v,const Block<12>& masks){
+    U mask=masks.at<U>(8);
+    for(U j=0;j<6;++j)
+        if((mask&(1u<<j)) && v.at<B>(j*24+21)==1)return true;
+    return false;
+}
 // Stable coefficient snapshots only. The three masks select different paths.
 // Log parameters for offline comparison, never audio samples.
 inline std::string filters(const Block<0x600>& v,const Block<12>& masks){
@@ -200,7 +209,7 @@ struct Mix {
                 Send a{};
                 a.source=level;
                 a.filter=filters(v,masks);
-                a.alternate=(fx&masks.at<U>(4))!=0;
+                a.alternate=alternateCandidate(v,masks);
                 a.input=e.i;a.dest=(w>>16)&255;a.channels=1+((w>>24)&63);
                 a.invert=(w&0x40000000)!=0;a.fx=fx;
                 if(a.dest>=count||a.channels>16)return {};

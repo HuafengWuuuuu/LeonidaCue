@@ -3,6 +3,24 @@
 #include <iostream>
 using namespace voice;
 int main(){
+    Block<0x600> v{};
+    Block<12> masks{};
+    auto put=[](auto& block,U offset,auto value){
+        std::memcpy(block.bytes.data()+offset,&value,sizeof value);
+    };
+    put(v,21,B(1));
+    put(masks,4,U(1));
+    assert(!alternateCandidate(v,masks));
+    put(masks,8,U(1));
+    assert(alternateCandidate(v,masks));
+    put(v,21,B(2));
+    assert(!alternateCandidate(v,masks));
+    put(masks,8,U(0x60));
+    put(v,6*24+21,B(1));
+    assert(!alternateCandidate(v,masks));
+    put(v,5*24+21,B(1));
+    assert(alternateCandidate(v,masks));
+
     P ring=0x70000,input=0x40000;
     U offset=4352;
     Meter history{};
