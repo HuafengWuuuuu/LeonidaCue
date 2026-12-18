@@ -48,6 +48,21 @@ struct FakeUI {
             choices={&quiet};restored.tick(choices,log);
             assert(restored.own_&&quiet.deadline==log.now+130);
         }
+        {
+            NativeDialogue cap(nullptr);cap.base_=P(mem);
+            NativeDialogue::Ticket rows[6]{};
+            std::vector<NativeDialogue::Ticket*> choices;
+            for(U i=0;i<6;i++){
+                auto& c=rows[i].line;c=line;c.kind=i<4?1:i-2;
+                c.token=900+i;c.id=c.text=std::to_string(i);
+                choices.push_back(&rows[i]);
+            }
+            cap.tick(choices,log);
+            assert(cap.own_&&cap.own_->text=="0~n~1~n~2~n~4~n~5"&&rows[3].waiting&&!rows[3].done);
+            NativeDialogue vacancy(nullptr);vacancy.base_=P(mem);
+            rows[0].quiet=true;vacancy.tick(choices,log);
+            assert(vacancy.own_&&vacancy.own_->text=="1~n~2~n~3~n~4~n~5");
+        }
         // Two separate NPCs and a song use three independently timed lines.
         NativeDialogue::Ticket a{line},b{line},song{line};
         a.line.token=701;b.line.token=702;song.line.token=703;

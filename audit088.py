@@ -14,6 +14,8 @@ def audit(rows):
     samples = defaultdict(list)
     ranges = defaultdict(list)
     times = []
+    losses = defaultdict(Counter)
+    picks = defaultdict(Counter)
     groups = Counter()
     status = Counter()
     truncated = 0
@@ -47,6 +49,11 @@ def audit(rows):
                 status[event] += 1
                 samples[token].append((ms,event,value >> 50,(value >> 32)&0x1ffff,
                                        value & NA, bool(value & (1<<49))))
+        if kind in (2,3) and event in ('not_loudest','not_nearest') and token:
+            losses[kind,event][token] += 1
+        if kind in (2,3) and event == 'distance_pick':
+            picks[kind]['range_selections'] += 1
+            picks[kind]['overrode_loudness'] += int(int(r['handle']) != value)
         if kind in (2,3) and event in ('range_lead','range_other'):
             ranges[kind,ms].append((r['station'],bool(token),event=='range_lead',
                                     value & NA, (value >> 40) & 255))
@@ -75,7 +82,12 @@ def audit(rows):
                     unique_pct=round(100*stats['unique']/len(tokens),2) if tokens else None)
 
     def broadcast(kind):
-        stats=Counter()
+        stats=Counter(picks[kind])
+        for reason in ('not_loudest','not_nearest'):
+            events=losses[kind,reason]
+            if events:
+                stats[reason+'_events']=sum(events.values())
+                stats[reason+'_tickets']=len(events)
         for (k,ms),batch in ranges.items():
             if k!=kind:
                 continue
@@ -120,7 +132,7 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('trace',type=Path,nargs='?')
     args=parser.parse_args()
-    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC0810-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
+    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC081[01]-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
     if path is None:
         parser.error('No spatial session yet')
     with path.open(encoding='utf-8-sig',newline='') as f:

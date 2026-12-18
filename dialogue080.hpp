@@ -272,7 +272,7 @@ public:
         Choice line;
         bool done{},blocked{},waiting{};
         uint64_t deadline{};
-        bool resume{},quiet{},secondary{};
+        bool resume{},quiet{},secondary{},farther{};
     };
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool confirmed(uint64_t token) const {return contains(token)&&own_->seen&&!own_->retiring;}
@@ -314,7 +314,7 @@ public:
         });
         std::string text;
         std::vector<Choice> nextLines;
-        uint32_t duration=0;
+        uint32_t duration=0,npcCount=0;
         for(auto p:options){
             const auto& c=p->line;
             if(p->done)continue;
@@ -342,12 +342,17 @@ public:
             if(std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){
                 return x.cue==c.cue&&x.id==c.id&&(std::max(x.position,c.position)-std::min(x.position,c.position))<100;
             }))continue;
+            if(c.kind==1&&npcCount>=3){
+                if(!p->waiting)trace.event("npc_limit",c);
+                p->waiting=true;continue;
+            }
             if(text.size()+c.text.size()+(text.empty()?0:3)>999){
                 if(!p->waiting)trace.event("text_limit",c);
                 p->waiting=true;continue;
             }
             if(!text.empty())text+="~n~";
             text+=c.text;
+            if(c.kind==1)++npcCount;
             nextLines.push_back(c);
             // Never extend the original expiry when a different speaker joins.
             auto end=trace.now+c.end-c.position;

@@ -193,8 +193,8 @@ static void checkIntegration(){
     }
     put(in,0x5f8,H(3));
     sample();
-    assert(calls==8&&live.measured==4&&live.suppressed==2&&!faults.load());
-    for(U i=0;i<4;i++)assert(options[i]->quiet==(i%2==0));
+    assert(calls==8&&live.measured==4&&live.suppressed==1&&!faults.load());
+    for(U i=0;i<4;i++)assert(options[i]->quiet==(i==0));
     put(bus,0x802,B(1));
     dispatch(in,3,x,bus,g,g);sample();
     assert(!live.measured&&live.states.at(3).gapStage==9);
@@ -240,7 +240,7 @@ static void checkIntegration(){
     put(up,0x810,hash("radio_m_3"));g[0]=.001f;meter(in,1,x,out,g,g);
     test.direct(m,8,routes[3],3,1.f,now);
     auto weak=test.pull(id,10,now);
-    assert(weak.count&&weak.power<1e-6&&weak.source==1&&weak.receiver==weak.power);
+    assert(weak.count&&weak.power<1e-6);
     g[0]=.25f;meter(in,1,x,out,g,g);
     test.direct(m,8,routes[3],3,1.f,now);
     auto strong=test.pull(id,10,now);assert(strong.count&&strong.power>.01f);
@@ -257,9 +257,13 @@ static void checkIntegration(){
     assert(audit.scannerOut>0&&audit.scannerOut<1e-6&&audit.scannerIn==.01f&&audit.power==.01f);
     police.direct(m,9,0x789db58e,4,.01f,now);
     assert(police.pull(who,12,now).scannerOut<0);
+    scanner[4][9].publish(9,m,.00001f);
+    auto delayed=police.pull(who,12,now+21);
+    assert(delayed.scannerIn==.01f&&delayed.scannerOut==.00001f&&!delayed.count);
+    assert(police.pull(who,12,now+22).scannerOut<0);
     put(out,0x810,hash("sfx mix"));put(up,0x810,hash("radio_m_3"));g[0]=.25f;
     test.direct(m,8,routes[3],3,.000001f,now);
-    assert(test.pull(id,10,now).power<.000002f);
+    assert(test.pull(id,10,now).power==strong.power); // same return despite weak source
     test.direct(m,8,routes[3],3,1.f,now);
     assert(!test.pull(id,11,now).count);
     assert(!faults.load());VirtualFree((void*)image,0,MEM_RELEASE);
@@ -277,6 +281,10 @@ static void checkMusic(){
     std::vector<Live::Ticket*> opts{&npc,&a.ticket,&b.ticket,&radio};
     live.trace.now=1500;
     for(auto s:{&a,&b}){s->match=&track;s->monitor=s->advanced=1500;s->ticket.line.kind=3;}
+    Batch low;low.add(.000001f,0,1500);
+    live.recordMeter(a,3,low);live.chooseBroadcast(opts);
+    assert(live.levels[3]==-60&&live.leaders[1]==NA);
+    a.broadcastAt=0;b.ticket.quiet=false;
     a.meterBroadcast(1500,.007f);b.meterBroadcast(1500,.01f);
     live.chooseBroadcast(opts);
     assert(live.leaders[1]==1&&a.ticket.quiet&&!b.ticket.quiet&&!npc.quiet&&!radio.quiet);
@@ -293,27 +301,46 @@ static void checkMusic(){
     live.chooseBroadcast(opts);
     assert(x.ticket.quiet&&!y.ticket.quiet&&!npc.quiet&&!a.ticket.quiet);
     assert(live.leaders[0]==3&&live.leaders[1]==0);
+    for(auto p:{&x,&y}){
+        p->rangeAt=1500;p->rangeStation=p->station;p->rangeControl=p->control;
+        p->range={300,1,0,1};
+    }
+    x.range.distance=100;
+    auto select=[&](U expected){
+        x.ticket.quiet=y.ticket.quiet=false;
+        live.chooseBroadcast(opts);
+        assert(live.leaders[0]==expected&&live.leaders[1]==0);
+        assert(x.ticket.quiet==(expected==3)&&y.ticket.quiet==(expected==2));
+    };
+    select(2);assert(y.ticket.farther);
+    x.range.positive=2;select(3);
+    x.range.positive=1;y.range.missing=1;select(3);
+    y.range.missing=0;y.rangeAt=1300;select(3);
+    y.rangeAt=1500;x.rangeStation=9;select(3);
+    x.rangeStation=4;x.range.distance=300;select(3);
+    x.range.distance=100;x.polled=1500;x.ticket.quiet=true;
+    live.chooseBroadcast(opts);assert(live.leaders[0]==3);
     x.ticket.quiet=false;y.advanced=0;
     opts={&x.ticket,&a.ticket};live.chooseBroadcast(opts);
     assert(!x.ticket.quiet&&!a.ticket.quiet);
     Watch w;Binding id{7,2,3,4,2};
     w.pull(id,33,1500);
     level::Settings music{};
-    assert(identify({},3).receiverOnly&&!identify({},2).receiverOnly);
+    assert(identify({},3).receiverOnly()&&identify({},2).receiverOnly()&&!identify({},1).receiverOnly());
     for(U i=0;i<3;i++){
         float x=i==2?.00001f:.0631f,rx=i==1?.000001f:.00158f;
         returns[0][i].publish(i,8,rx);w.direct(8,i,1,0,x,1500);
         auto batch=w.pull(id,33,1500);
         level::Decision d;
-        assert(d.allow(1,1500,batch,music,true)==(i==0));
+        assert(d.allow(1,1500,batch,music,true)==(i!=1));
     }
-    // Peaks on different mixer ticks cannot be combined into a pass.
+    // Only the return matters even when the upstream levels are reversed.
     returns[0][6].publish(6,8,.000001f);
     returns[0][7].publish(7,8,.1f);
     w.direct(8,6,1,0,.1f,1510);w.direct(8,7,1,0,.000001f,1510);
     auto split=w.pull(id,33,1510);
-    assert(split.power==.000001f&&split.peakReceiver==.1f);
-    Binding song=id;song.receiverOnly=true;
+    assert(split.power==.1f);
+    Binding song=id;++song.clip;
     assert(!w.pull(song,33,1510).count);
     w.direct(8,6,1,0,.1f,1510);
     auto tooQuiet=w.pull(song,33,1510);
@@ -321,7 +348,7 @@ static void checkMusic(){
     assert(!gate.allow(33,1510,tooQuiet,music,true));
     w.direct(8,7,1,0,-1,1510);
     auto rx=w.pull(song,33,1510);
-    assert(rx.source<0&&rx.power==.1f&&gate.allow(33,1510,rx,music,true));
+    assert(rx.power==.1f&&gate.allow(33,1510,rx,music,true));
     live.trace.now=1510;a.monitor=1510;
     live.recordMeter(a,3,rx);live.chooseBroadcast(opts);
     assert(live.levels[3]==-10);
@@ -341,7 +368,7 @@ static void checkMusic(){
     assert(!w.pull(song,34,1545).count);
     returns[0][10].publish(10,8,.1f);
     assert(!w.pull(song,34,1642).count);
-    std::cout<<"PASS radio dual gate, music receiver only, delayed pairing, isolation and expiry\n";
+    std::cout<<"PASS radio and music receiver only, delayed pairing, isolation and expiry\n";
 }
 int main(){
     checkEnergy();checkPolicy();checkIntegration();checkMusic();

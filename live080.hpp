@@ -14,7 +14,10 @@ struct Live {
     struct Source {
         Radio clock{};
         P monitor{},polled{},meterLog{};
-        P rangeEligible{},partyAt{},partyToken{};
+        P rangeAt{},partyAt{},partyToken{};
+        spatial::Range range{};
+        U rangeStation{},rangeControl=NA;
+        bool farther{};
         P broadcastAt{};
         float broadcastPower=-1,displayPower=-1;
         void meterBroadcast(P now,float power){
@@ -48,53 +51,94 @@ struct Live {
             levels[kind]=std::max(levels[kind],db(b.power));
             return;
         }
-        s.meterBroadcast(trace.now,b.peakReceiver>=0?b.peakReceiver:b.power);
+        // The panel still needs a reading when everything is below threshold.
+        levels[kind]=std::max(levels[kind],db(b.power));
+        s.meterBroadcast(trace.now,b.power);
         s.displayPower=b.power;
     }
     // Keep both groups independent. A gap in the leading song does not
     // authorize lyrics from a background station. No new UI ticket here.
     std::array<U,2> leaders{NA,NA};
+    bool competing(const Source& s)const{
+        if(!s.match||s.match->kind<2||s.match->kind>3||!s.advanced||trace.now-s.advanced>145||
+           (s.monitor!=trace.now&&s.polled!=trace.now)||!s.broadcastAt||trace.now-s.broadcastAt>120)return false;
+        if(s.polled==trace.now)return !s.ticket.quiet&&!s.ticket.done;
+        // Allow a foreground instrumental break to hold its lane, but never
+        // let a sub-threshold background broadcast take priority by proximity.
+        auto& limit=thresholds[s.match->kind];
+        return !limit.enabled||s.broadcastPower>=std::pow(10.f,limit.db/10.f);
+    }
     void chooseBroadcast(std::vector<Ticket*>& options){
-        std::array<U,2> best{NA,NA};
-        float score[2]={-1,-1};
+        std::array<U,2> loud{NA,NA},nearby{NA,NA};
+        U nearest[2]={NA,NA},count[2]{};
+        bool complete[2]={true,true};
+        auto stronger=[&](U j,U old,U k){
+            if(old==NA)return true;
+            float a=states.at(j).broadcastPower,b=states.at(old).broadcastPower;
+            return a>b||(a==b&&j==leaders[k]);
+        };
         for(auto& [j,s]:states){
-            if(!s.match||s.match->kind<2||s.match->kind>3||!s.advanced||trace.now-s.advanced>145||
-               (s.monitor!=trace.now&&s.polled!=trace.now)||!s.broadcastAt||trace.now-s.broadcastAt>120)continue;
+            s.farther=false;
+            if(!competing(s))continue;
             U k=s.match->kind-2;
-            if(s.broadcastPower>score[k]||(s.broadcastPower==score[k]&&j==leaders[k])){
-                best[k]=j;score[k]=s.broadcastPower;
+            ++count[k];
+            if(stronger(j,loud[k],k))loud[k]=j;
+            auto& r=s.range;
+            if(!s.rangeAt||trace.now-s.rangeAt>150||!s.station||s.rangeStation!=s.station||
+               s.rangeControl!=s.control||r.missing||r.positive!=1||r.distance==NA){
+                complete[k]=false;continue;
             }
+            if(r.distance<nearest[k]||(r.distance==nearest[k]&&stronger(j,nearby[k],k))){
+                nearest[k]=r.distance;nearby[k]=j;
+            }
+        }
+        std::array<U,2> best=loud;
+        for(U k=0;k<2;k++)if(complete[k]&&count[k]>1)best[k]=nearby[k];
+        // Keep the historical range_lead metric as a loudness-only baseline.
+        for(auto& [j,s]:states){
+            if(!s.match||s.match->kind<2||s.match->kind>3)continue;
+            U k=s.match->kind-2;
+            s.farther=complete[k]&&count[k]>1&&competing(s)&&s.range.distance>nearest[k];
+            if(!s.rangeAt||s.rangeAt!=trace.now||!trace.f)continue;
+            auto c=s.ticket.line;
+            c.kind=s.match->kind;c.station=s.station;c.track=s.match->track;
+            if(s.polled!=trace.now||s.ticket.quiet||s.ticket.done)c.token=0;
+            auto& r=s.range;
+            P detail=(P(r.total)<<16)|(P(r.missing)<<8)|r.positive;
+            trace.event(loud[k]==j?"range_lead":"range_other",c,j,(detail<<32)|r.distance);
+            if(best[k]==j&&complete[k]&&count[k]>1)
+                trace.event("distance_pick",c,j,loud[k]);
         }
         Ticket* winner[2]{};
         for(U k=0;k<2;k++){
             if(best[k]!=NA){
                 auto& s=states.at(best[k]);
                 winner[k]=&s.ticket;
-                if(s.broadcastAt==trace.now){
-                    levels[k+2]=db(s.displayPower);
-                }
+                levels[k+2]=s.broadcastAt==trace.now?db(s.displayPower):-121;
                 if(best[k]!=leaders[k]){
                     cue080::Choice id;id.kind=k+2;id.track=s.match->track;id.station=s.station;
-                    trace.event(k?"music_lead":"radio_lead",id,best[k],bits(score[k]));
+                    trace.event(k?"music_lead":"radio_lead",id,best[k],bits(s.broadcastPower));
                 }
             }
             leaders[k]=best[k];
         }
         for(auto t:options){
             if(t->line.kind<2||t->line.kind>3||t->done||t->quiet)continue;
-            for(auto& [index,source]:states)if(&source.ticket==t){source.rangeEligible=trace.now;break;}
+            bool farther=false;
+            for(auto& [index,source]:states)if(&source.ticket==t){farther=source.farther;break;}
             auto& lead=winner[t->line.kind-2];
             if(!lead)lead=t; // Meter bypass still limits each group to one.
             if(t!=lead){
                 t->quiet=true;++suppressed;
-                if(!t->secondary)trace.event("not_loudest",t->line);
+                if(!t->secondary||t->farther!=farther)trace.event(farther?"not_nearest":"not_loudest",t->line);
+                t->farther=farther;
                 t->secondary=true;
             }else t->secondary=false;
         }
     }
     U hookStatus=99,measured{},suppressed{},unknown{};
     int levels[4]{-121,-121,-121,-121};
-    void applyLevels(std::vector<Ticket*>& options){
+    void applyLevels(std::vector<Ticket*>& options,Handle player={}){
         std::fill_n(levels,4,-121);
         measured=suppressed=unknown=0;
         for(auto t:options){
@@ -120,10 +164,8 @@ struct Live {
                 if(newLine||was!=allowed||known!=d.known||trace.now-s.logged>=500){
                     trace.event(!threshold.enabled?"level_off":!b.count?"level_unknown":
                         allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
-                    if(b.receiver>=0){
-                        if(c.kind==3)trace.event("music_receiver",c,b.bus,bits(b.receiver));
-                        else trace.event("receiver_gate",c,bits(b.source),bits(b.receiver));
-                    }
+                    if(c.kind>=2&&b.count)
+                        trace.event(c.kind==3?"music_receiver":"radio_receiver",c,b.bus,bits(b.power));
                     if(c.kind==0&&b.scannerOut>=0)
                         trace.event("scanner_pair",c,bits(b.scannerIn),bits(b.scannerOut));
                     s.logged=trace.now;
@@ -147,6 +189,7 @@ struct Live {
                 s.meterLog=trace.now;
             }
         }
+        if(player.a)observeSpatial(player,options);
         chooseBroadcast(options);
     }
     U programs{};
@@ -464,7 +507,7 @@ struct Live {
             }
         }
     }
-    P nextRange{},nextGroupId{};
+    P nextRange{},lastRange{},nextGroupId{};
     struct Roster {std::array<U,3> ids{};P id{};};
     std::array<Roster,16> roster{};
     // Audit only. No ticket, meter, selection or native queue writes.
@@ -476,10 +519,14 @@ struct Live {
                    (s.partyToken!=t.line.token||trace.now-s.partyAt>=125)&&
                    std::find(options.begin(),options.end(),&t)!=options.end();
         };
+        U counts[2]{};
         for(auto& [j,s]:states){
-            npc|=due(s);
+            npc|=trace.f&&due(s);
+            if(competing(s))++counts[s.match->kind-2];
             radio|=trace.now>=nextRange&&s.monitor==trace.now&&s.match&&s.match->kind>=2;
         }
+        const bool contest=counts[0]>1||counts[1]>1;
+        if(contest&&trace.now>=lastRange+125)radio=true;
         if(!npc&&!radio)return;
         P start=us();
         auto xyz=query(0x6c660bb25792a0f9ull,{player.a,player.b,1},2);
@@ -508,13 +555,9 @@ struct Live {
             }
         }
         if(radio){
-            nextRange=trace.now+500;
+            lastRange=trace.now;nextRange=trace.now+500;
             for(auto& [j,s]:states){
-                if(s.monitor!=trace.now||!s.match||s.match->kind<2||s.match->kind>3)continue;
-                auto c=s.ticket.line;
-                c.kind=s.match->kind;c.station=s.station;c.track=s.match->track;
-                bool eligible=s.rangeEligible==trace.now;
-                if(!eligible)c.token=0;
+                if((s.monitor!=trace.now&&s.polled!=trace.now)||!s.match||s.match->kind<2||s.match->kind>3)continue;
                 spatial::Range r{NA,0,1};
                 if(s.control<slots.size()){
                     auto& x=slots[s.control];
@@ -523,8 +566,7 @@ struct Live {
                         if(!snap.same(x.address,x.object))r={NA,0,1};
                     }
                 }
-                P detail=(P(r.total)<<16)|(P(r.missing)<<8)|r.positive;
-                trace.event(leaders[c.kind-2]==j?"range_lead":"range_other",c,j,(detail<<32)|r.distance);
+                s.range=r;s.rangeAt=trace.now;s.rangeStation=s.station;s.rangeControl=s.control;
             }
         }
         trace.event("spatial_us",{},(npc?1:0)|(radio?2:0),us()-start);
@@ -558,8 +600,7 @@ struct Live {
         }
         for(auto it=states.begin();it!=states.end();)
             if(now-it->second.last>600)it=states.erase(it);else ++it;
-        applyLevels(options);
-        if(subject.a&&trace.f)observeSpatial(subject,options);
+        applyLevels(options,subject);
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){

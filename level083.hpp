@@ -67,7 +67,6 @@ struct Batch {
     float power=-1;
     U count{},unknown{},bus{};
     P last{};
-    float source=-1,receiver=-1,peakReceiver=-1;
     U progress{},target{};
     float scannerIn=-1,scannerOut=-1;
     U scannerBus{};
@@ -81,15 +80,15 @@ struct Batch {
 struct Binding {
     P node{},decoder{},clip{};
     U bankOrd{},family{};
-    bool receiverOnly{};
+    bool receiverOnly()const{return family==2;}
     bool operator==(const Binding&)const=default;
 };
 inline Binding identify(const Frame& f,U kind){
-    return {f.id.node,f.id.decoder,f.id.clip,U(f.id.bank)|(U(f.id.ord)<<16),kind<2?1u:2u,kind==3};
+    return {f.id.node,f.id.decoder,f.id.clip,U(f.id.bank)|(U(f.id.ord)<<16),kind<2?1u:2u};
 }
 // Each RadioDjSc_i feeds Radio_S_i and then Radio_M_i. A type-3
 // selector takes one of these buses into a receiver. Validate the same
-// mix tick, lane and mixer. Music only uses the receiver for volume.
+// mix tick, lane and mixer. Both broadcast types use receiver volume only.
 // Never assign a shared bus reading to an individual voice.
 constexpr int radioLane(U h,bool upstream=false){
     constexpr U dj[]={0xb20acf4e,0x9ba8a28a,0x8d9e0675,0x723f983,0xf90e5d58,0x74af9d5,0xf9155d6a,0x31f94f31};
@@ -140,7 +139,7 @@ struct alignas(64) Watch {
     Pending pending[24]{};
     U used{};
     void direct(P mixer,U tick,U target,int lane,float power,P now){
-        if((power<0&&!id.receiverOnly)||!mixer||lane<0||lane>=8)return;
+        if((power<0&&!id.receiverOnly())||!mixer||lane<0||lane>=8)return;
         if(used&&pending[used-1].tick==tick&&pending[used-1].lane==lane&&pending[used-1].mixer==mixer){
             auto& last=pending[used-1];last.power=std::max(power,last.power);return;
         }
@@ -159,6 +158,9 @@ struct alignas(64) Watch {
                 if(p.at>now+20||p.at+100<now)continue;
                 if(id.family==1){
                     float down=scanner[p.lane][p.tick%32].get(p.tick,p.mixer);
+                    // The scanner callback can arrive just after polling.
+                    // Retry the diagnostic pair only, never the voice gate.
+                    if(down<0){pending[waiting++]=p;continue;}
                     if(down>result.scannerOut){
                         result.scannerIn=p.power;result.scannerOut=down;result.scannerBus=p.target;
                     }
@@ -167,18 +169,13 @@ struct alignas(64) Watch {
                 result.progress=7;result.target=p.target;
                 float downstream=returns[p.lane][p.tick%32].get(p.tick,p.mixer);
                 // A pull can fall between the route callback and its return.
-                // Keep only unresolved music routes for the exact original
+                // Keep only unresolved broadcast routes for the exact original
                 // mixer/tick, within the age limit and the same cue binding.
-                if(downstream<0&&id.receiverOnly){
+                if(downstream<0){
                     pending[waiting++]=p;
                     continue;
                 }
-                if(downstream>=0){
-                    float gate=id.receiverOnly?downstream:std::min(p.power,downstream);
-                    result.peakReceiver=std::max(result.peakReceiver,downstream);
-                    if(gate>result.power){result.source=p.power;result.receiver=downstream;}
-                    result.add(gate,p.target,p.at);
-                }
+                result.add(downstream,p.target,p.at);
             }
         }else result.progress=2;
         used=waiting;
@@ -236,8 +233,8 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
     // Here the native 4dccc25 gate is about to run. Unlike later polling,
     // null input or a closed bus proves zero contribution for this send.
     if(w.batch.progress<5){w.batch.progress=5;w.batch.target=target;}
-    if(id.receiverOnly){
-        // Verify the station route, without measuring the song samples or
+    if(id.receiverOnly()){
+        // Verify the station route, without measuring the upstream samples or
         // comparing a source gain. A plain Radio bus has no verified lane.
         const int route=radioLane(target);
         if(route<0){w.batch.progress=8;return;}
@@ -256,8 +253,8 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
     if(at<P>(id.node,0x60)==id.decoder&&at<P>(id.node,0x70)==id.clip&&
        at<U>(id.node,0x68)==id.bankOrd&&at<H>(input,0x5f8)==index)
     {
-        int lane=id.family==1?speechLane(target):radioLane(target);
-        if(id.family==1||lane<0)w.batch.add(value,target,now);
+        int lane=speechLane(target);
+        w.batch.add(value,target,now);
         if(lane>=0&&value>=0){
             w.batch.progress=6;w.batch.target=target;
             P mixer=at<P>(image,0xa924088);

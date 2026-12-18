@@ -22,6 +22,16 @@ class Audit088Test(unittest.TestCase):
         self.assertEqual(report['npc_native_blocked']['unique_pct'],0)
         self.assertEqual(report['scans']['gap_component'],1)
 
+    def test_priority_is_per_category_and_per_ticket(self):
+        data=[row('not_loudest',token,2) for token in (1,2,2)]
+        data.extend([row('not_nearest',3,3),row('distance_pick',3,3,handle=40,value=41)])
+        result=audit(data)
+        self.assertEqual(result['radio']['not_loudest_events'],3)
+        self.assertEqual(result['radio']['not_loudest_tickets'],2)
+        self.assertEqual(result['music']['not_nearest_tickets'],1)
+        self.assertEqual(result['music']['overrode_loudness'],1)
+        self.assertNotIn('not_loudest_events',result['music'])
+
     def test_same_kind_same_tick(self):
         result=audit([row('range_lead',1,2,value=1000),row('range_other',2,2,value=800,station='bb'),
                       row('range_lead',3,3,value=200),row('range_other',0,3,value=100,station='bb'),
