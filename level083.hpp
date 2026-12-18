@@ -4,7 +4,7 @@
 // The send callback is synchronous. Never retain samples, allocate, log,
 // call natives, or wait for a lock on the mixer thread.
 namespace lc::level {
-constexpr int initial=-60;
+constexpr int initial=-35;
 struct Settings {
     int db=initial;
     bool enabled=true;

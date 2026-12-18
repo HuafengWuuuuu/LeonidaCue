@@ -35,9 +35,9 @@ def test():
     assert show(panel=0) == ""
     assert "BYPASS" in show(panel=1)
     assert "OFF" in show(panel=1, meter=1, enabled=0)
-    text = show(panel=1, meter=1, enabled=1, threshold=-58, state="capturing",
+    text = show(panel=1, meter=1, enabled=1, threshold=-35, state="capturing",
                 npc=-121, police=-120, radio=-44, music=-24)
-    for part in ("ON", "-58 dBFS", "NPC --", "Police silent", "Radio -44", "Music -24", "Queue"):
+    for part in ("ON", "-35 dBFS", "NPC --", "Police silent", "Radio -44", "Music -24", "Queue"):
         assert part in text, text
     print("PASS panel fields, keyboard labels, bypass, missing levels, diagnostics, hide")
 

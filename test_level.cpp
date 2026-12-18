@@ -50,6 +50,10 @@ static void checkEnergy(){
 }
 static void checkPolicy(){
     level::Decision d;level::Settings s;
+    assert(s.db==-35 && s.enabled);
+    level::Decision boundary;
+    assert(!boundary.allow(1,50,{.00025f,1},s));
+    assert(boundary.allow(1,100,{.0004f,1},s));
     Batch loud{.01f,1},soft{1e-9f,1},silence{0,1};
     assert(!d.allow(1,1,{},s)&&!d.allow(1,50,soft,s));
     assert(d.allow(1,100,loud,s));
@@ -57,8 +61,8 @@ static void checkPolicy(){
     for(U t=250;t<=550;t+=50)assert(d.allow(1,t,soft,s));
     assert(!d.allow(1,600,soft,s));
     assert(d.allow(1,650,loud,s));
-    s.change(44);assert(!d.allow(1,700,loud,s));
-    s.change(-44);assert(d.allow(1,750,loud,s));
+    s.change(20);assert(!d.allow(1,700,loud,s));
+    s.change(-20);assert(d.allow(1,750,loud,s));
     assert(!d.allow(2,800,{},s)&&d.allow(2,901,{},s));
     s.change(0,true);assert(d.allow(3,1000,soft,s));
     s.change(0,false,true);assert(!d.allow(3,1030,soft,s));
@@ -69,13 +73,13 @@ static void checkPolicy(){
     assert(!key(true,true,false,false,false,false,false)&&panel.panel&&!panel.session);
     key(true,true,true,false,false,false,false);
     key(true,false,true,false,false,false,false);
-    assert(panel.live.threshold.db==-58);
+    assert(panel.live.threshold.db==-33);
     key(false,false,false,true,false,false,false);
-    assert(panel.live.threshold.db==-58);
+    assert(panel.live.threshold.db==-33);
     key(true,false,false,false,true,false,false);
     assert(!panel.live.threshold.enabled);
     assert(key(true,false,false,false,false,true,true));
-    assert(panel.live.threshold.enabled&&panel.live.threshold.db==-60);
+    assert(panel.live.threshold.enabled&&panel.live.threshold.db==-35);
     assert(!key(true,true,false,false,false,false,true)&&!panel.panel);
     std::cout<<"PASS independent attack, release, gap, cue turnover and F11 settings\n";
 }
