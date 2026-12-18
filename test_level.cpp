@@ -50,10 +50,11 @@ static void checkEnergy(){
 }
 static void checkPolicy(){
     level::Decision d;level::Settings s;
-    assert(s.db==-35 && s.enabled);
+    assert(s.db==-40 && s.enabled);
     level::Decision boundary;
-    assert(!boundary.allow(1,50,{.00025f,1},s));
-    assert(boundary.allow(1,100,{.0004f,1},s));
+    assert(!boundary.allow(1,50,{.000099f,1},s));
+    assert(boundary.allow(1,75,{.0001f,1},s));
+    assert(boundary.allow(1,100,{.000101f,1},s));
     Batch loud{.01f,1},soft{1e-9f,1},silence{0,1};
     assert(!d.allow(1,1,{},s)&&!d.allow(1,50,soft,s));
     assert(d.allow(1,100,loud,s));
@@ -61,8 +62,8 @@ static void checkPolicy(){
     for(U t=250;t<1250;t+=50)assert(d.allow(1,t,soft,s));
     assert(!d.allow(1,1250,soft,s));
     assert(d.allow(1,1300,loud,s));
-    s.change(20);assert(!d.allow(1,1350,loud,s));
-    s.change(-20);assert(d.allow(1,1400,loud,s));
+    s.change(21);assert(!d.allow(1,1350,loud,s));
+    s.change(-21);assert(d.allow(1,1400,loud,s));
     assert(!d.allow(2,1500,{},s)&&d.allow(2,1601,{},s));
     s.change(0,true);assert(d.allow(3,1700,soft,s));
     s.change(0,false,true);assert(!d.allow(3,1750,soft,s));
@@ -93,15 +94,15 @@ static void checkPolicy(){
     assert(!key(true,true,false,false,false,false,false)&&panel.panel&&!panel.session);
     key(true,true,true,false,false,false,false);
     key(true,false,true,false,false,false,false);
-    assert(panel.live.thresholds[0].db==-34);
+    assert(panel.live.thresholds[0].db==-39);
     key(false,false,false,true,false,false,false);
-    assert(panel.live.thresholds[0].db==-34);
+    assert(panel.live.thresholds[0].db==-39);
     key(true,false,false,false,true,false,false);
     assert(!panel.live.thresholds[0].enabled);
     assert(key(true,false,false,false,false,true,true));
-    assert(panel.live.thresholds[0].enabled&&panel.live.thresholds[0].db==-35);
+    assert(panel.live.thresholds[0].enabled&&panel.live.thresholds[0].db==-40);
     assert(!key(true,true,false,false,false,false,true)&&!panel.panel);
-    assert(panel.live.thresholds[3].db==-15);
+    assert(panel.live.thresholds[3].db==-40);
     auto input=[&](P now,int dir,bool reset=false,bool combo=false){
         panel.controls(true,false,dir==1,dir==-1,false,reset,false,dir==2,dir==-2,now,combo);
     };
@@ -114,12 +115,12 @@ static void checkPolicy(){
     pad.sThumbRY=31000;assert(menu.move(pad)==2);
     input(1000,0,false,true);assert(panel.panel&&panel.padMenu.editing);
     input(1050,2);input(1100,2);assert(panel.live.selected==3);
-    input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-16);
-    input(1620,-1);assert(panel.live.thresholds[3].db==-17&&panel.live.thresholds[0].db==-35);
-    input(1800,0,true);assert(panel.live.thresholds[3].db==-15);
+    input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-41);
+    input(1620,-1);assert(panel.live.thresholds[3].db==-42&&panel.live.thresholds[0].db==-40);
+    input(1800,0,true);assert(panel.live.thresholds[3].db==-40);
     for(U i=0;i<4;++i){
         input(1900+100*i,-2);assert(panel.live.selected==i);
-        input(1950+100*i,1);assert(panel.live.thresholds[i].db==(i==3?-14:-34));
+        input(1950+100*i,1);assert(panel.live.thresholds[i].db==-39);
     }
     input(2400,0,false,true);assert(!panel.panel&&!panel.padMenu.editing);
     assert(!menu.toggle(false,true,pad,2500)&&!menu.editing);
@@ -218,7 +219,8 @@ static void checkIntegration(){
     Binding id{1,2,3,4,2};P now=us()/1000;
     test.pull(id,10,now);
     test.direct(m,8,routes[3],3,1.f,now);
-    assert(!test.pull(id,10,now).count); // tick 7 cannot satisfy 8
+    auto gap=test.pull(id,10,now);
+    assert(!gap.count&&gap.progress==7&&gap.target==routes[3]); // tick 7 cannot satisfy 8
     put(m,0x1548,8u);put(in,0x5f8,H(4));
     put(up,0x810,hash("radio_m_5"));meter(in,1,x,out,g,g);
     test.direct(m,8,routes[3],3,1.f,now);
@@ -230,6 +232,20 @@ static void checkIntegration(){
     g[0]=.25f;meter(in,1,x,out,g,g);
     test.direct(m,8,routes[3],3,1.f,now);
     auto strong=test.pull(id,10,now);assert(strong.count&&strong.power>.01f);
+    // The scanner return remains diagnostic even if it is much quieter.
+    Watch police;
+    Binding who{1,2,3,4,1};
+    assert(speechLane(0x789db58e)==4&&speechLane(hash("speech"))<0);
+    police.pull(who,12,now);
+    put(out,0x810,hash("scannerpos"));put(up,0x810,hash("spchdsp_4"));
+    g[0]=.0005f;meter(in,1,x,out,g,g);
+    police.batch.add(.01f,0x789db58e,now);
+    police.direct(m,8,0x789db58e,4,.01f,now);
+    auto audit=police.pull(who,12,now);
+    assert(audit.scannerOut>0&&audit.scannerOut<1e-6&&audit.scannerIn==.01f&&audit.power==.01f);
+    police.direct(m,9,0x789db58e,4,.01f,now);
+    assert(police.pull(who,12,now).scannerOut<0);
+    put(out,0x810,hash("sfx mix"));put(up,0x810,hash("radio_m_3"));g[0]=.25f;
     test.direct(m,8,routes[3],3,.000001f,now);
     assert(test.pull(id,10,now).power<.000002f);
     test.direct(m,8,routes[3],3,1.f,now);
@@ -270,14 +286,23 @@ static void checkMusic(){
     assert(!x.ticket.quiet&&!a.ticket.quiet);
     Watch w;Binding id{7,2,3,4,2};
     w.pull(id,33,1500);
-    level::Settings music{musicInitial};
+    level::Settings music{};
     for(U i=0;i<3;i++){
-        float x=i==2?.01f:.0631f,rx=i==1?.000001f:.00158f;
+        float x=i==2?.00001f:.0631f,rx=i==1?.000001f:.00158f;
         returns[0][i].publish(i,8,rx);w.direct(8,i,1,0,x,1500);
-        auto batch=w.pull(id,33,1500,100.f);
+        auto batch=w.pull(id,33,1500);
         level::Decision d;
         assert(d.allow(1,1500,batch,music,true)==(i==0));
     }
+    // Peaks on different mixer ticks cannot be combined into a pass.
+    returns[0][6].publish(6,8,.000001f);
+    returns[0][7].publish(7,8,.1f);
+    w.direct(8,6,1,0,.1f,1510);w.direct(8,7,1,0,.000001f,1510);
+    auto split=w.pull(id,33,1510);
+    assert(split.power==.000001f&&split.peakReceiver==.1f);
+    live.trace.now=1510;a.monitor=1510;
+    live.recordMeter(a,3,split);live.chooseBroadcast(opts);
+    assert(live.levels[3]==-60);
     std::cout<<"PASS music source and receiver thresholds, highest song, break, stop and dialogue coexistence\n";
 }
 int main(){

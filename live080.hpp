@@ -16,7 +16,7 @@ struct Live {
         P monitor{},polled{},meterLog{};
         P rangeEligible{},partyAt{},partyToken{};
         P broadcastAt{};
-        float broadcastPower=-1,displayPower=-1,displayReceiver=-1;
+        float broadcastPower=-1,displayPower=-1;
         void meterBroadcast(P now,float power){
             if(!std::isfinite(power)||power<0)return;
             if(!broadcastAt||now-broadcastAt>120)broadcastPower=power;
@@ -24,6 +24,7 @@ struct Live {
             broadcastAt=now;
         }
         U rejection{};
+        U gapStage=NA;
         level::Decision volume;
         P logged{};
         Frame prev{};
@@ -35,9 +36,8 @@ struct Live {
     };
     std::map<U,Source> states;
     Meters meters{};
-    std::array<level::Settings,4> thresholds{{{},{},{},{level::musicInitial}}};
+    std::array<level::Settings,4> thresholds{};
     U selected{};
-    int musicReceiver=-121;
     static int db(float power){
         return int(std::round(10*std::log10(std::max(1e-12f,power))));
     }
@@ -49,8 +49,7 @@ struct Live {
             return;
         }
         s.meterBroadcast(trace.now,b.peakReceiver>=0?b.peakReceiver:b.power);
-        s.displayPower=kind==3&&b.peakSource>=0?b.peakSource:b.power;
-        s.displayReceiver=b.peakReceiver;
+        s.displayPower=b.power;
     }
     // Keep both groups independent. A gap in the leading song does not
     // authorize lyrics from a background station. No new UI ticket here.
@@ -73,7 +72,6 @@ struct Live {
                 winner[k]=&s.ticket;
                 if(s.broadcastAt==trace.now){
                     levels[k+2]=db(s.displayPower);
-                    if(k==1&&s.displayReceiver>=0)musicReceiver=db(s.displayReceiver);
                 }
                 if(best[k]!=leaders[k]){
                     cue080::Choice id;id.kind=k+2;id.track=s.match->track;id.station=s.station;
@@ -98,8 +96,7 @@ struct Live {
     int levels[4]{-121,-121,-121,-121};
     void applyLevels(std::vector<Ticket*>& options){
         std::fill_n(levels,4,-121);
-        measured=suppressed=unknown=0;musicReceiver=-121;
-        float scale=std::pow(10.f,float(thresholds[3].db-level::musicReceiverDb)/10.f);
+        measured=suppressed=unknown=0;
         for(auto t:options){
             t->quiet=false;
             if(t->done||!level::running||t->line.kind>3)continue;
@@ -108,17 +105,24 @@ struct Live {
                 auto& c=t->line;
                 s.polled=trace.now;
                 auto& threshold=thresholds[c.kind];
-                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),c.token,trace.now,c.kind==3?scale:1.f);
+                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),c.token,trace.now);
                 auto& d=s.volume;
                 bool newLine=d.token!=c.token,was=d.visible,known=d.known;
                 bool allowed=d.allow(c.token,trace.now,b,threshold,c.kind>=2);
                 t->quiet=!allowed;
                 recordMeter(s,c.kind,b);
                 if(!allowed)++suppressed;
+                // First pull arms the binding. Preserve the first real gap
+                // even for a cue shorter than the 500 ms summary interval.
+                if(c.kind>=2&&!b.count&&(newLine||s.gapStage!=b.progress||trace.now-s.logged>=500))
+                    trace.event("meter_gap",c,b.progress,b.target);
+                s.gapStage=b.count?NA:b.progress;
                 if(newLine||was!=allowed||known!=d.known||trace.now-s.logged>=500){
                     trace.event(!threshold.enabled?"level_off":!b.count?"level_unknown":
                         allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
                     if(b.receiver>=0)trace.event("receiver_gate",c,bits(b.source),bits(b.receiver));
+                    if(c.kind==0&&b.scannerOut>=0)
+                        trace.event("scanner_pair",c,bits(b.scannerIn),bits(b.scannerOut));
                     s.logged=trace.now;
                 }
                 break;
@@ -130,12 +134,13 @@ struct Live {
             ++programs;
             if(!level::running||j>=2048||s.polled==trace.now)continue;
             U kind=s.match->kind;
-            auto b=level::watches[j].pull(level::identify(s.prev,kind),0,trace.now,kind==3?scale:1.f);
+            auto b=level::watches[j].pull(level::identify(s.prev,kind),0,trace.now);
             recordMeter(s,kind,b);
             if(!s.meterLog||trace.now-s.meterLog>=1000){
                 cue080::Choice id;id.kind=kind;id.station=s.station;id.track=s.match->track;
                 id.cue=s.match->first;
                 trace.event(b.count?"program_meter":"program_no_send",id,j,b.count?bits(b.power):NA);
+                if(!b.count)trace.event("program_gap",id,b.progress,b.target);
                 s.meterLog=trace.now;
             }
         }
