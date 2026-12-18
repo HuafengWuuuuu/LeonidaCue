@@ -15,9 +15,12 @@ struct Live {
         Radio clock{};
         P monitor{},polled{},meterLog{};
         P rangeAt{},partyAt{},partyToken{};
+        P groupId{},groupVerified{};
+        U groupSlot=NA,groupDistance=NA,groupMember=NA;
+        bool distant{};
         spatial::Range range{};
         U rangeStation{},rangeControl=NA;
-        bool farther{};
+        bool farther{},deferred{};
         P broadcastAt{};
         float broadcastPower=-1,displayPower=-1;
         void meterBroadcast(P now,float power){
@@ -59,6 +62,23 @@ struct Live {
     // Keep both groups independent. A gap in the leading song does not
     // authorize lyrics from a background station. No new UI ticket here.
     std::array<U,2> leaders{NA,NA};
+    // Debounce only a change of station. Never hold an expired ticket.
+    struct Contest {
+        U station{},pending{};
+        P since{},last{};
+        bool hold(U current,U challenger,P now,bool closer){
+            if(!current||current!=station||!challenger||current==challenger||closer){
+                pending=0;return false;
+            }
+            if(pending!=challenger||now-last>150){
+                since=now;pending=challenger;
+            }
+            last=now;
+            if(now-since<400)return true;
+            pending=0;return false;
+        }
+    };
+    Contest contests[2]{};
     bool competing(const Source& s)const{
         if(!s.match||s.match->kind<2||s.match->kind>3||!s.advanced||trace.now-s.advanced>145||
            (s.monitor!=trace.now&&s.polled!=trace.now)||!s.broadcastAt||trace.now-s.broadcastAt>120)return false;
@@ -78,7 +98,7 @@ struct Live {
             return a>b||(a==b&&j==leaders[k]);
         };
         for(auto& [j,s]:states){
-            s.farther=false;
+            s.farther=s.deferred=false;
             if(!competing(s))continue;
             U k=s.match->kind-2;
             ++count[k];
@@ -94,10 +114,30 @@ struct Live {
         }
         std::array<U,2> best=loud;
         for(U k=0;k<2;k++)if(complete[k]&&count[k]>1)best[k]=nearby[k];
+        bool held[2]{};
+        for(U k=0;k<2;++k){
+            auto& vote=contests[k];
+            auto prior=states.find(leaders[k]);
+            U incumbent=0;
+            if(prior!=states.end()&&competing(prior->second)&&prior->second.match->kind==k+2)
+                incumbent=prior->second.station;
+            U next=best[k]==NA?0:states.at(best[k]).station;
+            bool closer=incumbent&&complete[k]&&nearest[k]<prior->second.range.distance;
+            if(vote.hold(incumbent,next,trace.now,closer)){
+                held[k]=true;
+                if(vote.since==trace.now){
+                    cue080::Choice id;id.kind=k+2;id.station=next;
+                    trace.event("station_wait",id,best[k],incumbent);
+                }
+                best[k]=leaders[k];
+            }
+            vote.station=best[k]==NA?0:states.at(best[k]).station;
+        }
         // Keep the historical range_lead metric as a loudness-only baseline.
         for(auto& [j,s]:states){
             if(!s.match||s.match->kind<2||s.match->kind>3)continue;
             U k=s.match->kind-2;
+            s.deferred=held[k]&&loud[k]==j;
             s.farther=complete[k]&&count[k]>1&&competing(s)&&s.range.distance>nearest[k];
             if(!s.rangeAt||s.rangeAt!=trace.now||!trace.f)continue;
             auto c=s.ticket.line;
@@ -124,13 +164,15 @@ struct Live {
         }
         for(auto t:options){
             if(t->line.kind<2||t->line.kind>3||t->done||t->quiet)continue;
-            bool farther=false;
-            for(auto& [index,source]:states)if(&source.ticket==t){farther=source.farther;break;}
+            bool farther=false,deferred=false;
+            for(auto& [index,source]:states)if(&source.ticket==t){farther=source.farther;deferred=source.deferred;break;}
             auto& lead=winner[t->line.kind-2];
             if(!lead)lead=t; // Meter bypass still limits each group to one.
             if(t!=lead){
                 t->quiet=true;++suppressed;
-                if(!t->secondary||t->farther!=farther)trace.event(farther?"not_nearest":"not_loudest",t->line);
+                if(!t->secondary||t->farther!=farther||t->deferred!=deferred)
+                    trace.event(deferred?"station_pending":farther?"not_nearest":"not_loudest",t->line);
+                t->deferred=deferred;
                 t->farther=farther;
                 t->secondary=true;
             }else t->secondary=false;
@@ -193,7 +235,10 @@ struct Live {
                 s.meterLog=trace.now;
             }
         }
-        if(player.a)observeSpatial(player,options);
+        if(player.a){
+            observeSpatial(player,options);
+            chooseParty(options);
+        }
         chooseBroadcast(options);
     }
     U programs{};
@@ -514,7 +559,42 @@ struct Live {
     P nextRange{},lastRange{},nextGroupId{};
     struct Roster {std::array<U,3> ids{};P id{};};
     std::array<Roster,16> roster{};
-    // Audit only. No ticket, meter, selection or native queue writes.
+    void noteGroup(Source& s,const spatial::Result& r){
+        auto token=s.ticket.line.token;
+        P id=r.slot<roster.size()?roster[r.slot].id:0;
+        bool verified=!strcmp(r.status,"npc_unique");
+        bool keep=!strcmp(r.status,"npc_provisional")&&token==s.partyToken&&
+            s.groupId==id&&s.groupMember==r.person&&trace.now-s.groupVerified<=350;
+        if(token!=s.partyToken)s.distant=false;
+        s.partyAt=trace.now;s.partyToken=token;
+        if(!id||r.distance==NA||(!verified&&!keep)){
+            s.groupId=0;return;
+        }
+        s.groupSlot=r.slot;s.groupMember=r.person;s.groupId=id;s.groupDistance=r.distance;
+        if(verified)s.groupVerified=trace.now;
+    }
+    void chooseParty(const std::vector<Ticket*>& options){
+        auto eligible=[&](const Source& s){
+            auto& t=s.ticket;
+            return t.line.kind==1&&!t.done&&!t.quiet&&s.groupId&&s.partyToken==t.line.token&&
+                s.groupSlot<roster.size()&&roster[s.groupSlot].id==s.groupId&&
+                trace.now-s.groupVerified<=350&&trace.now-s.partyAt<=250&&
+                std::find(options.begin(),options.end(),&t)!=options.end();
+        };
+        U nearest=NA;P group=0;
+        for(auto& [j,s]:states)if(eligible(s)&&s.groupDistance<nearest){
+            nearest=s.groupDistance;group=s.groupId;
+        }
+        for(auto& [j,s]:states){
+            bool skip=group&&eligible(s)&&s.groupId!=group&&s.groupDistance>nearest;
+            if(skip){
+                if(!s.distant)trace.event("farther_party",s.ticket.line,j,(P(nearest)<<32)|s.groupDistance);
+                s.ticket.quiet=true;++suppressed;
+            }
+            s.distant=skip;
+        }
+    }
+    // Recheck member identity independently of trace availability.
     void observeSpatial(Handle player,const std::vector<Ticket*>& options){
         bool npc=false,radio=false;
         auto due=[&](const Source& s){
@@ -525,7 +605,7 @@ struct Live {
         };
         U counts[2]{};
         for(auto& [j,s]:states){
-            npc|=trace.f&&due(s);
+            npc|=due(s);
             if(competing(s))++counts[s.match->kind-2];
             radio|=trace.now>=nextRange&&s.monitor==trace.now&&s.match&&s.match->kind>=2;
         }
@@ -550,8 +630,8 @@ struct Live {
             trace.event("npc_scan",{},(snap.issues<<8)|snap.seen,
                         (P(snap.incomplete)<<32)|(P(snap.pairs)<<16)|snap.speakers);
             for(auto& [j,s]:states)if(due(s)){
-                s.partyAt=trace.now;s.partyToken=s.ticket.line.token;
                 auto result=snap.match(j,s.prev.id);
+                noteGroup(s,result);
                 P key=0;
                 if(result.slot<16)key=((roster[result.slot].id&0x3fff)<<18)|
                     (P(!s.ticket.quiet)<<17)|(result.person&0x1ffff);

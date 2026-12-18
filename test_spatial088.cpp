@@ -5,7 +5,33 @@
 using namespace lc;
 using namespace lc::spatial;
 static void put(P addr,U off,auto val){std::memcpy((void*)(addr+off),&val,sizeof val);}
+static void checkNearest(){
+    Live live;live.trace.now=1000;
+    live.roster[1].id=48;live.roster[2].id=49;live.roster[3].id=51;
+    std::vector<Live::Ticket*> options;
+    for(U i=1;i<=5;i++){
+        auto& s=live.states[i];
+        s.ticket.line.kind=1;s.ticket.line.token=i;options.push_back(&s.ticket);
+        if(i<5)live.noteGroup(s,{"npc_unique",std::min(i,3u),100+i,i==1?1516u:i==2?1137u:551u});
+    }
+    auto choose=[&](){
+        for(auto t:options)t->quiet=false;
+        live.chooseParty(options);
+    };
+    choose();
+    for(U i=1;i<=5;i++)assert(live.states[i].ticket.quiet==(i<3));
+    live.trace.now=1160;
+    live.noteGroup(live.states[3],{"npc_provisional",3,103,600});
+    choose();assert(live.states[1].ticket.quiet&&!live.states[5].ticket.quiet);
+    live.roster[3].id=52;
+    choose();assert(!live.states[2].ticket.quiet&&!live.states[3].ticket.quiet);
+    live.states[1].ticket.line.token=121;
+    choose();assert(!live.states[1].ticket.quiet);
+    live.trace.now=1600;choose();
+    for(auto t:options)assert(!t->quiet);
+}
 int main(){
+    checkNearest();
     // Fake image only. Exercise the exact read-only code used in production.
     P b=P(VirtualAlloc(nullptr,0xac00000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     assert(b);

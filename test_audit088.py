@@ -7,6 +7,10 @@ def row(event, token=0, kind=1, ms=0, value=0, station='aa', handle=0):
 
 
 class Audit088Test(unittest.TestCase):
+    def test_limit_is_not_a_group_sample(self):
+        records=[row('candidate',1),row('npc_unique',1,ms=1),row('npc_unique',1,ms=145),row('npc_limit',1,ms=146)]
+        self.assertEqual(audit(records)['npc_candidates']['stable_all_samples'],1)
+
     def test_coverage(self):
         key=(123<<50)|(1<<49)|(5<<32)|900
         data=[row('candidate',i) for i in range(1,6)]

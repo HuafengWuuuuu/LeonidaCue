@@ -1,6 +1,6 @@
 local last = nil
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.12" then last = e end
+    if e.version == "0.8.13" then last = e end
 end)
 local function db(n)
     if not n or n < -120 then return "--" end
@@ -10,7 +10,7 @@ end
 vise.ui.on_hud(function()
     local s = last
     if not s or s.panel ~= 1 then return end
-    vise.ui.window("Leonida Cue Native 0.8.12 | F11", function()
+    vise.ui.window("Leonida Cue Native 0.8.13 | F11", function()
         local mode = "ON"
         if s.enabled ~= 1 then mode = "OFF" end
         if s.meter ~= 1 then mode = "BYPASS  " .. s.hook end

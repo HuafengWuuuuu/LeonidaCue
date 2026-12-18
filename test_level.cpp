@@ -344,6 +344,7 @@ static void checkMusic(){
     }
     x.range.distance=100;
     auto select=[&](U expected){
+        live.contests[0]={}; // unrelated distance cases, no shared history
         x.ticket.quiet=y.ticket.quiet=false;
         live.chooseBroadcast(opts);
         assert(live.leaders[0]==expected&&live.leaders[1]==0);
@@ -407,7 +408,39 @@ static void checkMusic(){
     assert(!w.pull(song,34,1642).count);
     std::cout<<"PASS radio and music receiver only, delayed pairing, isolation and expiry\n";
 }
+static void checkStationHold(){
+    Live live;
+    cue080::Entry radio{};radio.kind=2;
+    auto& a=live.states[1];auto& b=live.states[2];
+    a.station=11;b.station=22;
+    std::vector<Live::Ticket*> options{&a.ticket,&b.ticket};
+    auto step=[&](P t,bool wins,U expected,bool aMuted=false){
+        live.trace.now=t;
+        for(auto s:{&a,&b}){
+            s->monitor=s->polled=s->advanced=s->broadcastAt=t;
+            s->match=&radio;s->ticket.line.kind=2;s->ticket.quiet=false;
+        }
+        a.ticket.quiet=aMuted;a.broadcastPower=.02f;b.broadcastPower=wins?.03f:.01f;
+        live.chooseBroadcast(options);
+        assert(live.leaders[0]==expected);
+        assert(a.ticket.quiet==(expected==2)&&b.ticket.quiet==(expected==1));
+    };
+    step(1000,false,1);
+    for(P now=1050;now<=1500;now+=50)step(now,now%100!=0,1);
+    for(P now=1550;now<1950;now+=50)step(now,true,1);
+    step(1950,true,2);
+    step(2000,false,2);
+    b.station=33;step(2050,false,1);
+    step(2100,true,2,true);
+    for(auto p:{&a,&b}){
+        p->rangeAt=2150;p->rangeStation=p->station;p->rangeControl=p->control;
+        p->range={p==&a?100u:300u,1,0,1};
+    }
+    step(2150,true,1);
+    std::cout<<"PASS station oscillation, sustained challenge, identity reuse, immediate mute and distance\n";
+}
 int main(){
+    checkStationHold();
     checkEnergy();checkPolicy();checkIntegration();checkMusic();
     PadInput device;XINPUT_GAMEPAD pad{};
     bool ok=device.sample(1000,pad);assert(device.get);

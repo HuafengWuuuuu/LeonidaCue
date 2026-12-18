@@ -147,7 +147,7 @@ struct Session {
   U seq=0;P committedMs=0;
   auto meta=[&](bool ended){
    std::ofstream info(dir/(ended?"final.tmp":"session.json"));
-   info<<"{\"format\":1,\"mod\":\"0.8.12\",\"game\":\"1.0.2.1\",\"session\":\""<<dir.filename().string()
+   info<<"{\"format\":1,\"mod\":\"0.8.13\",\"game\":\"1.0.2.1\",\"session\":\""<<dir.filename().string()
        <<"\",\"closed\":"<<ended<<",\"error\":"<<error.load()<<",\"blocks\":"<<seq<<",\"bytes\":"<<written.load()
        <<",\"last_block_ms\":"<<committedMs<<",\"queued_ticks\":"<<queue.pending()<<",\"elapsed_ms\":"<<duration.load()<<",\"dropped_ticks\":"<<lost.load()<<",\"lost_from_ms\":"<<lastDropStart.load()
        <<",\"lost_to_ms\":"<<lastDropEnd.load()<<",\"skipped_rows\":"<<shortRows.load()<<"}\n";
