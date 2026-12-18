@@ -36,6 +36,14 @@ class Audit088Test(unittest.TestCase):
         self.assertEqual(result['music']['overrode_loudness'],1)
         self.assertNotIn('not_loudest_events',result['music'])
 
+    def test_receiver_evidence(self):
+        self.assertIsNone(audit([])['position_init'])
+        report=audit([row('position_init'),row('range_reason',3,2,value=1),
+                      row('range_reason',4,2,value=8),row('range_reason',0,3,value=3)])
+        self.assertEqual(report['position_init'],0)
+        self.assertEqual(report['radio']['contest_position_samples'],{'native':1,'pending':1})
+        self.assertEqual(report['music']['contest_position_samples'],{'constant_zero':1})
+
     def test_same_kind_same_tick(self):
         result=audit([row('range_lead',1,2,value=1000),row('range_other',2,2,value=800,station='bb'),
                       row('range_lead',3,3,value=200),row('range_other',0,3,value=100,station='bb'),

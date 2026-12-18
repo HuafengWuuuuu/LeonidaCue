@@ -105,7 +105,7 @@ struct Live {
             if(stronger(j,loud[k],k))loud[k]=j;
             auto& r=s.range;
             if(!s.rangeAt||trace.now-s.rangeAt>150||!s.station||s.rangeStation!=s.station||
-               s.rangeControl!=s.control||r.missing||r.positive!=1||r.distance==NA){
+               s.rangeControl!=s.control||r.expired(trace.now)||r.missing||r.positive!=1||r.distance==NA){
                 complete[k]=false;continue;
             }
             if(r.distance<nearest[k]||(r.distance==nearest[k]&&stronger(j,nearby[k],k))){
@@ -146,6 +146,7 @@ struct Live {
             auto& r=s.range;
             P detail=(P(r.total)<<16)|(P(r.missing)<<8)|r.positive;
             trace.event(loud[k]==j?"range_lead":"range_other",c,j,(detail<<32)|r.distance);
+            if(count[k]>1&&competing(s))trace.event("range_reason",c,j,r.reason);
             if(best[k]==j&&complete[k]&&count[k]>1)
                 trace.event("distance_pick",c,j,loud[k]);
         }
@@ -178,6 +179,7 @@ struct Live {
             }else t->secondary=false;
         }
     }
+    bool positionAttempted{};
     U hookStatus=99,measured{},suppressed{},unknown{};
     int levels[4]{-121,-121,-121,-121};
     void applyLevels(std::vector<Ticket*>& options,Handle player={}){
@@ -638,6 +640,7 @@ struct Live {
                 trace.event(result.status,s.ticket.line,j,(key<<32)|result.distance);
             }
         }
+        bool needPosition=false;
         if(radio){
             lastRange=trace.now;nextRange=trace.now+500;
             for(auto& [j,s]:states){
@@ -650,9 +653,17 @@ struct Live {
                         if(!snap.same(x.address,x.object))r={NA,0,1};
                     }
                 }
+                if(r.missing&&us()-start>=3000)r.reason=receiver::ReadLimit;
+                needPosition|=r.requested;
                 s.range=r;s.rangeAt=trace.now;s.rangeStation=s.station;s.rangeControl=s.control;
             }
         }
+#ifndef LC_TEST
+        if(needPosition&&!positionAttempted&&!hookStatus&&level::running){
+            positionAttempted=true;
+            trace.event("position_init",{},0,receiver::start(base));
+        }
+#endif
         trace.event("spatial_us",{},(npc?1:0)|(radio?2:0),us()-start);
     }
     void tick(const fs::path& root,P image,P now){

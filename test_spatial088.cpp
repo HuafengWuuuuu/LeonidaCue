@@ -5,6 +5,10 @@
 using namespace lc;
 using namespace lc::spatial;
 static void put(P addr,U off,auto val){std::memcpy((void*)(addr+off),&val,sizeof val);}
+__declspec(noinline) static P fakeGetter(P object,P out){
+    put(out,0,Point{33,0,0});
+    return out;
+}
 static void checkNearest(){
     Live live;live.trace.now=1000;
     live.roster[1].id=48;live.roster[2].id=49;live.roster[3].id=51;
@@ -100,6 +104,41 @@ int main(){
     assert(range().distance==NA&&range().missing==1);
     put(vt,0x140,b+0x4ea6040);put(r+0x500,0x410,P(1));
     assert(range().distance==NA&&range().missing==1);
+    assert(range().reason==receiver::Unknown);
+    // Same receiver, station and output. The native world result differs
+    // from both the stored vector and the entity's position.
+    P obj=r+0x500,table=b+receiver::table;
+    put(obj,0,table);put(table,0x40,b+receiver::getter);
+    assert(range().requested&&range().reason==receiver::Pending);
+    assert(receiver::start(b)==2); // wrong signature
+    receiver::enabledTable=table;
+    assert(MH_Initialize()==MH_OK);
+    void* getter=(void*)&fakeGetter;
+    assert(MH_CreateHook(getter,(void*)&receiver::observe,(void**)&receiver::original)==MH_OK);
+    assert(MH_EnableHook(getter)==MH_OK);
+    Point dst{};
+    assert(fakeGetter(obj,P(&dst))==P(&dst)&&dst.x==33);
+    assert(MH_DisableHook(getter)==MH_OK);
+    assert(MH_Uninitialize()==MH_OK);
+    auto hit=range();
+    assert(hit.distance==200&&hit.reason==receiver::Native&&!hit.missing);
+    assert(!hit.expired(hit.nativeAt+150)&&hit.expired(hit.nativeAt+151));
+    receiver::Sample old{};
+    receiver::Key key{};
+    assert(receiver::identity(obj,table,key));
+    assert(receiver::lookup(key,hit.nativeAt+151,old)==receiver::Expired);
+    for(U off:{0x410u,0x340u,0x338u}){
+        P prev{};assert(read(obj+off,prev));put(obj,off,prev+1);
+        assert(range().distance==NA);put(obj,off,prev);
+    }
+    auto other=key;other.station++;
+    assert(receiver::lookup(other,hit.nativeAt,old)==receiver::Pending);
+    receiver::original=[](P,P out)->P{put(out,0,Point{});return out;};
+    receiver::observe(obj,P(&dst));
+    assert(range().reason==receiver::NoPosition&&range().distance==NA);
+    receiver::original=[](P p,P out)->P{put(p,0x410,P(9));put(out,0,Point{77,0,0});return out;};
+    receiver::observe(obj,P(&dst));assert(range().reason==receiver::Pending);
+    receiver::stop();put(obj,0,vt+0x100);
     put(vt,0x140,b+0x54d6370);put(r+0x500,0x3f0,r+0x3f0);
     assert(range().distance==100);
     vise_host_api_v1 api{};

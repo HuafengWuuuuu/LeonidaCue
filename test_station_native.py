@@ -21,6 +21,42 @@ class StationTests(unittest.TestCase):
         self.m.put(self.m.base+0xab5cdf8,'Q',self.manager)
         self.m.put(self.m.base+0xa924088,'Q',0x70000)
 
+    def test_receiver_return_and_transform_dispatch(self):
+        import struct
+        from pathlib import Path
+        from unicorn.x86_const import UC_X86_REG_XMM0
+        g=self.image
+        start=0x4ea6040
+        self.assertEqual(g.u(g.offset(0x61d96f0+0x40),'Q'),g.base+start)
+        sig=Path('receiver0814.hpp').read_text().split('expected[]={',1)[1].split('}',1)[0]
+        guard=bytes(int(x,0) for x in sig.split(','))
+        off=g.offset(start)
+        self.assertEqual(guard,g.m[off:off+len(guard)])
+        m=AudioMachine(g,(start,))
+        r,d,t,p=0x20000,0x30000,0x40000,0x50000
+        m.put(r+0x3f0,'4f',1,2,3,4)
+        self.assertEqual(m.call(start,r,d),d)
+        self.assertEqual([m.get(d+i,'f') for i in (0,4,8)],[1,2,3])
+        m.put(r+0x410,'Q',t)
+        m.put(t+0xf0,'Q',p)
+        m.put(p+0x28,'B',1)
+        m.put(p+8,'fff',35,8,2)
+        m.call(start,r,d,0x4ea631c)
+        self.assertEqual(m.reg('RDX'),d)
+        self.assertEqual(m.reg('RDI'),p)
+        # Unicorn aliases a VEX operand here. Verify dispatch and the final
+        # store/return independently, supplying a fixture at the store.
+        ops=[(i,a) for x,l,i,a in g.instructions(0x4ea631c,0x14)]
+        self.assertEqual(ops,[('vmovlhps','xmm2, xmm1, xmm0'),('vshufps','xmm0, xmm2, xmm0, 0xd8'),
+                              ('vinsertps','xmm0, xmm0, xmm1, 0x30'),('jmp','0x4ea6175')])
+        m.cpu.reg_write(UC_X86_REG_XMM0,int.from_bytes(struct.pack('<4f',35,8,2,35),'little'))
+        m.put(0x10f008,'Q',0x10100)  # restore return sentinel after partial call
+        m.cpu.emu_start(g.base+0x4ea6175,0x10100,count=30)
+        self.assertEqual(m.reg('RIP'),0x10100)
+        self.assertEqual(m.reg('RAX'),d)
+        self.assertEqual([m.get(d+i,'f') for i in (0,4,8)],[35,8,2])
+        self.assertEqual(m.get(r+0x3f0,'f'),1)
+
     def test_handle_identity_and_release(self):
         m=self.m
         handle=0x18000

@@ -13,6 +13,11 @@ def audit(rows):
     candidates, visible, native = set(), set(), set()
     samples = defaultdict(list)
     ranges = defaultdict(list)
+    reasons = defaultdict(Counter)
+    observer = None
+    codes = ('direct','native','no_getter','constant_zero','no_position','changed',
+             'unknown','no_player','pending','expired','read_limit','no_station',
+             'no_sound','multiple','no_signal')
     times = []
     losses = defaultdict(Counter)
     picks = defaultdict(Counter)
@@ -27,6 +32,10 @@ def audit(rows):
         ms, token, kind, value = map(int, (r['ms'],r['token'],r['kind'],r['value']))
         last = max(ms, last)
         event = r['event']
+        if event == 'position_init':
+            observer = value
+        if kind in (2,3) and event == 'range_reason':
+            reasons[kind][codes[value] if value<len(codes) else f'code_{value}'] += 1
         if event == 'spatial_us':
             times.append(value)
         if event == 'npc_scan':
@@ -111,7 +120,10 @@ def audit(rows):
             else:
                 stats['comparable']+=1
                 stats['different_station']+=int(nearest!=leader)
-        return dict(stats)
+        report=dict(stats)
+        if reasons[kind]:
+            report['contest_position_samples']=dict(reasons[kind])
+        return report
 
     groups_seen = defaultdict(set)
     for token in candidates:
@@ -121,7 +133,7 @@ def audit(rows):
     groups['distinct_linked_rosters']=len(groups_seen)
     groups['rosters_with_multiple_speakers']=sum(len(v)>1 for v in groups_seen.values())
     times.sort()
-    return dict(last_ms=last,incomplete_rows=truncated,scans=dict(groups),samples=dict(status),
+    return dict(last_ms=last,position_init=observer,incomplete_rows=truncated,scans=dict(groups),samples=dict(status),
                 npc_candidates=coverage(candidates),npc_visible=coverage(candidates & visible),
                 npc_native_blocked=coverage(candidates & native),radio=broadcast(2),music=broadcast(3),
                 spatial_us=dict(n=len(times),p95=times[(len(times)*95-1)//100] if times else None,
@@ -132,7 +144,7 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('trace',type=Path,nargs='?')
     args=parser.parse_args()
-    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC081[0123]-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
+    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC081[01234]-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
     if path is None:
         parser.error('No spatial session yet')
     with path.open(encoding='utf-8-sig',newline='') as f:

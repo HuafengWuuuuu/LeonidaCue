@@ -437,6 +437,10 @@ static void checkStationHold(){
         p->range={p==&a?100u:300u,1,0,1};
     }
     step(2150,true,1);
+    a.range.distance=500;a.range.nativeAt=2000;
+    step(2200,true,1); // stale observation must not bypass the hold
+    a.range.nativeAt=2199;
+    step(2250,true,2);
     std::cout<<"PASS station oscillation, sustained challenge, identity reuse, immediate mute and distance\n";
 }
 int main(){

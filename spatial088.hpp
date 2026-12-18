@@ -1,5 +1,6 @@
 #pragma once
 #include "survey072.hpp"
+#include "receiver0814.hpp"
 // Diagnostic reader for 1.0.2.1. No game calls, ownership or display decisions.
 namespace lc::spatial {
 struct Point {
@@ -36,7 +37,13 @@ struct Member {
     P ped{};
     Speech link{};
 };
-struct Range {U distance=NA,positive{},missing{},total{};};
+struct Range {
+    U distance=NA,positive{},missing{},total{};
+    receiver::Code reason=receiver::NoStation;
+    P nativeAt{};
+    bool requested{};
+    bool expired(P now)const{return nativeAt&&now>nativeAt&&now-nativeAt>150;}
+};
 template<class Reader> struct Snapshot {
     P base;
     Reader rd;
@@ -143,35 +150,61 @@ template<class Reader> struct Snapshot {
         if(!rd(out.voice+0x126,out.node)||out.node>=2048||!rd(out.voice+0x108,out.bankOrd))return gap(256);
         return true;
     }
-    // Receiver virtual +40. A non-spatial zero vector or an unsupported
-    // transform is missing evidence, never a receiver at the player.
-    U receiverDistance(P r)const{
+    // Receiver virtual +40. Only the transformed path uses an observed result.
+    U receiverDistance(P r,P station,U state,Range& detail)const{
+        namespace rx=receiver;
         P vt{},fn{},ptr{};Point pos{};
+        detail.reason=rx::NoGetter;
         if(!rd(r,vt)||!vt||!rd(vt+0x40,fn))return NA;
-        if(fn==base+0x51d9d90||fn==base+0x4ea6040){
-            if(fn==base+0x4ea6040&&!same(r+0x410,P(0)))return NA;
-            if(!rd(r+0x3e8,ptr))return NA;
-            if(ptr){
-                Packed xyz{};
-                if(!rd(ptr+0x70,xyz)||!same(r+0x3e8,ptr))return NA;
-                pos=xyz.world();
-            }else if(!rd(r+0x3f0,pos))return NA;
+        detail.reason=rx::NoPosition;
+        if(fn==base+0x51d9d90||fn==base+rx::getter){
+            P transform{};
+            if(fn==base+rx::getter&&!rd(r+0x410,transform))return NA;
+            if(transform){
+                if(vt!=base+rx::table){detail.reason=rx::Unknown;return NA;}
+                detail.requested=true;
+                rx::Key key{r,station,transform,0,0,state};
+                if(!rd(r+0x338,key.a)||!rd(r+0x340,key.b))return NA;
+                rx::Sample sample;
+                detail.reason=rx::lookup(key,us()/1000,sample);
+                if(detail.reason!=rx::Native)return NA;
+                if(!same(r+0x410,transform)||!same(r+0x338,key.a)||!same(r+0x340,key.b)){
+                    detail.reason=rx::Changed;return NA;
+                }
+                pos={sample.xyz[0],sample.xyz[1],sample.xyz[2]};
+                detail.nativeAt=sample.ms;
+            }else{
+                if(!rd(r+0x3e8,ptr))return NA;
+                if(ptr){
+                    Packed xyz{};
+                    if(!rd(ptr+0x70,xyz)||!same(r+0x3e8,ptr))return NA;
+                    pos=xyz.world();
+                }else if(!rd(r+0x3f0,pos))return NA;
+                if(fn==base+rx::getter&&!same(r+0x410,P(0))){detail.reason=rx::Changed;return NA;}
+            }
         }else if(fn==base+0x245cb20){
             if(!rd(r+0x3f0,pos))return NA;
         }else if(fn==base+0x54d6370){
             if(!rd(r+0x3f0,ptr)||!ptr||!rd(ptr,pos)||!same(r+0x3f0,ptr))return NA;
-        }else return NA;
-        return (pos.x||pos.y||pos.z)&&same(r,vt)?player.cm(pos):NA;
+        }else{detail.reason=fn==base+0x10eef20?rx::ConstantZero:rx::Unknown;return NA;}
+        if(!same(r,vt)){detail.reason=rx::Changed;return NA;}
+        if(!player.valid()){detail.reason=rx::NoPlayer;return NA;}
+        if(!pos.valid()||!(pos.x||pos.y||pos.z)){detail.reason=rx::NoPosition;return NA;}
+        U d=player.cm(pos);
+        detail.reason=d==NA?rx::NoPosition:detail.nativeAt?rx::Native:rx::Direct;
+        return d;
     }
     Range range(P station,U control)const{
         Range out;P list{};U size{};
         if(!station||!same(station+8,H(control))||!rd(station+0x350,size)||
            !rd(station+0x354,out.total)||out.total>size||out.total>64||
            !rd(station+0x358,list)||!list)return {NA,0,1};
+        out.reason=receiver::NoSignal;
+        receiver::Code error=receiver::NoSignal;
         for(U i=0;i<out.total;i++){
             P r{};U state{};
             if(!rd(list+8*i,r)||!r||!same(r+0x1c0,station)||!rd(r+0x38c,state)){
-                ++out.missing;continue;
+                error=receiver::Changed;++out.missing;continue;
             }
             if(!state||state==4)continue;
             bool positive=false,known=false;
@@ -182,16 +215,19 @@ template<class Reader> struct Snapshot {
                 if(!v||!rd(v+0x6a,level)||level>=0x7c00||!same(r+off,h)||sound(h)!=v)continue;
                 known=true;positive|=level!=0; // positive, finite binary16
             }
-            if(!known){++out.missing;continue;}
+            if(!known){error=receiver::NoSound;++out.missing;continue;}
             if(!positive)continue;
             ++out.positive;
-            U dist=receiverDistance(r);
-            if(dist==NA||!same(list+8*i,r)||!same(r+0x1c0,station)||!same(r+0x38c,state))
-                ++out.missing;
-            else out.distance=std::min(out.distance,dist);
+            U dist=receiverDistance(r,station,state,out);
+            if(dist==NA){error=out.reason;++out.missing;}
+            else if(!same(list+8*i,r)||!same(r+0x1c0,station)||!same(r+0x38c,state)){
+                error=receiver::Changed;++out.missing;
+            }else out.distance=std::min(out.distance,dist);
         }
         if(!same(station+0x354,out.total)||!same(station+0x358,list)||
            !same(station+8,H(control)))return {NA,0,1};
+        if(out.missing)out.reason=error;
+        else if(out.positive>1)out.reason=receiver::Multiple;
         return out;
     }
     void scan(){
