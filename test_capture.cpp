@@ -171,7 +171,32 @@ static void simulatedHost(fs::path root){
  }
  host=nullptr;std::cout<<"PASS repeated ASI sessions, unsupported build, F11 status events\n";
 }
+static void testRecording(const fs::path& root){
+ Runtime r;r.audio(true,true,true);assert(!r.rec);r.panel=true;
+ r.audio(true,true,true);assert(!r.rec);r.audio(false,true,true);
+ r.audio(true,false,true);assert(!r.rec);r.audio(false,true,true);
+ r.audio(true,true,false);assert(!r.rec);
+ auto path=root/"calibration";fs::create_directory(path);
+ calibration::Recorder rec;rec.queue.reset(new calibration::Recorder::Row[rec.capacity]);
+ calibration::Files out;out.open(path);
+ U samples[480]{};samples[0]=0x00800080;
+ calibration::Files muted;fs::create_directory(path/"silent");muted.open(path/"silent");
+ U dither=0xffff0001;
+ muted.packet((BYTE*)&dither,1,0,0,999999);
+ assert(!muted.signal);
+ auto begin=calibration::qpc();
+ out.packet((BYTE*)samples,480,0,0,begin);
+ out.packet(nullptr,480,AUDCLNT_BUFFERFLAGS_SILENT,480,begin+100000);
+ cue080::Choice c;c.kind=3;c.text="♪ 测试 ♪";c.token=42;c.id="abcdef";
+ rec.push("candidate",c,0,0);rec.push("gate_pass",c,40,bits(.01f),us()/1000);
+ rec.push("visible",c,12,0);rec.drain(out);
+ assert(out.valid==960&&out.signal&&out.frames==960);
+ out.checkpoint();assert(fs::file_size(path/"game.wav")==44+4*960);
+ for(U i=0;i<=rec.capacity;i++)rec.push("screen",c,12,0);
+ assert(rec.dropped==1);
+ std::cout<<"PASS opt-in controls, WAV, timestamps, event queue and overflow\n";
+}
 int main(int argc,char** argv){
- assert(argc==2);exercise();fs::path root=argv[1];simulatedHost(root);run(root,0);run(root,0);run(root,1);run(root,2);
+ assert(argc==2);exercise();fs::path root=argv[1];simulatedHost(root);testRecording(root);run(root,0);run(root,0);run(root,1);run(root,2);
  std::ofstream(root/"blocked")<<"test";Session s;s.start(root/"blocked"/"file");wait(s);assert(s.error==1);
 }

@@ -24,7 +24,11 @@ struct Choice {
     U kind{},cue{},position{},start{},end{},station{},track{};
     std::string id,text,plain;
 };
+struct EventTap {
+    virtual void push(const char*,const Choice&,U,P,P sampleMs=0)=0;
+};
 struct Trace {
+    EventTap* tap{};
     FILE* f{};
     P start{},now{},written{};
     ~Trace(){if(f)fclose(f);}
@@ -32,13 +36,14 @@ struct Trace {
         now=start=t;
         SYSTEMTIME s;GetLocalTime(&s);
         wchar_t name[128];
-        swprintf_s(name,L"LC0815-%04u%02u%02u-%02u%02u%02u-%lu.tsv",s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond,GetCurrentProcessId());
+        swprintf_s(name,L"LC0816-%04u%02u%02u-%02u%02u%02u-%lu.tsv",s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond,GetCurrentProcessId());
         std::error_code ec;
         std::filesystem::create_directories(root,ec);
         if(!ec&&!_wfopen_s(&f,(root/name).c_str(),L"wb"))
             fprintf(f,"ms\tevent\ttoken\tkind\tasset\tcue\tpos\tstart\tend\tstation\ttrack\thandle\tvalue\n");
     }
     void event(const char* what,const Choice& c={},U handle=0,P value=0){
+        if(tap)tap->push(what,c,handle,value);
         if(!f||written>=16*1024*1024)return;
         int n=fprintf(f,"%llu\t%s\t%llu\t%u\t%s\t%u\t%u\t%u\t%u\t%08x\t%08x\t%u\t%llu\n",now-start,what,c.token,c.kind,c.id.c_str(),c.cue,c.position,c.start,c.end,c.station,c.track,handle,value);
         if(n<0||fflush(f)) {fclose(f);f=nullptr;}

@@ -299,6 +299,8 @@ public:
         }
         // Native requests can be cancelled or rejected without ever entering
         // a display vector. A queued ID must not retire an active line.
+        if(trace.tap&&own_&&own_->seen&&s.own_visible&&s.own_active_record)
+            for(auto& c:submitted)trace.tap->push("screen",c,own_->id,0);
         const bool native=s.story_visible;
         const bool queuedOther=s.pending>unsigned(s.own_pending_record!=0);
         voice::Lines originals;

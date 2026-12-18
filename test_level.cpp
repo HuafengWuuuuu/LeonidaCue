@@ -214,7 +214,7 @@ static void checkIntegration(){
     put(bus,0x807,B(0));
     put(P(&nodes[3]),0x70,P(999));
     dispatch(in,3,x,bus,g,g);sample();assert(!live.measured);
-    live.trace.now+=160;
+    Sleep(165);live.trace.now=us()/1000;
     live.applyLevels(options);
     assert(options[3]->quiet);
     cue080::Entry program{};program.kind=3;
@@ -224,7 +224,7 @@ static void checkIntegration(){
     std::vector<Live::Ticket*> noText;
     live.applyLevels(noText);assert(live.programs==1);
     dispatch(in,3,x,bus,g,g);
-    src.advanced=src.monitor=live.trace.now=us()/1000;
+    src.advanced=src.monitor=++live.trace.now;
     live.applyLevels(noText);
     assert(live.measured==1&&live.levels[3]>-35&&noText.empty());
     Watch test;
@@ -443,7 +443,40 @@ static void checkStationHold(){
     step(2250,true,2);
     std::cout<<"PASS station oscillation, sustained challenge, identity reuse, immediate mute and distance\n";
 }
+static void continuity(){
+    for(U kind:{2u,3u}){
+        cue080::Entry e{};e.kind=kind;
+        Live::Source s;s.match=&e;s.station=22;s.control=123;s.clock.track=32;
+        level::Settings setting;P now=2000,seq=0;
+        auto step=[&](P cue,float power,bool lead=true){
+            now+=50;
+            s.binding(now,seq,setting);
+            Batch b;if(power>=0)b.add(power,1,now);
+            auto pass=s.accept(cue,now,b,setting,lead);
+            if(cue)s.lineToken=cue;
+            return pass;
+        };
+        float low=.00008f,high=.001f;
+        assert(!step(1,low)&&step(1,high));
+        assert(step(2,low));
+        for(int i=0;i<8;i++)assert(!step(0,low));
+        assert(step(3,low)&&step(3,high));
+        assert(!step(4,-1)&&!step(4,0)&&step(4,low));
+        for(int i=0;i<20;i++)step(0,low);
+        assert(!step(5,low)&&step(5,high));
+        ++s.station;assert(!step(6,low)&&step(6,high));
+        ++s.clock.track;assert(!step(7,low)&&step(7,high));
+        ++s.control;assert(!step(8,low)&&step(8,high));
+        setting.change(1);assert(!step(9,low)&&step(9,high));
+        now+=180;assert(!step(10,low)&&step(10,high));
+        assert(!step(11,low,false)&&step(11,high));
+        s.run=0;assert(!step(12,low));
+        step(0,high,false);assert(!step(13,low));
+    }
+    std::cout<<"PASS radio and lyrics cross-cue continuity, release and boundaries\n";
+}
 int main(){
+    continuity();
     checkStationHold();
     checkEnergy();checkPolicy();checkIntegration();checkMusic();
     PadInput device;XINPUT_GAMEPAD pad{};

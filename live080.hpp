@@ -42,6 +42,38 @@ struct Live {
         U rejection{};
         U gapStage=NA;
         level::Decision volume;
+        // Admission belongs to one continuous broadcast. Display tickets,
+        // native handles and deadlines always belong to individual cues.
+        P run{},gateAt{},lineToken{},admitted{};
+        U tuned{},trackId{},sound{},revision{};
+        const cue080::Entry* program{};
+        P binding(P now,P& counter,const level::Settings& limit){
+            if(!run||program!=match||tuned!=station||trackId!=clock.track||
+               sound!=control||now-gateAt>120||revision!=limit.revision){
+                run=(P(1)<<63)|++counter;
+                volume={};admitted=0;broadcastAt=0;
+                program=match;tuned=station;trackId=clock.track;
+                sound=control;revision=limit.revision;
+            }
+            gateAt=now;
+            return run;
+        }
+        bool accept(P cue,P now,const level::Batch& b,const level::Settings& limit,bool lead){
+            if(!lead&&lineToken!=cue)volume={};
+            bool on=volume.allow(run,now,b,limit,true);
+            if(!cue){
+                // Continue ageing the previous leader through a text gap.
+                // An interlude alone cannot open the gate for the first line.
+                if(!lead||!admitted)volume.visible=false;
+                if(!on)admitted=0;
+                return false;
+            }
+            if(!on){admitted=0;return false;}
+            if(limit.enabled&&admitted!=cue&&(!b.count||!(b.power>0)||
+               !std::isfinite(b.power)||(b.unknown&&volume.db<limit.db)))return false;
+            admitted=cue;
+            return true;
+        }
         P logged{};
         Frame prev{};
         const cue080::Entry* match{};
@@ -96,7 +128,7 @@ struct Live {
         // Allow a foreground instrumental break to hold its lane, but never
         // let a sub-threshold background broadcast take priority by proximity.
         auto& limit=thresholds[s.match->kind];
-        return !limit.enabled||s.broadcastPower>=std::pow(10.f,limit.db/10.f);
+        return !limit.enabled||(s.admitted&&s.volume.visible)||s.broadcastPower>=std::pow(10.f,limit.db/10.f);
     }
     void chooseBroadcast(std::vector<Ticket*>& options){
         std::array<U,2> loud{NA,NA},nearby{NA,NA};
@@ -203,10 +235,20 @@ struct Live {
                 auto& c=t->line;
                 s.polled=trace.now;
                 auto& threshold=thresholds[c.kind];
-                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),c.token,trace.now);
+                P binding=c.kind>=2?s.binding(trace.now,meterSerial,threshold):c.token;
+                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),binding,trace.now);
                 auto& d=s.volume;
-                bool newLine=d.token!=c.token,was=d.visible,known=d.known;
-                bool allowed=d.allow(c.token,trace.now,b,threshold,c.kind>=2);
+                bool newLine=s.lineToken!=c.token,was=d.visible,known=d.known;
+                bool allowed=c.kind>=2?s.accept(c.token,trace.now,b,threshold,leaders[c.kind-2]==index)
+                                      :d.allow(c.token,trace.now,b,threshold);
+                if(newLine&&allowed&&c.kind>=2&&threshold.enabled&&d.db<threshold.db)
+                    trace.event("program_continue",c,index,bits(b.power));
+                s.lineToken=c.token;
+                if(trace.tap){
+                    trace.tap->push(allowed?"gate_pass":"gate_wait",c,U(-threshold.db),b.count?bits(b.power):NA,b.peakAt);
+                    if(b.scannerPos>=0)trace.tap->push("pos_mix",c,b.scannerBus,bits(b.scannerPos));
+                    if(b.scannerOut>=0)trace.tap->push("police_mix",c,b.bus,bits(b.scannerOut));
+                }
                 t->quiet=!allowed;
                 recordMeter(s,c.kind,b);
                 if(c.kind==1)s.meterPed(trace.now,b);
@@ -238,7 +280,10 @@ struct Live {
             ++programs;
             if(!level::running||j>=2048||s.polled==trace.now)continue;
             U kind=s.match->kind;
-            auto b=level::watches[j].pull(level::identify(s.prev,kind),0,trace.now);
+            auto& limit=thresholds[kind];
+            auto binding=s.binding(trace.now,meterSerial,limit);
+            auto b=level::watches[j].pull(level::identify(s.prev,kind),binding,trace.now);
+            s.accept(0,trace.now,b,limit,leaders[kind-2]==j);
             recordMeter(s,kind,b);
             if(!s.meterLog||trace.now-s.meterLog>=1000){
                 cue080::Choice id;id.kind=kind;id.station=s.station;id.track=s.match->track;
@@ -255,7 +300,7 @@ struct Live {
         chooseBroadcast(options);
     }
     U programs{};
-    P serial{},lastScan{},summary{},cost{},peak{};
+    P meterSerial{},serial{},lastScan{},summary{},cost{},peak{};
     U scans{},reads{},hits{},progress{},lines{},failures{};
     bool initialized{},disabled{};
     P base{};
@@ -360,6 +405,7 @@ struct Live {
             old=f;s.last=f.ms;reset=false;
         }
         if(reset){
+            s.run=0;
             // A rotating decoder is not a new conversation. Only carry identity
             // across a gap when both native clocks and the resource agree.
             bool continued=!layered&&s.ticket.line.token&&f.ms>s.last&&f.ms-s.last<=600&&
@@ -396,23 +442,23 @@ struct Live {
                     trace.event(r.station?"track_conflict":"station_unresolved",id,j,control);
                     s.rejection=reason;
                 }
-                s.ticket={};s.advanced=0;s.station=0;s.broadcastAt=0;s.identified=false;return;
+                s.run=0;s.ticket={};s.advanced=0;s.station=0;s.broadcastAt=0;s.identified=false;return;
             }
             s.rejection=0;
             const bool clocked=layered&&e->track&&r.track==e->track&&r.ms!=NA;
             if(s.station!=r.station||previous.station!=r.station||
                (layered&&e->track&&(previous.track!=r.track||(r.track&&(previous.ms==NA)!=(r.ms==NA))))){
-                s.ticket={};s.advanced=0;s.broadcastAt=0;moving=false;s.identified=false;
+                s.run=0;s.ticket={};s.advanced=0;s.broadcastAt=0;moving=false;s.identified=false;
             }
             s.station=r.station;
             if(clocked){
                 if(previous.ms==NA||r.ms<previous.ms||r.ms-previous.ms>1200){
-                    s.advanced=0;s.ticket={};return;
+                    s.run=0;s.advanced=0;s.ticket={};return;
                 }
                 moving=moving&&r.ms>previous.ms;
                 pos=r.ms;
             }else if(layered&&moving&&P(f.sample-oldSample)>P(f.id.rate)*f.channels*(f.ms-oldTime+150)/500){
-                s.advanced=0;s.ticket={};return;
+                s.run=0;s.advanced=0;s.ticket={};return;
             }
         }
         if(moving){s.advanced=f.ms;++progress;}
@@ -827,6 +873,7 @@ struct Live {
         }
         for(auto it=states.begin();it!=states.end();)
             if(now-it->second.last>600){pedpos::watch(it->first,0);it=states.erase(it);}else ++it;
+        if(!subject.a)for(auto& [j,s]:states)s.run=0;
         applyLevels(options,subject);
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;

@@ -71,10 +71,11 @@ struct Batch {
     float scannerIn=-1,scannerOut=-1,scannerPos=-1;
     bool viaDynamic{};
     U scannerBus{};
+    P peakAt{};
     void add(float value,U target,P now){
         if(value<0||!std::isfinite(value)){++unknown;return;}
         last=now;
-        if(value>power){power=value;bus=target;}
+        if(value>power){power=value;bus=target;peakAt=now;}
         ++count;
     }
 };
@@ -410,7 +411,7 @@ struct Decision {
         }
         if(!batch.count||batch.power<0||!std::isfinite(batch.power)||
            (batch.unknown&&batch.power<std::pow(10.f,s.db/10.f))){
-            low=0;
+            if(!requireSend)low=0;
             if(!requireSend&&!known&&now-began>=100)visible=true;
             return visible;
         }
@@ -419,7 +420,7 @@ struct Decision {
         db=10.f*std::log10(std::max(1e-12f,batch.power));
         if(db>=s.db){visible=true;low=0;}
         else if(changed||!visible){visible=false;low=0;}
-        else if(db<s.db-3){
+        else if(requireSend||db<s.db-3){
             if(!low)low=now;
             if(now-low>=releaseMs)visible=false;
         }else low=0;

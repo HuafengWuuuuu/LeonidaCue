@@ -33,6 +33,10 @@ def test():
     def show(**fields):
         return vm.globals().show(vm.table_from({**payload, **fields}))
     assert show(panel=0) == ""
+    assert "REC 42s" in show(panel=0,audio=2,audioTime=42)
+    assert "Audio saved" in show(panel=1,audio=4)
+    assert "Audio error" in show(panel=1,audioError=12)
+    assert "Ctrl+T Record game audio" in show(panel=1)
     assert "BYPASS" in show(panel=1)
     assert "OFF" in show(panel=1, meter=1, enabled=0)
     text = show(panel=1, meter=1, enabled=1, threshold=-35, state="capturing",
