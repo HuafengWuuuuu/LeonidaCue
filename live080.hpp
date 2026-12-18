@@ -1,6 +1,7 @@
 #pragma once
 #include "dialogue080.hpp"
 #include "level083.hpp"
+#include "spatial088.hpp"
 namespace lc {
 struct Live {
     using Ticket=NativeDialogue::Ticket;
@@ -13,6 +14,7 @@ struct Live {
     struct Source {
         Radio clock{};
         P monitor{},polled{},meterLog{};
+        P rangeEligible{},partyAt{},partyToken{};
         P broadcastAt{};
         float broadcastPower=-1,displayPower=-1,displayReceiver=-1;
         void meterBroadcast(P now,float power){
@@ -82,6 +84,7 @@ struct Live {
         }
         for(auto t:options){
             if(t->line.kind<2||t->line.kind>3||t->done||t->quiet)continue;
+            for(auto& [index,source]:states)if(&source.ticket==t){source.rangeEligible=trace.now;break;}
             auto& lead=winner[t->line.kind-2];
             if(!lead)lead=t; // Meter bypass still limits each group to one.
             if(t!=lead){
@@ -453,6 +456,71 @@ struct Live {
             }
         }
     }
+    P nextRange{},nextGroupId{};
+    struct Roster {std::array<U,3> ids{};P id{};};
+    std::array<Roster,16> roster{};
+    // Audit only. No ticket, meter, selection or native queue writes.
+    void observeSpatial(Handle player,const std::vector<Ticket*>& options){
+        bool npc=false,radio=false;
+        auto due=[&](const Source& s){
+            const auto& t=s.ticket;
+            return s.monitor==trace.now&&t.line.kind==1&&t.line.token&&!t.done&&
+                   (s.partyToken!=t.line.token||trace.now-s.partyAt>=125)&&
+                   std::find(options.begin(),options.end(),&t)!=options.end();
+        };
+        for(auto& [j,s]:states){
+            npc|=due(s);
+            radio|=trace.now>=nextRange&&s.monitor==trace.now&&s.match&&s.match->kind>=2;
+        }
+        if(!npc&&!radio)return;
+        P start=us();
+        auto xyz=query(0x6c660bb25792a0f9ull,{player.a,player.b,1},2);
+        spatial::Point pos{std::bit_cast<float>(U(xyz.a)),std::bit_cast<float>(U(xyz.a>>32)),
+                           std::bit_cast<float>(U(xyz.b))};
+        if(!pos.valid()||(!xyz.a&&!U(xyz.b)))pos.x=NAN;
+        auto reader=[&](P addr,auto& value){return us()-start<3000&&read(addr,value);};
+        spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
+        if(npc){
+            snap.scan();
+            for(U i=0;i<roster.size();i++){
+                auto ids=snap.groups[i].ids;
+                if(!snap.ready||!snap.groups[i].state){roster[i]={};continue;}
+                std::sort(ids.begin(),ids.end());
+                if(!roster[i].id||ids!=roster[i].ids)roster[i]={ids,++nextGroupId};
+            }
+            trace.event("npc_scan",{},(snap.issues<<8)|snap.seen,
+                        (P(snap.incomplete)<<32)|(P(snap.pairs)<<16)|snap.speakers);
+            for(auto& [j,s]:states)if(due(s)){
+                s.partyAt=trace.now;s.partyToken=s.ticket.line.token;
+                auto result=snap.match(j,s.prev.id);
+                P key=0;
+                if(result.slot<16)key=((roster[result.slot].id&0x3fff)<<18)|
+                    (P(!s.ticket.quiet)<<17)|(result.person&0x1ffff);
+                trace.event(result.status,s.ticket.line,j,(key<<32)|result.distance);
+            }
+        }
+        if(radio){
+            nextRange=trace.now+500;
+            for(auto& [j,s]:states){
+                if(s.monitor!=trace.now||!s.match||s.match->kind<2||s.match->kind>3)continue;
+                auto c=s.ticket.line;
+                c.kind=s.match->kind;c.station=s.station;c.track=s.match->track;
+                bool eligible=s.rangeEligible==trace.now;
+                if(!eligible)c.token=0;
+                spatial::Range r{NA,0,1};
+                if(s.control<slots.size()){
+                    auto& x=slots[s.control];
+                    if(!x.duplicate&&x.data.station==s.station&&x.object&&snap.same(x.address,x.object)){
+                        r=snap.range(x.object,s.control);
+                        if(!snap.same(x.address,x.object))r={NA,0,1};
+                    }
+                }
+                P detail=(P(r.total)<<16)|(P(r.missing)<<8)|r.positive;
+                trace.event(leaders[c.kind-2]==j?"range_lead":"range_other",c,j,(detail<<32)|r.distance);
+            }
+        }
+        trace.event("spatial_us",{},(npc?1:0)|(radio?2:0),us()-start);
+    }
     void tick(const fs::path& root,P image,P now){
         if(disabled||now-lastScan<20)return;
         P began=us();lastScan=trace.now=now;
@@ -471,16 +539,19 @@ struct Live {
             }
 #endif
         }
+        Handle subject{};
         std::vector<Ticket*> options;
         if(one(0x6f9a64f38e2b40a7ull)==0&&one(0xe140157f368c1995ull)!=1){
             auto player=query(0x6471f11ff69d8a77ull,{},2);
             if(player.a&&one(0xd1f0e9882bd42914ull,{player.a,player.b})==1){
+                subject=player;
                 stations();scan(options);retainProgram(options);
             }
         }
         for(auto it=states.begin();it!=states.end();)
             if(now-it->second.last>600)it=states.erase(it);else ++it;
         applyLevels(options);
+        if(subject.a&&trace.f)observeSpatial(subject,options);
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){

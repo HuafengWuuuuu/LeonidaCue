@@ -18,7 +18,7 @@ try {
         if($LASTEXITCODE){throw "MinHook build failed: $part"}
         $mh+=$obj
     }
-    foreach($unit in 'test_level','bridge','test_capture','test080','test_voice','test_priority','test_mix'){
+    foreach($unit in 'test_spatial088','test_level','bridge','test_capture','test080','test_voice','test_priority','test_mix'){
         if($TestOnly -and $unit -ne 'test080'){continue}
         [string[]]$flags=if($unit -eq 'bridge'){@('/LD','/link','/OUT:build\LeonidaAudioBridge.asi','/IMPLIB:build\bridge.lib')}else{@("/Febuild\$unit.exe")}
         & cl.exe @opts "$unit.cpp" @mh "/Fobuild\$unit.obj" @flags

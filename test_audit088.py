@@ -1,0 +1,34 @@
+import unittest
+from audit088 import audit, NA
+
+
+def row(event, token=0, kind=1, ms=0, value=0, station='aa', handle=0):
+    return dict(event=event, token=token,kind=kind,ms=ms,value=str(value),station=station,handle=handle)
+
+
+class Audit088Test(unittest.TestCase):
+    def test_coverage(self):
+        key=(123<<50)|(1<<49)|(5<<32)|900
+        data=[row('candidate',i) for i in range(1,6)]
+        data += [row('npc_unique',1,value=key),row('npc_unique',1,ms=140,value=key+20),
+                 row('visible',1),row('visible',1),row('npc_partial',2),
+                 row('npc_unique',3,value=key),row('npc_unique',3,ms=140,value=key+(1<<32)),
+                 row('npc_unique',4,value=key),row('npc_conflict',4),row('native_priority',4),
+                 row('npc_scan',kind=0,handle=4<<8,value=(1<<32))]
+        report=audit(data)
+        self.assertEqual(report['npc_candidates'],dict(tokens=5,unique=1,repeated=1,stable_all_samples=1,
+                         conflict=2,unsampled=1,no_verified_link=1,unique_pct=20.0))
+        self.assertEqual(report['npc_visible']['unique_pct'],100)
+        self.assertEqual(report['npc_native_blocked']['unique_pct'],0)
+        self.assertEqual(report['scans']['gap_component'],1)
+
+    def test_same_kind_same_tick(self):
+        result=audit([row('range_lead',1,2,value=1000),row('range_other',2,2,value=800,station='bb'),
+                      row('range_lead',3,3,value=200),row('range_other',0,3,value=100,station='bb'),
+                      row('range_lead',4,2,500,1000),row('range_other',5,2,500,NA,'bb'),
+                      row('range_lead',6,2,1000,1000),row('range_other',7,2,1000,1000,'bb')])
+        self.assertEqual(result['radio']['different_station'],1)
+        self.assertEqual(result['radio']['incomplete'],1)
+        self.assertEqual(result['radio']['tie_or_no_leader'],1)
+        self.assertNotIn('comparable',result['music'])
+        self.assertIsNone(result['npc_visible']['unique_pct'])
