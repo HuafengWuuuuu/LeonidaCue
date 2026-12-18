@@ -21,9 +21,10 @@ def getrows(kit):
 import struct,shutil,tempfile
 from survey import single,stem
 from voice_map import m
+from radio_labels import radio_label
 
-def main():
- out=Path('build');out.mkdir(exist_ok=True)
+def main(out=Path('build')):
+ out.mkdir(exist_ok=True)
  c=db(Path('leonida.sqlite'))
  roles={k:dict(c.execute("select id,role from audio where kind=?",(k,))) for k in ('music','radio','npc','police')}
  remap=dict(db(pol/'unified.tracks.sqlite').execute("select source_asset_id,canonical_source_id from source_aliases where source_asset_id!=canonical_source_id"))
@@ -58,6 +59,10 @@ def main():
       new=r.get('speaker') or r.get('role') or ''
       if re.search('[一-龥]',new):role=new
       role={'警务无线电':'警用无线电','air_unit':'机组警员','military':'军方'}.get(role,role) or '警务语音'
+     if k=='radio':
+      label=radio_label(role)
+      if role and role!='电台' and label=='电台':stats['untranslated_label:'+role]+=1
+      role=label
      row=(a,b,zh,role)
      if not kind:emit(x,[row])
      else:groups[x].append(row)
