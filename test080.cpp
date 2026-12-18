@@ -143,7 +143,7 @@ static void replay(Live& live,const char* path){
     U frameNpc=0,frameMusic=0,twoNpc=0,combined=0;
     std::string d;
     U j,gen,ord,h,n,r,z,ch,ctrl,layout;
-    P ms,prevMs=0;Live::Radio car,last;Frame f{};
+    P ms,prevMs=0;Live::Radio car;Frame f{};
     std::vector<NativeDialogue::Ticket*> opts;
     std::set<U> cues[4];
     std::set<std::string> assets[4];
@@ -156,7 +156,7 @@ static void replay(Live& live,const char* path){
         if(ms!=prevMs){
             twoNpc+=frameNpc>1;combined+=frameNpc&&frameMusic;
             frameNpc=frameMusic=0;
-            live.previous=last;prevMs=ms;last=car;
+            prevMs=ms;
         }
         live.observe(j,x,layout==37,ctrl,car,opts);
         if(!opts.empty()){
@@ -171,13 +171,12 @@ static void replay(Live& live,const char* path){
 }
 static void radioReplay(Live& live,const char* file){
     std::ifstream in(file);assert(in);
-    Live::Radio r{},last{};
-    Frame f{};U node{},gen{};P prevMs{};
+    Live::Radio r{};
+    Frame f{};U node{},gen{},oldTuned{};P oldCar{};
     f.id.ord=1;
     std::map<U,std::set<U>> seen;
     while(in>>f.ms>>node>>gen>>f.id.stream>>f.id.length>>f.id.rate>>f.channels>>f.sample>>
-          r.control>>r.station>>r.tuned>>r.track>>r.ms>>r.duration>>r.car.a){
-        if(f.ms!=prevMs){live.previous=last;last=r;prevMs=f.ms;}
+          r.control>>r.station>>oldTuned>>r.track>>r.ms>>r.duration>>oldCar){
         f.id.clip=gen;
         live.trace.now=f.ms;
         std::vector<NativeDialogue::Ticket*> opts;
@@ -190,17 +189,79 @@ static void radioReplay(Live& live,const char* file){
     }
     for(auto& [track,lines]:seen)std::cout<<std::hex<<track<<std::dec<<" "<<lines.size()<<" cues"<<std::endl;
 }
+static void checkStations(){
+    P mgrPtr{};
+    Live test;test.base=P(&mgrPtr)-0xab5cdf8;
+    Block<0x850> mgr{};
+    Block<0x640> a{},b{};
+    Block<16> assetA{},assetB{};
+    mgrPtr=P(&mgr);
+    auto put=[](auto& obj,U offset,auto value){memcpy(obj.bytes.data()+offset,&value,sizeof(value));};
+    put(mgr,0,test.base+0x61da110);put(mgr,0x840,2u);
+    put(mgr,0x40,P(&a));put(mgr,0x48,P(&b));
+    put(a,8,H(26));put(b,8,H(13));
+    put(a,0x360,P(&assetA));put(b,0x360,P(&assetB));
+    put(assetA,8,U(0x2d31ab60));put(assetB,8,U(0xf3992334));
+    put(a,0x638,.05f);put(b,0x638,.14f);
+    vise_host_api_v1 api{};U calls{};api.ctx=&calls;
+    api.invoke_native=[](void* data,P hash,vise_native_ctx_v1* c)->vise_status_t{
+        ++*(U*)data;c->return_count=1;
+        if(hash==0x82c12348be8ef532ull)c->returns[0]=c->args[0]==0x2d31ab60?0xb339be6c:0x586b12c3;
+        else if(hash==0x9f04fc8ddb7dc4caull)c->returns[0]=bits(2.5f);
+        else {assert(hash==0xbd161dcea2827a85ull);c->returns[0]=bits(100.f);}
+        return VISE_OK;
+    };
+    host=&api;test.stations();
+    assert(test.resolveStation(26).track==0xb339be6c&&test.resolveStation(26).ms==2500);
+    assert(test.resolveStation(13).track==0x586b12c3&&calls==6);
+    assert(!test.resolveStation(65535).station);
+    put(b,8,H(26));test.stations();assert(!test.resolveStation(26).station);
+    put(b,8,H(13));put(a,0x638,0.f);test.stations();assert(!test.resolveStation(26).station);
+    put(b,8,H(27));assert(!test.resolveStation(13).station&&calls==6);
+    put(mgr,0x840,257u);test.stations();assert(!test.resolveStation(27).station);
+    host=nullptr;
+    std::cout<<"PASS simultaneous independent station clocks, no car calls, zero activity, ambiguity and reuse\n";
+}
+static void worldReplay(Live& live,const char* file){
+    std::ifstream in(file);assert(in);
+    Frame f{};f.id.ord=1;
+    U node{},gen{},ctrl{},station{},activity{};
+    std::set<U> cues;
+    U active=0,inactive=0;
+    while(in>>f.ms>>node>>gen>>f.id.stream>>f.id.length>>f.id.rate>>f.channels>>f.sample>>
+          ctrl>>station>>activity){
+        f.id.clip=gen;live.trace.now=f.ms;
+        Live::Radio r{};
+        if(Live::receiverActive(std::bit_cast<float>(activity))){
+            r={station,0,ctrl};++active;
+        }else ++inactive;
+        std::vector<NativeDialogue::Ticket*> opts;
+        live.observe(node,f,true,ctrl,r,opts);
+        for(auto t:opts){
+            auto& v=t->line;
+            assert(r.station&&v.station==station&&v.position==P(f.sample)*1000/(P(f.id.rate)*f.channels));
+            assert(v.position>=v.start&&v.position<v.end);
+            cues.insert(v.cue);
+            std::cout<<f.ms<<" "<<node<<" "<<std::hex<<station<<std::dec<<" "<<v.id<<" "<<v.cue<<" "<<v.position<<" "<<v.start<<" "<<v.end<<"\n";
+        }
+    }
+    assert(in.eof()&&active);
+    std::cerr<<"active rows "<<active<<" inactive rows "<<inactive<<" unique candidates "<<cues.size()<<"\n";
+}
 int main(int argc,char** argv){
+
     Live live;assert(live.catalog.open("build/catalog.bin"));
+    if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay080.txt");return 0;}
+    checkStations();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);
     std::vector<NativeDialogue::Ticket*> opts;
     for(auto f:{npc,police,radio}){
-        Live::Radio r{101,201,18};live.previous=r;opts.clear();
+        Live::Radio r{101,201,18};opts.clear();
         auto e=live.catalog.lookup(Live::key(f,false));assert(e);
         auto key=Live::key(f,false);key.extent++;assert(!live.catalog.lookup(key));
         f.sample=f.id.rate/5;f.total=f.sample;
@@ -232,8 +293,8 @@ int main(int argc,char** argv){
     f.ms=4995;f.sample=12687480;
     Live::Radio r{4086899508u,476030366,13,46000,301160};
     auto run=[&](U ctrl){
-        opts.clear();live.observe(242,f,true,ctrl,r,opts);live.previous=r;
-        f.ms+=40;f.sample+=1920;r.ms+=40;
+        opts.clear();live.observe(242,f,true,ctrl,r,opts);
+        f.ms+=40;f.sample+=1920;if(r.ms!=NA)r.ms+=40;
     };
     run(12);run(12);assert(opts.empty());run(13);run(13);assert(opts.size()==1);
     assert(opts.front()->line.text.starts_with("♪ ")&&opts.front()->line.id=="1c5fa59e");
@@ -244,12 +305,16 @@ int main(int argc,char** argv){
     f.id.stream=0x110a98de;f.id.length=58002944;f.sample=23624640;
     r={3419052712u,0xabe3d7fd,29,246218,604197};
     run(29);run(29);assert(opts.size()==1&&opts.front()->line.position==246258);
-    r.tuned=999;run(29);assert(opts.empty());
+    run(29);assert(opts.size()==1);
     f.id.stream=0x105a2f88;f.id.length=31953966;f.sample=480000;f.ms+=100;
-    r={0x48548c26,0xe7eeafb7,153,5100,332853};r.tuned=4060620853u;
+    r={0x48548c26,0xe7eeafb7,153,5100,332853};
     run(153);run(153);assert(opts.size()==1&&opts.front()->line.position==5140);
-    ++r.track;run(153);assert(opts.empty());--r.track;r.duration+=500;
-    run(153);assert(opts.empty());r.duration-=500;r.station=44;
+    ++r.track;run(153);assert(opts.empty());--r.track;
+    run(153);assert(opts.empty());r.station=44;
     run(153);assert(opts.empty());
+    assert(!Live::receiverActive(0)&&!Live::receiverActive(-1)&&Live::receiverActive(.05f));
+    r={0x48548c26,0,153};run(153);run(153);
+    assert(opts.size()==1&&opts[0]->line.position==(f.sample-1920)/96);
+    r.station=0;run(153);assert(opts.empty());
     std::cout<<"PASS real keys, consumption, background exclusion, lyrics, native priority and visibility\n";
 }

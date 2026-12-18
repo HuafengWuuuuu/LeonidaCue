@@ -130,7 +130,7 @@ static void simulatedHost(fs::path root){
  r.controls(true,false,true,false,false,false,false);
  r.status(t,"ready");
  assert(simulation.status.find("\"panel\":1")!=std::string::npos);
- assert(simulation.status.find("\"threshold\":-58")!=std::string::npos);
+ assert(simulation.status.find("\"threshold\":-33")!=std::string::npos);
  assert(simulation.status.find("\"meter\":0")!=std::string::npos);
  assert(!r.session);
  for(int n=0;n<2;n++){

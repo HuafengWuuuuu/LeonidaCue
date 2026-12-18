@@ -7,7 +7,13 @@ struct Live {
     cue080::Catalog catalog;
     cue080::Trace trace;
     std::unique_ptr<NativeDialogue> ui;
+    struct Radio {
+        U station{},track{},control=NA,ms=NA,duration{};
+    };
     struct Source {
+        Radio clock{};
+        P monitor{},polled{},meterLog{};
+        U rejection{};
         level::Decision volume;
         P logged{};
         Frame prev{};
@@ -31,10 +37,11 @@ struct Live {
             for(auto& [index,s]:states){
                 if(&s.ticket!=t||index>=2048)continue;
                 auto& c=t->line;
+                s.polled=trace.now;
                 auto b=level::watches[index].pull(level::identify(s.prev,c.kind),c.token,trace.now);
                 auto& d=s.volume;
                 bool newLine=d.token!=c.token,was=d.visible,known=d.known;
-                bool allowed=d.allow(c.token,trace.now,b,threshold);
+                bool allowed=d.allow(c.token,trace.now,b,threshold,c.kind>=2);
                 t->quiet=!allowed;
                 if(b.count){
                     ++measured;
@@ -49,16 +56,30 @@ struct Live {
                 break;
             }
         }
+        programs=0;
+        for(auto& [j,s]:states){
+            if(s.monitor!=trace.now||!s.match||s.match->kind<2)continue;
+            ++programs;
+            if(!level::running||j>=2048||s.polled==trace.now)continue;
+            U kind=s.match->kind;
+            auto b=level::watches[j].pull(level::identify(s.prev,kind),0,trace.now);
+            if(b.count){
+                ++measured;
+                levels[kind]=std::max(levels[kind],int(std::round(10*std::log10(std::max(1e-12f,b.power)))));
+            }else ++unknown;
+            if(!s.meterLog||trace.now-s.meterLog>=1000){
+                cue080::Choice id;id.kind=kind;id.station=s.station;id.track=s.match->track;
+                id.cue=s.match->first;
+                trace.event(b.count?"program_meter":"program_no_send",id,j,b.count?bits(b.power):NA);
+                s.meterLog=trace.now;
+            }
+        }
     }
+    U programs{};
     P serial{},lastScan{},summary{},cost{},peak{};
     U scans{},reads{},hits{},progress{},lines{},failures{};
     bool initialized{},disabled{};
     P base{};
-    struct Radio {
-        U station{},track{},control=NA,ms=NA,duration{};
-        Handle car{};
-        U tuned{};
-    } previous;
     static bool read(P addr,auto& v){
         SIZE_T n{};
         return addr>0xffff&&addr<0x800000000000ull-sizeof(v)&&
@@ -71,26 +92,53 @@ struct Live {
         return {c.returns[0],c.returns[1]};
     }
     static U one(P hash,std::initializer_list<P> args={}){return U(query(hash,args).a);}
-    Radio carRadio(Handle player){
-        auto car=query(0xe5d157829f6b52feull,{player.a,player.b,0},2);
-        if(!car.a||one(0xd1f0e9882bd42914ull,{car.a,car.b})!=1||
-            one(0x2d6c7d8a73506b74ull,{car.a,car.b,0})!=1||
-            one(0x53342055dcf38688ull,{0})!=1)return {};
-        U station=one(0x0329d4db2fc4c2d5ull);
-        U tuned=one(0x54a9d57abe784094ull,{car.a,car.b});
-        if(!station||station==NA||one(0x383462bd52ad0e50ull,{car.a,car.b})!=station||
-            tuned==NA)return {};
-        P mgr{},vt{},st{},asset{},again{};U name{};H ctrl{};B on{};
+    // Station control IDs belong to the station, independent of player state.
+    // Snapshot the table once per scan. Only query clocks for matched resources.
+    struct Slot { P object{},address{}; bool duplicate{},queried{}; Radio data{}; };
+    std::array<Slot,205> slots{};
+    P manager{};
+    void stations(){
+        slots.fill({});manager=0;
+        P mgr{},vt{};U count{};
+        Block<0x800> table;
         if(!read(base+0xab5cdf8,mgr)||!read(mgr,vt)||vt!=base+0x61da110||
-           !read(mgr+0xf60,st)||!read(mgr+0x1000,on)||on!=1||
-           !read(st+0x360,asset)||!read(asset+8,name)||name!=station||
-           !read(st+8,ctrl)||ctrl>204||!read(mgr+0xf60,again)||st!=again)return {};
+           !read(mgr+0x840,count)||!count||count>256||!read(mgr+0x40,table)){
+            ++failures;return;
+        }
+        manager=mgr;
+        for(U i=0;i<count;i++){
+            P st=table.at<P>(8*i);H id{};
+            if(!st||!read(st+8,id)||id>=slots.size())continue;
+            auto& x=slots[id];
+            if(x.object){x.duplicate=true;continue;}
+            x.object=st;x.address=mgr+0x40+8*i;
+        }
+    }
+    static bool receiverActive(float value){
+        // Aggregate receiver activity is a zero check only, never source dB.
+        return std::isfinite(value)&&value>0;
+    }
+    Radio resolveStation(U ctrl){
+        if(ctrl>=slots.size())return {};
+        auto& x=slots[ctrl];
+        if(!x.object||x.duplicate)return {};
+        if(x.queried)return x.data;
+        x.queried=true;
+        Block<0x640> st;
+        P check{},asset{};U station{};H id{};
+        if(!read(x.object,st)||st.at<H>(8)!=ctrl||
+           !receiverActive(st.at<float>(0x638))||
+           !(asset=st.at<P>(0x360))||!read(asset+8,station)||!station||station==NA)return {};
         Radio r{station,one(0x82c12348be8ef532ull,{station}),ctrl};
-        r.car=car;r.tuned=tuned;
-        float t=std::bit_cast<float>(one(0x9f04fc8ddb7dc4caull,{station}));
-        float d=std::bit_cast<float>(one(0xbd161dcea2827a85ull,{station}));
-        if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
-        return r;
+        if(r.track==NA)r.track=0;
+        if(r.track){
+            float t=std::bit_cast<float>(one(0x9f04fc8ddb7dc4caull,{station}));
+            float d=std::bit_cast<float>(one(0xbd161dcea2827a85ull,{station}));
+            if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
+        }
+        if(!read(base+0xab5cdf8,check)||check!=manager||!read(x.address,check)||check!=x.object||
+           !read(x.object+8,id)||id!=ctrl||!read(x.object+0x360,check)||check!=asset)return {};
+        return x.data=r;
     }
     bool stem(P banks,P node,const Block<0x200>& n,Frame& f){
         auto& id=f.id;
@@ -118,20 +166,15 @@ struct Live {
         k.extent=layered?f.channels:id.size;k.layout=layered?37:2;
         return k;
     }
-    static bool podcast(const Radio& r,const cue080::Entry& e,const Frame& f){
-        // In the observed podcast player the car retains the last tuned FM
-        // station. Require a matching live program, duration and clock instead.
-        if(r.station!=0x48548c26||r.control!=153||e.kind!=2||!e.track||
-           e.track!=r.track||r.ms==NA||!r.duration||!f.id.rate||!f.channels)return false;
-        P expected=P(f.id.length)*1000/(P(f.id.rate)*f.channels);
-        return expected<=P(r.duration)+2&&P(r.duration)<=expected+2;
-    }
-    void observe(U j,const Frame& f,bool layered,U control,const Radio& r,std::vector<Ticket*>& options){
+    void observe(U j,const Frame& f,bool layered,U control,Radio r,std::vector<Ticket*>& options){
         auto& s=states[j];auto& old=s.prev;
+        auto previous=s.clock;
+        auto entry=s.last&&f.id==old.id&&f.channels==old.channels?s.match:catalog.lookup(key(f,layered));
+        if(entry&&entry->kind>=2&&!r.station)r=resolveStation(control);
         bool reset=!s.last||f.id!=old.id||f.channels!=old.channels||f.sample<old.sample||
             f.ms-s.last>150||s.control!=control;
         if(reset&&s.last&&layered&&s.match&&s.match->track&&s.match->track==r.track&&
-           s.match->key==key(f,true)&&s.station==r.station&&r.car==previous.car&&
+           s.match->key==key(f,true)&&s.station==r.station&&
            s.control==control&&s.advanced&&f.ms-s.advanced<=145&&previous.ms!=NA&&
            r.ms!=NA&&r.ms>previous.ms&&r.ms-previous.ms<=300){
             // A new decoder for the same stem keeps the original ticket.
@@ -153,30 +196,44 @@ struct Live {
                 s.silentRun=false;
                 trace.event("output_return",s.ticket.line,j,f.sample);
             }else trace.event("same_instance",s.ticket.line,j,f.ms-s.last);
-            s.match=catalog.lookup(key(f,layered));s.control=control;
+            s.match=entry;s.control=control;
         }
+        s.clock=r;
         auto e=s.match;
         bool moving=!reset&&f.sample>old.sample;
         if(moving&&!layered)moving=!strcmp(classify(&old,f),"read");
+        U oldSample=old.sample;P oldTime=old.ms;
         old=f;s.last=f.ms;
         if(!e)return;
         ++hits;
         // ADAT stems count interleaved samples, including both stereo channels.
         U pos=U(P(f.sample)*1000/(P(f.id.rate)*(layered?f.channels:1)));
         if(e->kind>=2){
-            if(!r.station||r.control!=control||(e->track&&r.track!=e->track)||
-               (r.tuned&&r.tuned!=r.station&&!(layered&&podcast(r,*e,f)))){
-                s.ticket={};s.advanced=0;return;
+            if(!r.station||r.control!=control||(e->track&&r.track&&r.track!=e->track)){
+                U reason=r.station?2:1;
+                if(s.rejection!=reason){
+                    auto id=s.ticket.line;id.kind=e->kind;id.station=r.station;id.track=e->track;
+                    id.position=pos;id.cue=e->first;
+                    trace.event(r.station?"track_conflict":"station_unresolved",id,j,control);
+                    s.rejection=reason;
+                }
+                s.ticket={};s.advanced=0;s.station=0;s.identified=false;return;
             }
-            if(s.station!=r.station||previous.car!=r.car||previous.track!=r.track){
-                s.ticket={};s.advanced=0;moving=false;
+            s.rejection=0;
+            const bool clocked=layered&&e->track&&r.track==e->track&&r.ms!=NA;
+            if(s.station!=r.station||previous.station!=r.station||
+               (layered&&e->track&&(previous.track!=r.track||(r.track&&(previous.ms==NA)!=(r.ms==NA))))){
+                s.ticket={};s.advanced=0;moving=false;s.identified=false;
             }
             s.station=r.station;
-            if(e->kind==3||(e->kind==2&&e->track&&layered)){
-                if(r.ms==NA||previous.ms==NA||!e->track)return;
-                if(r.ms<previous.ms||r.ms-previous.ms>1200){s.advanced=0;s.ticket={};return;}
+            if(clocked){
+                if(previous.ms==NA||r.ms<previous.ms||r.ms-previous.ms>1200){
+                    s.advanced=0;s.ticket={};return;
+                }
                 moving=moving&&r.ms>previous.ms;
                 pos=r.ms;
+            }else if(layered&&moving&&P(f.sample-oldSample)>P(f.id.rate)*f.channels*(f.ms-oldTime+150)/500){
+                s.advanced=0;s.ticket={};return;
             }
         }
         if(moving){s.advanced=f.ms;++progress;}
@@ -188,15 +245,18 @@ struct Live {
             }
             return;
         }
+        s.monitor=f.ms;
         if(!s.identified){
             cue080::Choice id;
             id.kind=e->kind;id.cue=e->first;id.position=pos;
             id.station=s.station;id.track=e->track;
-            trace.event("playing",id,j,e->count);s.identified=true;
+            trace.event("playing",id,j,e->count);
+            if(e->kind>=2)trace.event(layered&&e->track&&r.track&&r.ms!=NA?"station_clock":"source_clock",id,control,r.ms);
+            s.identified=true;
         }
         cue080::Choice c;
         if(!catalog.resolve(*e,pos,c))return;
-        if(e->kind>=2){c.station=r.station;c.track=r.track;}
+        if(e->kind>=2){c.station=r.station;c.track=e->track;}
         auto& t=s.ticket;
         if(!t.line.token||t.line.cue!=c.cue){
             t={};c.token=++serial;trace.event("candidate",c);++lines;
@@ -208,11 +268,12 @@ struct Live {
     static bool mayHold(const Source& s,const Radio& r,P now){
         auto& t=s.ticket;
         return t.line.token&&!t.done&&t.deadline>now&&s.advanced&&now-s.advanced<=145&&
-            (t.line.kind<2||(r.station&&r.station==t.line.station&&r.track==t.line.track&&r.control==s.control));
+            (t.line.kind<2||(r.station&&r.station==t.line.station&&(!t.line.track||!r.track||r.track==t.line.track)&&r.control==s.control));
     }
-    void retry(U j,const Block<0x200>& n,const Radio& r,std::vector<Ticket*>& options){
+    void retry(U j,const Block<0x200>& n,std::vector<Ticket*>& options){
         auto it=states.find(j);if(it==states.end())return;
         auto& s=it->second;auto& t=s.ticket;
+        Radio r=t.line.kind>=2?resolveStation(s.control):Radio{};
         if(!mayHold(s,r,trace.now)||!ui->presenting(t.line.token))return;
         auto& id=s.prev.id;
         if(n.at<P>(0x60)!=id.decoder||n.at<P>(0x70)!=id.clip||n.at<H>(0x68)!=id.bank||
@@ -225,15 +286,17 @@ struct Live {
     }
     // Keep an already verified program across a short decoder hand-off only.
     // Never start a track from the station clock or advance it with wall time.
-    void retainProgram(const Radio& r,std::vector<Ticket*>& options){
-        if(!r.station||!r.track||r.ms==NA||previous.ms==NA||r.ms<=previous.ms||
-           r.ms-previous.ms>300||r.track!=previous.track||r.station!=previous.station||
-           r.control!=previous.control||r.car!=previous.car)return;
+    void retainProgram(std::vector<Ticket*>& options){
         for(auto& [j,s]:states){
             auto& t=s.ticket;
-            if(!s.match||s.match->kind<2||s.match->track!=r.track||!mayHold(s,r,trace.now)||
-               !ui->presenting(t.line.token)||r.ms<t.line.start||r.ms>=t.line.end||
-               (r.tuned&&r.tuned!=r.station&&!podcast(r,*s.match,s.prev)))continue;
+            if(!s.match||s.match->kind<2||!s.match->track||s.last==trace.now||
+               !s.advanced||trace.now-s.advanced>145||!ui->presenting(t.line.token))continue;
+            auto r=resolveStation(s.control);
+            auto previous=s.clock;
+            if(!r.station||!r.track||r.ms==NA||previous.ms==NA||r.ms<=previous.ms||
+               r.ms-previous.ms>300||r.track!=previous.track||r.station!=previous.station||
+               r.control!=previous.control||s.match->track!=r.track||!mayHold(s,r,trace.now)||
+               r.ms<t.line.start||r.ms>=t.line.end)continue;
             if(std::any_of(options.begin(),options.end(),[&](auto p){
                 return p==&t||p->line.id==t.line.id;
             }))continue;
@@ -268,7 +331,7 @@ struct Live {
         s.prev.id.decoder=0;s.prev.initial=true;
         return true;
     }
-    void scan(const Radio& r,std::vector<Ticket*>& options){
+    void scan(std::vector<Ticket*>& options){
         Pool pool{};Block<256> bits;Block<2048> types;P banks{};
         auto reader=[](P addr,auto& v){return read(addr,v);};
         if(!read(base+0x9af29f8,pool)||!pool.base||!pool.count||pool.count>2048||
@@ -293,22 +356,22 @@ struct Live {
                 continue;
             }
             U ctrl=n.at<H>(0x34);Frame f{};
-            bool layered=r.station&&r.control==ctrl&&stem(banks,node,n,f);
+            bool layered=ctrl<slots.size()&&n.at<H>(0x6a)==1&&stem(banks,node,n,f);
             if(!layered){
                 f={};
                 if(n.at<H>(0x78)!=1||!standalone(base,banks,node,trace.now,n,reader,f)){
-                    retry(j,n,r,options);continue;
+                    retry(j,n,options);continue;
                 }
                 if(!ready(f))continue;
             }
             auto link=route(base,node,reader);
-            if(link.paused<0){retry(j,n,r,options);continue;}
+            if(link.paused<0){retry(j,n,options);continue;}
             if(link.paused||link.control!=ctrl){
                 if(auto it=states.find(j);it!=states.end())it->second.advanced=0;
                 continue;
             }
             auto before=options.size();
-            ++reads;observe(j,f,layered,ctrl,r,options);
+            ++reads;observe(j,f,layered,ctrl,{},options);
             if(options.size()!=before&&options.back()->line.kind==0){
                 auto& state=states[j];
                 auto& line=options.back()->line;
@@ -343,18 +406,12 @@ struct Live {
 #endif
         }
         std::vector<Ticket*> options;
-        Radio radio{};
         if(one(0x6f9a64f38e2b40a7ull)==0&&one(0xe140157f368c1995ull)!=1){
             auto player=query(0x6471f11ff69d8a77ull,{},2);
             if(player.a&&one(0xd1f0e9882bd42914ull,{player.a,player.b})==1){
-                radio=carRadio(player);scan(radio,options);retainProgram(radio,options);
+                stations();scan(options);retainProgram(options);
             }
         }
-        if(radio.station!=previous.station||radio.track!=previous.track){
-            cue080::Choice c;c.track=radio.track;c.station=radio.station;
-            trace.event("station",c,radio.control,radio.ms);
-        }
-        previous=radio;
         for(auto it=states.begin();it!=states.end();)
             if(now-it->second.last>600)it=states.erase(it);else ++it;
         applyLevels(options);

@@ -67,8 +67,8 @@ struct Batch {
     U count{},unknown{},bus{};
     P last{};
     void add(float value,U target,P now){
+        if(value<0||!std::isfinite(value)){++unknown;return;}
         last=now;
-        if(value<0){++unknown;return;}
         if(value>power){power=value;bus=target;}
         ++count;
     }
@@ -180,20 +180,26 @@ struct Decision {
     U revision{};
     bool visible{},known{};
     float db=-120;
-    bool allow(P serial,P now,const Batch& batch,const Settings& s){
+    bool allow(P serial,P now,const Batch& batch,const Settings& s,bool requireSend=false){
         bool fresh=token!=serial;
         if(fresh){*this={};token=serial;began=now;}
         bool changed=revision!=s.revision;
         revision=s.revision;
-        if(!s.enabled){visible=true;low=0;return true;}
+        if(!s.enabled){visible=true;known=false;last=low=0;began=now;return true;}
+        if(changed&&!known){visible=false;began=now;}
+        // A preloaded program cannot pass just because no send was observed.
+        // Drop the latch too, so a later weak first send gets no release grace.
+        if(requireSend&&(!known||now-last>120)){
+            visible=known=false;low=0;
+        }
         if(!batch.count||batch.power<0||!std::isfinite(batch.power)||
            (batch.unknown&&batch.power<std::pow(10.f,s.db/10.f))){
             low=0;
-            if(!known&&now-began>=100)visible=true;
+            if(!requireSend&&!known&&now-began>=100)visible=true;
             return visible;
         }
         if(now-last>120)low=0;
-        last=now;known=true;
+        last=batch.last?std::min(batch.last,now):now;known=true;
         db=10.f*std::log10(std::max(1e-12f,batch.power));
         if(db>=s.db){visible=true;low=0;}
         else if(changed||!visible){visible=false;low=0;}

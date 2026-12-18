@@ -8,8 +8,15 @@ function Assert-LeonidaStopped {
 }
 Assert-LeonidaStopped
 function Get-EnvironmentHashes {
-    foreach($name in 'vodka.exe','vodka-launcher.exe','launcher-config.json','bindings.ini','vise.ini','..\启动修复版.cmd'){
+    foreach($name in 'vodka.exe','vodka-launcher.exe','launcher-config.json','bindings.ini','vise.ini'){
         (Get-FileHash -LiteralPath (Join-Path $app $name)).Hash
+    }
+    # The developer launcher works independently of both legacy wrapper names.
+    foreach($name in '..\启动修复版.cmd','..\启动修复版.cmd.disabled'){
+        $path=Join-Path $app $name
+        if(Test-Path -LiteralPath $path -PathType Leaf){
+            "$name $((Get-FileHash -LiteralPath $path).Hash)"
+        }
     }
 }
 $before=Get-EnvironmentHashes

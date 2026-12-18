@@ -66,6 +66,13 @@ static void checkPolicy(){
     assert(!d.allow(2,800,{},s)&&d.allow(2,901,{},s));
     s.change(0,true);assert(d.allow(3,1000,soft,s));
     s.change(0,false,true);assert(!d.allow(3,1030,soft,s));
+    level::Decision radio;
+    assert(!radio.allow(4,2000,{},s,true)&&!radio.allow(4,2220,{},s,true));
+    assert(!radio.allow(4,2240,soft,s,true)&&radio.allow(4,2300,loud,s,true));
+    assert(radio.allow(4,2350,{},s,true)&&!radio.allow(4,2421,{},s,true));
+    assert(!radio.allow(4,2460,soft,s,true));
+    Batch timed;timed.add(.5f,4,20);timed.add(-1,5,200);
+    assert(timed.last==20&&timed.count==1&&timed.unknown==1);
     Runtime panel;
     auto key=[&](bool local,bool f,bool up,bool down,bool home,bool reset,bool capture){
         return panel.controls(local,f,up,down,home,reset,capture);
@@ -136,9 +143,22 @@ static void checkIntegration(){
     put(bus,0x807,B(0));
     put(P(&nodes[3]),0x70,P(999));
     dispatch(in,3,x,bus,g,g);sample();assert(!live.measured);
+    live.trace.now+=160;
+    live.applyLevels(options);
+    assert(options[3]->quiet);
+    cue080::Entry program{};program.kind=3;
+    auto& src=live.states[3];src.match=&program;
+    src.monitor=++live.trace.now;
+    put(P(&nodes[3]),0x70,src.prev.id.clip);
+    std::vector<Live::Ticket*> noText;
+    live.applyLevels(noText);assert(live.programs==1);
+    dispatch(in,3,x,bus,g,g);
+    src.monitor=live.trace.now=us()/1000;
+    live.applyLevels(noText);
+    assert(live.measured==1&&live.levels[3]>-35&&noText.empty());
     running=false;sample();for(auto t:options)assert(!t->quiet);
     assert(MH_DisableHook((void*)&fakeSend)==MH_OK);
-    dispatch(in,3,x,bus,g,g);assert(calls==12);
+    dispatch(in,3,x,bus,g,g);assert(calls==13);
     assert(MH_Uninitialize()==MH_OK);
     std::cout<<"PASS local send callback, all 4 kinds, simultaneous levels, reuse, bypass and unchanged forwarding\n";
 }
