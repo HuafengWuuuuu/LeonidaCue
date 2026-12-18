@@ -16,6 +16,7 @@ static void run(fs::path path,U mode){
   if(!f){Sleep(1);--j;continue;}
   f->init(j*25);f->gap=j?25:0;f->done=(1<<DomainCount)-1;
   f->put(Core,Game,0,0,{j*25,0,0,1,2,3,1,0x48548c26,0x3de641db,bits(10+j*.025f),bits(527.759f),1,1});
+  f->put(Peds,Extra,0,0xa00,{0x188,51,1,3,10,11,bits(5.f),NA});
   f->put(Nodes,Node,0,0,{10,0,0x65f4e20,19,20,0xffff,0xffff});
   f->put(Nodes,Source,0,0,{10,3,1,11,2,48000,10000000,800000,j*1200,j*1200,0,1,8,2,0,12,255,0,130,112});
   f->put(Nodes,Entry,0,0,{3,1,220,37,0x1b823fb8,0,2,64});
@@ -53,6 +54,32 @@ void exercise(){
   for(U i=0;i<f->count;i++)if(U(f->rows[i].key>>56)==t&&(f->rows[i].key&0xffffff)==s)return f->rows[i];
   throw std::runtime_error("missing row");
  };
+ {
+  Collector c;c.page=f.get();c.domain=Peds;c.deadline=us()+500000;
+  Obj<0xb80> manager;Obj<0x228> talk;P mgr=manager.ptr();
+  c.base=P(&mgr)-0xab739c0;c.player={1,0};
+  manager.set(0xb78,1u);manager.set(0xa58,talk.ptr());
+  talk.set(0x188,51u);talk.set(0x19c,3u);talk.set(0x30,H(2));talk.set(0x1e4,1u);
+  vise_host_api_v1 api{};
+  api.invoke_native=[](void*,P hash,vise_native_ctx_v1* ctx)->vise_status_t{
+    ctx->return_count=2;
+    if(hash==0x76f3d6a5b7fca811ull){assert(ctx->args[0]==51);ctx->returns[0]=1;}
+    else if(hash==0xd1f0e9882bd42914ull)ctx->returns[0]=1;
+    else if(hash==0x6c660bb25792a0f9ull){
+     ctx->returns[0]=bits(float(ctx->args[0]))|(P(bits(1.f))<<32);
+    }else{
+     assert(ctx->args[0]==51&&ctx->args[1]==1);
+     ctx->returns[0]=hash==0x169b4bafdab4fdbeull?6:8;
+    }
+    return VISE_OK;
+  };
+  host=&api;c.conversationPairs();host=nullptr;
+  auto& pairRow=read(Extra,0xa00);
+  assert(pairRow.x[1]==51&&pairRow.x[2]==1&&pairRow.x[4]!=pairRow.x[5]);
+  assert(pairRow.x[6]==bits(5.f)&&pairRow.x[7]==bits(7.f));
+  f->init(25);talk.set(0x1e4,2u);c.conversationPairs();assert(f->count==1);
+  f->init(25);
+ }
  node.set(0,base+0x65f4e20);node.set(0x60,dec.ptr());node.set(0x6a,H(1));node.set(0x78,H(2));node.set(0x114,U(11<<17));
  dec.set(0,base+0x65f4730);dec.set(8,11);dec.set(0x10c,7936);dec.set(0x134,2);dec.set(0x138,P(rings));
  bank.set(8,res.ptr());res.set(0x30,dir.ptr());res.set(0x40,dir.ptr()+32);
@@ -130,7 +157,7 @@ static void simulatedHost(fs::path root){
  r.controls(true,false,true,false,false,false,false);
  r.status(t,"ready");
  assert(simulation.status.find("\"panel\":1")!=std::string::npos);
- assert(simulation.status.find("\"threshold\":-33")!=std::string::npos);
+ assert(simulation.status.find("\"threshold\":-34")!=std::string::npos);
  assert(simulation.status.find("\"meter\":0")!=std::string::npos);
  assert(!r.session);
  for(int n=0;n<2;n++){

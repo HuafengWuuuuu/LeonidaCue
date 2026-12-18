@@ -9,6 +9,7 @@ static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
 struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
 }
 #include "live080.hpp"
+#include "panel087.hpp"
 namespace lc {
 struct Collector:Probe {
  Handle player{},car{},previousCar{};
@@ -85,12 +86,45 @@ struct Collector:Probe {
     query(0x66f840526f8d374bull),query(0x338f7b0b33655e72ull),
     U(xyz.a),U(xyz.a>>32),U(xyz.b),query(0x91d0aaf83dcf226aull),entityId(veh)});
  }
+ // Diagnostic only. The native conversation handle indexes a row in
+ // the script manager. Never map ambient voices from proximity alone.
+ void conversationPairs(){
+  P mgr{};U count{};
+  if(!rd(base+0xab739c0,mgr)||!mgr||!rd(mgr+0xb78,count)||count>36){bad(81);return;}
+  row(Extra,0,0xa01,{0xb78,count});
+  Handle origin{};
+  for(U i=0;i<count;i++){
+   if(expired()){bad(82,i);break;}
+   P object{},check{};U id{},line{},state{},again{};H lines{};
+   P slot=mgr+0xa58+P(i)*8;
+   if(!rd(slot,object)||!object||!rd(object+0x188,id)||!rd(object+0x19c,state)||
+      !rd(object+0x30,lines)||!rd(object+0x1e4,line)){bad(83,i);continue;}
+   if(!id||id==NA||(state&~1u)==8||line>=lines||
+      one(0x76f3d6a5b7fca811ull,{id})!=line)continue;
+   auto speaker=pair(0x169b4bafdab4fdbeull,{id,line});
+   auto listener=pair(0x9170e0afead12e4aull,{id,line});
+   if(!origin.a&&!origin.b)origin=pair(0x6c660bb25792a0f9ull,{player.a,player.b,1});
+   auto distance=[&](Handle p)->U{
+    if((!origin.a&&!origin.b)||!exists(p))return NA;
+    auto q=pair(0x6c660bb25792a0f9ull,{p.a,p.b,1});
+    if(!q.a&&!q.b)return NA;
+    auto diff=[](P a,P b){return std::bit_cast<float>(U(a))-std::bit_cast<float>(U(b));};
+    float d=std::hypot(diff(q.a,origin.a),diff(q.a>>32,origin.a>>32),diff(q.b,origin.b));
+    return std::isfinite(d)?bits(d):NA;
+   };
+   U a=distance(speaker),b=distance(listener);
+   if(!rd(base+0xab739c0,check)||check!=mgr||!rd(slot,check)||check!=object||
+      !rd(object+0x188,again)||again!=id||!rd(object+0x1e4,again)||again!=line||
+      one(0x76f3d6a5b7fca811ull,{id})!=line){bad(84,i);continue;}
+   row(Extra,i,0xa00,{0x188,id,line,state,entityId(speaker),entityId(listener),a,b});
+  }
+ }
  void pedestrians(){
   domain=Peds;
   if(!player.a){people.clear();vehicles.clear();nearby.clear();speaking.clear();cur[Peds].next=0;
    sweep(0,100,[](U){});return;}
   if(ms>=cur[Peds].due){
-   if(!cur[Peds].next){neighbors();observeCar(previousCar);observeCar(car);}
+   if(!cur[Peds].next){neighbors();observeCar(previousCar);observeCar(car);conversationPairs();}
    sweep(U(people.size()+vehicles.size()),level>=4?400:level>=2?250:100,[&](U j){
     if(j<people.size())person(people[j]);else observeCar(vehicles[j-people.size()]);
    });
@@ -185,17 +219,38 @@ struct Runtime {
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
  bool held{},unsupported{},panel{};
- bool keysHeld[5]{};
- bool controls(bool local,bool f11,bool up,bool down,bool home,bool end,bool record){
-  if(toggle(f11,local)){panel=!panel;notify=0;}
-  bool keys[]={up,down,home,end,record};
-  bool hit[5]{};
-  for(int i=0;i<5;i++){
-   hit[i]=keys[i]&&!keysHeld[i]&&local&&panel;keysHeld[i]=keys[i];
+ PadInput padInput;
+ PadMenu padMenu;
+ RepeatKey keysHeld[7]{};
+ bool padConnected{};
+ bool controls(bool local,bool f11,bool up,bool down,bool home,bool end,bool record,bool left=false,bool right=false,P now=0,bool fromPad=false){
+  bool keyboard=toggle(f11,local);
+  if(keyboard||fromPad){
+   panel=fromPad&&!padMenu.editing?true:!panel;
+   notify=0;padMenu.editing=fromPad&&panel;
+   padMenu.neutral=false;
+   for(auto& key:keysHeld)key={};
+  }
+  bool keys[]={up,down,home,end,record,left,right};
+  bool hit[7]{};
+  for(int i=0;i<7;i++){
+   hit[i]=keysHeld[i].hit(keys[i],now,i<2)&&local&&panel;
+  }
+  if(hit[5]!=hit[6]){
+   live.selected=(live.selected+(hit[6]?1:3))%4;notify=0;
   }
   if(hit[0]||hit[1]||hit[2]||hit[3]){
-   live.threshold.change(2*(int(hit[0])-int(hit[1])),hit[2],hit[3]);
-   live.trace.event("level_setting",{},live.threshold.enabled,U(-live.threshold.db));
+   auto& selected=live.thresholds[live.selected];
+   bool enabled=hit[2]?!selected.enabled:true;
+   for(U i=0;i<4;i++){
+    auto& setting=live.thresholds[i];
+    if(i==live.selected&&!hit[2])
+     setting.change(int(hit[0])-int(hit[1]),false,hit[3],i==3?level::musicInitial:level::initial);
+    else if(setting.enabled!=enabled)setting.change(0,true);
+    else continue;
+    cue080::Choice id;id.kind=i;
+    live.trace.event("level_setting",id,setting.enabled,U(-setting.db));
+   }
    notify=0;
   }
   return hit[4];
@@ -212,11 +267,13 @@ struct Runtime {
   auto p=probe.get();auto s=session.get();
   char buf[1250],vol[32]="n/a";
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.6","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u})",
+  sprintf_s(buf,R"({"version":"0.8.7","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"pad":%u,"edit":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"musicRx":%d,"rxDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
-   U(panel),live.threshold.db,U(live.threshold.enabled),U(level::running.load()),live.hookStatus,
+   U(panel),live.thresholds[live.selected].db,live.selected,U(padConnected),U(padMenu.editing),
+   live.thresholds[0].db,live.thresholds[1].db,live.thresholds[2].db,live.thresholds[3].db,
+   live.musicReceiver,level::musicReceiverDb,U(live.thresholds[0].enabled),U(level::running.load()),live.hookStatus,
    live.programs,live.measured,live.suppressed,live.unknown,live.levels[0],live.levels[1],live.levels[2],live.levels[3],
    level::faults.load(),level::skipped.load());
   host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+250;
@@ -233,8 +290,15 @@ struct Runtime {
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
   auto key=[](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;};
   bool old=panel;
-  bool capture=controls(pid==GetCurrentProcessId(),down,key(VK_PRIOR),key(VK_NEXT),
-       key(VK_HOME),key(VK_END),key(VK_CONTROL)&&key('R'));
+  bool local=pid==GetCurrentProcessId();
+  XINPUT_GAMEPAD pad{};
+  padConnected=local&&padInput.sample(now,pad);
+  bool combo=padMenu.toggle(local,padConnected,pad,now);
+  int dir=panel?padMenu.move(pad):0;
+  bool capture=controls(local,down,key(VK_PRIOR)||dir==1,key(VK_NEXT)||dir==-1,
+       key(VK_HOME),key(VK_END),key(VK_CONTROL)&&key('R'),
+       key(VK_OEM_COMMA)||key(VK_LEFT)||dir==2,
+       key(VK_OEM_PERIOD)||key(VK_RIGHT)||dir==-2,now,combo);
   vise_target_image_info_v1 image{sizeof image};
   if(host->target_image(host->ctx,&image)==VISE_OK&&supported(image)){
    try{live.tick(root,image.base_address,now);}
@@ -289,7 +353,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
  if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();
- *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.6"),sv("Leonida")};
+ *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.7"),sv("Leonida")};
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
  if(result!=VISE_OK){delete rt;rt=nullptr;}return result;
 }

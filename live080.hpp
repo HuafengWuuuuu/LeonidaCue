@@ -13,6 +13,14 @@ struct Live {
     struct Source {
         Radio clock{};
         P monitor{},polled{},meterLog{};
+        P broadcastAt{};
+        float broadcastPower=-1,displayPower=-1,displayReceiver=-1;
+        void meterBroadcast(P now,float power){
+            if(!std::isfinite(power)||power<0)return;
+            if(!broadcastAt||now-broadcastAt>120)broadcastPower=power;
+            else broadcastPower+=(power-broadcastPower)*(1.f-std::exp(-float(now-broadcastAt)/200.f));
+            broadcastAt=now;
+        }
         U rejection{};
         level::Decision volume;
         P logged{};
@@ -25,12 +33,70 @@ struct Live {
     };
     std::map<U,Source> states;
     Meters meters{};
-    level::Settings threshold;
+    std::array<level::Settings,4> thresholds{{{},{},{},{level::musicInitial}}};
+    U selected{};
+    int musicReceiver=-121;
+    static int db(float power){
+        return int(std::round(10*std::log10(std::max(1e-12f,power))));
+    }
+    void recordMeter(Source& s,U kind,const level::Batch& b){
+        if(!b.count){++unknown;return;}
+        ++measured;
+        if(kind<2){
+            levels[kind]=std::max(levels[kind],db(b.power));
+            return;
+        }
+        s.meterBroadcast(trace.now,b.peakReceiver>=0?b.peakReceiver:b.power);
+        s.displayPower=kind==3&&b.peakSource>=0?b.peakSource:b.power;
+        s.displayReceiver=b.peakReceiver;
+    }
+    // Keep both groups independent. A gap in the leading song does not
+    // authorize lyrics from a background station. No new UI ticket here.
+    std::array<U,2> leaders{NA,NA};
+    void chooseBroadcast(std::vector<Ticket*>& options){
+        std::array<U,2> best{NA,NA};
+        float score[2]={-1,-1};
+        for(auto& [j,s]:states){
+            if(!s.match||s.match->kind<2||s.match->kind>3||!s.advanced||trace.now-s.advanced>145||
+               (s.monitor!=trace.now&&s.polled!=trace.now)||!s.broadcastAt||trace.now-s.broadcastAt>120)continue;
+            U k=s.match->kind-2;
+            if(s.broadcastPower>score[k]||(s.broadcastPower==score[k]&&j==leaders[k])){
+                best[k]=j;score[k]=s.broadcastPower;
+            }
+        }
+        Ticket* winner[2]{};
+        for(U k=0;k<2;k++){
+            if(best[k]!=NA){
+                auto& s=states.at(best[k]);
+                winner[k]=&s.ticket;
+                if(s.broadcastAt==trace.now){
+                    levels[k+2]=db(s.displayPower);
+                    if(k==1&&s.displayReceiver>=0)musicReceiver=db(s.displayReceiver);
+                }
+                if(best[k]!=leaders[k]){
+                    cue080::Choice id;id.kind=k+2;id.track=s.match->track;id.station=s.station;
+                    trace.event(k?"music_lead":"radio_lead",id,best[k],bits(score[k]));
+                }
+            }
+            leaders[k]=best[k];
+        }
+        for(auto t:options){
+            if(t->line.kind<2||t->line.kind>3||t->done||t->quiet)continue;
+            auto& lead=winner[t->line.kind-2];
+            if(!lead)lead=t; // Meter bypass still limits each group to one.
+            if(t!=lead){
+                t->quiet=true;++suppressed;
+                if(!t->secondary)trace.event("not_loudest",t->line);
+                t->secondary=true;
+            }else t->secondary=false;
+        }
+    }
     U hookStatus=99,measured{},suppressed{},unknown{};
     int levels[4]{-121,-121,-121,-121};
     void applyLevels(std::vector<Ticket*>& options){
         std::fill_n(levels,4,-121);
-        measured=suppressed=unknown=0;
+        measured=suppressed=unknown=0;musicReceiver=-121;
+        float scale=std::pow(10.f,float(thresholds[3].db-level::musicReceiverDb)/10.f);
         for(auto t:options){
             t->quiet=false;
             if(t->done||!level::running||t->line.kind>3)continue;
@@ -38,15 +104,13 @@ struct Live {
                 if(&s.ticket!=t||index>=2048)continue;
                 auto& c=t->line;
                 s.polled=trace.now;
-                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),c.token,trace.now);
+                auto& threshold=thresholds[c.kind];
+                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),c.token,trace.now,c.kind==3?scale:1.f);
                 auto& d=s.volume;
                 bool newLine=d.token!=c.token,was=d.visible,known=d.known;
                 bool allowed=d.allow(c.token,trace.now,b,threshold,c.kind>=2);
                 t->quiet=!allowed;
-                if(b.count){
-                    ++measured;
-                    levels[c.kind]=std::max(levels[c.kind],int(std::round(10*std::log10(std::max(1e-12f,b.power)))));
-                }else ++unknown;
+                recordMeter(s,c.kind,b);
                 if(!allowed)++suppressed;
                 if(newLine||was!=allowed||known!=d.known||trace.now-s.logged>=500){
                     trace.event(!threshold.enabled?"level_off":!b.count?"level_unknown":
@@ -63,11 +127,8 @@ struct Live {
             ++programs;
             if(!level::running||j>=2048||s.polled==trace.now)continue;
             U kind=s.match->kind;
-            auto b=level::watches[j].pull(level::identify(s.prev,kind),0,trace.now);
-            if(b.count){
-                ++measured;
-                levels[kind]=std::max(levels[kind],int(std::round(10*std::log10(std::max(1e-12f,b.power)))));
-            }else ++unknown;
+            auto b=level::watches[j].pull(level::identify(s.prev,kind),0,trace.now,kind==3?scale:1.f);
+            recordMeter(s,kind,b);
             if(!s.meterLog||trace.now-s.meterLog>=1000){
                 cue080::Choice id;id.kind=kind;id.station=s.station;id.track=s.match->track;
                 id.cue=s.match->first;
@@ -75,6 +136,7 @@ struct Live {
                 s.meterLog=trace.now;
             }
         }
+        chooseBroadcast(options);
     }
     U programs{};
     P serial{},lastScan{},summary{},cost{},peak{};
@@ -218,13 +280,13 @@ struct Live {
                     trace.event(r.station?"track_conflict":"station_unresolved",id,j,control);
                     s.rejection=reason;
                 }
-                s.ticket={};s.advanced=0;s.station=0;s.identified=false;return;
+                s.ticket={};s.advanced=0;s.station=0;s.broadcastAt=0;s.identified=false;return;
             }
             s.rejection=0;
             const bool clocked=layered&&e->track&&r.track==e->track&&r.ms!=NA;
             if(s.station!=r.station||previous.station!=r.station||
                (layered&&e->track&&(previous.track!=r.track||(r.track&&(previous.ms==NA)!=(r.ms==NA))))){
-                s.ticket={};s.advanced=0;moving=false;s.identified=false;
+                s.ticket={};s.advanced=0;s.broadcastAt=0;moving=false;s.identified=false;
             }
             s.station=r.station;
             if(clocked){
@@ -403,7 +465,10 @@ struct Live {
             ui=std::make_unique<NativeDialogue>(host);trace.event("ready");
 #ifndef LC_TEST
             hookStatus=level::start(image);
-            trace.event("level_init",{},hookStatus,U(-threshold.db));
+            for(U i=0;i<4;i++){
+                cue080::Choice id;id.kind=i;
+                trace.event("level_init",id,hookStatus,U(-thresholds[i].db));
+            }
 #endif
         }
         std::vector<Ticket*> options;

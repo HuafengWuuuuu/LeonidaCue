@@ -272,7 +272,7 @@ public:
         Choice line;
         bool done{},blocked{},waiting{};
         uint64_t deadline{};
-        bool resume{},quiet{};
+        bool resume{},quiet{},secondary{};
     };
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool confirmed(uint64_t token) const {return contains(token)&&own_->seen&&!own_->retiring;}

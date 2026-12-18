@@ -29,6 +29,8 @@ def check_session(path,root):
     assert report['observed_sources']==1 and report['station_control_candidates']==1
     assert report['final_audibility']=='unknown' and report['buses']==2
     cli('export','--no-library')
+    pairs=(path/'analysis/dialogue_pairs.csv').read_text(encoding='utf-8-sig')
+    assert ',51,1,3,10,11,5.0,' in pairs
     db=sqlite3.connect(path/'analysis/events.sqlite')
     assert db.execute("select count(*) from events where kind='marker'").fetchone()==(1,)
     db.close()

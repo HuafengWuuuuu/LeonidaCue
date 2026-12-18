@@ -241,6 +241,7 @@ class Analysis:
         self.voice={}
         self.timeline=[]
         self.variants=set()
+        self.pairs=[]
         self.npcByStream=collections.defaultdict(list)
         self.stems=StemIndex()
         self.stemCandidates=self.stems.streams
@@ -381,6 +382,8 @@ class Analysis:
                     if route:
                         self.positive[key][route]=(t,inp[10])
                         if len(self.positive[key])==2 and len(set(self.positive[key].values()))==1:self.dual.add(key)
+        if k=='extra' and j==0xa00 and len(v)==8 and v[0]==0x188:
+            self.pairs.append((t,i,*v[1:6],floats(v[6]),floats(v[7])))
         if k=='edge' and v[6]:
             bus=c.at('bus',i);dest=c.at('bus',v[1])
             if bus and dest:
@@ -404,6 +407,7 @@ class Analysis:
                        reason,*ref,self.stems.category.get(ref,''),int(ref in self.stems.special))
         table('exact_stems','node generation stream samples rate channels stream_candidates decision kind asset category special',stem_rows())
         if full:self.frame_log.write(table)
+        table('dialogue_pairs','ms slot conversation line state speaker listener speaker_distance listener_distance',self.pairs)
         table('sources','node generation bank ordinal layout stream control matches_or_candidates observed_sends positive_input',
               ((i,g,*r[:-2],sorted(r[-2]),sorted(r[-1])) for (i,g),r in self.sources.items()))
         table('gaps','ms domain first_or_from next_or_to count elapsed_ms',self.gaps)

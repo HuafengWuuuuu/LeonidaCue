@@ -36,9 +36,13 @@ def test():
     assert "BYPASS" in show(panel=1)
     assert "OFF" in show(panel=1, meter=1, enabled=0)
     text = show(panel=1, meter=1, enabled=1, threshold=-35, state="capturing",
-                npc=-121, police=-120, radio=-44, music=-24)
-    for part in ("ON", "-35 dBFS", "NPC --", "Police silent", "Radio -44", "Music -24", "Queue"):
+                npc=-121, police=-120, radio=-44, music=-24, selected=3,
+                policeDb=-35, npcDb=-35, radioDb=-35, musicDb=-15, rxDb=-35, musicRx=-29)
+    text=" ".join(text.split())
+    for part in ("ON","NPC -35 --","Police -35 silent","Radio -35 -44","> Music -15 -24","Music RX -35 -29","Queue"):
         assert part in text, text
+    assert "Stick R" in show(panel=1,edit=1,pad=1)
+    assert "Queue" not in show(panel=1,state="ready")
     print("PASS panel fields, keyboard labels, bypass, missing levels, diagnostics, hide")
 
 

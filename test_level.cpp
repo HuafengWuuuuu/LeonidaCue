@@ -93,14 +93,36 @@ static void checkPolicy(){
     assert(!key(true,true,false,false,false,false,false)&&panel.panel&&!panel.session);
     key(true,true,true,false,false,false,false);
     key(true,false,true,false,false,false,false);
-    assert(panel.live.threshold.db==-33);
+    assert(panel.live.thresholds[0].db==-34);
     key(false,false,false,true,false,false,false);
-    assert(panel.live.threshold.db==-33);
+    assert(panel.live.thresholds[0].db==-34);
     key(true,false,false,false,true,false,false);
-    assert(!panel.live.threshold.enabled);
+    assert(!panel.live.thresholds[0].enabled);
     assert(key(true,false,false,false,false,true,true));
-    assert(panel.live.threshold.enabled&&panel.live.threshold.db==-35);
+    assert(panel.live.thresholds[0].enabled&&panel.live.thresholds[0].db==-35);
     assert(!key(true,true,false,false,false,false,true)&&!panel.panel);
+    assert(panel.live.thresholds[3].db==-15);
+    auto input=[&](P now,int dir,bool reset=false,bool combo=false){
+        panel.controls(true,false,dir==1,dir==-1,false,reset,false,dir==2,dir==-2,now,combo);
+    };
+    PadMenu menu;XINPUT_GAMEPAD pad{};
+    pad.wButtons=XINPUT_GAMEPAD_BACK|XINPUT_GAMEPAD_RIGHT_THUMB;
+    assert(!menu.toggle(true,true,pad,100)&&!menu.toggle(true,true,pad,599));
+    assert(menu.toggle(true,true,pad,600)&&!menu.toggle(true,true,pad,900));
+    menu.editing=true;pad.wButtons=0;menu.toggle(true,true,pad,910);
+    pad.sThumbRY=31000;assert(!menu.move(pad));pad.sThumbRY=0;assert(!menu.move(pad));
+    pad.sThumbRY=31000;assert(menu.move(pad)==2);
+    input(1000,0,false,true);assert(panel.panel&&panel.padMenu.editing);
+    input(1050,2);input(1100,2);assert(panel.live.selected==3);
+    input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-16);
+    input(1620,-1);assert(panel.live.thresholds[3].db==-17&&panel.live.thresholds[0].db==-35);
+    input(1800,0,true);assert(panel.live.thresholds[3].db==-15);
+    for(U i=0;i<4;++i){
+        input(1900+100*i,-2);assert(panel.live.selected==i);
+        input(1950+100*i,1);assert(panel.live.thresholds[i].db==(i==3?-14:-34));
+    }
+    input(2400,0,false,true);assert(!panel.panel&&!panel.padMenu.editing);
+    assert(!menu.toggle(false,true,pad,2500)&&!menu.editing);
     std::cout<<"PASS independent attack, release, gap, cue turnover and F11 settings\n";
 }
 static void checkIntegration(){
@@ -144,7 +166,13 @@ static void checkIntegration(){
         s.ticket.line.kind=i;s.ticket.line.token=i+1;
         options.push_back(&s.ticket);
     }
-    auto sample=[&](){live.trace.now=us()/1000;live.applyLevels(options);};
+    cue080::Entry music{},radio{};music.kind=3;radio.kind=2;
+    live.states[3].match=&music;live.states[2].match=&radio;
+    auto sample=[&](){
+        live.trace.now=us()/1000;
+        for(U i:{2u,3u})live.states[i].advanced=live.trace.now;
+        live.applyLevels(options);
+    };
     sample();
     U routes[]={hash("spchdsp_2"),hash("speech"),hash("radiodjsc_7"),hash("radiodjsc_3")};
     for(U i=0;i<4;i++){
@@ -183,7 +211,7 @@ static void checkIntegration(){
     std::vector<Live::Ticket*> noText;
     live.applyLevels(noText);assert(live.programs==1);
     dispatch(in,3,x,bus,g,g);
-    src.monitor=live.trace.now=us()/1000;
+    src.advanced=src.monitor=live.trace.now=us()/1000;
     live.applyLevels(noText);
     assert(live.measured==1&&live.levels[3]>-35&&noText.empty());
     Watch test;
@@ -213,4 +241,48 @@ static void checkIntegration(){
     assert(MH_Uninitialize()==MH_OK);
     std::cout<<"PASS local send callback, all 4 kinds, simultaneous levels, reuse, bypass and unchanged forwarding\n";
 }
-int main(){checkEnergy();checkPolicy();checkIntegration();}
+static void checkMusic(){
+    Live live;
+    cue080::Entry track{};track.kind=3;
+    auto& a=live.states[0];auto& b=live.states[1];
+    Live::Ticket npc{},radio{};npc.line.kind=1;radio.line.kind=2;
+    std::vector<Live::Ticket*> opts{&npc,&a.ticket,&b.ticket,&radio};
+    live.trace.now=1500;
+    for(auto s:{&a,&b}){s->match=&track;s->monitor=s->advanced=1500;s->ticket.line.kind=3;}
+    a.meterBroadcast(1500,.007f);b.meterBroadcast(1500,.01f);
+    live.chooseBroadcast(opts);
+    assert(live.leaders[1]==1&&a.ticket.quiet&&!b.ticket.quiet&&!npc.quiet&&!radio.quiet);
+    opts={&a.ticket};a.ticket.quiet=false;live.chooseBroadcast(opts);
+    assert(a.ticket.quiet); // no lyrics during a foreground instrumental
+    b.advanced=0;a.ticket.quiet=false;live.chooseBroadcast(opts);
+    assert(live.leaders[1]==0&&!a.ticket.quiet);
+    auto& x=live.states[2];auto& y=live.states[3];
+    cue080::Entry speech{};speech.kind=2;
+    for(auto row:{&x,&y}){row->match=&speech;row->monitor=row->advanced=1500;row->ticket.line.kind=2;}
+    x.meterBroadcast(1500,.01f);y.meterBroadcast(1500,.02f);
+    a.station=4;x.station=4;y.station=5;
+    opts={&x.ticket,&y.ticket,&a.ticket,&npc};
+    live.chooseBroadcast(opts);
+    assert(x.ticket.quiet&&!y.ticket.quiet&&!npc.quiet&&!a.ticket.quiet);
+    assert(live.leaders[0]==3&&live.leaders[1]==0);
+    x.ticket.quiet=false;y.advanced=0;
+    opts={&x.ticket,&a.ticket};live.chooseBroadcast(opts);
+    assert(!x.ticket.quiet&&!a.ticket.quiet);
+    Watch w;Binding id{7,2,3,4,2};
+    w.pull(id,33,1500);
+    level::Settings music{musicInitial};
+    for(U i=0;i<3;i++){
+        float x=i==2?.01f:.0631f,rx=i==1?.000001f:.00158f;
+        returns[0][i].publish(i,8,rx);w.direct(8,i,1,0,x,1500);
+        auto batch=w.pull(id,33,1500,100.f);
+        level::Decision d;
+        assert(d.allow(1,1500,batch,music,true)==(i==0));
+    }
+    std::cout<<"PASS music source and receiver thresholds, highest song, break, stop and dialogue coexistence\n";
+}
+int main(){
+    checkEnergy();checkPolicy();checkIntegration();checkMusic();
+    PadInput device;XINPUT_GAMEPAD pad{};
+    bool ok=device.sample(1000,pad);assert(device.get);
+    std::cout<<"XInput connected: "<<ok<<", slot: "<<device.slot<<"\n";
+}

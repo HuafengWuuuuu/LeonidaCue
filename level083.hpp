@@ -5,13 +5,15 @@
 // call natives, or wait for a lock on the mixer thread.
 namespace lc::level {
 constexpr int initial=-35;
+constexpr int musicInitial=-15;
+constexpr int musicReceiverDb=-35;
 constexpr P releaseMs=1000;
 struct Settings {
     int db=initial;
     bool enabled=true;
     U revision{};
-    void change(int delta,bool toggle=false,bool reset=false){
-        if(reset){db=initial;enabled=true;}
+    void change(int delta,bool toggle=false,bool reset=false,int defaultDb=initial){
+        if(reset){db=defaultDb;enabled=true;}
         if(toggle)enabled=!enabled;
         if(delta){db=std::clamp(db+delta,-90,0);enabled=true;}
         ++revision;
@@ -67,7 +69,7 @@ struct Batch {
     float power=-1;
     U count{},unknown{},bus{};
     P last{};
-    float source=-1,receiver=-1;
+    float source=-1,receiver=-1,peakReceiver=-1,peakSource=-1;
     void add(float value,U target,P now){
         if(value<0||!std::isfinite(value)){++unknown;return;}
         last=now;
@@ -133,7 +135,7 @@ struct alignas(64) Watch {
         }
         if(used<24)pending[used++]={mixer,now,tick,target,lane,power};
     }
-    Batch pull(Binding wanted,P serial,P now){
+    Batch pull(Binding wanted,P serial,P now,float receiverScale=1.f){
         if(busy.test_and_set(std::memory_order_acquire))return {};
         Batch result;
         if(id==wanted&&serial==token){
@@ -145,7 +147,11 @@ struct alignas(64) Watch {
                 // Both sends must independently reach the threshold. A loud
                 // neighbor cannot promote a quiet source. Missing stays unknown.
                 if(downstream>=0){
-                    float gate=std::min(p.power,downstream);
+                    // Compare both margins in the source threshold domain.
+                    // The two original powers remain available to the panel.
+                    float gate=std::min(p.power,downstream*receiverScale);
+                    result.peakReceiver=std::max(result.peakReceiver,downstream);
+                    result.peakSource=std::max(result.peakSource,p.power);
                     if(gate>result.power){result.source=p.power;result.receiver=downstream;}
                     result.add(gate,p.target,p.at);
                 }

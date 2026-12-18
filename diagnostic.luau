@@ -1,6 +1,6 @@
 local last = nil
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.6" then last = e end
+    if e.version == "0.8.7" then last = e end
 end)
 local function db(n)
     if not n or n < -120 then return "--" end
@@ -10,19 +10,40 @@ end
 vise.ui.on_hud(function()
     local s = last
     if not s or s.panel ~= 1 then return end
-    vise.ui.window("Leonida Cue Native 0.8.6 | F11", function()
+    vise.ui.window("Leonida Cue Native 0.8.7 | F11", function()
         local mode = "ON"
         if s.enabled ~= 1 then mode = "OFF" end
         if s.meter ~= 1 then mode = "BYPASS  " .. s.hook end
-        vise.ui.text("Subtitle filter   " .. mode .. "     " .. s.threshold .. " dBFS")
-        vise.ui.text("PgUp Stricter   PgDn Softer   2 dB / step   Release 1.0s")
-        vise.ui.text("Home Toggle   End Reset   F11 Close")
-        vise.ui.text("Send RMS   |   Radio & Music include receiver gate")
-        vise.ui.text("Police " .. db(s.police) .. "   NPC " .. db(s.npc) .. "   Radio " .. db(s.radio) .. "   Music " .. db(s.music))
-        vise.ui.text("Program sources " .. s.programs .. "   Measured " .. s.measured .. "   Held back " .. s.quiet .. "   No data " .. s.unknown)
-        vise.ui.text("Meter faults " .. s.faults .. "   Missed " .. s.missed)
-        vise.ui.text("Ctrl+R Diagnostics   " .. s.state .. "   " .. s.seconds .. "s   " .. s.mib .. " MiB")
+        vise.ui.text("Filter " .. mode .. "   |   Hold 1.0s   |   " .. s.state)
+        vise.ui.text("  CHANNEL    LIMIT     LIVE   dBFS")
+        local function line(i, label, limit, value)
+            local mark = "  "
+            if s.selected == i then mark = "> " end
+            local meter = db(value)
+            local fill = 0
+            if value and value > -120 then
+                fill = math.max(0, math.min(10, math.floor((value + 60) / 6)))
+            end
+            local bar = string.rep("=", fill) .. string.rep(".", 10-fill)
+            vise.ui.text(mark .. string.format("%-8s %5d %8s   %s", label, limit, meter, bar))
+        end
+        line(0, "Police", s.policeDb, s.police)
+        line(1, "NPC", s.npcDb, s.npc)
+        line(2, "Radio", s.radioDb, s.radio)
+        line(3, "Music", s.musicDb, s.music)
+        vise.ui.text("  Music RX   " .. s.rxDb .. "      " .. db(s.musicRx) .. "   |   1 Radio + 1 Song")
+        if s.edit == 1 then
+            vise.ui.text("Stick R   Up/Down Select   Left/Right Adjust")
+            vise.ui.text("Hold View + R-click to close   |   F11 Close")
+        else
+            vise.ui.text(", / . Select   PgUp / PgDn Adjust   F11 Close")
+            if s.pad == 1 then vise.ui.text("Pad mode   Hold View + R-click") end
+        end
+        vise.ui.text("Home Filter   End Reset row   Ctrl+R Capture")
+        if s.faults > 0 then vise.ui.text("Meter faults " .. s.faults) end
         if s.state == "capturing" or s.state == "saving" then
+            vise.ui.text("Programs " .. s.programs .. "   Held back " .. s.quiet .. "   No data " .. s.unknown)
+            vise.ui.text("Capture " .. s.seconds .. "s   " .. s.mib .. " MiB   Missed " .. s.missed)
             vise.ui.text("Player station " .. s.station .. "  Track " .. s.track .. "   Wanted " .. s.wanted)
             vise.ui.text("Car volume " .. s.volume .. "   Num1-9 Mark   Last " .. s.mark)
             vise.ui.text("Nodes " .. s.nodes .. "  Layers " .. s.voices .. "  Dec " .. s.decoders .. "  Cat " .. s.categories)
