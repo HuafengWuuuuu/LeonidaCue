@@ -58,14 +58,27 @@ static void checkPolicy(){
     assert(!d.allow(1,1,{},s)&&!d.allow(1,50,soft,s));
     assert(d.allow(1,100,loud,s));
     assert(d.allow(1,150,silence,s)&&d.allow(1,200,{},s));
-    for(U t=250;t<=550;t+=50)assert(d.allow(1,t,soft,s));
-    assert(!d.allow(1,600,soft,s));
-    assert(d.allow(1,650,loud,s));
-    s.change(20);assert(!d.allow(1,700,loud,s));
-    s.change(-20);assert(d.allow(1,750,loud,s));
-    assert(!d.allow(2,800,{},s)&&d.allow(2,901,{},s));
-    s.change(0,true);assert(d.allow(3,1000,soft,s));
-    s.change(0,false,true);assert(!d.allow(3,1030,soft,s));
+    for(U t=250;t<1250;t+=50)assert(d.allow(1,t,soft,s));
+    assert(!d.allow(1,1250,soft,s));
+    assert(d.allow(1,1300,loud,s));
+    s.change(20);assert(!d.allow(1,1350,loud,s));
+    s.change(-20);assert(d.allow(1,1400,loud,s));
+    assert(!d.allow(2,1500,{},s)&&d.allow(2,1601,{},s));
+    s.change(0,true);assert(d.allow(3,1700,soft,s));
+    s.change(0,false,true);assert(!d.allow(3,1750,soft,s));
+    for(U gap:{410u,557u,623u,634u,905u}){
+        level::Decision dip;
+        assert(dip.allow(41,1000,loud,s,true));
+        for(U t=1050;t<1050+gap;t+=50)assert(dip.allow(41,t,soft,s,true));
+        assert(dip.allow(41,1050+gap,loud,s,true));
+        assert(!dip.allow(42,1060+gap,soft,s,true));
+    }
+    int passed=0;
+    for(float rms:{.00044f,.00025f,.02614f,.00813f,.00004f}){
+        level::Decision gate;
+        passed+=gate.allow(1,1,{rms*rms,1},s,true);
+    }
+    assert(passed==1);
     level::Decision radio;
     assert(!radio.allow(4,2000,{},s,true)&&!radio.allow(4,2220,{},s,true));
     assert(!radio.allow(4,2240,soft,s,true)&&radio.allow(4,2300,loud,s,true));
@@ -96,9 +109,21 @@ static void checkIntegration(){
     assert(MH_CreateHook((void*)&fakeSend,(void*)&onSend,(void**)&original)==MH_OK);
     assert(MH_EnableHook((void*)&fakeSend)==MH_OK);
     SendFn volatile dispatch=fakeSend;
-    Pool pool;
-    Block<512> nodes[4];
-    pool={P(nodes),4,512};image=P(&pool)-0x9af29f8;
+    Block<0x300> nodes[5];
+    image=P(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
+    assert(image);
+    for(U off:{0x9af29f8u,0xa924088u})
+        assert(VirtualAlloc((void*)(image+off),16,MEM_COMMIT,PAGE_READWRITE));
+    put(image,0x9af29f8,Pool{P(nodes),5,0x300});
+    Block<0x1550> mix;P m=P(&mix);
+    put(image,0xa924088,m);put(m,0x1548,7u);
+    Block<0x820> buses[2];P up=P(buses),out=P(&buses[1]);
+    put(m,0x14,2u);put(m,0x18,up);
+    put(up,0x7d4,0u);put(up,0x802,B(1));
+    put(out,0x7d4,1u);put(out,0x7d0,1u);put(out,0x7f8,1u);put(out,0x670,P(100));put(out,0x810,hash("sfx mix"));
+    P ret=P(&nodes[4]);
+    put(ret,0,image+0x65f4d30);put(ret,0x36,B(3));put(ret,0x240,1u);
+    put(ret,8,H(7));put(ret,0x40,P(1));put(ret,0x48,H(0x3c00));
     Live live;
     Block<0x820> target;
     P bus=P(&target);
@@ -131,6 +156,11 @@ static void checkIntegration(){
         dispatch(in,3,x,bus,g,g);
         assert(got[0]==in&&got[1]==3&&got[2]==P(x)&&got[3]==bus&&got[4]==P(g)&&got[5]==P(g));
     }
+    put(in,0x5f8,H(4));
+    for(auto name:{"radio_m_7","radio_s_3"}){
+        put(up,0x810,hash(name));meter(in,1,x,out,g,g);
+    }
+    put(in,0x5f8,H(3));
     sample();
     assert(calls==8&&live.measured==4&&live.suppressed==2&&!faults.load());
     for(U i=0;i<4;i++)assert(options[i]->quiet==(i%2==0));
@@ -156,6 +186,27 @@ static void checkIntegration(){
     src.monitor=live.trace.now=us()/1000;
     live.applyLevels(noText);
     assert(live.measured==1&&live.levels[3]>-35&&noText.empty());
+    Watch test;
+    Binding id{1,2,3,4,2};P now=us()/1000;
+    test.pull(id,10,now);
+    test.direct(m,8,routes[3],3,1.f,now);
+    assert(!test.pull(id,10,now).count); // tick 7 cannot satisfy 8
+    put(m,0x1548,8u);put(in,0x5f8,H(4));
+    put(up,0x810,hash("radio_m_5"));meter(in,1,x,out,g,g);
+    test.direct(m,8,routes[3],3,1.f,now);
+    assert(!test.pull(id,10,now).count); // other station
+    put(up,0x810,hash("radio_m_3"));g[0]=.001f;meter(in,1,x,out,g,g);
+    test.direct(m,8,routes[3],3,1.f,now);
+    auto weak=test.pull(id,10,now);
+    assert(weak.count&&weak.power<1e-6&&weak.source==1&&weak.receiver==weak.power);
+    g[0]=.25f;meter(in,1,x,out,g,g);
+    test.direct(m,8,routes[3],3,1.f,now);
+    auto strong=test.pull(id,10,now);assert(strong.count&&strong.power>.01f);
+    test.direct(m,8,routes[3],3,.000001f,now);
+    assert(test.pull(id,10,now).power<.000002f);
+    test.direct(m,8,routes[3],3,1.f,now);
+    assert(!test.pull(id,11,now).count);
+    assert(!faults.load());VirtualFree((void*)image,0,MEM_RELEASE);
     running=false;sample();for(auto t:options)assert(!t->quiet);
     assert(MH_DisableHook((void*)&fakeSend)==MH_OK);
     dispatch(in,3,x,bus,g,g);assert(calls==13);

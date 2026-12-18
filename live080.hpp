@@ -51,6 +51,7 @@ struct Live {
                 if(newLine||was!=allowed||known!=d.known||trace.now-s.logged>=500){
                     trace.event(!threshold.enabled?"level_off":!b.count?"level_unknown":
                         allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
+                    if(b.receiver>=0)trace.event("receiver_gate",c,bits(b.source),bits(b.receiver));
                     s.logged=trace.now;
                 }
                 break;

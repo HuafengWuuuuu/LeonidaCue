@@ -5,6 +5,7 @@
 // call natives, or wait for a lock on the mixer thread.
 namespace lc::level {
 constexpr int initial=-35;
+constexpr P releaseMs=1000;
 struct Settings {
     int db=initial;
     bool enabled=true;
@@ -66,6 +67,7 @@ struct Batch {
     float power=-1;
     U count{},unknown{},bus{};
     P last{};
+    float source=-1,receiver=-1;
     void add(float value,U target,P now){
         if(value<0||!std::isfinite(value)){++unknown;return;}
         last=now;
@@ -81,16 +83,75 @@ struct Binding {
 inline Binding identify(const Frame& f,U kind){
     return {f.id.node,f.id.decoder,f.id.clip,U(f.id.bank)|(U(f.id.ord)<<16),kind<2?1u:2u};
 }
+// Each RadioDjSc_i feeds Radio_S_i and then Radio_M_i. A type-3
+// selector takes one of these buses into a receiver. Validate the same
+// mix tick, lane and mixer before using its SFX Mix send as a second gate.
+// Never assign a shared bus reading to an individual voice.
+constexpr int radioLane(U h,bool upstream=false){
+    constexpr U dj[]={0xb20acf4e,0x9ba8a28a,0x8d9e0675,0x723f983,0xf90e5d58,0x74af9d5,0xf9155d6a,0x31f94f31};
+    constexpr U mono[]={0xbb7d3103,0x3b69b0ea,0x30751b01,0x62ceffb4,0xf4162244,0x511ddc42,0xe37700f6,0x15bde583};
+    constexpr U stereo[]={0x600cb520,0xb130d76b,0xc3f6fcf7,0x44ea7edc,0x0711032a,0x184ca5a1,0x6a8f4a25,0xebe4ccce};
+    for(int i=0;i<8;++i)if(upstream?(h==mono[i]||h==stereo[i]):h==dj[i])return i;
+    return -1;
+}
+struct ReturnPower {
+    std::atomic<P> stamp{},data{};
+    void publish(U tick,P mixer,float power){
+        if(!(power>=0)||!std::isfinite(power))return;
+        P old=data.load(std::memory_order_relaxed);
+        if(U(old>>32)==tick&&stamp.load(std::memory_order_relaxed)==mixer&&
+           std::bit_cast<float>(U(old))>=power)return;
+        stamp.store(mixer,std::memory_order_relaxed);
+        data.store((P(tick)<<32)|bits(power),std::memory_order_release);
+    }
+    float get(U tick,P mixer)const{
+        P r=data.load(std::memory_order_acquire);
+        return U(r>>32)==tick&&stamp.load(std::memory_order_relaxed)==mixer?
+            std::bit_cast<float>(U(r)):-1.f;
+    }
+};
+static_assert(std::atomic<P>::is_always_lock_free);
+inline ReturnPower returns[8][32];
+struct Pending {
+    P mixer,at;
+    U tick,target;
+    int lane;
+    float power;
+};
 struct alignas(64) Watch {
     std::atomic_flag busy{};
     std::atomic<P> until{};
     Binding id{};
     P token{};
     Batch batch{};
+    Pending pending[24]{};
+    U used{};
+    void direct(P mixer,U tick,U target,int lane,float power,P now){
+        if(power<0||!mixer||lane<0||lane>=8)return;
+        if(used&&pending[used-1].tick==tick&&pending[used-1].lane==lane&&pending[used-1].mixer==mixer){
+            auto& last=pending[used-1];last.power=std::max(power,last.power);return;
+        }
+        if(used<24)pending[used++]={mixer,now,tick,target,lane,power};
+    }
     Batch pull(Binding wanted,P serial,P now){
         if(busy.test_and_set(std::memory_order_acquire))return {};
         Batch result;
-        if(id==wanted&&serial==token&&batch.last<=now+20&&batch.last+100>=now)result=batch;
+        if(id==wanted&&serial==token){
+            if(batch.last<=now+20&&batch.last+100>=now)result=batch;
+            for(U i=0;i<used;++i){
+                const auto& p=pending[i];
+                if(p.at>now+20||p.at+100<now)continue;
+                float downstream=returns[p.lane][p.tick%32].get(p.tick,p.mixer);
+                // Both sends must independently reach the threshold. A loud
+                // neighbor cannot promote a quiet source. Missing stays unknown.
+                if(downstream>=0){
+                    float gate=std::min(p.power,downstream);
+                    if(gate>result.power){result.source=p.power;result.receiver=downstream;}
+                    result.add(gate,p.target,p.at);
+                }
+            }
+        }
+        used=0;
         id=wanted;token=serial;batch={};
         until.store(now+100,std::memory_order_relaxed);
         busy.clear(std::memory_order_release);
@@ -104,6 +165,28 @@ inline P image{};
 using SendFn=void(*)(P,U,const float*,P,const float*,const float*);
 inline SendFn original{};
 inline void* entry{};
+inline void receiver(U index,P input,U n,const float* samples,P bus,const float* cur,const float* prev){
+    const P pool=image+0x9af29f8;
+    U stride=at<U>(pool,12);
+    if(index>=at<U>(pool,8)||stride<0x244||stride>65536)return;
+    P node=at<P>(pool,0)+P(index)*stride;
+    if(at<P>(node,0)!=image+0x65f4d30||at<B>(node,0x36)!=3||
+       at<U>(node,0x240)!=1||(at<B>(node,0x38)&2)||
+       at<U>(input,0x5f4)>=65535||at<U>(input,0x5f4)!=at<H>(node,8)||
+       !at<P>(node,0x40)||at<H>(node,0x48)!=0x3c00)return;
+    P mixer=at<P>(image,0xa924088);
+    if(!mixer)return;
+    U tick=at<U>(mixer,0x1548),count=at<U>(mixer,0x14),src=at<H>(node,0x4a);
+    P table=at<P>(mixer,0x18);
+    if(!table||count>4096||src>=count||at<U>(bus,0x7d4)>=count||
+       table+P(at<U>(bus,0x7d4))*0x820!=bus)return;
+    P up=table+P(src)*0x820;
+    int lane=radioLane(at<U>(up,0x810),true);
+    if(lane<0||at<U>(up,0x7d4)!=src||!at<B>(up,0x802))return;
+    float power=(!samples||at<B>(bus,0x802))?0:energy(samples,n,bus,cur,prev);
+    if(at<U>(mixer,0x1548)==tick&&at<H>(node,0x4a)==src&&at<H>(input,0x5f8)==index)
+        returns[lane][tick%32].publish(tick,mixer,power);
+}
 inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
                     const float* current,const float* previous,P now){
     Binding id=w.id;
@@ -122,13 +205,23 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
     float value=(!samples||at<B>(bus,0x802))?0:energy(samples,n,bus,current,previous);
     if(at<P>(id.node,0x60)==id.decoder&&at<P>(id.node,0x70)==id.clip&&
        at<U>(id.node,0x68)==id.bankOrd&&at<H>(input,0x5f8)==index)
-        w.batch.add(value,target,now);
+    {
+        int lane=radioLane(target);
+        if(lane<0)w.batch.add(value,target,now);
+        else{
+            P mixer=at<P>(image,0xa924088);
+            if(mixer)w.direct(mixer,at<U>(mixer,0x1548),target,lane,value,now);
+        }
+    }
 }
 inline void meter(P input,U n,const float* samples,P bus,const float* current,const float* previous){
     Watch* volatile acquired=nullptr;
     __try{
         U index=at<H>(input,0x5f8);
         if(index>=2048)return;
+        if(at<U>(bus,0x810)==hash("sfx mix")){
+            receiver(index,input,n,samples,bus,current,previous);return;
+        }
         Watch& w=watches[index];
         P until=w.until.load(std::memory_order_relaxed);
         if(!until)return;
@@ -205,7 +298,7 @@ struct Decision {
         else if(changed||!visible){visible=false;low=0;}
         else if(db<s.db-3){
             if(!low)low=now;
-            if(now-low>=350)visible=false;
+            if(now-low>=releaseMs)visible=false;
         }else low=0;
         return visible;
     }
