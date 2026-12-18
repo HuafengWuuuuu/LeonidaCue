@@ -157,6 +157,51 @@ class ConversationTests(unittest.TestCase):
         self.m.put(0xb6208+4*4, 'I', 105)
         self.assertIsNone(self.speech_node(4))
 
+    def test_ungrouped_voice_position_source(self):
+        # No active group for speaker 4. Resolve the voice through the
+        # character alone, then run the native position-source selection.
+        self.speech_fixture()
+        self.members(15)
+        self.assertEqual(self.lookup(4), 0)
+        self.assertEqual(self.speech_node(4), 44)
+        m = self.m
+        voice = 0xc0000 + 4*0x200
+        self.assertEqual(m.reg('RAX'), voice)
+        for page in (0x147e000, 0x1482000):
+            m.cpu.mem_map(m.base+page, 4096)
+            off = self.image.offset(page)
+            m.cpu.mem_write(m.base+page, self.image.m[off:off+4096])
+        m.cpu.mem_map(m.base+0x9e2f000, 4096)
+        params = 0xd0000
+        m.put(m.base+0xab73a88, 'II', 0x200, 0x700)
+        m.put(0xb8ac0, 'Q', params)
+        m.put(voice+0x7e, 'B', 0)
+        m.put(voice+0xd4, 'HH', 2, 1)
+        m.put(voice+0xe0, 'H', 6)
+        parent = 0xc0000 + 6*0x200
+        m.put(parent+0xd4, 'H', 3)
+        m.put(parent+0xe0, 'H', 0xffff)
+        for i in (1, 2, 3):
+            for frame in (0, 1):
+                m.put(params+i*0x700+0x398+frame*0xa0, '3f', i*10+frame, 12, 7)
+
+        def source(frame):
+            m.put(m.base+0x9e2fecc, 'I', frame)
+            # Stop before the emulator's three-operand AVX shuffle.
+            m.call(0x147e7eb, voice, RBP=0xf0000, end=0x147e947)
+            x = struct.unpack('<f', struct.pack('<I', m.reg('XMM1') & 0xffffffff))[0]
+            yz = struct.unpack('<ff', struct.pack('<Q', m.reg('XMM0') & 0xffffffffffffffff))
+            return x, *yz
+
+        # The same playback node may select a parent, secondary or local
+        # parameter block. Reading only the local block would be incorrect.
+        for i in (3, 2, 1):
+            m.put(params+i*0x700+0x63b, 'B', 4)
+            for frame in (0, 1):
+                self.assertEqual(source(frame), (i*10+frame, 12, 7))
+        m.put(0xb6208+4*4, 'I', 105)
+        self.assertIsNone(self.speech_node(4))
+
     def test_nearest_party_proposal(self):
         # Mod policy example, not an assertion about the game's subtitle policy.
         # Player at x=31. Group A straddles a sector boundary. Group B has
