@@ -132,7 +132,7 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('trace',type=Path,nargs='?')
     args=parser.parse_args()
-    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC081[01]-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
+    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC081[012]-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
     if path is None:
         parser.error('No spatial session yet')
     with path.open(encoding='utf-8-sig',newline='') as f:

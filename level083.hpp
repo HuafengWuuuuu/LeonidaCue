@@ -68,7 +68,8 @@ struct Batch {
     U count{},unknown{},bus{};
     P last{};
     U progress{},target{};
-    float scannerIn=-1,scannerOut=-1;
+    float scannerIn=-1,scannerOut=-1,scannerPos=-1;
+    bool viaDynamic{};
     U scannerBus{};
     void add(float value,U target,P now){
         if(value<0||!std::isfinite(value)){++unknown;return;}
@@ -90,11 +91,11 @@ inline Binding identify(const Frame& f,U kind){
 // selector takes one of these buses into a receiver. Validate the same
 // mix tick, lane and mixer. Both broadcast types use receiver volume only.
 // Never assign a shared bus reading to an individual voice.
+inline constexpr U monoRadio[]={0xbb7d3103,0x3b69b0ea,0x30751b01,0x62ceffb4,0xf4162244,0x511ddc42,0xe37700f6,0x15bde583};
 constexpr int radioLane(U h,bool upstream=false){
     constexpr U dj[]={0xb20acf4e,0x9ba8a28a,0x8d9e0675,0x723f983,0xf90e5d58,0x74af9d5,0xf9155d6a,0x31f94f31};
-    constexpr U mono[]={0xbb7d3103,0x3b69b0ea,0x30751b01,0x62ceffb4,0xf4162244,0x511ddc42,0xe37700f6,0x15bde583};
     constexpr U stereo[]={0x600cb520,0xb130d76b,0xc3f6fcf7,0x44ea7edc,0x0711032a,0x184ca5a1,0x6a8f4a25,0xebe4ccce};
-    for(int i=0;i<8;++i)if(upstream?(h==mono[i]||h==stereo[i]):h==dj[i])return i;
+    for(int i=0;i<8;++i)if(upstream?(h==monoRadio[i]||h==stereo[i]):h==dj[i])return i;
     return -1;
 }
 struct ReturnPower {
@@ -114,7 +115,41 @@ struct ReturnPower {
     }
 };
 static_assert(std::atomic<P>::is_always_lock_free);
-inline ReturnPower returns[8][32];
+inline ReturnPower returns[8][32], dynamicReturns[8][32];
+// 180e110 creates 32 mono buses. Never identify them by a fixed bus
+// index alone. The game can assign the very same bus to another source.
+constexpr auto dynHashes=[]{
+    std::array<U,32> names{};
+    for(U i=0;i<32;++i){
+        char name[6]={'d','y','n',char('0'+(i<10?i:i/10)),char(i<10?0:'0'+i%10),0};
+        names[i]=hash(name);
+    }
+    return names;
+}();
+inline int dynSlot(U h){
+    for(U i=0;i<dynHashes.size();i++)if(dynHashes[i]==h)return int(i);
+    return -1;
+}
+struct Relay {
+    std::atomic_flag busy{};
+    P mixer{},bus{};
+    U tick{};
+    int lane=-1;
+    void bind(P m,U t,P b,int v){
+        if(busy.test_and_set(std::memory_order_acquire))return;
+        if(mixer==m&&tick==t&&bus==b&&lane!=v)v=-1;
+        mixer=m;tick=t;bus=b;lane=v;
+        busy.clear(std::memory_order_release);
+    }
+    int resolve(P m,U t,P b){
+        if(busy.test_and_set(std::memory_order_acquire))return -1;
+        int v=mixer==m&&tick==t&&bus==b?lane:-1;
+        busy.clear(std::memory_order_release);
+        return v;
+    }
+};
+inline Relay relays[32];
+inline ReturnPower scannerPosIn[8][32],scannerPosOutput[32];
 // A scanner return is shared. Keep independent observations for diagnostics
 // only. Never substitute this measurement for the individual speech send.
 inline ReturnPower scanner[8][32];
@@ -163,11 +198,15 @@ struct alignas(64) Watch {
                     if(down<0){pending[waiting++]=p;continue;}
                     if(down>result.scannerOut){
                         result.scannerIn=p.power;result.scannerOut=down;result.scannerBus=p.target;
+                        result.scannerPos=scannerPosIn[p.lane][p.tick%32].get(p.tick,p.mixer)>=0?
+                            scannerPosOutput[p.tick%32].get(p.tick,p.mixer):-1.f;
                     }
                     continue;
                 }
                 result.progress=7;result.target=p.target;
-                float downstream=returns[p.lane][p.tick%32].get(p.tick,p.mixer);
+                float directPower=returns[p.lane][p.tick%32].get(p.tick,p.mixer);
+                float indirect=dynamicReturns[p.lane][p.tick%32].get(p.tick,p.mixer);
+                float downstream=std::max(directPower,indirect);
                 // A pull can fall between the route callback and its return.
                 // Keep only unresolved broadcast routes for the exact original
                 // mixer/tick, within the age limit and the same cue binding.
@@ -175,6 +214,7 @@ struct alignas(64) Watch {
                     pending[waiting++]=p;
                     continue;
                 }
+                if(downstream>result.power)result.viaDynamic=indirect>directPower;
                 result.add(downstream,p.target,p.at);
             }
         }else result.progress=2;
@@ -208,12 +248,45 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
     if(!table||count>4096||src>=count||at<U>(bus,0x7d4)>=count||
        table+P(at<U>(bus,0x7d4))*0x820!=bus)return;
     P up=table+P(src)*0x820;
-    const bool speech=at<U>(bus,0x810)!=hash("sfx mix");
-    int lane=speech?speechLane(at<U>(up,0x810)):radioLane(at<U>(up,0x810),true);
-    if(lane<0||at<U>(up,0x7d4)!=src||!at<B>(up,0x802))return;
+    if(at<U>(up,0x7d4)!=src||at<B>(up,0x802)!=1)return;
+    U target=at<U>(bus,0x810),origin=at<U>(up,0x810);
+    const bool toMix=target==hash("sfx mix");
+    const bool speech=target==hash("scannerpos")||target==hash("scannerfe");
+    auto stable=[&]{
+        return at<U>(mixer,0x1548)==tick&&at<H>(node,0x4a)==src&&at<H>(input,0x5f8)==index&&
+               at<U>(bus,0x810)==target&&at<U>(up,0x810)==origin;
+    };
+    int lane=speech?speechLane(origin):radioLane(origin,true);
+    if(!toMix&&!speech){
+        // 4dcc9b1 counts sends before this callback. Require a single
+        // active ordinary send, never use the intermediate level as a gate.
+        int slot=dynSlot(target);
+        if(slot>=0&&lane>=0&&origin==monoRadio[lane]&&at<P>(node,0x40)==1&&
+           n==1&&at<U>(bus,0x7d0)==1&&at<U>(bus,0x7dc)==1&&
+           samples&&cur&&prev&&std::isfinite(*cur)&&std::isfinite(*prev)&&
+           std::max(*cur,*prev)>1e-5f&&!at<B>(bus,0x802)&&!at<B>(bus,0x807)&&
+           at<U>(bus,0x7f8)==1&&at<int>(bus,0x7e4)>=0&&at<P>(bus,0x670)&&stable())
+            relays[slot].bind(mixer,tick,bus,lane);
+        return;
+    }
+    bool spatial=toMix&&origin==hash("scannerpos");
+    bool relayed=false;
+    if(toMix&&!spatial&&lane<0){
+        int slot=dynSlot(origin);
+        if(slot<0||at<P>(node,0x40)!=1||at<U>(up,0x7d0)!=1||at<U>(up,0x7dc)!=1)return;
+        lane=relays[slot].resolve(mixer,tick,up);relayed=true;
+    }
+    if(lane<0&&!spatial)return;
     float power=(!samples||at<B>(bus,0x802))?0:energy(samples,n,bus,cur,prev);
-    if(at<U>(mixer,0x1548)==tick&&at<H>(node,0x4a)==src&&at<H>(input,0x5f8)==index)
-        (speech?scanner:returns)[lane][tick%32].publish(tick,mixer,power);
+    if(!stable())return;
+    if(spatial){
+        scannerPosOutput[tick%32].publish(tick,mixer,power);
+        return;
+    }
+    if(relayed&&at<U>(up,0x7dc)!=1)return;
+    if(target==hash("scannerpos"))scannerPosIn[lane][tick%32].publish(tick,mixer,power);
+    auto& sink=speech?scanner:(relayed?dynamicReturns:returns);
+    sink[lane][tick%32].publish(tick,mixer,power);
 }
 inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
                     const float* current,const float* previous,P now){
@@ -268,7 +341,7 @@ inline void meter(P input,U n,const float* samples,P bus,const float* current,co
         U index=at<H>(input,0x5f8);
         if(index>=2048)return;
         U target=at<U>(bus,0x810);
-        if(target==hash("sfx mix")||target==hash("scannerpos")||target==hash("scannerfe")){
+        if(target==hash("sfx mix")||target==hash("scannerpos")||target==hash("scannerfe")||dynSlot(target)>=0){
             receiver(index,input,n,samples,bus,current,previous);
             if(target==hash("sfx mix"))return;
         }

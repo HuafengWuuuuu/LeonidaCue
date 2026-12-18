@@ -166,6 +166,10 @@ struct Live {
                         allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
                     if(c.kind>=2&&b.count)
                         trace.event(c.kind==3?"music_receiver":"radio_receiver",c,b.bus,bits(b.power));
+                    if(c.kind>=2&&b.viaDynamic)
+                        trace.event("dyn_receiver",c,b.bus,bits(b.power));
+                    if(c.kind==0&&b.scannerPos>=0)
+                        trace.event("scanner_pos_mix",c,b.scannerBus,bits(b.scannerPos));
                     if(c.kind==0&&b.scannerOut>=0)
                         trace.event("scanner_pair",c,bits(b.scannerIn),bits(b.scannerOut));
                     s.logged=trace.now;

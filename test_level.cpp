@@ -266,6 +266,43 @@ static void checkIntegration(){
     assert(test.pull(id,10,now).power==strong.power); // same return despite weak source
     test.direct(m,8,routes[3],3,1.f,now);
     assert(!test.pull(id,11,now).count);
+    // The old direct receiver never saw Radio_M_4 -> Dyn7 -> SFX Mix.
+    static_assert(dynHashes[7]==0xfd22fd01&&dynHashes[9]==0xcfce2258&&dynHashes[15]==0xdae169f2);
+    Block<0x820> chain[3]{};
+    P upstreamBus=P(chain),mid=P(&chain[1]),sink=P(&chain[2]);
+    put(m,0x14,3u);put(m,0x18,upstreamBus);
+    for(U j=0;j<3;j++){
+        P q=P(&chain[j]);put(q,0x7d4,j);put(q,0x7d0,1u);put(q,0x7f8,1u);put(q,0x670,P(100));
+    }
+    put(upstreamBus,0x802,B(1));put(upstreamBus,0x810,hash("radio_m_4"));
+    put(mid,0x810,hash("dyn7"));put(sink,0x810,hash("sfx mix"));
+    auto first=[&](U tick){
+        put(m,0x1548,tick);put(mid,0x802,B(0));put(mid,0x7dc,1u);
+        put(ret,0x4a,H(0));g[0]=.71f;meter(in,1,x,mid,g,g);
+    };
+    auto last=[&](U tick,U count=1){
+        put(m,0x1548,tick);put(mid,0x802,B(1));put(mid,0x7dc,count);
+        put(ret,0x4a,H(1));g[0]=.025f;meter(in,1,x,sink,g,g);
+        return dynamicReturns[4][tick%32].get(tick,m);
+    };
+    first(25);
+    assert(dynamicReturns[4][25].get(25,m)<0);
+    auto returnPower=last(25);
+    assert(std::abs(returnPower-.00015625f)<1e-8f&&dynamicReturns[3][25].get(25,m)<0);
+    test.direct(m,25,hash("radiodjsc_4"),4,-1,now);
+    auto pair=test.pull(id,11,now);assert(pair.viaDynamic&&pair.power==returnPower);
+    returns[4][25].publish(25,m,.02f);test.direct(m,25,hash("radiodjsc_4"),4,-1,now);
+    pair=test.pull(id,11,now);assert(!pair.viaDynamic&&pair.power==.02f);
+    first(26);assert(last(26,2)<0); // shared bus
+    assert(last(27)<0); // no link on this tick
+    put(upstreamBus,0x810,hash("radio_s_4"));first(28);assert(last(28)<0);
+    put(upstreamBus,0x810,hash("radio_m_4"));put(mid,0x810,hash("dynstereo7"));first(29);assert(last(29)<0);
+    put(mid,0x810,hash("dyn7"));first(30);put(mid,0x810,hash("dyn8"));assert(last(30)<0);
+    put(mid,0x810,hash("scannerpos"));put(upstreamBus,0x810,hash("spchdsp_4"));
+    first(31);last(31);
+    police.direct(m,31,hash("spchdsp_4"),4,.01f,now);
+    auto tail=police.pull(who,12,now);
+    assert(!tail.count&&tail.scannerPos>0&&tail.scannerPos<tail.scannerOut);
     assert(!faults.load());VirtualFree((void*)image,0,MEM_RELEASE);
     running=false;sample();for(auto t:options)assert(!t->quiet);
     assert(MH_DisableHook((void*)&fakeSend)==MH_OK);
