@@ -120,9 +120,9 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('trace',type=Path,nargs='?')
     args=parser.parse_args()
-    path=args.trace or max(ROOT.glob('LC08[89]-*.tsv'),key=lambda p:p.stat().st_mtime,default=None)
+    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC0810-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
     if path is None:
-        parser.error('No LC088 or LC089 session yet')
+        parser.error('No spatial session yet')
     with path.open(encoding='utf-8-sig',newline='') as f:
         result=audit(csv.DictReader(f,delimiter='\t'))
     result['file']=str(path)

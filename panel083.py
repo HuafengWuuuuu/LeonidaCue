@@ -39,7 +39,7 @@ def test():
                 npc=-121, police=-120, radio=-44, music=-24, selected=3,
                 policeDb=-35, npcDb=-35, radioDb=-35, musicDb=-40)
     text=" ".join(text.split())
-    for part in ("ON","NPC -35 --","Police -35 silent","Radio -35 -44","> Music -40 -24","lower of source and receiver","Queue"):
+    for part in ("ON","NPC -35 --","Police -35 silent","Radio -35 -44","> Music -40 -24","receiver only","Queue"):
         assert part in text, text
     assert "Stick R" in show(panel=1,edit=1,pad=1)
     assert "Queue" not in show(panel=1,state="ready")

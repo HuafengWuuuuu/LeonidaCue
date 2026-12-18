@@ -170,7 +170,9 @@ static void checkIntegration(){
     cue080::Entry music{},radio{};music.kind=3;radio.kind=2;
     live.states[3].match=&music;live.states[2].match=&radio;
     auto sample=[&](){
-        live.trace.now=us()/1000;
+        // The real HUD only polls once per frame. Two synthetic polls in
+        // the same millisecond would show the previous frame's meter.
+        live.trace.now=std::max(live.trace.now+1,us()/1000);
         for(U i:{2u,3u})live.states[i].advanced=live.trace.now;
         live.applyLevels(options);
     };
@@ -195,10 +197,20 @@ static void checkIntegration(){
     for(U i=0;i<4;i++)assert(options[i]->quiet==(i%2==0));
     put(bus,0x802,B(1));
     dispatch(in,3,x,bus,g,g);sample();
-    assert(live.measured==1&&live.levels[3]==-120);
+    assert(!live.measured&&live.states.at(3).gapStage==9);
+    assert(live.levels[3]==-121); // no open source route
     put(bus,0x802,B(0));
     put(bus,0x807,B(1));
-    dispatch(in,3,x,bus,g,g);sample();assert(!live.measured);
+    // No source RMS is required. Keep the same receiver despite zero
+    // upstream coefficient and an unsupported source energy calculation.
+    g[0]=0;
+    dispatch(in,3,x,bus,g,g);sample();
+    assert(live.measured==1&&live.levels[3]==-12&&!options[3]->quiet);
+    put(bus,0x810,hash("radio"));
+    meter(in,3,x,bus,g,g);sample();
+    assert(!live.measured&&live.states.at(3).gapStage==8);
+    put(bus,0x810,routes[3]);
+    g[0]=.5f;
     put(bus,0x807,B(0));
     put(P(&nodes[3]),0x70,P(999));
     dispatch(in,3,x,bus,g,g);sample();assert(!live.measured);
@@ -287,6 +299,7 @@ static void checkMusic(){
     Watch w;Binding id{7,2,3,4,2};
     w.pull(id,33,1500);
     level::Settings music{};
+    assert(identify({},3).receiverOnly&&!identify({},2).receiverOnly);
     for(U i=0;i<3;i++){
         float x=i==2?.00001f:.0631f,rx=i==1?.000001f:.00158f;
         returns[0][i].publish(i,8,rx);w.direct(8,i,1,0,x,1500);
@@ -300,10 +313,35 @@ static void checkMusic(){
     w.direct(8,6,1,0,.1f,1510);w.direct(8,7,1,0,.000001f,1510);
     auto split=w.pull(id,33,1510);
     assert(split.power==.000001f&&split.peakReceiver==.1f);
+    Binding song=id;song.receiverOnly=true;
+    assert(!w.pull(song,33,1510).count);
+    w.direct(8,6,1,0,.1f,1510);
+    auto tooQuiet=w.pull(song,33,1510);
+    level::Decision gate;
+    assert(!gate.allow(33,1510,tooQuiet,music,true));
+    w.direct(8,7,1,0,-1,1510);
+    auto rx=w.pull(song,33,1510);
+    assert(rx.source<0&&rx.power==.1f&&gate.allow(33,1510,rx,music,true));
     live.trace.now=1510;a.monitor=1510;
-    live.recordMeter(a,3,split);live.chooseBroadcast(opts);
-    assert(live.levels[3]==-60);
-    std::cout<<"PASS music source and receiver thresholds, highest song, break, stop and dialogue coexistence\n";
+    live.recordMeter(a,3,rx);live.chooseBroadcast(opts);
+    assert(live.levels[3]==-10);
+    w.direct(8,8,1,0,-1,1510);
+    assert(!w.pull(song,33,1510).count);
+    returns[1][8].publish(8,8,.5f);
+    returns[0][8].publish(8,9,.5f);
+    assert(!w.pull(song,33,1520).count);
+    returns[0][8].publish(8,8,.02f);
+    assert(w.pull(song,33,1530).power==.02f);
+    assert(!w.pull(song,33,1531).count);
+    w.direct(8,9,1,0,-1,1530);
+    assert(!w.pull(song,33,1530).count);
+    returns[0][9].publish(9,8,.1f);
+    assert(!w.pull(song,34,1540).count&&!w.pull(song,34,1541).count);
+    w.direct(8,10,1,0,-1,1541);
+    assert(!w.pull(song,34,1545).count);
+    returns[0][10].publish(10,8,.1f);
+    assert(!w.pull(song,34,1642).count);
+    std::cout<<"PASS radio dual gate, music receiver only, delayed pairing, isolation and expiry\n";
 }
 int main(){
     checkEnergy();checkPolicy();checkIntegration();checkMusic();
