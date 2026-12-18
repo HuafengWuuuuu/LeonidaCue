@@ -7,6 +7,17 @@ def row(event, token=0, kind=1, ms=0, value=0, station='aa', handle=0):
 
 
 class Audit088Test(unittest.TestCase):
+    def test_personal_distance_is_not_a_group(self):
+        report=audit([row('ped_position_init'),row('candidate',1),row('solo_unknown',1),
+                      row('solo_member',1),row('solo_emitter',1),row('solo_unknown',2),
+                      row('party_switch',1)])
+        positions=report['pedestrian']
+        self.assertEqual(positions['observer'],0)
+        self.assertEqual(positions['located'],1)
+        self.assertEqual(positions['unlocated'],1)
+        self.assertEqual(positions['decisions']['party_switch'],1)
+        self.assertEqual(report['npc_candidates']['unsampled'],1)
+
     def test_limit_is_not_a_group_sample(self):
         records=[row('candidate',1),row('npc_unique',1,ms=1),row('npc_unique',1,ms=145),row('npc_limit',1,ms=146)]
         self.assertEqual(audit(records)['npc_candidates']['stable_all_samples'],1)

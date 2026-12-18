@@ -19,7 +19,7 @@ struct Packed {
 static_assert(sizeof(Packed)==16);
 struct Result {
     const char* status="npc_unlinked";
-    U slot=NA,person{},distance=NA;
+    U slot=NA,person{},distance=NA,personal=NA;
 };
 struct Party {
     U state{};
@@ -36,6 +36,7 @@ struct Member {
     U slot{},id{},component{};
     P ped{};
     Speech link{};
+    U personal=NA;
 };
 struct Range {
     U distance=NA,positive{},missing{},total{};
@@ -254,7 +255,7 @@ template<class Reader> struct Snapshot {
                 nearest[i]=std::min(nearest[i],player.cm(pos.world()));
                 Speech link{};
                 if(!speech(key,link)){++incomplete;continue;}
-                if(link.outer)members[speakers++]={i,id,key,p,link};
+                if(link.outer)members[speakers++]={i,id,key,p,link,player.cm(pos.world())};
             }
             Party check{};
             if(!valid||!party(i,check)||check!=g){issues|=2;++incomplete;nearest[i]=NA;}
@@ -282,8 +283,8 @@ template<class Reader> struct Snapshot {
                !same(id.node+0x60,id.decoder)||!same(id.node+0x70,id.clip)){
                 r={"npc_changed"};continue;
             }
-            if(nearest[m.slot]==NA){r={"npc_no_pair"};continue;}
-            r={incomplete?"npc_provisional":"npc_unique",m.slot,m.id,nearest[m.slot]};
+            if(nearest[m.slot]==NA){r={"npc_no_pair",NA,m.id,NA,m.personal};continue;}
+            r={incomplete?"npc_provisional":"npc_unique",m.slot,m.id,nearest[m.slot],m.personal};
         }
         return r;
     }

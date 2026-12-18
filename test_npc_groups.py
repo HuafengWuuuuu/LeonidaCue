@@ -157,6 +157,42 @@ class ConversationTests(unittest.TestCase):
         self.m.put(0xb6208+4*4, 'I', 105)
         self.assertIsNone(self.speech_node(4))
 
+    def test_spatial_observer_caller_and_node(self):
+        from pathlib import Path
+        import re
+        g = self.image
+        code = Path('ped_position0815.hpp').read_text(encoding='utf8')
+        guards = re.findall(r'matches\((target|0x[0-9a-f]+),\{([^}]+)\}', code)
+        self.assertEqual(len(guards),4)
+        for key, text in guards:
+            rva = 0x4dad4b0 if key == 'target' else int(key,16)
+            expected = bytes(int(v,0) for v in text.split(','))
+            p = g.offset(rva)
+            self.assertEqual(g.m[p:p+len(expected)], expected)
+        m = AudioMachine(g, (0x147eb9b,0x14818a4,0x4dad4b0,0x4dae34b,0x4fffba0))
+        bp, owner, work = 0x20000, 0x40000, 0x50000
+        m.cpu.mem_map(m.base+0x9e50000,4096)
+        m.put(owner+0x100,'Q',work)
+        m.call(0x147eb9b, RBP=bp, RBX=owner, end=0x147eba2)
+        m.call(0x14818a4, RBP=bp, end=0x14818ab)
+        ctx=m.reg('R14')
+        m.call(0x1481910, RBP=bp, end=0x1481917)
+        m.call(0x1481920, RBP=bp, end=0x4dad4b0)
+        self.assertEqual(m.get(m.reg('RSP'),'Q'),m.base+0x148193b)
+        self.assertEqual((m.reg('RDX'),m.reg('R8')),(ctx,work))
+        self.assertEqual(m.get(ctx+0x6d8,'Q'),owner)
+        # Mixer reads three spatial components from the passed context.
+        m.put(ctx+0x10,'4f',3,4,12,5)
+        stop=next(g.instructions(0x4dae34b,15))[1]+0x4dae34b
+        m.call(0x4dae34b, RDI=ctx, end=stop)
+        self.assertEqual(struct.unpack('<4f',m.reg('XMM12').to_bytes(16,'little')),(3,4,12,5))
+        m.put(owner+0x21c,'H',77)
+        m.put(owner+0x232,'H',111)
+        m.call(0x1481b8b,R12=owner,end=0x1481b94)
+        self.assertEqual(m.reg('ECX'),77)
+        m.call(0x4fffc80,RDI=owner,end=0x4fffc88)
+        self.assertEqual(m.reg('R8'),111)
+
     def test_ungrouped_voice_position_source(self):
         # No active group for speaker 4. Resolve the voice through the
         # character alone, then run the native position-source selection.

@@ -1,7 +1,7 @@
 #pragma once
 #include "dialogue080.hpp"
 #include "level083.hpp"
-#include "spatial088.hpp"
+#include "ped_position0815.hpp"
 namespace lc {
 struct Live {
     using Ticket=NativeDialogue::Ticket;
@@ -17,7 +17,17 @@ struct Live {
         P rangeAt{},partyAt{},partyToken{};
         P groupId{},groupVerified{};
         U groupSlot=NA,groupDistance=NA,groupMember=NA;
-        bool distant{};
+        bool distant{},soloKnown{};
+        U personal=NA;
+        P pedToken{},pedAt{},soloToken{},soloLog{};
+        double pedPower{};
+        void meterPed(P now,const level::Batch& b){
+            if(!b.count||b.power<0||!std::isfinite(b.power))return;
+            P t=b.last?std::min(now,b.last):now;
+            if(pedToken!=ticket.line.token||!pedAt||t<pedAt||t-pedAt>120)pedPower=b.power;
+            else pedPower+=(b.power-pedPower)*(1.-std::exp(-double(t-pedAt)/200.));
+            pedAt=t;pedToken=ticket.line.token;
+        }
         spatial::Range range{};
         U rangeStation{},rangeControl=NA;
         bool farther{},deferred{};
@@ -199,6 +209,7 @@ struct Live {
                 bool allowed=d.allow(c.token,trace.now,b,threshold,c.kind>=2);
                 t->quiet=!allowed;
                 recordMeter(s,c.kind,b);
+                if(c.kind==1)s.meterPed(trace.now,b);
                 if(!allowed)++suppressed;
                 // First pull arms the binding. Preserve the first real gap
                 // even for a cue shorter than the 500 ms summary interval.
@@ -240,7 +251,7 @@ struct Live {
         if(player.a){
             observeSpatial(player,options);
             chooseParty(options);
-        }
+        }else{pedVote={};listenerAt=0;}
         chooseBroadcast(options);
     }
     U programs{};
@@ -568,29 +579,145 @@ struct Live {
         bool keep=!strcmp(r.status,"npc_provisional")&&token==s.partyToken&&
             s.groupId==id&&s.groupMember==r.person&&trace.now-s.groupVerified<=350;
         if(token!=s.partyToken)s.distant=false;
-        s.partyAt=trace.now;s.partyToken=token;
+        s.partyAt=trace.now;s.partyToken=token;s.personal=r.personal;
         if(!id||r.distance==NA||(!verified&&!keep)){
             s.groupId=0;return;
         }
         s.groupSlot=r.slot;s.groupMember=r.person;s.groupId=id;s.groupDistance=r.distance;
         if(verified)s.groupVerified=trace.now;
     }
-    void chooseParty(const std::vector<Ticket*>& options){
-        auto eligible=[&](const Source& s){
-            auto& t=s.ticket;
-            return t.line.kind==1&&!t.done&&!t.quiet&&s.groupId&&s.partyToken==t.line.token&&
-                s.groupSlot<roster.size()&&roster[s.groupSlot].id==s.groupId&&
-                trace.now-s.groupVerified<=350&&trace.now-s.partyAt<=250&&
-                std::find(options.begin(),options.end(),&t)!=options.end();
-        };
-        U nearest=NA;P group=0;
-        for(auto& [j,s]:states)if(eligible(s)&&s.groupDistance<nearest){
-            nearest=s.groupDistance;group=s.groupId;
+    struct PedVote {
+        P current{},challenge{},since{},last{},group{};
+        std::array<P,3> overlap{};
+        // No wait for a new sentence. Only a *still eligible* incumbent can
+        // require another speaker to demonstrate a sustained advantage.
+        bool switchByPower(P next,P now,bool advantage){
+            if(!advantage){challenge=0;return false;}
+            if(challenge!=next||now-last>120){challenge=next;since=now;}
+            last=now;
+            return now-since>=200;
         }
+    } pedVote;
+    spatial::Point listener{};
+    P listenerAt{};
+    bool grouped(const Source& s)const{
+        return s.groupId&&s.partyToken==s.ticket.line.token&&
+            s.groupSlot<roster.size()&&roster[s.groupSlot].id==s.groupId&&
+            trace.now-s.groupVerified<=350&&trace.now-s.partyAt<=250;
+    }
+    static bool selectable(const Ticket& t,P now){
+        return t.line.kind==1&&t.line.token&&!t.done&&!t.quiet&&
+            (!t.deadline||t.deadline>now)&&t.line.position<t.line.end;
+    }
+    U individual(U j,const Source& s,const char*& method)const{
+        // The original member position is preferable to a processed emitter.
+        if(s.partyToken==s.ticket.line.token&&trace.now-s.partyAt<=250&&s.personal!=NA){
+            method="solo_member";return s.personal;
+        }
+        pedpos::Sample point{};
+        if(listenerAt&&trace.now-listenerAt<=250&&listener.valid()&&
+           pedpos::sample(j,s.ticket.line.token,pedpos::key(s.prev.id,s.control),trace.now,point)){
+            U d=listener.cm(point.position);
+            if(d!=NA){method="solo_emitter";return d;}
+        }
+        method="solo_unknown";return NA;
+    }
+    void chooseParty(const std::vector<Ticket*>& options){
+        struct Unit {
+            P first{},group{};
+            U cm=NA;
+            double power{};
+            bool measured{},current{};
+        };
+        struct Member {Source* s;U j,index;};
+        std::vector<Member> members;
+        std::vector<Unit> units;
+        U prior=NA;
         for(auto& [j,s]:states){
-            bool skip=group&&eligible(s)&&s.groupId!=group&&s.groupDistance>nearest;
+            auto& t=s.ticket;
+            if(!selectable(t,trace.now)||std::find(options.begin(),options.end(),&t)==options.end()){
+                s.distant=false;continue;
+            }
+            P group=grouped(s)?s.groupId:0;
+            U index=U(units.size());
+            if(group)for(U i=0;i<units.size();++i)if(units[i].group==group){index=i;break;}
+            if(index==units.size())units.push_back({t.line.token,group});
+            auto& u=units[index];
+            const char* method="party_distance";
+            U d=group?s.groupDistance:individual(j,s,method);
+            if(!group&&(s.soloToken!=t.line.token||s.soloKnown!=(d!=NA)||trace.now-s.soloLog>=500)){
+                trace.event(method,t.line,j,d);
+                s.soloKnown=d!=NA;s.soloToken=t.line.token;s.soloLog=trace.now;
+            }
+            u.cm=std::min(u.cm,d);
+            u.first=std::min(u.first,t.line.token);
+            if(s.pedToken==t.line.token&&s.pedAt&&trace.now-s.pedAt<=120){
+                u.power+=s.pedPower;u.measured=true;
+            }
+            if(t.line.token==pedVote.current){prior=index;u.current=true;}
+            members.push_back({&s,j,index});
+        }
+        if(units.empty()){pedVote={};return;}
+        // A second member can already be mid-sentence when the first leaves.
+        // Never transfer protection on roster identity alone across a new turn.
+        if(prior==NA&&pedVote.group)for(auto& m:members){
+            if(units[m.index].group!=pedVote.group)continue;
+            P token=m.s->ticket.line.token;
+            if(std::find(pedVote.overlap.begin(),pedVote.overlap.end(),token)==pedVote.overlap.end())continue;
+            prior=m.index;units[prior].current=true;pedVote.current=token;break;
+        }
+        auto louder=[&](U i,U other){
+            if(other==NA)return true;
+            auto& a=units[i];auto& b=units[other];
+            if(a.measured!=b.measured)return a.measured;
+            if(a.power!=b.power)return a.power>b.power;
+            if(a.current!=b.current)return a.current;
+            return a.first<b.first;
+        };
+        U nearest=NA,unknown=NA;
+        for(U i=0;i<units.size();++i){
+            auto cm=units[i].cm;
+            if(cm==NA){
+                if(louder(i,unknown))unknown=i;
+            }else if(nearest==NA||cm<units[nearest].cm||
+                     (cm==units[nearest].cm&&louder(i,nearest)))nearest=i;
+        }
+        // Only compare the best located unit with the loudest unlocated one.
+        // Never sort by a non-transitive mix of distance and loudness.
+        U best=nearest;
+        if(unknown!=NA&&(best==NA||(units[best].measured&&units[unknown].measured&&
+                louder(unknown,best))))best=unknown;
+        if(prior!=NA&&prior!=best){
+            auto& next=units[best];auto& old=units[prior];
+            if(next.cm!=NA&&old.cm!=NA&&next.cm!=old.cm){
+                pedVote.challenge=0;
+                if(next.cm>=old.cm||old.cm-next.cm<50)best=prior;
+            }else{
+                // 3 dB in linear power. A gap in the measurements restarts the vote.
+                bool tied=next.cm!=NA&&next.cm==old.cm;
+                bool advantage=next.measured&&old.measured&&next.power>old.power&&
+                    (tied||next.power>=old.power*1.995262315);
+                if(!pedVote.switchByPower(next.first,trace.now,advantage))best=prior;
+            }
+        }else pedVote.challenge=0;
+        if(best!=prior){
+            pedVote.current=units[best].first;
+            pedVote.challenge=0;
+            for(auto& m:members)if(m.s->ticket.line.token==pedVote.current){
+                trace.event(prior==NA?"party_start":"party_switch",m.s->ticket.line,m.j,units[best].cm);
+                break;
+            }
+        }
+        pedVote.group=units[best].group;
+        pedVote.overlap={};
+        U n=0;
+        for(auto& m:members){
+            auto& s=*m.s;
+            bool skip=m.index!=best;
+            if(!skip&&n<pedVote.overlap.size())pedVote.overlap[n++]=s.ticket.line.token;
             if(skip){
-                if(!s.distant)trace.event("farther_party",s.ticket.line,j,(P(nearest)<<32)|s.groupDistance);
+                if(!s.distant)trace.event("party_wait",s.ticket.line,m.j,
+                    (P(units[best].cm)<<32)|units[m.index].cm);
                 s.ticket.quiet=true;++suppressed;
             }
             s.distant=skip;
@@ -607,6 +734,9 @@ struct Live {
         };
         U counts[2]{};
         for(auto& [j,s]:states){
+            bool watch=s.ticket.line.kind==1&&s.ticket.line.token&&!s.ticket.done&&
+                std::find(options.begin(),options.end(),&s.ticket)!=options.end();
+            pedpos::watch(j,watch?s.ticket.line.token:0);
             npc|=due(s);
             if(competing(s))++counts[s.match->kind-2];
             radio|=trace.now>=nextRange&&s.monitor==trace.now&&s.match&&s.match->kind>=2;
@@ -622,6 +752,7 @@ struct Live {
         auto reader=[&](P addr,auto& value){return us()-start<3000&&read(addr,value);};
         spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
         if(npc){
+            listener=pos;listenerAt=trace.now;
             snap.scan();
             for(U i=0;i<roster.size();i++){
                 auto ids=snap.groups[i].ids;
@@ -678,6 +809,7 @@ struct Live {
             ui=std::make_unique<NativeDialogue>(host);trace.event("ready");
 #ifndef LC_TEST
             hookStatus=level::start(image);
+            if(!hookStatus)trace.event("ped_position_init",{},0,pedpos::start(image));
             for(U i=0;i<4;i++){
                 cue080::Choice id;id.kind=i;
                 trace.event("level_init",id,hookStatus,U(-thresholds[i].db));
@@ -694,11 +826,12 @@ struct Live {
             }
         }
         for(auto it=states.begin();it!=states.end();)
-            if(now-it->second.last>600)it=states.erase(it);else ++it;
+            if(now-it->second.last>600){pedpos::watch(it->first,0);it=states.erase(it);}else ++it;
         applyLevels(options,subject);
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){
+            if(pedpos::faults)trace.event("ped_position_fault",{},0,pedpos::faults.load());
             trace.event("scans_us",{},scans,cost);trace.event("peak_us",{},failures,peak);
             trace.event("sources_matched",{},reads,hits);trace.event("advances_lines",{},progress,lines);
             scans=reads=hits=progress=lines=failures=0;peak=cost=0;summary=now;

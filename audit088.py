@@ -15,6 +15,9 @@ def audit(rows):
     ranges = defaultdict(list)
     reasons = defaultdict(Counter)
     observer = None
+    ped_observer = None
+    solo = defaultdict(set)
+    decisions = Counter()
     codes = ('direct','native','no_getter','constant_zero','no_position','changed',
              'unknown','no_player','pending','expired','read_limit','no_station',
              'no_sound','multiple','no_signal')
@@ -32,6 +35,15 @@ def audit(rows):
         ms, token, kind, value = map(int, (r['ms'],r['token'],r['kind'],r['value']))
         last = max(ms, last)
         event = r['event']
+        if event == 'ped_position_init':
+            ped_observer = value
+        if event == 'ped_position_fault':
+            decisions['observer_faults'] = value
+        if kind == 1 and token:
+            if event in ('solo_member','solo_emitter','solo_unknown'):
+                solo[event].add(token)
+            if event in ('party_start','party_switch','party_wait'):
+                decisions[event] += 1
         if event == 'position_init':
             observer = value
         if kind in (2,3) and event == 'range_reason':
@@ -133,7 +145,12 @@ def audit(rows):
     groups['distinct_linked_rosters']=len(groups_seen)
     groups['rosters_with_multiple_speakers']=sum(len(v)>1 for v in groups_seen.values())
     times.sort()
-    return dict(last_ms=last,position_init=observer,incomplete_rows=truncated,scans=dict(groups),samples=dict(status),
+    located = solo['solo_member'] | solo['solo_emitter']
+    unlocated = solo['solo_unknown'] - located
+    pedestrian = dict(observer=ped_observer,individual_tokens=len(located | unlocated),
+                      via_member=len(solo['solo_member']),via_emitter=len(solo['solo_emitter']),
+                      located=len(located),unlocated=len(unlocated),decisions=dict(decisions))
+    return dict(last_ms=last,position_init=observer,pedestrian=pedestrian,incomplete_rows=truncated,scans=dict(groups),samples=dict(status),
                 npc_candidates=coverage(candidates),npc_visible=coverage(candidates & visible),
                 npc_native_blocked=coverage(candidates & native),radio=broadcast(2),music=broadcast(3),
                 spatial_us=dict(n=len(times),p95=times[(len(times)*95-1)//100] if times else None,
@@ -144,7 +161,7 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('trace',type=Path,nargs='?')
     args=parser.parse_args()
-    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC081[01234]-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
+    path=args.trace or max((p for pat in ('LC08[89]-*.tsv','LC081[012345]-*.tsv') for p in ROOT.glob(pat)),key=lambda p:p.stat().st_mtime,default=None)
     if path is None:
         parser.error('No spatial session yet')
     with path.open(encoding='utf-8-sig',newline='') as f:

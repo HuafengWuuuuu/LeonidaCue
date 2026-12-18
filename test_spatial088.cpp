@@ -13,29 +13,149 @@ static void checkNearest(){
     Live live;live.trace.now=1000;
     live.roster[1].id=48;live.roster[2].id=49;live.roster[3].id=51;
     std::vector<Live::Ticket*> options;
-    for(U i=1;i<=5;i++){
+    for(U i=1;i<=6;i++){
         auto& s=live.states[i];
-        s.ticket.line.kind=1;s.ticket.line.token=i;options.push_back(&s.ticket);
-        if(i<5)live.noteGroup(s,{"npc_unique",std::min(i,3u),100+i,i==1?1516u:i==2?1137u:551u});
+        s.ticket.line.kind=1;s.ticket.line.token=i;s.ticket.line.end=5000;
+        options.push_back(&s.ticket);
+        if(i<=5)live.noteGroup(s,{"npc_unique",std::min(i,3u),100+i,i==1?1516u:i==2?1137u:551u});
     }
-    auto choose=[&](){
+    auto choose=[&](U mask){
         for(auto t:options)t->quiet=false;
         live.chooseParty(options);
+        for(U i=1;i<=6;++i)assert(live.states[i].ticket.quiet==!(mask&(1u<<i)));
     };
-    choose();
-    for(U i=1;i<=5;i++)assert(live.states[i].ticket.quiet==(i<3));
+    choose(56); // all three members, unlocated single does not displace them
     live.trace.now=1160;
     live.noteGroup(live.states[3],{"npc_provisional",3,103,600});
-    choose();assert(live.states[1].ticket.quiet&&!live.states[5].ticket.quiet);
+    choose(56);
     live.roster[3].id=52;
-    choose();assert(!live.states[2].ticket.quiet&&!live.states[3].ticket.quiet);
+    // Current group is invalid; old group distance must never be used.
+    assert(!live.grouped(live.states[3]));
+    live.pedVote={};
+    choose(4);
     live.states[1].ticket.line.token=121;
-    choose();assert(!live.states[1].ticket.quiet);
-    live.trace.now=1600;choose();
-    for(auto t:options)assert(!t->quiet);
+    assert(!live.grouped(live.states[1]));
+    live.trace.now=1600;
+    for(auto& [j,s]:live.states)assert(!live.grouped(s));
+    live.chooseParty({});
+    assert(!live.pedVote.current);
+}
+static void checkTurnTaking(){
+    Live live;
+    Live::Source& a=live.states[1];auto& b=live.states[2];auto& c=live.states[3];
+    live.roster[1].id=9;
+    for(auto& [j,s]:live.states){
+        s.ticket.line.kind=1;s.ticket.line.token=j;s.ticket.line.end=5000;
+    }
+    std::vector<Live::Ticket*> options{&a.ticket,&b.ticket,&c.ticket};
+    auto step=[&](P now,U cm,double power,U expected){
+        live.trace.now=now;
+        for(auto& [j,s]:live.states){
+            s.ticket.quiet=false;
+            s.pedToken=s.ticket.line.token;s.pedAt=now;s.pedPower=j==3?power:.01;
+            if(j<3)live.noteGroup(s,{"npc_unique",1,100+j,500,550});
+            else live.noteGroup(s,{"npc_provisional",5,103,200,cm});
+        }
+        live.chooseParty(options);
+        assert(live.pedVote.current==expected);
+        auto active=[&](const Live::Source& s){return Live::selectable(s.ticket,now);};
+        assert(active(c)==(expected==c.ticket.line.token));
+        assert(active(a)==(expected==1)&&active(b)==active(a));
+    };
+    step(1000,500,.015,1); // combined .02 wins, even though each person is quieter
+    step(1050,451,.04,1);
+    step(1100,450,.001,3); // ungrouped nearer by 50 cm
+    step(1150,549,.001,3);
+    step(1200,550,.001,1);
+    step(1250,NA,.039,1);
+    step(1300,NA,.041,1);
+    step(1350,NA,.02,1); // transient lead resets timer
+    step(1400,NA,.041,1);
+    step(1500,NA,.041,1);
+    step(1599,NA,.041,1);
+    step(1600,NA,.041,3);
+    step(1650,NA,.001,3);
+    c.ticket.deadline=1670;
+    step(1670,NA,.1,1); // expired line never blocks the next speaker
+    c.ticket.deadline=0;c.ticket.line.token=4;
+    a.ticket.done=b.ticket.done=true;
+    step(1680,NA,.0001,4); // next line, even without distance
+    a.ticket.done=b.ticket.done=false;
+    step(1720,NA,.001,4);
+    step(1940,NA,.001,4); // gap prevents a false sustained lead
+    c.ticket.done=true;
+    step(1950,NA,.001,1);
+    live.pedVote={};c.ticket.done=false;
+    step(2000,500,.021,4);
+    level::Batch batch;batch.add(.01f,0,2100);
+    c.ticket.line.token=7;c.meterPed(2100,batch);
+    assert(c.pedToken==7&&std::abs(c.pedPower-.01)<1e-6);
+    batch.power=.04f;batch.last=2150;c.meterPed(2150,batch);
+    assert(c.pedPower>.01&&c.pedPower<.02);
+    live.pedVote={};
+    step(2200,600,.03,1);
+    a.ticket.done=true;
+    live.trace.now=2250;
+    b.ticket.quiet=c.ticket.quiet=false;
+    live.noteGroup(c,{"npc_unlinked"});
+    live.chooseParty(options);
+    assert(live.pedVote.current==2&&!b.ticket.quiet&&c.ticket.quiet);
+    b.ticket.done=true;c.ticket.quiet=false;
+    live.chooseParty(options);
+    assert(live.pedVote.current==7&&!c.ticket.quiet);
+    // Fresh distance and threshold changes take effect without a timer.
+    live.pedVote={};
+    step(2300,NA,.01,7);
+    a.ticket.done=b.ticket.done=false;
+    step(2350,100,.001,7);
+    step(2400,700,.05,1);
+    live.trace.now=2450;
+    a.ticket.quiet=b.ticket.quiet=true;
+    c.ticket.quiet=false;
+    live.chooseParty(options);
+    assert(live.pedVote.current==7&&!c.ticket.quiet);
+}
+static void checkPosition(P b,P node){
+    P ctx=b+0x200000,owner=ctx+0x1000,work=ctx+0x2000;
+    put(ctx,0x6d8,owner);put(owner,0x100,work);put(owner,0x21c,H(2));put(owner,0x232,H(6));
+    put(ctx,0x10,Point{34,4,0});
+    put(node,0,b+0x65f4e20);put(node,0x34,H(6));
+    assert(pedpos::start(b)==2);
+    auto& slot=pedpos::slots[2];
+    pedpos::watch(2,100);
+    auto binding=pedpos::Key{node,42,43,0x10002,6};
+    pedpos::Sample sample;
+    pedpos::capture(b,ctx,work);
+    auto now=slot.point.ms;
+    assert(now&&pedpos::sample(2,100,binding,now,sample));
+    assert(!pedpos::sample(2,100,binding,now+151,sample));
+    assert(!pedpos::sample(2,100,binding,now-1,sample));
+    auto wrong=binding;wrong.decoder++;
+    assert(!pedpos::sample(2,100,wrong,now,sample));
+    Live live;live.listener={31,0,0};live.listenerAt=live.trace.now=now;
+    auto& s=live.states[2];s.ticket.line.token=100;s.control=6;
+    auto& id=s.prev.id;id.node=node;id.decoder=42;id.clip=43;id.bank=2;id.ord=1;
+    const char* method=nullptr;
+    assert(live.individual(2,s,method)==500&&!strcmp(method,"solo_emitter"));
+    s.ticket.line.kind=1;s.ticket.line.end=5000;
+    auto& other=live.states[1];
+    other.ticket.line.kind=1;other.ticket.line.token=99;other.ticket.line.end=5000;
+    live.roster[0].id=10;
+    live.noteGroup(other,{"npc_unique",0,42,950,1000});
+    live.chooseParty({&other.ticket,&s.ticket});
+    assert(other.ticket.quiet&&!s.ticket.quiet&&live.pedVote.current==100);
+    pedpos::watch(2,101);
+    assert(live.individual(2,s,method)==NA);
+    put(owner,0x232,H(7));pedpos::capture(b,ctx,work);
+    assert(slot.point.token==100);
+    put(owner,0x232,H(6));put(ctx,0x10,Point{});
+    pedpos::capture(b,ctx,work);assert(slot.point.token==100);
+    put(ctx,0x10,Point{NAN,0,0});
+    pedpos::capture(b,ctx,work);assert(slot.point.token==100);
+    pedpos::watch(2,0);
 }
 int main(){
-    checkNearest();
+    checkNearest();checkTurnTaking();
     // Fake image only. Exercise the exact read-only code used in production.
     P b=P(VirtualAlloc(nullptr,0xac00000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     assert(b);
@@ -75,6 +195,7 @@ int main(){
     assert(s.ready&&s.pairs==2&&s.speakers==4&&!s.incomplete);
     Identity id{};id.bank=2;id.ord=1;id.node=node+0x400;id.decoder=42;id.clip=43;
     auto a=s.match(2,id);
+    assert(a.personal==500);
     assert(a.slot==0&&a.distance==300&&a.person==0x40002&&!strcmp(a.status,"npc_unique"));
     assert(s.nearest[15]==700);
     put(sounds,0x6210,999u);
@@ -87,6 +208,7 @@ int main(){
     put(flags,4,0x40001u);put(node+0x400,0x68,0x10004u);
     assert(!strcmp(s.match(2,id).status,"npc_changed"));
     put(node+0x400,0x68,0x10002u);
+    checkPosition(b,node+0x400);
     P station=b+0xe0000,r=station+0x1000,list=station+0x900,vt=station+0x3000;
     put(station,8,H(7));put(station,0x350,2u);put(station,0x354,2u);put(station,0x358,list);
     for(U i=0;i<2;i++){
