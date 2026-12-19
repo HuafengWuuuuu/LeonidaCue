@@ -20,6 +20,73 @@ static void drawFrame(){
 int main(){
     _set_error_mode(_OUT_TO_STDERR);
     using namespace caption;
+    {
+        // LARP locks the OS pointer to the centre even during a drag.
+        menu::Pointer pos;
+        auto game=HWND(1),sink=HWND(2);
+        PanelMotion motion;
+        motion.start(game,game,100);
+        RAWINPUT packet{};
+        packet.header.dwType=RIM_TYPEMOUSE;
+        packet.data.mouse.lLastX=-250;packet.data.mouse.lLastY=100;
+        assert(motion.accept(game,game,101,packet));
+        motion.frame(pos,{500,400},1000,800,true);
+        assert(pos.draw&&pos.x==.25f&&pos.y==.625f);
+        motion.frame(pos,{500,400},1000,800,true);
+        assert(pos.x==.25f&&pos.y==.625f);
+        assert(motion.accept(game,game,103,packet));
+        assert(motion.accept(game,game,104,packet));
+        motion.frame(pos,{500,400},1000,800,true);
+        assert(pos.x==0&&pos.y==.875f);
+        // VODKA can use a dedicated message-only mouse receiver.
+        motion.start(game,sink,110);
+        assert(!motion.accept(game,game,111,packet));
+        assert(!motion.accept(sink,sink,111,packet));
+        packet.header.dwType=RIM_TYPEKEYBOARD;
+        assert(!motion.accept(sink,game,111,packet));
+        packet.header.dwType=RIM_TYPEMOUSE;
+        packet.data.mouse.usButtonFlags=RI_MOUSE_LEFT_BUTTON_DOWN;
+        assert(motion.accept(sink,game,111,packet));
+        motion.frame(pos,{640,300},1000,800,true);
+        assert(!pos.draw&&pos.x==.64f&&pos.y==.375f&&motion.clicked);
+        assert(!motion.accept(sink,game,3000,packet));
+        motion={};
+        assert(!motion.accept(sink,game,112,packet));
+        std::cout<<"PASS locked cursor, consecutive deltas, independent camera window, focus and timeout\n";
+    }
+    {
+        // Exercise actual Windows raw-mouse registration in this isolated test
+        // process. Neither window is visible or accepts background input.
+        auto window=[](){return CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);};
+        auto game=window();
+        assert(game);
+        std::atomic<HWND> sink{};
+        std::thread worker([&]{
+            auto target=window();assert(target);sink=target;
+            MSG msg{};
+            while(GetMessageW(&msg,nullptr,0,0)>0)DispatchMessageW(&msg);
+            DestroyWindow(target);
+        });
+        while(!sink.load())Sleep(1);
+        RAWINPUTDEVICE device{1,2,0,game};
+        assert(RegisterRawInputDevices(&device,1,sizeof device));
+        PanelMouseRoute route;
+        route.refresh(game,100);
+        assert(route.filter&&route.receiver==game);
+        device.hwndTarget=sink.load();
+        assert(RegisterRawInputDevices(&device,1,sizeof device));
+        route.refresh(game,400);
+        assert(route.filter&&route.receiver==sink.load());
+        route.stop();
+        assert(!route.filter&&!route.receiver&&route.registeredMouse(game)==sink.load());
+        device.dwFlags=RIDEV_REMOVE;device.hwndTarget=nullptr;
+        assert(RegisterRawInputDevices(&device,1,sizeof device));
+        route.refresh(game,700);assert(!route.filter);
+        route.stop();
+        PostThreadMessageW(GetWindowThreadProcessId(sink.load(),nullptr),WM_QUIT,0,0);
+        worker.join();DestroyWindow(game);
+        std::cout<<"PASS Windows in-process mouse routing, worker thread handoff and registration preservation\n";
+    }
     for(auto& a:defaults)assert(!a.custom&&!a.backdrop);
     {
         int w{},h{};std::vector<uint8_t> pixels;

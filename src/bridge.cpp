@@ -249,6 +249,7 @@ struct Runtime {
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
  bool held{},unsupported{},panel{};
+ P nextMouseReport{};
  CatalogSetup bootstrap;
  bool testMode{};
  void configure(){
@@ -393,11 +394,11 @@ struct Runtime {
   if(owner!=GetCurrentProcessId()||!GetClientRect(window,&client)||!client.right||!client.bottom||
      !GetCursorPos(&point)||!ScreenToClient(window,&point)){mouse.release();return;}
   auto& pos=mouse.pos;
-  pos.x=float(point.x)/client.right;pos.y=float(point.y)/client.bottom;
   CURSORINFO info{sizeof info};
-  pos.draw=!GetCursorInfo(&info)||!(info.flags&CURSOR_SHOWING);
+  bool visible=GetCursorInfo(&info)&&(info.flags&CURSOR_SHOWING);
+  bool clicked=mouse.route.sample(window,pos,point,client.right,client.bottom,visible);
   auto f=d.geometry(pos);
-  pointer(f,pos.x*f.vw,pos.y*f.vh,(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
+  pointer(f,pos.x*f.vw,pos.y*f.vh,clicked||(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
   if(!panel)mouse.release();
  }
  menu::Model panelModel(std::string_view state){
@@ -494,6 +495,9 @@ struct Runtime {
   if(mouse.owns||wasOwned||mouse.draining){
    bool pressed=((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON)|GetAsyncKeyState(VK_MBUTTON))&0x8000)!=0;
    mouse.blockGame(host,local,valid,wasOwned,pressed);
+   if(testMode&&mouse.owns&&(!wasOwned||now>=nextMouseReport)){
+    mouse.route.report(live.trace);nextMouseReport=now+1000;
+   }
   }
   if(testMode)audio(recordClick,local,valid);
   recordClick=false;
