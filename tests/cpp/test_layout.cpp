@@ -17,6 +17,37 @@ static void drawFrame(){
 int main(){
     _set_error_mode(_OUT_TO_STDERR);
     using namespace caption;
+    for(auto& a:defaults)assert(!a.custom&&!a.backdrop);
+    {
+        int w{},h{};std::vector<uint8_t> pixels;
+        assert(Bitmap{}.render(L"路人 A: 晚上一起去海边吗？",30,960,1,w,h,pixels));
+        int fill=0,outline=0,empty=0;
+        for(int i=0;i<w*h;++i){
+            if(!pixels[4*i+3])++empty;
+            if(pixels[4*i+3]>180)(pixels[4*i]<30?outline:fill)++;
+        }
+        assert(fill>100&&outline>100&&empty>100);
+    }
+    {
+        NativeDialogue::SpeakerLabels labels;
+        NativeDialogue::Ticket t;
+        t.actor=88;t.line.kind=1;t.line.plain="你好";
+        t.line.text="~HC_0x30a77f66~路人:~s~ 你好";
+        auto line=t.line;
+        labels.label(t,line,100,900);
+        assert(CaptionDisplay::readable(line)=="路人 A: 你好"&&line.plain=="你好");
+        assert(CaptionDisplay::readable(t.line)=="路人: 你好");
+        assert(labels.assign(89,200,1100)=='B'&&labels.assign(88,250,1200)=='A');
+        assert(labels.assign(88+0x20000,260,1300)=='C');
+        t.actor=89;line=t.line;labels.label(t,line,300,900);
+        assert(CaptionDisplay::readable(line)=="路人 A: 你好");
+        t.named=false;t.actor=0;line=t.line;labels.label(t,line,310,900);
+        assert(line.text==t.line.text);
+        t.actor=88;labels.label(t,line,320,900);assert(line.text==t.line.text);
+        for(int i=3;i<26;++i)assert(labels.assign(200+i,500,1500)=='A'+i);
+        assert(!labels.assign(999,800,1700));
+        assert(labels.assign(999,18000,18900)=='A');
+    }
     for(int align=0;align<3;++align){
         Anchor a;a.align=align;
         auto b=place(a,1920,1080,500,50);

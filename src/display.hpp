@@ -173,7 +173,7 @@ private:
                 if(row.kind<4&&style[row.kind].custom&&row.until>now)rows.push_back(row);
         }
         static constexpr const wchar_t* examples[]={
-            L"警务语音 · 预览　附近有巡逻车吗？",L"路人 · 预览　晚上一起去海边吗？",
+            L"警务语音 · 预览　附近有巡逻车吗？",L"路人 A: 晚上一起去海边吗？",
             L"电台 · 预览　接下来请欣赏",L"♪ 歌词预览　沿着海岸一路向南 ♪"};
         std::wstring text[4];
         std::vector<uint64_t> shown;

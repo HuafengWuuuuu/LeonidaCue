@@ -688,10 +688,54 @@ struct Live {
     P nextRange{},nextGroupId{};
     struct Roster {std::array<U,3> ids{};P id{};};
     std::array<Roster,16> roster{};
+    // Same handle lookup used by the game's speech-context native (1.0.2.1).
+    // Run only on the script tick. No new hook and no guessed voice/position join.
+    static P resolvePed(P image,const Handle& handle){
+#ifdef LC_TEST
+        return 0;
+#else
+        using Lookup=P(*)(const Handle*);
+        __try{return reinterpret_cast<Lookup>(image+0x4372d0)(&handle);}
+        __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+#endif
+    }
+    bool lookupChecked{},lookupReady{};
+    bool nearbyActors(Handle player,P start,auto& snap,std::vector<spatial::Member>& active){
+        if(!snap.ready||!snap.player.valid()||us()-start>=3000)return false;
+        if(!lookupChecked){
+            lookupChecked=true;
+            constexpr std::array<B,22> signature={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,
+                0x53,0x48,0x83,0xec,0x38,0x48,0x83,0x39,0,0x0f,0x84,0x3f,1,0};
+            std::array<B,signature.size()> actual{};
+            lookupReady=read(base+0x4372d0,actual)&&actual==signature;
+        }
+        if(!lookupReady)return false;
+        alignas(16) P result[8]{};
+        query(0x8173b594dc070a03ull,{player.a,player.b,P(result),0xffffffff},0);
+        P list=result[0],count{},after{};
+        std::array<Handle,128> peds{};
+        SIZE_T got{};
+        if(!list||!read(list+16,count)||!count||count>peds.size()||
+           !ReadProcessMemory(GetCurrentProcess(),(void*)(list+40),peds.data(),count*sizeof(Handle),&got)||
+           got!=count*sizeof(Handle)||!read(list+16,after)||after!=count)return false;
+        for(size_t i=0;i<count;++i){
+            if(us()-start>=3000)return false;
+            auto h=peds[i];
+            if(!h.a||h==player||one(0xd1f0e9882bd42914ull,{h.a,h.b})!=1||
+               one(0xd225b15a307e896eull,{h.a,h.b})!=1||
+               one(0xa05c61368d6f8dcaull,{h.a,h.b})!=1)continue;
+            P ped=resolvePed(base,h);
+            spatial::Member speaker{};
+            if(snap.participant(ped,speaker)&&resolvePed(base,h)==ped)active.push_back(speaker);
+        }
+        return us()-start<3000;
+    }
     void noteGroup(Source& s,const spatial::Result& r){
         auto token=s.ticket.line.token;
         P id=r.slot<roster.size()?roster[r.slot].id:0;
         bool verified=!strcmp(r.status,"npc_unique");
+        if(!s.ticket.named&&(verified||!strcmp(r.status,"npc_no_pair")||!strcmp(r.status,"npc_provisional")))
+            s.ticket.actor=P(r.person)+1;
         bool keep=!strcmp(r.status,"npc_provisional")&&token==s.partyToken&&
             s.groupId==id&&s.groupMember==r.person&&trace.now-s.groupVerified<=350;
         if(token!=s.partyToken)s.distant=false;
@@ -903,6 +947,7 @@ struct Live {
         if(!pos.valid()||(!xyz.a&&!U(xyz.b)))pos.x=NAN;
         auto reader=[&](P addr,auto& value){return us()-start<3000&&read(addr,value);};
         spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
+        std::vector<std::pair<U,Source*>> unlinked;
         if(npc){
             listener=pos;listenerAt=trace.now;
             snap.scan();
@@ -916,7 +961,11 @@ struct Live {
                         (P(snap.incomplete)<<32)|(P(snap.pairs)<<16)|snap.speakers);
             for(auto& [j,s]:states)if(due(s)){
                 auto result=snap.match(j,s.prev.id);
+                if(!s.ticket.named)s.ticket.actor=0;
                 noteGroup(s,result);
+                if(!s.ticket.named&&!s.ticket.actor&&
+                   (!strcmp(result.status,"npc_unlinked")||!strcmp(result.status,"npc_partial")))
+                    unlinked.emplace_back(j,&s);
                 GroupLog entry{&s,j,result};
                 if(logs)logs->push_back(entry);else reportGroup(entry);
             }
@@ -946,6 +995,16 @@ struct Live {
             trace.event("position_init",{},0,receiver::start(base));
         }
 #endif
+        // Extra identity work is last so it cannot crowd out any
+        // conversation matches. Unlinked speakers remain ungrouped.
+        std::vector<spatial::Member> active;
+        if(!unlinked.empty()&&nearbyActors(player,start,snap,active)){
+            for(auto [node,source]:unlinked){
+                source->ticket.actor=snap.independent(active,node,source->prev.id);
+                if(source->ticket.actor)
+                    trace.event("npc_actor",source->ticket.line,node,source->ticket.actor);
+            }
+        }
         trace.event("spatial_us",{},(npc?1:0)|(radio?2:0),us()-start);
     }
     void tick(const fs::path& root,P image,P now,bool diagnostics=false){

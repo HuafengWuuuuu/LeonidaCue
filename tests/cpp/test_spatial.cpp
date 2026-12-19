@@ -321,6 +321,24 @@ int main(){
     Identity id{};id.bank=2;id.ord=1;id.node=node+0x400;id.decoder=42;id.clip=43;
     auto a=s.match(2,id);
     assert(a.personal==500);
+    {
+        Member single{},other{};
+        assert(s.participant(entities+0x400,single)&&single.id==a.person);
+        assert(!s.participant(entities+0x401,other)&&!s.participant(0,other));
+        assert(s.independent({single},2,id)==P(a.person)+1);
+        assert(s.independent({single},1,id)==0);
+        other=single;++other.id;
+        assert(!s.independent({single,other},2,id));
+        auto wrong=id;wrong.clip++;
+        assert(!s.independent({single},2,wrong));
+        put(flags,8,0x60001u);
+        assert(!s.independent({single},2,id));
+        put(flags,8,0x40001u);
+        Live::Source example;
+        Live runtime;
+        runtime.noteGroup(example,a);
+        assert(example.ticket.actor==P(single.id)+1);
+    }
     assert(a.slot==0&&a.distance==300&&a.person==0x40002&&!strcmp(a.status,"npc_unique"));
     assert(s.nearest[15]==700);
     put(sounds,0x6210,999u);

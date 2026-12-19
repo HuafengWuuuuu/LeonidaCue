@@ -13,7 +13,7 @@
 namespace caption {
 struct Anchor {
     bool custom{};
-    int x=50,y=50,scale=100,align=VISE_TEXT_ALIGN_CENTER,backdrop=60;
+    int x=50,y=50,scale=100,align=VISE_TEXT_ALIGN_CENTER,backdrop=0;
     bool operator==(const Anchor&)const=default;
 };
 using Layout=std::array<Anchor,4>;
@@ -61,10 +61,19 @@ struct Bitmap {
     }
     bool render(const std::wstring& text,int px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba){
         if(!dc)return false;
-        font=CreateFontW(-px,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
+        // Native mode delegates text to the game. For custom positions use a
+        // locally installed Chinese face, never the Latin-only HUD atlas.
+        for(auto name:{L"Noto Sans SC",L"Microsoft YaHei UI",L"Microsoft YaHei"}){
+            font=CreateFontW(-px,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,name);
+            if(!font)continue;
+            oldFont=SelectObject(dc,font);
+            WORD glyphs[2]{};
+            if(GetGlyphIndicesW(dc,L"路语",2,glyphs,GGI_MARK_NONEXISTING_GLYPHS)==2&&
+               glyphs[0]!=0xffff&&glyphs[1]!=0xffff)break;
+            SelectObject(dc,oldFont);oldFont=nullptr;DeleteObject(font);font=nullptr;
+        }
         if(!font)return false;
-        oldFont=SelectObject(dc,font);
         constexpr UINT flags=DT_WORDBREAK|DT_NOPREFIX|DT_EDITCONTROL;
         RECT box{0,0,limit,0};
         if(!DrawTextW(dc,text.c_str(),-1,&box,flags|DT_CALCRECT))return false;
@@ -88,10 +97,21 @@ struct Bitmap {
         GdiFlush();
         auto gray=static_cast<const uint32_t*>(bits);
         rgba.resize(size_t(w)*h*4);
-        for(int i=0;i<w*h;i++){
-            auto white=gray[i]&255u;
-            auto shadow=i>w?(gray[i-w-1]&255u):0;
-            auto alpha=white+shadow*(255-white)/255;
+        // A small circular shadow follows the native subtitle treatment. It
+        // is deliberately lighter than a full black border so the glyphs do
+        // not become jagged when the texture is reduced to screen size.
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            int i=y*w+x;
+            unsigned white=gray[i]&255u, shadow=0;
+            for(int dy=-2;dy<=3;++dy)for(int dx=-2;dx<=2;++dx){
+                if(dx*dx+dy*dy>10)continue;
+                int sx=x-dx,sy=y-dy;
+                if(sx<0||sx>=w||sy<0||sy>=h)continue;
+                unsigned coverage=gray[sy*w+sx]&255u;
+                unsigned weight=(dy==3)?60u:(dx*dx+dy*dy>3?70u:211u);
+                shadow=std::max(shadow,coverage*weight/255u);
+            }
+            auto alpha=white+(255-white)*shadow/255;
             auto color=uint8_t(alpha?white*255/alpha:0);
             rgba[4*i]=rgba[4*i+1]=rgba[4*i+2]=color;
             rgba[4*i+3]=uint8_t(alpha);
@@ -115,15 +135,18 @@ struct Layer {
         // or changing opacity only changes the draw call, never the texture.
         float size=std::clamp(vh*a.scale/4000.f,12.f,144.f);
         int px=std::clamp(int(std::round(size)),12,54);
-        float factor=size/px;
-        int limit=std::clamp(int(vw*.8f/factor),100,1018);
-        if(!id||text!=cached||px!=pixels||limit!=wrap||align!=a.align){
+        // Rasterize at 2x and let the overlay sampler reduce it. This keeps
+        // the game-like face smooth at fractional positions and scales.
+        int rasterPx=px*2;
+        float factor=size/rasterPx;
+        int limit=std::clamp(int(vw*.8f/factor),100,2036);
+        if(!id||text!=cached||rasterPx!=pixels||limit!=wrap||align!=a.align){
             int w{},h{};std::vector<uint8_t> rgba;
-            if(!Bitmap{}.render(text,px,limit,a.align,w,h,rgba))return false;
+            if(!Bitmap{}.render(text,rasterPx,limit,a.align,w,h,rgba))return false;
             if(id&&(w!=width||h!=height))clear(api);
             if(!id)id=api.create(api.ctx,w,h);
             if(!id||!api.update(api.ctx,id,rgba.data(),rgba.size(),w*4)){clear(api);return false;}
-            cached=text;width=w;height=h;pixels=px;wrap=limit;align=a.align;
+            cached=text;width=w;height=h;pixels=rasterPx;wrap=limit;align=a.align;
         }
         box=place(a,vw,vh,width*factor,height*factor);
         auto [x,y,w,h]=box;

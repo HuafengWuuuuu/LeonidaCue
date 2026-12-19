@@ -66,7 +66,15 @@ inline int height(Page p){
 struct Painter {
     using Color=Gdiplus::Color;
     Gdiplus::Graphics& g;
-    Gdiplus::FontFamily face{L"Microsoft YaHei UI"};
+    static const wchar_t* panelFace(){
+        static const bool available=[]{
+            Gdiplus::FontFamily f(L"Noto Sans SC");
+            return f.IsAvailable()&&f.IsStyleAvailable(Gdiplus::FontStyleRegular)&&
+                f.IsStyleAvailable(Gdiplus::FontStyleBold);
+        }();
+        return available?L"Noto Sans SC":L"Microsoft YaHei UI";
+    }
+    Gdiplus::FontFamily face{panelFace()};
     std::vector<Hit>& hits;
     static constexpr unsigned white=0xfffafafa,muted=0xffd3d3d5,accent=0xfff7f7f7,
         ink=0xff131315,tile=0x50aaaaaa,focused=0xfff4f4f4,base=0xda08080b;

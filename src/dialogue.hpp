@@ -274,11 +274,47 @@ public:
         bool done{},blocked{},waiting{};
         uint64_t deadline{};
         bool resume{},quiet{},secondary{},farther{},deferred{};
-        uint64_t party{};
+        uint64_t party{},actor{};
+        char letter{};
+        bool named{};
+    };
+    // A letter belongs to a verified entity (pool index AND generation).
+    // It is independent of the current conversation, voice and audio slot.
+    struct SpeakerLabels {
+        struct Lease {uint64_t actor{},until{};};
+        std::array<Lease,26> leases{};
+        char assign(uint64_t actor,uint64_t now,uint64_t end){
+            if(!actor)return 0;
+            size_t pick=leases.size();
+            for(size_t i=0;i<leases.size();++i){
+                auto& slot=leases[i];
+                if(slot.until>now){
+                    if(slot.actor!=actor)continue;
+                    slot.until=std::max(slot.until,end+15000);
+                    return char('A'+i);
+                }
+                if(pick==leases.size())pick=i;
+            }
+            if(pick==leases.size())return 0;
+            leases[pick]={actor,end+15000};
+            return char('A'+pick);
+        }
+        void label(Ticket& ticket,Choice& copy,uint64_t now,uint64_t end){
+            if(copy.kind!=1||!copy.text.starts_with("~HC_0x"))return;
+            auto pos=copy.text.find('~',1);
+            if(pos==std::string::npos||copy.text.compare(pos,strlen("~路人:~s~"),"~路人:~s~"))return;
+            if(!ticket.named){
+                ticket.letter=assign(ticket.actor,now,end);
+                ticket.named=true; // never rename an already visible sentence
+            }
+            if(ticket.letter)copy.text.insert(pos+strlen("~路人"),std::string(" ")+ticket.letter);
+        }
     };
 private:
     // Detached copies, never pointers to a disappearing or recycled audio slot.
     static constexpr size_t partyLimit=3, pedLimit=6;
+    SpeakerLabels labels;
+    uintptr_t labelManager{};
     std::vector<Ticket> sentPed,heldPed;
     uintptr_t heldManager{};
     bool holding(uint64_t token)const{
@@ -317,6 +353,7 @@ public:
             if(!lastError||trace.now-lastError>=1000){trace.event("unstable_manager");lastError=trace.now;}
             return;
         }
+        if(labelManager!=s.manager){labels={};labelManager=s.manager;}
         if(heldManager&&heldManager!=s.manager)clearPed();
         if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();clearPed();}
         if(customManager==s.manager)confirmPed(trace.now,customPed,s.manager,true);
@@ -419,19 +456,22 @@ public:
                 }
             }
             bool custom=customKind(c.kind);
-            size_t combined=custom?bytes:bytes+c.text.size()+(bytes?3:0);
+            auto end=trace.now+c.end-c.position;
+            if(p->deadline)end=std::min(end,p->deadline);
+            auto line=c;
+            labels.label(*p,line,trace.now,end);
+            size_t combined=custom?bytes:bytes+line.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
                 p->waiting=true;continue;
             }
             bytes=combined;
-            nextLines.push_back(c);
+            nextLines.push_back(std::move(line));
             // Never extend the original expiry when a different speaker joins.
-            auto end=trace.now+c.end-c.position;
-            if(!p->deadline||end<p->deadline)p->deadline=end;
+            p->deadline=end;
             if(c.kind==1)nextPed.push_back(*p);
             if(custom){
-                overlay.push_back({c.token,p->deadline,c.kind,CaptionDisplay::readable(c)});
+                overlay.push_back({c.token,p->deadline,c.kind,CaptionDisplay::readable(nextLines.back())});
                 if(c.kind==1)customPed.push_back(*p);
                 continue;
             }
