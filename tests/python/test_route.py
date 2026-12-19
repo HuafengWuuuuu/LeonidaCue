@@ -3,7 +3,7 @@ import unittest
 from audio_machine import AudioMachine, Game
 
 
-class RouteNative083(unittest.TestCase):
+class RouteNative(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.g = Game()
@@ -151,10 +151,10 @@ class RouteNative083(unittest.TestCase):
         self.assertEqual(m.reg('RDX'), m.base+0x43a8460+0x5741620)
 
 
-class RouteEvidence083(unittest.TestCase):
+class RouteEvidence(unittest.TestCase):
     def test_selector_and_phase(self):
-        from mix083 import selectors, dispatch, post_branch
-        from route083 import structural
+        from mix import selectors, dispatch, post_branch
+        from route import structural
         class Cap:
             def at(self, kind, i, sub=0):
                 if kind=='bus':
@@ -188,7 +188,7 @@ class RouteEvidence083(unittest.TestCase):
         self.assertEqual(dispatch(cap,10,400),('cross_tick',None))
 
     def test_coincidence_never_invents_link(self):
-        from route083 import evaluate
+        from route import evaluate
         def row(t,node,kind,bus):
             return [t,'12','1',node,'41',kind,bus,'1','12','0','0','1','0','.4','','12','1']
         a=row('10','10','police','SpchDsp_1')

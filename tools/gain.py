@@ -8,7 +8,7 @@ import json
 import sys
 
 from capture import busname, floats
-from mix083 import analyze, dispatch, route_bus
+from mix import analyze, dispatch, route_bus
 
 
 def unity_bed_route(cap,t,tick,index):
@@ -49,7 +49,7 @@ def unity_bed_route(cap,t,tick,index):
 
 
 def extract(session, folder):
-    out = Path(folder)/'sends083.csv'
+    out = Path(folder)/'sends.csv'
     with out.with_suffix('.tmp').open('w',newline='') as f:
         writer=csv.writer(f)
         writer.writerow('ms tick input binding node generation kind lane bus edge state flags mode channels alternate_mask peak rms inverted gains first second bed_unity packed'.split())
@@ -173,7 +173,7 @@ def report(folder):
     groups=defaultdict(Counter)
     instances=defaultdict(set)
     levels=defaultdict(list)
-    with (root/'sends083.csv').open(newline='') as source,(root/'gain083.csv').open('w',newline='') as out:
+    with (root/'sends.csv').open(newline='') as source,(root/'gain.csv').open('w',newline='') as out:
         writer=csv.writer(out)
         writer.writerow('ms tick node generation kind lane input edge bus status max_lane_low max_lane_high lane_bounds max_configured_gain channel_start_end conditional_stereo_bounds'.split())
         for r in csv.DictReader(source):
@@ -210,7 +210,7 @@ def report(folder):
 
 if __name__=='__main__':
     if len(sys.argv) not in (2,3):
-        raise SystemExit('usage: python gain083.py [capture-session] report-folder')
+        raise SystemExit('usage: python gain.py [capture-session] report-folder')
     if len(sys.argv)==3:
         extract(*sys.argv[1:])
     report(sys.argv[-1])

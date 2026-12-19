@@ -24,7 +24,7 @@ def replay(root):
     def rows(name):
         with (root/(name+'.csv')).open(encoding='utf-8-sig') as f:
             yield from csv.DictReader(f)
-    source = root/'world085.txt'
+    source = root/'radio_world.txt'
     cursor = rows('station_runtime')
     current = next(cursor, None)
     slots = {}
@@ -48,9 +48,9 @@ def replay(root):
             print(t,f['node'],f['generation'],f['stream'],f['samples'],f['rate'],
                   f['channels'],f['sample'],f['control'],s['hash'],s['raw638'],file=out)
     cursor.close()
-    dest = root/'world085.out'
+    dest = root/'radio_world.out'
     with dest.open('w') as out:
-        subprocess.run([lc.BUILD / 'test080.exe','world',source.resolve()],cwd=lc.LOCAL,stdout=out,check=True)
+        subprocess.run([lc.BUILD / 'test_subtitles.exe','world',source.resolve()],cwd=lc.LOCAL,stdout=out,check=True)
     print(dict(result))
     groups = {}
     for line in dest.read_text().splitlines():

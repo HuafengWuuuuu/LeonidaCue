@@ -198,7 +198,7 @@ static void testRecording(const fs::path& root){
  auto begin=calibration::qpc();
  out.packet((BYTE*)samples,480,0,0,begin);
  out.packet(nullptr,480,AUDCLNT_BUFFERFLAGS_SILENT,480,begin+100000);
- cue080::Choice c;c.kind=3;c.text="♪ 测试 ♪";c.token=42;c.id="abcdef";
+ cue::Choice c;c.kind=3;c.text="♪ 测试 ♪";c.token=42;c.id="abcdef";
  rec.push("candidate",c,0,0);rec.push("gate_pass",c,40,bits(.01f),us()/1000);
  rec.push("visible",c,12,0);rec.drain(out);
  assert(out.valid==960&&out.signal&&out.frames==960);

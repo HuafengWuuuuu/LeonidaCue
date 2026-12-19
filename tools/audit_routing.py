@@ -110,7 +110,7 @@ def catalog(path,assets):
     return out
 
 def analyze(path, review, index):
-    from audit087 import rows
+    from audit_song_levels import rows
     ids = {(r['node'],r['generation']):r for r in rows(review,'source_selection')
            if r['kind'] in ('music','radio')}
     smp = {(r['ms'],r['node']):r for r in rows(review,'radio_samples')}

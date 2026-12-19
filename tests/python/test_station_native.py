@@ -29,7 +29,7 @@ class StationTests(unittest.TestCase):
         g=self.image
         start=0x4ea6040
         self.assertEqual(g.u(g.offset(0x61d96f0+0x40),'Q'),g.base+start)
-        sig=(lc.PROJECT / 'src/receiver0814.hpp').read_text().split('expected[]={',1)[1].split('}',1)[0]
+        sig=(lc.PROJECT / 'src/receiver.hpp').read_text().split('expected[]={',1)[1].split('}',1)[0]
         guard=bytes(int(x,0) for x in sig.split(','))
         off=g.offset(start)
         self.assertEqual(guard,g.m[off:off+len(guard)])

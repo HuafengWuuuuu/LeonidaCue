@@ -5,7 +5,7 @@
 using namespace lc;
 struct FakeUI {
     // Only fake creation/removal. Inspect the same native queue, ID table and text as production.
-    static void check(cue080::Choice line){
+    static void check(cue::Choice line){
         auto mem=(B*)VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE);
         assert(mem);
         NativeDialogue ui(nullptr);ui.base_=P(mem);
@@ -16,7 +16,7 @@ struct FakeUI {
         put(mem+ui.manager_rva,P(m));put(mem+ui.next_id_rva,123u);
         U id=99;
         put(m+4,1u);put(m+8,1u);put(m+12,1u);put(m+16,P(&id));put(m+0x68,20u);
-        cue080::Trace log;log.open("build/trace080",100);assert(log.f);log.event("candidate",line);
+        cue::Trace log;log.open("build/subtitle_trace",100);assert(log.f);log.event("candidate",line);
         NativeDialogue::Ticket t{line};std::vector<NativeDialogue::Ticket*> v{&t};
         ui.tick(v,log);assert(t.blocked&&t.done&&!ui.own_);
         put(m+12,0u);ui.tick(v,log);assert(!ui.own_);
@@ -400,7 +400,7 @@ int main(int argc,char** argv){
     Live live;assert(live.catalog.open("build/catalog.bin"));
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
-    if(argc>1){replay(live,argc>2?argv[2]:"build/replay080.txt");return 0;}
+    if(argc>1){replay(live,argc>2?argv[2]:"build/replay.txt");return 0;}
     checkStations();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
@@ -433,7 +433,7 @@ int main(int argc,char** argv){
             f.id.clip=12345;f.ms+=40;opts.clear();live.observe(5,f,false,18,r,opts);
             assert(!live.states[5].ticket.line.token&&opts.empty());
         }
-        cue080::Choice ignored;
+        cue::Choice ignored;
         if(!line.kind)assert(!live.catalog.resolve(*e,line.end,ignored));
     }
     Frame f{};f.id.ord=1;f.id.stream=49522517;f.id.length=28911370;f.id.rate=48000;f.channels=2;

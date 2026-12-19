@@ -3,7 +3,7 @@ import sqlite3
 import struct
 import unittest
 from audio_machine import AudioMachine,Game
-from speech084 import assess,index_catalog
+from speech_index import assess,index_catalog
 
 class ControllerTests(unittest.TestCase):
     @classmethod

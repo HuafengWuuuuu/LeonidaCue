@@ -1,6 +1,6 @@
 #pragma once
 #include <intrin.h>
-#include "spatial088.hpp"
+#include "spatial.hpp"
 
 // The spatial mixer already selected the parameter block (possibly inherited)
 // and adjusted the point. Observe that result, never call the mixer ourselves.

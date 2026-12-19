@@ -14,7 +14,7 @@ try {
     $env:PYTHONDONTWRITEBYTECODE = '1'
     python -m unittest discover -s "$ProjectRoot/tests/python"
     if ($LASTEXITCODE) { throw 'Python tests failed' }
-    foreach ($unit in 'test_level','test_spatial088','test_mix','test_priority','test080','test_voice') {
+    foreach ($unit in 'test_level','test_spatial','test_mix','test_priority','test_subtitles','test_voice') {
         & "$BuildDir/$unit.exe"
         if ($LASTEXITCODE) { throw "Test failed: $unit" }
     }
@@ -22,11 +22,11 @@ try {
     if ($LASTEXITCODE) { throw 'VISE ABI test failed' }
     & "$ProjectRoot/tests/launcher.ps1" -BuildDir $BuildDir
     if ($Replay) {
-        if (!(Test-Path -LiteralPath "$BuildDir/replay080.txt")) { throw 'Missing replay080.txt' }
-        & "$BuildDir/test080.exe" replay
+        if (!(Test-Path -LiteralPath "$BuildDir/replay.txt")) { throw 'Missing replay.txt' }
+        & "$BuildDir/test_subtitles.exe" replay
         if ($LASTEXITCODE) { throw 'Replay failed' }
     }
-    python "$ProjectRoot/tools/panel083.py"
+    python "$ProjectRoot/tools/panel.py"
     if ($LASTEXITCODE) { throw 'Panel tests failed' }
     python "$ProjectRoot/tests/python/test_capture.py"
     if ($LASTEXITCODE) { throw 'Capture tests failed' }

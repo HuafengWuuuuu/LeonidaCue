@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include "cue080.hpp"
+#include "cue.hpp"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -258,13 +258,13 @@ class NativeDialogue {
         return std::string_view(bytes.data(), size) == expected ? TextCheck::match : TextCheck::different;
     }
 
-    using Choice=cue080::Choice;
+    using Choice=cue::Choice;
     std::vector<Choice> submitted;
     uint64_t lastError{};
     bool contains(uint64_t token) const {
         return own_&&std::any_of(submitted.begin(),submitted.end(),[&](auto& c){return c.token==token;});
     }
-    void record(cue080::Trace& trace,const char* event){
+    void record(cue::Trace& trace,const char* event){
         for(auto& c:submitted)trace.event(event,c,own_->id);
     }
 public:
@@ -299,7 +299,7 @@ public:
     bool presenting(uint64_t token) const {return contains(token)&&!own_->retiring;}
     // A single native row can carry independent timed lines. Keep order stable
     // across scans; rebuild only on membership change, never on clock updates.
-    void tick(std::vector<Ticket*>& options,cue080::Trace& trace){
+    void tick(std::vector<Ticket*>& options,cue::Trace& trace){
         if(unavailable_)return;
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}

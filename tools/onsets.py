@@ -70,7 +70,7 @@ def analyze(root):
               "no valid reading", sum(not samples[t] for t in ids))
     for t, n in matched.items():
         print("spatial scenario", t, n, "paired polls, passed:", t + 2**32 in passed)
-    with (root/"onsets-0826.csv").open("w", newline="", encoding="utf-8-sig") as f:
+    with (root/"onsets.csv").open("w", newline="", encoding="utf-8-sig") as f:
         out = csv.writer(f)
         out.writerow(["token", "kind", "visible_0825_ms", "independent_0826_ms",
                       "spatial_scenario_only_ms", "other_minus24_ms", "other_minus18_ms", "other_minus14_ms", "text"])

@@ -48,7 +48,7 @@ def songs(root):
         if receiver>=10**(-35/20):
             for limit in (-15,-20,-35):
                 if source>=10**(limit/20):passes[limit]+=1
-    with (root/'song-levels087.csv').open('w',newline='') as f:
+    with (root/'song-levels.csv').open('w',newline='') as f:
         w=csv.writer(f)
         w.writerow(['asset','samples','input_median_db','source_median_db','max_receiver_db','source_ge_minus15','source_ge_minus20'])
         for asset,values in sorted(energy.items()):

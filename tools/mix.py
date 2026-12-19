@@ -97,7 +97,7 @@ def analyze(session, folder, observer=None):
     with (root/'source_selection.csv').open(encoding='utf-8-sig') as f:
         targets={(int(r['node']),int(r['generation'])):r['kind'] for r in csv.DictReader(f)
                  if r['decision'] in ('dialogue_candidate','player_candidate')}
-    with (root/'mix083.csv').open('w',newline='') as file:
+    with (root/'mix.csv').open('w',newline='') as file:
         w=csv.writer(file)
         w.writerow('ms tick input node gen kind bus state flags inv ch gain previous rms unavailable bus_tick mode meter enabled contributors bus_rms refs_ms return_links phase_closed idle bus_id stage dispatch mode1_mask selectors post_dispatch'.split())
         dirty=set()

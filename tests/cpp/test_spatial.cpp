@@ -399,14 +399,14 @@ int main(){
     auto& source=live.states[2];
     source.monitor=100;source.prev.id=id;
     source.ticket.line.kind=1;source.ticket.line.token=77;source.ticket.quiet=true;
-    cue080::Entry music{};music.kind=3;
+    cue::Entry music{};music.kind=3;
     auto& song=live.states[3];
     song.monitor=100;song.match=&music;song.station=111;song.control=7;
     song.ticket.line.token=78;song.ticket.line.kind=3;
     song.polled=song.advanced=100;song.meterBroadcast(100,.1f);live.leaders[1]=3;
     auto& x=live.slots[7];x.object=station;x.address=station+0x800;x.data.station=111;
     put(x.address,0,station);
-    assert(!fopen_s(&live.trace.f,"build/spatial088-test.tsv","w+b"));
+    assert(!fopen_s(&live.trace.f,"build/spatial-test.tsv","w+b"));
     std::vector<Live::Ticket*> options{&source.ticket,&song.ticket};
     live.observeSpatial({1,0},options);
     live.chooseBroadcast(options);

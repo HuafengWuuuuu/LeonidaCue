@@ -12,7 +12,7 @@ $ini="$plugin/LeonidaCue.ini"
 $old=$env:LARP_GAME_DIR
 function Assert-CatalogStatus([int]$Expected,[string]$Case,[string]$TitlePath=''){
     $arguments=if($TitlePath){'run',$TitlePath,$bin}else{'setup',$bin}
-    $result=& "$BuildDir/test080.exe" @arguments
+    $result=& "$BuildDir/test_subtitles.exe" @arguments
     if($LASTEXITCODE -ne $Expected -or $result -notcontains "setup status $Expected ready 0"){
         throw "$Case expected $Expected, got $LASTEXITCODE ($result)"
     }

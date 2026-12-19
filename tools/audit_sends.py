@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from capture import Capture
-from gain083 import mode1
+from gain import mode1
 
 
 def audit(session, export):

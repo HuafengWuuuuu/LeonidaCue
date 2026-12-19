@@ -1,4 +1,4 @@
-"""Exercise the 080 matcher on an existing LCAD file. No rendering or synthetic playback."""
+"""Exercise the subtitle matcher on an existing LCAD file. No rendering or synthetic playback."""
 import lc_paths as lc
 from pathlib import Path
 from capture import Capture
@@ -19,7 +19,7 @@ def main(path):
             if h==int(r['stream'],16):dirs[key]=d
     counts=collections.Counter()
     c=Capture(path)
-    with open(root/'replay081.txt' if len(sys.argv)>2 else lc.BUILD / 'replay080.txt','w') as out:
+    with open(root/'replay_session.txt' if len(sys.argv)>2 else lc.BUILD / 'replay.txt','w') as out:
         def snapshots():
             prev=None
             for now,name,j,sub,v in c.events():

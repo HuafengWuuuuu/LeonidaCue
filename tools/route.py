@@ -9,7 +9,7 @@ import sys
 
 
 def structural(source, downstream):
-    # Extended mix083 columns. Never match on bus names alone.
+    # Extended mix columns. Never match on bus names alone.
     if len(source)<30 or len(downstream)<30 or source[:2]!=downstream[:2]:
         return False
     sid, before, gate, mask, _ = source[25:30]
@@ -90,11 +90,11 @@ def evaluate(rows):
 
 def run(folder):
     root=Path(folder)
-    with (root/'mix083.csv').open(newline='') as f:
+    with (root/'mix.csv').open(newline='') as f:
         rows=csv.reader(f)
         next(rows)
         summary,details=evaluate(rows)
-    with (root/'route083.csv').open('w',newline='') as f:
+    with (root/'route.csv').open('w',newline='') as f:
         writer=csv.writer(f)
         fields='first_ms last_ms observations overlap concurrent_sources multiple_returns selector_batches scheduled_links'.split()
         writer.writerow(['node','generation','source_bus',*fields,'overlapping_returns'])

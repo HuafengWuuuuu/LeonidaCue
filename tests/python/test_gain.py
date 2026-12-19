@@ -4,7 +4,7 @@ import re
 import unittest
 
 from capture import joaat
-from gain083 import unity_bed_route, EFFECTS, bed_stereo, contribution, estimate, mode1
+from gain import unity_bed_route, EFFECTS, bed_stereo, contribution, estimate, mode1
 from audio_machine import AudioMachine, Game
 
 

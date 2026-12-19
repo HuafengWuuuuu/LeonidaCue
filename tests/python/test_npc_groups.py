@@ -162,7 +162,7 @@ class ConversationTests(unittest.TestCase):
         from pathlib import Path
         import re
         g = self.image
-        code = (lc.PROJECT / 'src/ped_position0815.hpp').read_text(encoding='utf8')
+        code = (lc.PROJECT / 'src/ped_position.hpp').read_text(encoding='utf8')
         guards = re.findall(r'matches\((target|0x[0-9a-f]+),\{([^}]+)\}', code)
         self.assertEqual(len(guards),4)
         for key, text in guards:

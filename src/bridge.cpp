@@ -1,4 +1,4 @@
-#include "survey072.hpp"
+#include "survey.hpp"
 #include <vise.h>
 #include <string_view>
 #pragma comment(lib,"user32.lib")
@@ -8,10 +8,10 @@ static vise_handle_t tickToken;
 static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
 struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
 }
-#include "live080.hpp"
-#include "panel087.hpp"
+#include "live.hpp"
+#include "panel.hpp"
 #include "bootstrap.hpp"
-#include "calibration0816.hpp"
+#include "calibration.hpp"
 namespace lc {
 struct Collector:Probe {
  Handle player{},car{},previousCar{};
@@ -248,7 +248,7 @@ struct Runtime {
     next->start(root/L"leonida-recordings");rec=std::move(next);
     live.trace.tap=rec.get();
     for(U i=0;i<4;i++){
-     cue080::Choice c;c.kind=i;
+     cue::Choice c;c.kind=i;
      rec->push("level_setting",c,live.thresholds[i].enabled,U(-live.thresholds[i].db));
     }
    }catch(...){audioError=ERROR_NOT_ENOUGH_MEMORY;live.trace.event("audio_error",{},audioError);}
@@ -290,7 +290,7 @@ struct Runtime {
      setting.change(int(hit[0])-int(hit[1]),false,hit[3],Live::defaults[i].db);
     else if(setting.enabled!=enabled)setting.change(0,true);
     else continue;
-    cue080::Choice id;id.kind=i;
+    cue::Choice id;id.kind=i;
     live.trace.event("level_setting",id,setting.enabled,U(-setting.db));
    }
    notify=0;

@@ -179,7 +179,7 @@ static void checkIntegration(){
         s.ticket.line.kind=i;s.ticket.line.token=i+1;
         options.push_back(&s.ticket);
     }
-    cue080::Entry music{},radio{};music.kind=3;radio.kind=2;
+    cue::Entry music{},radio{};music.kind=3;radio.kind=2;
     live.states[3].match=&music;live.states[2].match=&radio;
     auto sample=[&](){
         // The real HUD only polls once per frame. Two synthetic polls in
@@ -229,7 +229,7 @@ static void checkIntegration(){
     Sleep(165);live.trace.now=us()/1000;
     live.applyLevels(options);
     assert(options[3]->quiet);
-    cue080::Entry program{};program.kind=3;
+    cue::Entry program{};program.kind=3;
     auto& src=live.states[3];src.match=&program;
     src.monitor=++live.trace.now;
     put(P(&nodes[3]),0x70,src.prev.id.clip);
@@ -416,7 +416,7 @@ static void checkIntegration(){
 }
 static void checkMusic(){
     Live live;
-    cue080::Entry track{};track.kind=3;
+    cue::Entry track{};track.kind=3;
     auto& a=live.states[0];auto& b=live.states[1];
     Live::Ticket npc{},radio{};npc.line.kind=1;radio.line.kind=2;
     std::vector<Live::Ticket*> opts{&npc,&a.ticket,&b.ticket,&radio};
@@ -434,7 +434,7 @@ static void checkMusic(){
     b.advanced=0;a.ticket.quiet=false;live.chooseBroadcast(opts);
     assert(live.leaders[1]==0&&!a.ticket.quiet);
     auto& x=live.states[2];auto& y=live.states[3];
-    cue080::Entry speech{};speech.kind=2;
+    cue::Entry speech{};speech.kind=2;
     for(auto row:{&x,&y}){row->match=&speech;row->monitor=row->advanced=1500;row->ticket.line.kind=2;}
     x.meterBroadcast(1500,.01f);y.meterBroadcast(1500,.02f);
     a.station=4;x.station=4;y.station=5;
@@ -514,7 +514,7 @@ static void checkMusic(){
 }
 static void checkStationHold(){
     Live live;
-    cue080::Entry radio{};radio.kind=2;
+    cue::Entry radio{};radio.kind=2;
     auto& a=live.states[1];auto& b=live.states[2];
     a.station=11;b.station=22;
     std::vector<Live::Ticket*> options{&a.ticket,&b.ticket};
@@ -549,7 +549,7 @@ static void checkStationHold(){
 }
 static void continuity(){
     for(U kind:{2u,3u}){
-        cue080::Entry e{};e.kind=kind;
+        cue::Entry e{};e.kind=kind;
         Live::Source s;s.match=&e;s.station=22;s.control=123;s.clock.track=32;
         level::Settings setting;P now=2000,seq=0;
         auto step=[&](P cue,float power,bool lead=true){
@@ -651,7 +651,7 @@ int main(int argc,char** argv){
     }
     scannerMath();
     for(U k:{2u,3u}){
-        Live::Source s;cue080::Entry program{};program.kind=k;s.match=&program;
+        Live::Source s;cue::Entry program{};program.kind=k;s.match=&program;
         level::Settings base;P seq=0;
         auto farLimit=Live::distanceLimit(base,3000);
         const auto run=s.binding(500,seq,farLimit);

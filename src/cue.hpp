@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <optional>
 #include <vector>
-namespace cue080 {
+namespace cue {
 using U=uint32_t;
 using P=uint64_t;
 struct Key {
@@ -36,7 +36,7 @@ struct Trace {
         now=start=t;
         SYSTEMTIME s;GetLocalTime(&s);
         wchar_t name[128];
-        swprintf_s(name,L"LC0830-%04u%02u%02u-%02u%02u%02u-%lu.tsv",s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond,GetCurrentProcessId());
+        swprintf_s(name,L"LC-%04u%02u%02u-%02u%02u%02u-%lu.tsv",s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond,GetCurrentProcessId());
         std::error_code ec;
         std::filesystem::create_directories(root,ec);
         if(!ec&&!_wfopen_s(&f,(root/name).c_str(),L"wb"))

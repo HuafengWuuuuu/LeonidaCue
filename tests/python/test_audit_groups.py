@@ -1,12 +1,12 @@
 import unittest
-from audit088 import audit, NA
+from audit_groups import audit, NA
 
 
 def row(event, token=0, kind=1, ms=0, value=0, station='aa', handle=0):
     return dict(event=event, token=token,kind=kind,ms=ms,value=str(value),station=station,handle=handle)
 
 
-class Audit088Test(unittest.TestCase):
+class AuditGroupsTest(unittest.TestCase):
     def test_personal_distance_is_not_a_group(self):
         report=audit([row('ped_position_init'),row('candidate',1),row('solo_unknown',1),
                       row('solo_member',1),row('solo_emitter',1),row('solo_unknown',2),

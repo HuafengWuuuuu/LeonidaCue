@@ -57,7 +57,7 @@ def index_catalog(data, metadata, db):
         if triple is None:
             st['missing']+=1
             continue
-        # cue080.hpp rejects ambiguous exact resource keys, including shared police aliases.
+        # cue.hpp rejects ambiguous exact resource keys, including shared police aliases.
         unique = all(data[x+64:x+76]==data[off+64:off+76] for x in (off-80,off+80)
                      if 16<=x<records and data[x:x+64]==key)
         # Index entries are sorted by key; do not promote ambiguous keys to UI matches.
@@ -167,7 +167,7 @@ def build(catalog, out, logs):
         meta[k]=(v,c,n)
     out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        dest=Path(tmp)/'speech084.sqlite'
+        dest=Path(tmp)/'speech_index.sqlite'
         db=sqlite3.connect(dest)
         try:
             with catalog.open('rb') as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
@@ -177,7 +177,7 @@ def build(catalog, out, logs):
                 raise ValueError('bad index')
             selector=NativeSelection()
             result={'index':dict(db.execute('SELECT * FROM info')),'static':stats,
-                    'history':{p.name:history(db,p,selector) for p in sorted(logs.glob('LC08*.tsv'))}}
+                    'history':{p.name:history(db,p,selector) for p in sorted(logs.glob('LC*-*.tsv'))}}
         finally:
             db.close()
         dest.replace(out/dest.name)

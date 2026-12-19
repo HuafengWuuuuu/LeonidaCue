@@ -86,7 +86,7 @@ class LastSend(unittest.TestCase):
     def test_meter_guards_match_local_image(self):
         import re
         from pathlib import Path
-        text = (lc.PROJECT / 'src/level083.hpp').read_text(encoding='utf-8-sig')
+        text = (lc.PROJECT / 'src/level.hpp').read_text(encoding='utf-8-sig')
         checks = re.findall(r'matches\((0x[0-9a-f]+),\{([^}]+)\}', text)
         self.assertEqual(len(checks), 4)
         for rva, data in checks:

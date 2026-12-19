@@ -1,9 +1,13 @@
 # Build a source-only tree with no dependency on the private development checkout.
-param([string]$Version='0.8.30')
+param([string]$Version='0.8.30', [switch]$Staging)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/paths.ps1"
 if($Version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version'}
-$out=Join-Path $LocalRoot "release/LeonidaCue-$Version"
+$out=if($Staging){
+    Join-Path $BuildDir ("source-"+[guid]::NewGuid().ToString('N'))
+}else{
+    Join-Path $LocalRoot "release/LeonidaCue-$Version"
+}
 if(Test-Path -LiteralPath $out){throw "Already exists: $out"}
 New-Item -ItemType Directory -Path "$out/src/catalog","$out/runtime","$out/third_party" | Out-Null
 Copy-Item -LiteralPath "$ProjectRoot/README.md" -Destination $out

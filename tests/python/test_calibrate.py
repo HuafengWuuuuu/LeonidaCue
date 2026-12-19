@@ -40,14 +40,14 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual((c[0]["submitted"], c[0]["visible"], c[1]["visible"]), ("11.0", "20.0", ""))
 
     def test_accelerating_distance(self):
-        from distance0821 import accelerating
+        from distance import accelerating
         self.assertEqual([accelerating(x) for x in (0,500,1000,2000)], [0,1.3125,3.5,21])
         self.assertAlmostEqual(accelerating(1231), 3.0775 + 1.231**4)
         slopes = [accelerating(cm+1)-accelerating(cm) for cm in range(2400)]
         self.assertTrue(all(a < b for a,b in zip(slopes,slopes[1:])))
 
     def test_steeper(self):
-        from distance0821 import accelerating, steeper
+        from distance import accelerating, steeper
         self.assertAlmostEqual(steeper(1000), 4.725)
         self.assertAlmostEqual(steeper(2000), 28.35)
         for cm in range(2216):
@@ -55,7 +55,7 @@ class CalibrationTests(unittest.TestCase):
                                    1.35*(accelerating(cm+1)-accelerating(cm)))
 
     def test_distance_precision(self):
-        from distance0821 import gradual
+        from distance import gradual
         self.assertEqual([gradual(x) for x in (0,400,1200,1600,2000,2800)],
                          [0,1,3,12.5,22,23])
         p = self.path/"events.tsv"

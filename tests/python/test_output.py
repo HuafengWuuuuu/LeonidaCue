@@ -4,7 +4,7 @@ import struct
 import unittest
 
 
-class Output083(unittest.TestCase):
+class OutputTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.game = Game()
@@ -49,7 +49,7 @@ class Output083(unittest.TestCase):
                    R8=0x20000,R9=0x20004,R14=0,EDI=1,XMM6=struct.unpack('<I',struct.pack('<f',scalar))[0])
 
     def test_return_link_generation_and_time(self):
-        from mix083 import returns
+        from mix import returns
         class Fake:
             state={'extra':{(119,0x100):(20,(0x240,42,1,16,0)),
                             (119,0x200):(20,(0x40,42,122,1,0,0x3800))}}

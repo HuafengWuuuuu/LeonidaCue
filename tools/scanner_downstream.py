@@ -5,8 +5,8 @@ from collections import Counter, defaultdict
 import math
 from pathlib import Path
 from capture import Capture, busname as base_name, floats
-from gain083 import EFFECTS
-from mix083 import dispatch, returns, route_bus, post_branch
+from gain import EFFECTS
+from mix import dispatch, returns, route_bus, post_branch
 
 
 def busname(h):
