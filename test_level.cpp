@@ -102,6 +102,8 @@ static void checkPolicy(){
     Batch timed;timed.add(.5f,4,20);timed.add(-1,5,200);
     assert(timed.last==20&&timed.count==1&&timed.unknown==1);
     Runtime panel;
+    constexpr int initialDb[]={-35,-37,-35,-40};
+    for(U i=0;i<4;++i)assert(panel.live.thresholds[i].db==initialDb[i]);
     auto key=[&](bool local,bool f,bool up,bool down,bool home,bool reset,bool capture){
         return panel.controls(local,f,up,down,home,reset,capture);
     };
@@ -116,7 +118,7 @@ static void checkPolicy(){
     assert(key(true,false,false,false,false,true,true));
     assert(panel.live.thresholds[0].enabled&&panel.live.thresholds[0].db==-35);
     assert(!key(true,true,false,false,false,false,true)&&!panel.panel);
-    assert(panel.live.thresholds[3].db==-35);
+    assert(panel.live.thresholds[3].db==-40);
     auto input=[&](P now,int dir,bool reset=false,bool combo=false){
         panel.controls(true,false,dir==1,dir==-1,false,reset,false,dir==2,dir==-2,now,combo);
     };
@@ -129,12 +131,13 @@ static void checkPolicy(){
     pad.sThumbRY=31000;assert(menu.move(pad)==2);
     input(1000,0,false,true);assert(panel.panel&&panel.padMenu.editing);
     input(1050,2);input(1100,2);assert(panel.live.selected==3);
-    input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-36);
-    input(1620,-1);assert(panel.live.thresholds[3].db==-37&&panel.live.thresholds[0].db==-35);
-    input(1800,0,true);assert(panel.live.thresholds[3].db==-35);
+    input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-41);
+    input(1620,-1);assert(panel.live.thresholds[3].db==-42&&panel.live.thresholds[0].db==-35);
+    input(1800,0,true);assert(panel.live.thresholds[3].db==-40);
     for(U i=0;i<4;++i){
         input(1900+100*i,-2);assert(panel.live.selected==i);
-        input(1950+100*i,1);assert(panel.live.thresholds[i].db==-34);
+        input(1950+100*i,1);assert(panel.live.thresholds[i].db==initialDb[i]+1);
+        input(1980+100*i,0,true);assert(panel.live.thresholds[i].db==initialDb[i]);
     }
     input(2400,0,false,true);assert(!panel.panel&&!panel.padMenu.editing);
     assert(!menu.toggle(false,true,pad,2500)&&!menu.editing);

@@ -84,7 +84,11 @@ struct Live {
     };
     std::map<U,Source> states;
     Meters meters{};
-    std::array<level::Settings,4> thresholds{};
+    // Police, pedestrians, radio programmes, lyrics. Reset and startup agree.
+    static constexpr std::array<level::Settings,4> defaults{{
+        {level::initial}, {-37}, {level::initial}, {-40}
+    }};
+    std::array<level::Settings,4> thresholds=defaults;
     U selected{};
     static int db(float power){
         return int(std::round(10*std::log10(std::max(1e-12f,power))));
