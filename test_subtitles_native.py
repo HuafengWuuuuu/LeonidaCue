@@ -179,6 +179,61 @@ class NativeSubtitleTests(unittest.TestCase):
             m.call(0x1fbf794,end=0x1fbf7f0,RSI=ctrl,RAX=position,RBX=0)
             self.assertEqual(m.reg('RCX'),expected,(t,handle))
 
+    def test_speaker_colour_rotation(self):
+        # Execute the native allocator against a synthetic colour list. The
+        # production list length and contents come from the loaded settings.
+        m=AudioMachine(self.image,(0x375aa60,))
+        m.cpu.mem_map(m.base+0x8fdc000,4096)
+        cfg,palette,result=0x30000,0x31000,0x32000
+        m.put(m.base+0x8fdc720,'Q',cfg)
+        m.put(cfg+0x10,'I',77)
+        m.put(cfg+0x28,'QH',palette,3)
+        m.put(palette,'III',11,22,33)
+        for expected in (11,22,33,11):
+            m.call(0x375aa60,result)
+            self.assertEqual(m.get(result),expected)
+        m.put(cfg+0x30,'H',0)
+        m.call(0x375aa60,result)
+        self.assertEqual(m.get(result),77)
+
+    def test_speaker_colour_reuse(self):
+        # Start after the explicit mapping lookup. Reuse the full entity
+        # handle; the secondary key applies when either handle is invalid.
+        m=AudioMachine(self.image,(0x375a681,))
+        m.cpu.mem_map(m.base+0x8fdc000,4096)
+        entries,result=0x30000,0x32000
+        count=2
+        m.put(m.base+0x8fdc5f8,'I',0)
+        invalid=0x1ffff
+        def lookup(old,query,key,expected):
+            m.put(entries,'IIII',old,41,11,10)
+            m.put(entries+16,'IIII',0x60002,41,22,10)
+            m.put(0x10f008+0x28,'I',query)
+            m.put(result,'I',0)
+            m.call(0x375a681,count,end=0x375a71c if expected else 0x375a577,
+                   RDI=result,RSI=key,RBP=500,RAX=8,R8=entries)
+            self.assertEqual(m.get(result),expected)
+            if expected:
+                self.assertEqual(m.get(entries+(16 if expected==22 else 0)+12),500)
+        lookup(0x60001,0x60001,42,11)
+        lookup(0x60001,0x60002,41,22)
+        lookup(0x60001,0x460001,41,0)
+        lookup(0x60001,invalid,41,11)
+        lookup(invalid,0x60003,41,11)
+        lookup(invalid,invalid,42,0)
+
+    def test_speaker_colour_age(self):
+        m=AudioMachine(self.image,(0x375a50e,))
+        for page in (0x8fdc000,0xabbe000):
+            m.cpu.mem_map(m.base+page,4096)
+        entries=0x30000
+        m.put(entries,'IIII',0x60001,41,11,500)
+        for delta in (119999,120000,120001):
+            m.put(m.base+0x8fdc5f0,'IIIIQ',8,1,0,1,entries)
+            m.put(m.base+0xabbef40,'I',500+delta)
+            m.call(0x375a50e,end=0x375a681 if delta<=120000 else 0x375a575)
+            self.assertEqual(m.get(m.base+0x8fdc5f4),int(delta<=120000))
+
     def test_cancel(self):
         m,s=self.m,self.manager
         for h in [34,35]:

@@ -281,7 +281,6 @@ struct Live {
                 auto threshold=distanceLimit(thresholds[c.kind],cm);
                 P binding=c.kind>=2?s.binding(trace.now,meterSerial,threshold):c.token;
                 auto b=level::watches[index].pull(level::identify(s.prev,c.kind),binding,trace.now,threshold.db);
-                if(c.kind>=2)threshold=level::withBackground(threshold,b.background);
                 auto& d=s.volume;
                 bool newLine=s.lineToken!=c.token,was=d.visible,known=d.known;
                 bool allowed=c.kind>=2?s.accept(c.token,trace.now,b,threshold,leaders[c.kind-2]==index)
@@ -290,8 +289,6 @@ struct Live {
                     trace.event("program_continue",c,index,bits(b.power));
                 s.lineToken=c.token;
                 if(trace.tap){
-                    if(c.kind>=2&&b.background>0)
-                        trace.tap->push("mix_other",c,b.bus,bits(b.background),b.peakAt);
                     if(c.kind)trace.tap->push("gate_range_mdb",c,cm,U(std::lround(-1000*threshold.effective())),b.peakAt);
                     trace.tap->push(allowed?"gate_pass":"gate_wait",c,U(std::lround(-threshold.effective())),b.count?bits(b.power):NA,b.peakAt);
                     auto path=[&](const level::PathPeak& v,const char* upstream,const char* downstream){
@@ -326,8 +323,6 @@ struct Live {
                         allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
                     if(c.kind>=2&&b.count)
                         trace.event(c.kind==3?"music_receiver":"radio_receiver",c,b.bus,bits(b.power));
-                    if(c.kind>=2&&b.background>0)
-                        trace.event("mix_reference",c,b.bus,bits(b.background));
                     if(c.kind>=2&&b.viaDynamic)
                         trace.event("dyn_receiver",c,b.bus,bits(b.power));
                     if(c.kind==0&&b.spatialCount){
@@ -358,7 +353,7 @@ struct Live {
             auto limit=distanceLimit(thresholds[kind],player.a?receiverCm(s):NA);
             auto binding=s.binding(trace.now,meterSerial,limit);
             auto b=level::watches[j].pull(level::identify(s.prev,kind),binding,trace.now);
-            s.accept(0,trace.now,b,level::withBackground(limit,b.background),leaders[kind-2]==j);
+            s.accept(0,trace.now,b,limit,leaders[kind-2]==j);
             recordMeter(s,kind,b);
             if(!s.meterLog||trace.now-s.meterLog>=1000){
                 cue080::Choice id;id.kind=kind;id.station=s.station;id.track=s.match->track;

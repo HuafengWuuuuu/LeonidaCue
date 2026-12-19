@@ -261,39 +261,19 @@ static void checkIntegration(){
     g[0]=.25f;meter(in,1,x,out,g,g);
     test.direct(m,8,routes[3],3,1.f,now);
     auto strong=test.pull(id,10,now);assert(strong.count&&strong.power>.01f);
-    // Only a different ordinary node in the same SFX Mix iteration
-    // may raise the receiver threshold. Type-3 radio outputs are excluded.
-    assert(strong.background<0);
-    put(in,0x5fa,H(0));put(in,0x5f8,H(3));
-    meter(in,1,x,out,g,g);
-    auto& bg=floorAt[8];
-    assert(bg.other(m,8,P(&nodes[3]))<0);
-    put(in,0x5f8,H(2));g[0]=.1f;meter(in,1,x,out,g,g);
-    assert(std::abs(bg.other(m,8,P(&nodes[3]))-.0025f)<1e-7);
-    assert(bg.other(m,40,1)<0&&bg.other(m+1,8,1)<0);
-    Watch songMeter;Binding srcId{P(&nodes[3]),2,3,4,2};
-    songMeter.pull(srcId,40,now);songMeter.direct(m,8,routes[3],3,1.f,now);
-    auto bkg=songMeter.pull(srcId,40,now);
-    assert(bkg.power==strong.power&&bkg.background==bg.other(m,8,srcId.node));
-    level::Settings base;
-    assert(std::abs(withBackground(base,.25f).effective()+12.0206f)<.001);
-    assert(withBackground(base,2.f).effective()==-6);
-    assert(withBackground(Live::distanceLimit(base,3000),1.f).effective()==0);
-    // A loud direct send can mask an otherwise strong song. A short
-    // interruption must not remove a lyric from an already admitted run.
-    level::Decision song;
-    auto masked=withBackground(base,.04f);
-    Batch receiverSample{.0064f,1};
-    assert(!song.allow(50,100,receiverSample,masked,true));
-    assert(song.allow(50,150,receiverSample,base,true));
-    assert(song.allow(50,200,receiverSample,masked,true));
-    assert(song.allow(50,250,receiverSample,base,true));
-    assert(withBackground(base,-1).effective()==-35);
-    assert(withBackground(base,.0001f).effective()==-35);
-    assert(std::abs(withBackground(base,bkg.background).effective()+32.0206f)<.001);
-    base.enabled=false;assert(withBackground(base,.25f).effective()==-35);
+    // A louder unrelated direct send in the same tick must leave the
+    // measured radio return and its admission threshold unchanged.
+    put(in,0x5fa,H(0));put(in,0x5f8,H(2));
+    g[0]=1.f;meter(in,1,x,out,g,g);
     put(in,0x5f8,H(4));
-    std::cout<<"PASS direct competitor, receiver self exclusion, tick, mixer, relative threshold and bypass\n";
+    test.direct(m,8,routes[3],3,1.f,now);
+    auto isolated=test.pull(id,10,now);
+    assert(isolated.count&&isolated.power==strong.power);
+    level::Settings base;
+    level::Decision song,farSong;
+    assert(song.allow(50,100,isolated,base,true));
+    assert(!farSong.allow(50,100,isolated,Live::distanceLimit(base,3000),true));
+    std::cout<<"PASS unrelated direct send ignored, receiver and distance preserved\n";
     // The scanner return remains diagnostic even if it is much quieter.
     Watch police;
     Binding who{1,2,3,4,1};

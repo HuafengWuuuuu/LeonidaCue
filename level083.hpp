@@ -87,7 +87,6 @@ struct Batch {
     P peakAt{};
     PathPeak spatial,room,front,filtered,sharedLow;
     PathPeak weakReturn;
-    float background=-1;
     U spatialFallback{},spatialWait{},spatialCount{},spatialReaders{};
     void resolve(const spatialGate::Reading& r,P dsp,float raw,U target,P now,float limit,float tail=-1){
         U why=r.reason;
@@ -169,44 +168,6 @@ struct ReturnPower {
 };
 static_assert(std::atomic<P>::is_always_lock_free);
 inline ReturnPower returns[8][32], dynamicReturns[8][32];
-// Use only separately identified type-0 sources sent straight to SFX Mix.
-// Keep the strongest two distinct nodes so a receiver never competes with
-// its own source. Never read the mixed samples or subtract unrelated peaks.
-struct DirectFloor {
-    std::atomic_flag busy{};
-    P mixer{},node[2]{};
-    U tick{};
-    float p[2]{-1,-1};
-    void publish(P m,U t,P src,float v){
-        if(!src||!(v>0)||!std::isfinite(v)||busy.test_and_set(std::memory_order_acquire))return;
-        if(m!=mixer||t!=tick){
-            mixer=m;tick=t;
-            node[0]=node[1]=0;p[0]=p[1]=-1;
-        }
-        int i=node[0]==src?0:1;
-        if(v>p[i]){node[i]=src;p[i]=v;}
-        if(p[1]>p[0]){std::swap(node[0],node[1]);std::swap(p[0],p[1]);}
-        busy.clear(std::memory_order_release);
-    }
-    float other(P m,U t,P src){
-        if(busy.test_and_set(std::memory_order_acquire))return -1;
-        float v=m==mixer&&t==tick?p[node[0]==src?1:0]:-1;
-        busy.clear(std::memory_order_release);
-        return v;
-    }
-};
-inline DirectFloor floorAt[32];
-inline std::atomic<U> listenUntil{};
-inline Settings withBackground(Settings limit,float other){
-    if(limit.enabled&&other>0&&std::isfinite(other)){
-        // Compare on the same destination bus. The receiver must be
-        // within 6 dB of a direct competitor. Cap only the reference
-        // at full scale, leaving stronger distance settings untouched.
-        float minimum=10.f*std::log10(std::min(1.f,other))-6.f;
-        limit.distanceDb+=std::max(0.f,minimum-limit.effective());
-    }
-    return limit;
-}
 // 180e110 creates 32 mono buses. Never identify them by a fixed bus
 // index alone. The game can assign the very same bus to another source.
 constexpr auto dynHashes=[]{
@@ -340,10 +301,7 @@ struct alignas(64) Watch {
                     pending[waiting++]=p;
                     continue;
                 }
-                if(downstream>result.power){
-                    result.viaDynamic=indirect>directPower;
-                    result.background=floorAt[p.tick%32].other(p.mixer,p.tick,id.node);
-                }
+                if(downstream>result.power)result.viaDynamic=indirect>directPower;
                 result.add(downstream,p.target,p.at);
             }
         }else result.progress=2;
@@ -366,20 +324,6 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
     U stride=at<U>(pool,12);
     if(index>=at<U>(pool,8)||stride<0x244||stride>65536)return;
     P node=at<P>(pool,0)+P(index)*stride;
-    if(at<P>(node,0)==image+0x65f4e20&&at<U>(bus,0x810)==hash("sfx mix")){
-        P m=at<P>(image,0xa924088);
-        if(!m||!samples)return;
-        U t=at<U>(m,0x1548),slot=at<U>(bus,0x7d4),ch=at<H>(input,0x5fa);
-        U buf=at<U>(input,0x5f4);
-        if(listenUntil.load(std::memory_order_relaxed)-t>24u||ch>=4||buf>=65535||
-           at<H>(node,8+2*ch)!=buf||slot>=4096||slot>=at<U>(m,0x14)||
-           at<P>(m,0x18)+P(slot)*0x820!=bus)return;
-        float v=energy(samples,n,bus,cur,prev);
-        if(v>0&&at<U>(m,0x1548)==t&&at<H>(input,0x5f8)==index&&
-           at<H>(node,8+2*ch)==buf&&at<U>(bus,0x810)==hash("sfx mix"))
-            floorAt[t%32].publish(m,t,node,v);
-        return;
-    }
     if(at<P>(node,0)!=image+0x65f4d30||at<B>(node,0x36)!=3)return;
     if(at<U>(node,0x240)!=1||(at<B>(node,0x38)&2)||
        at<U>(input,0x5f4)>=65535||at<U>(input,0x5f4)!=at<H>(node,8)||
@@ -507,7 +451,6 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
            at<U>(id.node,0x68)!=id.bankOrd||at<H>(input,0x5f8)!=index||
            at<U>(bus,0x810)!=target||at<U>(mixer,0x1548)!=tick)return;
         w.batch.progress=6;
-        listenUntil.store(tick+24,std::memory_order_relaxed);
         w.direct(mixer,tick,target,route,-1.f,now);
         return;
     }
