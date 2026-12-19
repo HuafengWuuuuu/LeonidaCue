@@ -72,7 +72,7 @@ struct Bitmap {
         // Native mode delegates text to the game. For custom positions use a
         // locally installed Chinese face, never the Latin-only HUD atlas.
         for(auto name:{L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans SC"}){
-            font=CreateFontW(-px,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            font=CreateFontW(-2*px,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                 OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,name);
             if(!font)continue;
             oldFont=SelectObject(dc,font);
@@ -93,7 +93,7 @@ struct Bitmap {
             size_t stop=std::min(text.size(),text.find(L'\n',at));
             int count=0;SIZE extent{};
             if(stop>at){
-                if(!GetTextExtentExPointW(dc,text.data()+at,int(stop-at),limit,&count,nullptr,&extent))return false;
+                if(!GetTextExtentExPointW(dc,text.data()+at,int(stop-at),2*limit,&count,nullptr,&extent))return false;
                 count=std::max(1,count);
                 if(at+count<stop){
                     auto split=[&](wchar_t c){return c<128&&iswalnum(c);};
@@ -111,21 +111,24 @@ struct Bitmap {
             while(at<stop&&text[at]==L' ')++at;
             if(at==stop)++at;
         }
-        w=std::clamp(longest+6,8,limit+6);
-        h=int(runs.size())*metrics.tmHeight+6;
+        // Measure and rasterize at twice the output resolution. Only the
+        // reduced mask goes to VISE, so the canvas and anchor stay in pixels.
+        w=std::clamp((longest+1)/2+6,8,limit+6);
+        int lineHeight=(metrics.tmHeight+1)/2;
+        h=int(runs.size())*lineHeight+6;
         if(h>1024)return false;
         BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;bi.bmiHeader.biPlanes=1;
+        bi.bmiHeader.biWidth=2*w;bi.bmiHeader.biHeight=-2*h;bi.bmiHeader.biPlanes=1;
         bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
         void* bits{};
         image=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
         if(!image||!bits)return false;
         oldImage=SelectObject(dc,image);
-        RECT full{0,0,w,h};FillRect(dc,&full,(HBRUSH)GetStockObject(BLACK_BRUSH));
+        RECT full{0,0,2*w,2*h};FillRect(dc,&full,(HBRUSH)GetStockObject(BLACK_BRUSH));
         SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));
-        int baseline=3;
+        int baseline=6;
         for(auto [at,n,advance]:runs){
-            int x=3+(w-6-advance)*align/2;
+            int x=6+(2*(w-6)-advance)*align/2;
             int lead=at<prefix?std::min(n,int(prefix-at)):0;
             if(lead){
                 // Red marks the prefix in this private coverage mask.
@@ -137,35 +140,41 @@ struct Bitmap {
             }
             SetTextColor(dc,RGB(255,255,255));
             if(n>lead&&!TextOutW(dc,x,baseline,text.data()+at+lead,n-lead))return false;
-            baseline+=metrics.tmHeight;
+            baseline+=2*lineHeight;
         }
         GdiFlush();
-        auto gray=static_cast<const uint32_t*>(bits);
+        // Average the four coverage samples before outlining. Keep two
+        // zero rows/columns around the mask for the outline taps.
+        auto src=static_cast<const uint32_t*>(bits);
+        int stride=w+4;
+        std::vector<uint8_t> mask(size_t(stride)*(h+4));
         rgba.resize(size_t(w)*h*4);
-        // A small circular shadow follows the native subtitle treatment. It
-        // is deliberately lighter than a full black border so the glyphs do
-        // not become jagged when the texture is reduced to screen size.
         for(int y=0;y<h;++y)for(int x=0;x<w;++x){
-            int i=y*w+x;
-            unsigned white=(gray[i]>>16)&255u, shadow=0;
-            // Mild contrast at the edge, preserving partial coverage for small text.
-            if(px>=22)white=(white*255+white*white*(765-2*white)/255)/510;
-            for(int dy=-2;dy<=3;++dy)for(int dx=-2;dx<=2;++dx){
-                if(dx*dx+dy*dy>10)continue;
-                int sx=x-dx,sy=y-dy;
-                if(sx<0||sx>=w||sy<0||sy>=h)continue;
-                unsigned coverage=(gray[sy*w+sx]>>16)&255u;
-                unsigned weight=(dy==3)?60u:(dx*dx+dy*dy>3?70u:211u);
-                shadow=std::max(shadow,coverage*weight/255u);
-            }
-            auto alpha=white+(255-white)*shadow/255;
-            auto color=uint8_t(alpha?white*255/alpha:0);
-            if((gray[i]&255u)==0&&prefix){
-                rgba[4*i]=uint8_t(color*(rgb>>16)/255);
-                rgba[4*i+1]=uint8_t(color*((rgb>>8)&255)/255);
-                rgba[4*i+2]=uint8_t(color*(rgb&255)/255);
-            }else rgba[4*i]=rgba[4*i+1]=rgba[4*i+2]=color;
-            rgba[4*i+3]=uint8_t(alpha);
+            auto p=src+4*w*y+2*x;
+            auto coverage=(p[0]&0xff00ff)+(p[1]&0xff00ff)+
+                          (p[2*w]&0xff00ff)+(p[2*w+1]&0xff00ff);
+            mask[(y+2)*stride+x+2]=uint8_t(((coverage>>16)+2)/4);
+            // Blue is present only in the white body run.
+            rgba[4*(y*w+x)]=uint8_t(prefix&&(coverage&0xffff)==0);
+        }
+        // Dense inner rim on bright backgrounds and a softer outer edge.
+        // Explicit taps avoid a per-pixel loop over the entire shadow area.
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            auto p=mask.data()+(y+2)*stride+x+2;
+            auto nearSide=std::max(std::max(p[-1],p[1]),std::max(p[-stride],p[stride]));
+            auto corner=std::max(std::max(p[-stride-1],p[-stride+1]),std::max(p[stride-1],p[stride+1]));
+            auto outer=std::max(std::max(p[-2],p[2]),std::max(p[-2*stride],p[2*stride]));
+            unsigned shadow=std::max({unsigned(nearSide),corner*232u/255,outer*(px>=36?148u:105u)/255});
+            unsigned ink=*p;
+            if(px>=22)ink=unsigned(std::clamp((int(ink)-128)*13/10+133,0,255));
+            unsigned alpha=ink+(255-ink)*shadow/255;
+            unsigned value=alpha?ink*255/alpha:0;
+            auto out=rgba.data()+4*(y*w+x);
+            uint32_t tint=*out?rgb:0xffffff;
+            out[0]=uint8_t(value*((tint>>16)&255)/255);
+            out[1]=uint8_t(value*((tint>>8)&255)/255);
+            out[2]=uint8_t(value*(tint&255)/255);
+            out[3]=uint8_t(alpha);
         }
         return true;
     }

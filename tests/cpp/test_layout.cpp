@@ -32,6 +32,28 @@ int main(){
         assert(fill>100&&outline>100&&empty>100);
     }
     {
+        for(int px:{12,18,27,36,54,108}){
+            int w{},h{};std::vector<uint8_t> pixels;
+            Bitmap bitmap;
+            assert(bitmap.render(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a));
+            BITMAP info{};
+            assert(GetObjectW(bitmap.image,sizeof info,&info));
+            assert(info.bmWidth==2*w&&info.bmHeight==2*h);
+            assert(pixels.size()==size_t(w)*h*4&&w<=1024&&h<=1024);
+            int soft=0,outline=0,body=0,head=0;
+            for(size_t p=0;p<pixels.size();p+=4){
+                auto a=pixels[p+3],r=pixels[p],g=pixels[p+1],b=pixels[p+2];
+                if(!a)assert(!(r||g||b));
+                if(a>0&&a<255)++soft;
+                if(a>180&&r<20)++outline;
+                if(a>215&&r>200&&r==g&&g==b)++body;
+                if(a>215&&r>200&&b<140&&g>b)++head;
+            }
+            assert(soft&&outline&&body&&head);
+        }
+        std::cout<<"PASS supersampled speaker and body masks at 12 to 108 px, transparent edges and outline\n";
+    }
+    {
         NativeDialogue::SpeakerLabels labels;
         NativeDialogue::Ticket t;
         t.actor=88;t.line.kind=1;t.line.plain="你好";

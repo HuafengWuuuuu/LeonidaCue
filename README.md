@@ -11,32 +11,22 @@
 
 ## 安装
 
-1. 退出游戏，把本项目 Releases 中最新的 Windows x64 安装包解压到 VODKA 的 `app` 目录，让 `plugins` 和 `scripts` 与现有目录合并。
-2. 从[上游简体中文 v1.2.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.2.0) 下载 [pack.zh-Hans.zip](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.2.0/pack.zh-Hans.zip)。保留原文件名和压缩格式，放进 `app/plugins/LeonidaCue/`。
-3. 按平常的方式启动游戏。首次运行时后台生成本地字幕索引，按 **F11** 可查看准备状态。完成后自动生效，以后启动会复用缓存。
+1. 退出游戏和启动器。确认已安装 VISE 和 Luau 插件，启动器中已设置游戏目录。
+2. 从 [Releases](https://github.com/HuafengWuuuuu/LeonidaCue/releases) 下载 Windows x64 安装包，解压后运行 `LeonidaInstaller.exe`。如下载的是独立 EXE，直接运行即可。
+3. 选择 VODKA 或 LARP，点击「检查」，再点击「安装或更新」。未自动找到时，点击「选择目录」，选择含 `vodka.exe` 或 `larp.exe` 的目录。
+4. 正常启动游戏。首次运行会在后台生成字幕索引，按 **F11** 可查看进度。索引准备完成后字幕自动生效。
 
-```text
-app/
-├── plugins/
-│   ├── LeonidaAudioBridge.asi
-│   └── LeonidaCue/
-│       ├── LeonidaCatalog.exe
-│       ├── LeonidaCue.ini
-│       ├── MinHook-LICENSE.txt
-│       ├── LICENSE.txt
-│       ├── THIRD_PARTY_NOTICES.md
-│       └── pack.zh-Hans.zip     ← 单独下载，保持压缩
-└── scripts/
-    └── diagnostic.luau
-```
+安装器会复用有效的本地字幕资源，缺失时自动从上游下载简体中文包（约 127 MiB）。也可以点击「离线 ZIP」，选择未经解压的 [pack.zh-Hans.zip v1.2.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.2.0/pack.zh-Hans.zip)。
+
+如需恢复上次安装或更新前的文件，退出游戏和启动器，打开安装器，选中同一目录并点击「回滚」。
 
 ## 工作原理
 
-- **建立索引**　工具读取启动器 `launcher-config.json` 中的 `paths.gameDir`，在本机核对游戏文件和字幕包，将游戏音频目录、曲目编号与字幕时间轴关联。字幕包和生成的索引均留在本机。
+- **建立索引**　工具从启动器配置定位游戏目录，在本机核对游戏文件和字幕包，将游戏音频目录、曲目编号与字幕时间轴关联。字幕包和生成的索引均留在本机。
 - **跟随播放**　插件通过 VISE 获取回调和原生查询结果，结合游戏内部的播放实例、采样位置及混音数据查找当前台词。
-- **原生显示**　插件将字幕提交给游戏原生字幕系统，优先保留游戏对白并检查重复内容。
+- **字幕显示**　默认使用游戏原生字幕系统，也可以按类别选用自定义布局。两种模式都会优先保留游戏对白并检查重复内容。
 
-资源无法唯一对应时可能跳过。没有可靠说话人信息时使用“调度”“路人”等通用称呼。游戏内电平用于过滤过弱的音源，不能保证每句字幕都能在复杂环境声中听清。
+资源无法唯一对应时可能跳过。调度语音标为“调度中心”，无法细分身份时使用“路人”等通用称呼。游戏内电平用于过滤过弱的音源，不能保证每句字幕都能在复杂环境声中听清。
 
 ## 设置
 

@@ -35,7 +35,7 @@ Leonida Cue Native 的源代码由本项目贡献者以仓库根目录的 [MIT L
 
 ### GTAVI LocalizationPlus Translations
 
-简体中文译文和字幕时间轴由 [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 项目提供。字幕包由用户从上游单独下载，不包含在本仓库和 Mod 发布包中。请遵循上游的 [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)。
+简体中文译文和字幕时间轴由 [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 项目提供。字幕包由安装器从上游下载，也可由用户选择离线 ZIP。仓库和 Mod 发布包均不包含字幕包。请遵循上游的 [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)。
 
 ### 游戏、启动器和系统字体
 
