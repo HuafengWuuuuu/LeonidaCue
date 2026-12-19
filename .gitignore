@@ -47,6 +47,8 @@ logs/
 *.dat
 
 # Build outputs and tooling
+/installer/bin/
+/installer/obj/
 build/
 out/
 dist/

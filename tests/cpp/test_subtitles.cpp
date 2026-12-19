@@ -30,6 +30,34 @@ struct FakeUI {
         log.now+=line.end-line.position;v.clear();ui.tick(v,log);
         assert(ui.own_->retiring&&ui.own_->last_removal);
         put(m+12,0u);put(m+0x5c,0u);ui.tick(v,log);assert(!ui.own_);
+        {
+            NativeDialogue split(nullptr);split.base_=P(mem);
+            split.display.anchors[1].custom=true;
+            split.display.anchors[3].custom=true;
+            NativeDialogue::Ticket npc{line},song{line},radio{line},copy{line};
+            npc.line.kind=1;npc.line.token=801;npc.line.id="guest";npc.line.text="~HC_0x30a77f66~路人:~s~ 你好";
+            npc.line.end=npc.line.position+400;
+            assert(CaptionDisplay::readable(npc.line)=="路人: 你好");
+            song.line.kind=3;song.line.token=802;song.line.id="song";song.line.text="♪ 晚安 ♪";
+            song.line.end=song.line.position+200;
+            radio.line.kind=2;radio.line.token=803;radio.line.id="radio";radio.line.text="广播";
+            radio.line.end=radio.line.position+900;
+            copy=npc;copy.line.token=804;
+            std::vector<NativeDialogue::Ticket*> opts{&npc,&song,&radio,&copy};
+            auto start=log.now;
+            split.tick(opts,log);
+            assert(split.confirmed(801)&&split.confirmed(802)&&!split.presenting(804));
+            assert(split.own_&&split.own_->text=="广播"&&split.own_->end_us==int64_t(start+900)*1000);
+            assert(split.submitted.size()==1&&!split.display.presenting(803));
+            log.now+=40;opts.clear();split.tick(opts,log);
+            assert(split.confirmed(801)&&!split.presenting(802));
+            log.now=start+400;split.tick(opts,log);assert(!split.presenting(801));
+            NativeDialogue only(nullptr);only.base_=P(mem);only.display.anchors[3].custom=true;
+            song.deadline=0;opts={&song};only.tick(opts,log);
+            assert(!only.own_&&only.confirmed(802));
+            log.now+=200;only.tick(opts,log);assert(!only.presenting(802)&&song.done);
+            std::cout<<"PASS mixed native/custom routing, duplicate rejection, CJK, detached NPC and expiry\n";
+        }
         // Suppressed lines never acquire a ticket in the game queue.
         // Reopening at a later position can only use the remaining time.
         {

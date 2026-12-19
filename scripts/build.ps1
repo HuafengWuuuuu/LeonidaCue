@@ -31,6 +31,7 @@ try {
         & cl.exe @opts $source @mh "/Fo$BuildDir\$unit.obj" @flags
         if($LASTEXITCODE){throw "build failed: $unit"}
     }
+    if(!$TestOnly){& "$PSScriptRoot/installer.ps1" -Output $BuildDir}
     Write-Output "Build output: $BuildDir"
 } finally {
     Pop-Location

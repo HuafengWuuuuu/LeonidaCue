@@ -957,7 +957,9 @@ struct Live {
             if(!catalog.open(root/L"plugins/LeonidaCue/catalog.bin")){
                 disabled=true;trace.event("catalog_error");return;
             }
-            ui=std::make_unique<NativeDialogue>(host);trace.event("ready");
+            ui=std::make_unique<NativeDialogue>(host);
+            ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
+            trace.event("ready");
 #ifndef LC_TEST
             hookStatus=level::start(image);
             if(!hookStatus)trace.event("ped_position_init",{},0,pedpos::start(image));

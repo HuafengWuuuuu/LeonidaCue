@@ -9,9 +9,12 @@ $out=if($Staging){
     Join-Path $LocalRoot "release/LeonidaCue-$Version"
 }
 if(Test-Path -LiteralPath $out){throw "Already exists: $out"}
-New-Item -ItemType Directory -Path "$out/src/catalog","$out/runtime","$out/third_party" | Out-Null
+New-Item -ItemType Directory -Path "$out/src/catalog","$out/runtime","$out/third_party","$out/scripts" | Out-Null
 Copy-Item -LiteralPath "$ProjectRoot/README.md" -Destination $out
 Copy-Item -LiteralPath "$PSScriptRoot/release-build.ps1" -Destination "$out/build.ps1"
+Copy-Item -LiteralPath "$PSScriptRoot/installer.ps1" -Destination "$out/scripts"
+New-Item -ItemType Directory -Path "$out/installer" | Out-Null
+Get-ChildItem -LiteralPath "$ProjectRoot/installer" -File -Filter '*.cs' | Copy-Item -Destination "$out/installer"
 Copy-Item -LiteralPath "$ProjectRoot/runtime/LeonidaCue.ini","$ProjectRoot/runtime/diagnostic.luau" -Destination "$out/runtime"
 Copy-Item -LiteralPath "$ProjectRoot/third_party/minhook" -Destination "$out/third_party" -Recurse
 foreach($name in 'Program.cs','Audio.cs','Broadcast.cs','GamePath.cs'){

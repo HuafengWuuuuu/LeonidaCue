@@ -8,10 +8,6 @@ using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 
 internal sealed partial class Catalog {
-    const string PackHash = "057d58271c8ad6238023e16859e32006e4b16476bc80e8ffaa6e5576deb315f6";
-    const string Profile = "1.0.2.1-v1.2.0-3";
-    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false,true);
-    static string root;
     static void Check(bool ok,string why) { if(!ok) throw new InvalidDataException(why); }
     static string Hex(byte[] bytes) {return BitConverter.ToString(bytes).Replace("-","").ToLowerInvariant();}
     static string Digest(Stream s) {using(var h=SHA256.Create())return Hex(h.ComputeHash(s));}
@@ -49,8 +45,8 @@ internal sealed partial class Catalog {
                 int result=LocateGame(title,out game);
                 if(result!=0)return result;
                 string archive=Path.Combine(game,"audio.rpf");
-                if(new FileInfo(archive).Length!=28543454672L ||
-                   Digest(Path.Combine(game,TitleName))!="e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"){
+                if(new FileInfo(archive).Length!=AudioSize ||
+                   Digest(Path.Combine(game,TitleName))!=GameHash){
                     Log("Unsupported game files. Expected 1.0.2.1.");
                     return 8;
                 }

@@ -1,4 +1,4 @@
-param([switch]$Replay)
+param([switch]$Replay,[switch]$Installer)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/paths.ps1"
 $index=Join-Path $BuildDir 'catalog.bin'
@@ -21,6 +21,9 @@ try {
     & "$BuildDir/test_runner.exe" "$BuildDir/LeonidaAudioBridge.asi"
     if ($LASTEXITCODE) { throw 'VISE ABI test failed' }
     & "$ProjectRoot/tests/launcher.ps1" -BuildDir $BuildDir
+    if($Installer){
+        & "$ProjectRoot/tests/installer.ps1" -Runner $Paths.app -Game $Paths.game -Pack $Paths.pack -BuildDir $BuildDir
+    }
     if ($Replay) {
         if (!(Test-Path -LiteralPath "$BuildDir/replay.txt")) { throw 'Missing replay.txt' }
         & "$BuildDir/test_subtitles.exe" replay

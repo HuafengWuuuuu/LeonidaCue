@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include "cue.hpp"
+#include "display.hpp"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -283,20 +284,25 @@ private:
     bool holding(uint64_t token)const{
         return std::any_of(heldPed.begin(),heldPed.end(),[&](auto& p){return p.line.token==token;});
     }
-    void confirmPed(uint64_t now){
-        for(auto& p:sentPed){
+    void confirmPed(uint64_t now,const std::vector<Ticket>& rows,uintptr_t manager,bool overlay=false){
+        for(auto& p:rows){
+            if(overlay&&!display.visible(p.line.token))continue;
             if(!p.deadline||now>=p.deadline||holding(p.line.token)||heldPed.size()>=pedLimit)continue;
             heldPed.push_back(p);
-            heldManager=own_->manager;
+            heldManager=manager;
         }
     }
+    std::vector<Ticket> customPed;
+    uintptr_t customManager{};
 public:
+    CaptionDisplay display;
     void clearPed(){
-        sentPed.clear();heldPed.clear();heldManager=0;
+        sentPed.clear();heldPed.clear();customPed.clear();heldManager=0;
     }
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
-    bool confirmed(uint64_t token) const {return contains(token)&&own_->seen&&!own_->retiring;}
-    bool presenting(uint64_t token) const {return contains(token)&&!own_->retiring;}
+    bool confirmed(uint64_t token) const {return (contains(token)&&own_->seen&&!own_->retiring)||
+        (display.presenting(token)&&display.visible(token));}
+    bool presenting(uint64_t token) const {return (contains(token)&&!own_->retiring)||display.presenting(token);}
     // A single native row can carry independent timed lines. Keep order stable
     // across scans; rebuild only on membership change, never on clock updates.
     void tick(std::vector<Ticket*>& options,cue::Trace& trace){
@@ -304,7 +310,7 @@ public:
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}
         if(first)trace.event("manager_bound");
-        if(!own_&&options.empty()&&heldPed.empty())return;
+        if(!own_&&options.empty()&&heldPed.empty()&&customPed.empty()){display.publish({},trace.now);return;}
         if(trace.now>outgoingUntil)outgoingManager=0;
         Snapshot s;
         if(!inspect(s)){
@@ -313,12 +319,14 @@ public:
         }
         if(heldManager&&heldManager!=s.manager)clearPed();
         if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();clearPed();}
+        if(customManager==s.manager)confirmPed(trace.now,customPed,s.manager,true);
+        customPed.clear();
         std::erase_if(heldPed,[&](auto& p){return p.deadline<=trace.now;});
         if(own_&&!own_->seen&&s.own_visible&&s.own_active_record){
             auto check=record_text(s.own_active_record,own_->text);
             if(check==TextCheck::match){
                 record(trace,"visible");own_->seen=true;
-                if(!own_->retiring)confirmPed(trace.now);
+                if(!own_->retiring)confirmPed(trace.now,sentPed,s.manager);
             }
             if(check==TextCheck::different){record(trace,"text_mismatch");own_.reset();clearPed();return;}
         }
@@ -363,6 +371,7 @@ public:
             return a->line.token<b->line.token;
         });
         size_t bytes=0;
+        std::vector<CaptionDisplay::Row> overlay;
         std::vector<Choice> nextLines;
         uint32_t duration=0;
         std::vector<Ticket> nextPed;
@@ -384,12 +393,12 @@ public:
             }
             if(p->quiet)continue;
             // Wait for unrelated pending requests before adding a new line.
-            if(queuedOther&&!keep&&!contains(c.token)){
+            if(queuedOther&&!keep&&!presenting(c.token)){
                 if(!p->waiting)trace.event("queue_wait",c);
                 p->waiting=true;continue;
             }
             if(c.position>=c.end||(p->deadline&&trace.now>=p->deadline)){p->done=true;continue;}
-            if(!contains(c.token)&&c.end-c.position<30){
+            if(!presenting(c.token)&&c.end-c.position<30){
                 p->done=true;trace.event("too_late",c);continue;
             }
             if(!keep&&std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){
@@ -405,7 +414,8 @@ public:
                     p->waiting=true;continue;
                 }
             }
-            size_t combined=bytes+c.text.size()+(nextLines.empty()?0:3);
+            bool custom=display.custom(c.kind);
+            size_t combined=custom?bytes:bytes+c.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
                 p->waiting=true;continue;
@@ -416,8 +426,18 @@ public:
             auto end=trace.now+c.end-c.position;
             if(!p->deadline||end<p->deadline)p->deadline=end;
             if(c.kind==1)nextPed.push_back(*p);
+            if(custom){
+                overlay.push_back({c.token,p->deadline,c.kind,CaptionDisplay::readable(c)});
+                if(c.kind==1)customPed.push_back(*p);
+                continue;
+            }
             duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-trace.now));
         }
+        // Split only after the common priority, timing, party and duplicate checks.
+        customManager=s.manager;
+        display.publish(std::move(overlay),trace.now);
+        std::erase_if(nextLines,[&](auto& c){return display.custom(c.kind);});
+        if(!customPed.empty())nextPed.clear();
         // Keep police, pedestrians, programmes and lyrics in their usual order.
         std::stable_sort(nextLines.begin(),nextLines.end(),[](auto& a,auto& b){return a.kind<b.kind;});
         std::string text;

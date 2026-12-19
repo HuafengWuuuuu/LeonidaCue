@@ -1,10 +1,17 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Collections.Generic;
 using System.Web.Script.Serialization;
 
 internal sealed partial class Catalog {
-    const string TitleName="game_scarlett_master.exe";
+    internal const string PackHash = "057d58271c8ad6238023e16859e32006e4b16476bc80e8ffaa6e5576deb315f6";
+    internal const string Profile = "1.0.2.1-v1.2.0-3";
+    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false,true);
+    static string root;
+    internal const long AudioSize=28543454672L;
+    internal const string GameHash="e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993";
+    internal const string TitleName="game_scarlett_master.exe";
 
     static string ManualPath() {
         string file=Path.Combine(root,"LeonidaCue.ini");

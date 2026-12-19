@@ -22,7 +22,8 @@ try {
     Copy-Item -LiteralPath 'runtime/LeonidaCue.ini' -Destination $plugin
     Copy-Item -LiteralPath 'runtime/diagnostic.luau' -Destination 'build/app/scripts'
     Copy-Item -LiteralPath 'third_party/minhook/LICENSE.txt' -Destination "$plugin/MinHook-LICENSE.txt"
-    Write-Output 'Built build/app'
+    & "$PSScriptRoot/scripts/installer.ps1" -Output "$PSScriptRoot/build" -App "$PSScriptRoot/build/app"
+    Write-Output 'Built build/app and build/LeonidaInstaller.exe'
 } finally {
     Pop-Location
 }
