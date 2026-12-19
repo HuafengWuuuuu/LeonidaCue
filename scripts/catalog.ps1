@@ -1,31 +1,34 @@
-# Build from the official release. GameSub supplies local mapping and role metadata.
-param([switch]$WithAuditTables, [string]$Pack, [switch]$LegacyKits)
-$ErrorActionPreference = 'Stop'
+# Generate the test index with the same executable and directory layout as the Mod.
+param([string]$Pack)
+$ErrorActionPreference='Stop'
 . "$PSScriptRoot/paths.ps1"
-if (!$Paths.gameSub -or !$Paths.game -or (!$Paths.translations -and !$Pack -and !$Paths.pack)) { throw "Configure game, gameSub and translations in $ConfigFile" }
-foreach ($inputDir in $Paths.gameSub, $Paths.game) {
-    if (!(Test-Path -LiteralPath $inputDir -PathType Container)) { throw "Missing input folder: $inputDir" }
+if (!$Pack) { $Pack=$Paths.pack }
+if (!$Pack -and $Paths.app) { $Pack=Join-Path $Paths.app 'plugins/LeonidaCue/pack.zh-Hans.zip' }
+if (!$Pack -or !(Test-Path -LiteralPath $Pack -PathType Leaf)) { throw 'Specify -Pack with the original pack.zh-Hans.zip.' }
+$game=$Paths.game
+if (!$game -and $Paths.app) {
+    if(Test-Path -LiteralPath "$($Paths.app)/larp.exe"){
+        $game=Get-Content -LiteralPath "$($Paths.app)/../game-dir.txt" -TotalCount 1 -Encoding UTF8
+    }else{
+        $game=(Get-Content -LiteralPath "$($Paths.app)/launcher-config.json" -Raw -Encoding UTF8 | ConvertFrom-Json).paths.gameDir
+    }
 }
-if ($LegacyKits -and $Pack) { throw 'Choose one input format' }
-if (!$LegacyKits) {
-    if (!$Pack -and $Paths.pack) { $Pack = $Paths.pack }
-    if (!$Pack) { $Pack = Join-Path $Paths.translations 'pack.zh-Hans.zip' }
-    $Pack = (Resolve-Path -LiteralPath $Pack).Path
-    python -B "$ProjectRoot/tools/upstream.py" $Pack
-    if ($LASTEXITCODE) { throw 'Invalid release pack' }
+if (!$game -or !(Test-Path -LiteralPath "$game/audio.rpf" -PathType Leaf)) { throw 'Set game or app in paths.json.' }
+$game=(Resolve-Path -LiteralPath $game).Path
+& "$PSScriptRoot/helper.ps1"
+$stage=Join-Path $BuildDir 'catalog-test/app'
+$plugin=Join-Path $stage 'plugins/LeonidaCue'
+New-Item -ItemType Directory -Force -Path $plugin | Out-Null
+@{paths=@{gameDir=$game}} | ConvertTo-Json | Set-Content -LiteralPath "$stage/launcher-config.json" -Encoding utf8
+Copy-Item -LiteralPath "$BuildDir/LeonidaCatalog.exe" -Destination $plugin -Force
+Copy-Item -LiteralPath $Pack -Destination "$plugin/pack.zh-Hans.zip" -Force
+& "$plugin/LeonidaCatalog.exe"
+if ($LASTEXITCODE -ne 0) { throw "Catalog generation failed (exit $LASTEXITCODE). Check the game and the subtitle pack." }
+$stamp=Get-Content -LiteralPath "$plugin/catalog.version" -Raw
+if (($stamp.Split(' '))[-1] -ne (Get-FileHash -LiteralPath "$plugin/catalog.bin").Hash) { throw 'Catalog integrity check failed' }
+foreach ($file in 'catalog.bin','catalog.version') {
+    $tmp=Join-Path $BuildDir "$file.tmp-$([guid]::NewGuid())"
+    Copy-Item -LiteralPath "$plugin/$file" -Destination $tmp
+    Move-Item -LiteralPath $tmp -Destination "$BuildDir/$file" -Force
 }
-function Invoke-LeonidaTool([string]$Name, [string[]]$Arguments = @()) {
-    python -B "$ProjectRoot/tools/$Name.py" @Arguments
-    if ($LASTEXITCODE) { throw "Failed to run $Name" }
-}
-if (!(Test-Path -LiteralPath "$LocalRoot/leonida.sqlite")) {
-    Invoke-LeonidaTool 'convert' @($Paths.gameSub)
-}
-# The runtime index needs radio_track. Police/NPC packet audit tables are optional.
-Invoke-LeonidaTool 'radio_map' @($Paths.gameSub)
-if ($WithAuditTables) {
-    Invoke-LeonidaTool 'police_map'
-    Invoke-LeonidaTool 'speech_map' @($Paths.gameSub)
-}
-if ($LegacyKits) { Invoke-LeonidaTool 'build080' }
-else { Invoke-LeonidaTool 'build080' @('--pack', $Pack) }
+Write-Output "Verified test index in $BuildDir"

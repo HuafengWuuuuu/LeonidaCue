@@ -3,7 +3,6 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
-using System.Web.Script.Serialization;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
@@ -20,28 +19,20 @@ internal sealed partial class Catalog {
     static void Log(string msg) {
         Console.WriteLine(msg);
     }
-    static string GameDir() {
-        string cfg=Path.GetFullPath(Path.Combine(root,@"..\..\launcher-config.json"));
-        var settings=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(cfg));
-        var paths=(Dictionary<string,object>)settings["paths"];
-        string dir=paths["gameDir"] as string;
-        Check(!String.IsNullOrEmpty(dir) && Path.IsPathRooted(dir) && dir.Length>2 && dir[1]==':' && (dir[2]=='\\' || dir[2]=='/'),"Invalid gameDir");
-        return dir;
-    }
     static void Commit(string src,string dest) {
         if(File.Exists(dest))File.Replace(src,dest,null);else File.Move(src,dest);
     }
-    static int Main() {
+    static int Main(string[] args) {
         root=AppDomain.CurrentDomain.BaseDirectory;
         try {
             using(var gate=new FileStream(Path.Combine(root,"catalog.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose))
-                return Prepare();
+                return Prepare(args.Length==1 ? args[0] : null);
         } catch(Exception e) {
             try {Log("Initialization failed: "+e.Message);} catch {}
             return 10;
         }
     }
-    static int Prepare() {
+    static int Prepare(string title) {
         string zip=Path.Combine(root,"pack.zh-Hans.zip"),dest=Path.Combine(root,"catalog.bin");
         string stamp=Path.Combine(root,"catalog.version");
         bool valid=false;
@@ -54,10 +45,15 @@ internal sealed partial class Catalog {
             using(var file=File.OpenRead(zip)) {
                 if(Digest(file)!=PackHash){Log("Unsupported or damaged pack. Expected v1.2.0 Simplified Chinese.");return valid?4:5;}
                 if(valid)return 0;
-                string game=GameDir();
+                string game;
+                int result=LocateGame(title,out game);
+                if(result!=0)return result;
                 string archive=Path.Combine(game,"audio.rpf");
-                Check(new FileInfo(archive).Length==28543454672L,"Unsupported audio archive");
-                Check(Digest(Path.Combine(game,"game_scarlett_master.exe"))=="e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993","Unsupported game executable");
+                if(new FileInfo(archive).Length!=28543454672L ||
+                   Digest(Path.Combine(game,TitleName))!="e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"){
+                    Log("Unsupported game files. Expected 1.0.2.1.");
+                    return 8;
+                }
                 string work=Path.Combine(root,"build-"+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(work);
                 try {

@@ -1,17 +1,25 @@
 param([string]$app, [switch]$VerifyOnly)
 . "$PSScriptRoot/paths.ps1"
 if (!$app) { $app = $Paths.app }
-if (!$app -or !(Test-Path -LiteralPath "$app/vodka.exe")) { throw 'Specify -app <VODKA app directory> or set app in paths.json' }
+if (!$app -or (!(Test-Path -LiteralPath "$app/vodka.exe" -PathType Leaf) -and
+               !(Test-Path -LiteralPath "$app/larp.exe" -PathType Leaf))) {
+    throw 'Specify -app <VODKA app or LARP bin directory> or set app in paths.json'
+}
+foreach($file in 'vise_core.dll','plugins/vise-luau.asi'){
+    if(!(Test-Path -LiteralPath "$app/$file" -PathType Leaf)){throw "Missing VISE component: $file"}
+}
 $ErrorActionPreference='Stop'
 function Assert-LeonidaStopped {
-    if(Get-Process -Name vodka -ErrorAction SilentlyContinue){throw 'Exit the game first'}
+    if(Get-Process -Name vodka,larp -ErrorAction SilentlyContinue){throw 'Exit the game first'}
     foreach($p in Get-Process -Name vodka-launcher -ErrorAction SilentlyContinue){
         if($p.Modules | Where-Object ModuleName -eq 'LeonidaAudioBridge.asi'){throw 'Exit the launcher first'}
     }
 }
 Assert-LeonidaStopped
 function Get-EnvironmentHashes {
-    foreach($name in 'vodka.exe','vodka-launcher.exe','launcher-config.json','bindings.ini','vise.ini'){
+    $names='vodka.exe','vodka-launcher.exe','launcher-config.json','bindings.ini','vise.ini','vise_core.dll','larp.exe','xinput1_4.dll'
+    if(Test-Path -LiteralPath "$app/larp.exe"){$names+='..\game-dir.txt','..\options.ini','launch.ps1'}
+    foreach($name in $names){
         $file=Join-Path $app $name
         if(Test-Path -LiteralPath $file -PathType Leaf){
             "$name $((Get-FileHash -LiteralPath $file).Hash)"

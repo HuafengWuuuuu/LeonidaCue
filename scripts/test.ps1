@@ -1,7 +1,12 @@
 param([switch]$Replay)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/paths.ps1"
-if (!(Test-Path -LiteralPath "$BuildDir/catalog.bin")) { throw 'Build the local catalogue first.' }
+$index=Join-Path $BuildDir 'catalog.bin'
+$stamp=Join-Path $BuildDir 'catalog.version'
+if (!(Test-Path -LiteralPath $index -PathType Leaf) -or !(Test-Path -LiteralPath $stamp -PathType Leaf) -or
+    ((Get-Content -LiteralPath $stamp -Raw).Trim().Split(' '))[-1] -ne (Get-FileHash -LiteralPath $index).Hash) {
+    throw 'Missing or invalid test index. Run ./scripts/catalog.ps1 first.'
+}
 $oldPythonPath, $oldBytecode = $env:PYTHONPATH, $env:PYTHONDONTWRITEBYTECODE
 Push-Location -LiteralPath $LocalRoot
 try {
@@ -13,6 +18,9 @@ try {
         & "$BuildDir/$unit.exe"
         if ($LASTEXITCODE) { throw "Test failed: $unit" }
     }
+    & "$BuildDir/test_runner.exe" "$BuildDir/LeonidaAudioBridge.asi"
+    if ($LASTEXITCODE) { throw 'VISE ABI test failed' }
+    & "$ProjectRoot/tests/launcher.ps1" -BuildDir $BuildDir
     if ($Replay) {
         if (!(Test-Path -LiteralPath "$BuildDir/replay080.txt")) { throw 'Missing replay080.txt' }
         & "$BuildDir/test080.exe" replay

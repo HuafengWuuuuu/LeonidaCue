@@ -1,5 +1,5 @@
 # Build a source-only tree with no dependency on the private development checkout.
-param([string]$Version='0.8.29')
+param([string]$Version='0.8.30')
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/paths.ps1"
 if($Version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version'}
@@ -10,7 +10,7 @@ Copy-Item -LiteralPath "$ProjectRoot/README.md" -Destination $out
 Copy-Item -LiteralPath "$PSScriptRoot/release-build.ps1" -Destination "$out/build.ps1"
 Copy-Item -LiteralPath "$ProjectRoot/runtime/LeonidaCue.ini","$ProjectRoot/runtime/diagnostic.luau" -Destination "$out/runtime"
 Copy-Item -LiteralPath "$ProjectRoot/third_party/minhook" -Destination "$out/third_party" -Recurse
-foreach($name in 'Program.cs','Audio.cs','Broadcast.cs'){
+foreach($name in 'Program.cs','Audio.cs','Broadcast.cs','GamePath.cs'){
     Copy-Item -LiteralPath "$ProjectRoot/src/catalog/$name" -Destination "$out/src/catalog"
 }
 # Keep only files reachable from the plugin.

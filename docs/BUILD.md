@@ -1,8 +1,8 @@
 # Windows 构建、安装和验证
 
-目标为 Windows x64、GTA VI 1.0.2.1、VODKA 及其 VISE x64 SDK。此项目使用与游戏版本有关的内存结构，其他版本需要重新验证。以下命令在源码根目录的 PowerShell 7 中执行。
+目标为 Windows x64、GTA VI 1.0.2.1、VODKA 或 LARP，以及 VISE x64 SDK。此项目使用与游戏版本有关的内存结构，其他版本需要重新验证。以下命令在源码根目录的 PowerShell 7 中执行。
 
-普通玩家只需参考 [README](../README.md)。本页说明内部开发仓库，GameSub 和 Python 仅用于旧索引对照和离线测试。导出独立源码可使用 ./scripts/export.ps1，目标目录必须尚未存在。
+安装和游戏内操作见 [README](../README.md)。本页介绍开发仓库的构建和测试。运行 `./scripts/export.ps1` 可导出独立源码，目标目录必须尚未存在。
 
 ## 1. 配置本机路径
 
@@ -22,10 +22,9 @@ notepad "$localRoot/paths.json"
 | 键 | 目录要求 |
 | --- | --- |
 | game | 包含 game_scarlett_master.exe、audio.rpf 和 data.rpf 的游戏目录 |
-| app | 包含 vodka.exe、plugins 和 scripts 的启动器 app 目录 |
+| app | 含 vodka.exe 或 larp.exe 且已安装 VISE 与 Luau 的运行目录 |
 | vise | 包含 vise.h 的 SDK 头文件目录 |
-| gameSub | 仅用于旧索引对照。包含 npc、radio、music 和 police/2026.12.8-communications 的 GameSub 资源目录 |
-| translations | 存放上游原始 pack.zh-Hans.zip 的目录 |
+| pack | 测试用 `pack.zh-Hans.zip` 的完整路径。留空时使用已安装的字幕包 |
 
 ## 2. 编译
 
@@ -46,27 +45,7 @@ Copy-Item "$localRoot/cmake/Release/LeonidaAudioBridge.asi" "$localRoot/build/"
 ./scripts/helper.ps1
 ```
 
-## 3. 生成本地字幕索引
-
-在安装后的 app/plugins/LeonidaCue 中放入 v1.2.0 的 pack.zh-Hans.zip 即可。LeonidaCatalog.exe 由插件启动，首次生成 catalog.bin 和 catalog.version。无需准备旧索引。
-
-### 可选的旧索引对照实验
-
-以下步骤只用于开发机重建旧基准，输出不进入发行包。
-
-1. 安装 Python 3.11 或更新版本，本地已用 Python 3.14 验证。准备与游戏版本匹配的 GameSub 数据，已验证的基础数据来自 FishSub 1.7.9.5。保留原有曲目、音轨、警务元数据及角色映射所需的基础库。仅下载简中翻译包不能代替这些数据。
-2. 打开 [GTAVI LocalizationPlus Translations v1.2.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.2.0)，选择 [pack.zh-Hans.zip](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.2.0/pack.zh-Hans.zip)。把文件放入 translations 指向的目录，无需自行解压。
-3. 运行下列命令。脚本会校验发布文件的 SHA-256，在本机临时目录中只解压并读取四个指定的简中 SQLite 文件。处理结束后移除临时解压内容。其他版本或损坏的文件将被拒绝。
-
-```powershell
-./scripts/catalog.ps1
-```
-
-也可以直接指定文件，例如 `./scripts/catalog.ps1 -Pack "./pack.zh-Hans.zip"`。请勿提交压缩包、解压出的数据库、索引或测试录音。
-
-首次运行创建 .local/leonida.sqlite。后续会复用该数据库、更新电台映射并重新生成 .local/build/catalog.bin。更换游戏或 GameSub 资源时请使用新工作目录重建，防止混入旧映射。适配新上游版本时需先验证结构和校验值。旧版开发者如仍使用六个工作包，可显式使用 -LegacyKits。
-
-## 4. 检查和安装
+## 3. 检查和安装
 
 退出游戏，确认没有其他字幕模块同时工作。先用只读参数查看目标位置。
 
@@ -83,17 +62,17 @@ Copy-Item "$localRoot/cmake/Release/LeonidaAudioBridge.asi" "$localRoot/build/"
 - plugins/LeonidaCue/MinHook-LICENSE.txt
 - scripts/diagnostic.luau
 
-安装前请确认最后一个脚本名没有被其他 Mod 占用。停用时在游戏退出后移出 ASI 和面板脚本即可。卸载时还可移出上述索引和许可。历史诊断和录音不会自动删除。
+按 [README](../README.md) 放好字幕包。首次启动时，`LeonidaCatalog.exe` 会在插件目录生成本地索引。停用时退出游戏并移出 ASI 和面板脚本即可。
 
-## 5. 开发测试
+## 4. 开发测试
 
-测试需要本机游戏和字幕资源。以下命令会建立额外的离线核对表，耗时和磁盘需求高于普通构建。
+测试需要本机游戏和上游字幕包。运行 `scripts/catalog.ps1` 会在开发目录中调用与插件相同的 `LeonidaCatalog.exe`，校验索引后将结果放在 `.local/build/` 下，供回放和回归测试读取。
 
 ```powershell
 python -m pip install -r requirements-dev.txt
 ./scripts/build.ps1
-./scripts/catalog.ps1 -WithAuditTables
+./scripts/catalog.ps1
 ./scripts/test.ps1
 ```
 
-已有 .local/build/replay080.txt 的开发者可追加 -Replay。采集分析工具另见 tools/capture.py 的 --help。测试数据、日志、数据库、调试符号和录音均不属于源码包。离线回归不能替代游戏内显示验收。
+本地有回放数据时，可运行 `./scripts/test.ps1 -Replay`。源码包不包含测试数据、字幕包或索引。
