@@ -1,6 +1,6 @@
 local last = nil
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.16" then last = e end
+    if e.version == "0.8.17" then last = e end
 end)
 local function db(n)
     if not n or n < -120 then return "--" end
@@ -11,7 +11,7 @@ vise.ui.on_hud(function()
     local s = last
     if not s then return end
     local recording = s.audio == 1 or s.audio == 2 or s.audio == 3
-    local message = "Ctrl+T Record game audio"
+    local message = "AUDIO OFF    Ctrl+T Record game audio"
     if s.audio == 1 then message = "Audio starting..."
     elseif s.audio == 2 then
         message = "REC " .. s.audioTime .. "s   Ctrl+T Stop"
@@ -19,11 +19,15 @@ vise.ui.on_hud(function()
     elseif s.audio == 3 then message = "Audio saving..."
     elseif s.audio == 4 then message = "Audio saved   " .. message
     elseif s.audioError ~= 0 then message = "Audio error " .. s.audioError .. "   Ctrl+T Retry" end
+    if s.audio == 2 or s.audio == 4 then
+        message = message .. string.format("   %.1f MiB", (s.audioFrames or 0) / 262144)
+    end
     if s.panel ~= 1 then
         if recording then vise.ui.window("Leonida Cue | Audio", function() vise.ui.text(message) end) end
         return
     end
-    vise.ui.window("Leonida Cue Native 0.8.16 | F11", function()
+    vise.ui.window("Leonida Cue Native 0.8.17 | F11", function()
+        vise.ui.text(message)
         local mode = "ON"
         if s.enabled ~= 1 then mode = "OFF" end
         if s.meter ~= 1 then mode = "BYPASS  " .. s.hook end
@@ -52,8 +56,7 @@ vise.ui.on_hud(function()
             vise.ui.text(", / . Select   PgUp / PgDn Adjust   F11 Close")
             if s.pad == 1 then vise.ui.text("Pad mode   Hold View + R-click") end
         end
-        vise.ui.text("Home Filter   End Reset row   Ctrl+R Capture")
-        vise.ui.text(message)
+        vise.ui.text("Home Filter   End Reset row   Ctrl+R Data only")
         if s.audioDrops > 0 then vise.ui.text("Timing events lost " .. s.audioDrops) end
         if s.faults > 0 then vise.ui.text("Meter faults " .. s.faults) end
         if s.state == "capturing" or s.state == "saving" then

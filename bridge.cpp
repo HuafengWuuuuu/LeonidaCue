@@ -217,19 +217,30 @@ struct Collector:Probe {
 struct Runtime {
  Live live;
  std::unique_ptr<calibration::Recorder> rec;
- bool audioHeld{};
+ bool audioHeld{},audioActive{};
+ U audioFrames{};
  U audioError{},audioDrops{},audioSaved{};
  void audio(bool down,bool local,bool valid){
   bool edge=down&&!audioHeld&&local;
   audioHeld=down;
+  if(edge&&!rec&&!panel&&valid){
+   panel=true;notify=0;live.trace.event("audio_open_panel");return;
+  }
+  if(rec&&rec->ready&&!audioActive){
+   audioActive=true;live.trace.event("audio_ready");
+  }
   if(rec&&rec->finished){
    live.trace.tap=nullptr;audioError=rec->result;audioDrops=rec->dropped;
+   audioFrames=rec->savedFrames;
+   live.trace.event(audioError?"audio_error":"audio_saved",{},audioError,audioFrames);
    audioSaved=audioError?0:1;rec.reset();notify=0;
+   if(audioError)panel=true;
   }else if(rec&&(!valid||edge||rec->stopping)){
    live.trace.tap=nullptr;rec->stopping=true;
-   if(edge)notify=0;
+   if(edge){notify=0;panel=true;live.trace.event("audio_stop");}
   }else if(!rec&&edge&&valid&&panel){
-   audioError=audioSaved=audioDrops=0;notify=0;
+   audioError=audioSaved=audioDrops=audioFrames=0;audioActive=false;notify=0;
+   live.trace.event("audio_start");
    try{
     auto next=std::make_unique<calibration::Recorder>();
     next->start(root/L"leonida-recordings");rec=std::move(next);
@@ -238,7 +249,7 @@ struct Runtime {
      cue080::Choice c;c.kind=i;
      rec->push("level_setting",c,live.thresholds[i].enabled,U(-live.thresholds[i].db));
     }
-   }catch(...){audioError=ERROR_NOT_ENOUGH_MEMORY;}
+   }catch(...){audioError=ERROR_NOT_ENOUGH_MEMORY;live.trace.event("audio_error",{},audioError);}
   }
  }
  fs::path root;std::unique_ptr<Session> session;std::unique_ptr<Collector> probe;
@@ -293,7 +304,7 @@ struct Runtime {
   auto p=probe.get();auto s=session.get();
   char buf[1250],vol[32]="n/a";
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.16","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"pad":%u,"edit":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u})",
+  sprintf_s(buf,R"({"version":"0.8.17","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"pad":%u,"edit":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
@@ -303,7 +314,7 @@ struct Runtime {
    live.programs,live.measured,live.suppressed,live.unknown,live.levels[0],live.levels[1],live.levels[2],live.levels[3],
    level::faults.load(),level::skipped.load(),
    rec?(rec->stopping?3u:rec->ready?2u:1u):audioSaved?4u:0u,
-   rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u);
+   rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames);
   host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+250;
  }
  bool toggle(bool down,bool local){
@@ -383,7 +394,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
  if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();
- *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.16"),sv("Leonida")};
+ *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.17"),sv("Leonida")};
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
  if(result!=VISE_OK){delete rt;rt=nullptr;}return result;
 }

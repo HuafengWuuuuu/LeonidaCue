@@ -40,6 +40,41 @@ static void checkNearest(){
     live.chooseParty({});
     assert(!live.pedVote.current);
 }
+static void checkSoloRows(){
+    Live live;live.trace.now=3000;
+    live.roster[1].id=91;live.roster[2].id=92;
+    std::vector<Live::Ticket*> options;
+    for(U i=1;i<=7;++i){
+        auto& s=live.states[i];auto& c=s.ticket.line;
+        c.token=i;c.kind=1;c.end=2500;c.cue=i;
+        s.pedAt=live.trace.now;s.pedToken=i;s.pedPower=i*.001;
+        options.push_back(&s.ticket);
+    }
+    auto solo=[&](U i,U d){live.noteGroup(live.states[i],{"npc_provisional",3,i,NA,d});};
+    auto group=[&](U i,U slot,U d){live.noteGroup(live.states[i],{"npc_unique",slot,i,d,d});};
+    auto check=[&](unsigned mask,unsigned filtered=0){
+        for(auto t:options)t->quiet=(filtered>>t->line.token)&1;
+        live.chooseParty(options);
+        unsigned active=0;
+        for(auto t:options)if(Live::selectable(*t,live.trace.now))active|=1u<<t->line.token;
+        assert(active==mask);
+    };
+    for(U i=1;i<=4;++i)solo(i,500-100*i);
+    group(5,1,800);group(6,1,800);group(7,2,710);
+    check(28); // solo 4, 3, 2 despite two other parties
+    solo(1,290);check(28); // no churn around the third row
+    solo(1,240);check(26); // 4, 3, 1
+    check(22,8); // 3 is below limit, replace immediately
+    group(5,1,45);group(6,1,45);check(96); // no third row from another group or solo
+    check(32,64); // group remains exclusive even with one speaker
+    check(128,126);
+    for(U i=1;i<=4;++i)solo(i,NA);
+    live.pedVote={};check(28,224); // fallback to power
+    live.states[4].ticket.deadline=3000;check(14,224);
+    live.states[3].ticket.done=true;check(6,224);
+    live.states[1].ticket.line.position=2500;check(4,224);
+    std::cout<<"PASS up to three independent speakers or one exclusive native party\n";
+}
 static void checkTurnTaking(){
     Live live;
     Live::Source& a=live.states[1];auto& b=live.states[2];auto& c=live.states[3];
@@ -155,7 +190,7 @@ static void checkPosition(P b,P node){
     pedpos::watch(2,0);
 }
 int main(){
-    checkNearest();checkTurnTaking();
+    checkSoloRows();checkNearest();checkTurnTaking();
     // Fake image only. Exercise the exact read-only code used in production.
     P b=P(VirtualAlloc(nullptr,0xac00000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     assert(b);

@@ -172,7 +172,7 @@ static void simulatedHost(fs::path root){
  host=nullptr;std::cout<<"PASS repeated ASI sessions, unsupported build, F11 status events\n";
 }
 static void testRecording(const fs::path& root){
- Runtime r;r.audio(true,true,true);assert(!r.rec);r.panel=true;
+ Runtime r;r.audio(true,true,true);assert(!r.rec&&r.panel);
  r.audio(true,true,true);assert(!r.rec);r.audio(false,true,true);
  r.audio(true,false,true);assert(!r.rec);r.audio(false,true,true);
  r.audio(true,true,false);assert(!r.rec);

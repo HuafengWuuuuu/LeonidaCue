@@ -35,6 +35,8 @@ def test():
     assert show(panel=0) == ""
     assert "REC 42s" in show(panel=0,audio=2,audioTime=42)
     assert "Audio saved" in show(panel=1,audio=4)
+    assert "1.0 MiB" in show(panel=0,audio=2,audioFrames=262144)
+    assert "AUDIO OFF" in show(panel=1,audio=0)
     assert "Audio error" in show(panel=1,audioError=12)
     assert "Ctrl+T Record game audio" in show(panel=1)
     assert "BYPASS" in show(panel=1)

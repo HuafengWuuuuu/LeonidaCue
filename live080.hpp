@@ -754,12 +754,47 @@ struct Live {
                 break;
             }
         }
+        // Keep the original distance/power vote between parties and individuals.
+        // A verified party owns all rows. Otherwise fill spare rows only with
+        // independent voices, without adding their powers to the primary vote.
+        std::array<U,3> picks{best,NA,NA};
+        if(!units[best].group){
+            auto previous=[&](U i){
+                return !pedVote.group&&std::find(pedVote.overlap.begin(),pedVote.overlap.end(),
+                    units[i].first)!=pedVote.overlap.end();
+            };
+            for(U slot=1;slot<picks.size();++slot){
+                U next=NA;
+                for(U i=0;i<units.size();++i){
+                    if(units[i].group||std::find(picks.begin(),picks.end(),i)!=picks.end())continue;
+                    if(next==NA||units[i].cm<units[next].cm||
+                       (units[i].cm==units[next].cm&&louder(i,next)))next=i;
+                }
+                if(next==NA)break;
+                // Preserve a current extra row on a small distance or level wobble.
+                if(!previous(next)){
+                    U incumbent=NA;
+                    for(U i=0;i<units.size();++i){
+                        if(units[i].group||!previous(i)||std::find(picks.begin(),picks.end(),i)!=picks.end())continue;
+                        auto& old=units[i];auto& challenger=units[next];
+                        if(old.cm!=NA&&challenger.cm!=NA){
+                            if(old.cm-challenger.cm>=50)continue;
+                        }else if(old.cm!=challenger.cm||(!old.measured&&challenger.measured)||
+                                 (challenger.measured&&challenger.power>old.power*1.995262315))continue;
+                        if(incumbent==NA||old.cm<units[incumbent].cm||
+                           (old.cm==units[incumbent].cm&&louder(i,incumbent)))incumbent=i;
+                    }
+                    if(incumbent!=NA)next=incumbent;
+                }
+                picks[slot]=next;
+            }
+        }
         pedVote.group=units[best].group;
         pedVote.overlap={};
         U n=0;
         for(auto& m:members){
             auto& s=*m.s;
-            bool skip=m.index!=best;
+            bool skip=std::find(picks.begin(),picks.end(),m.index)==picks.end();
             if(!skip&&n<pedVote.overlap.size())pedVote.overlap[n++]=s.ticket.line.token;
             if(skip){
                 if(!s.distant)trace.event("party_wait",s.ticket.line,m.j,

@@ -104,7 +104,7 @@ struct Recorder final:cue080::EventTap {
     };
     static constexpr U capacity=4096;
     std::unique_ptr<Row[]> queue;
-    std::atomic<U> head{},tail{},dropped{},seconds{},result{},signal{};
+    std::atomic<U> head{},tail{},dropped{},seconds{},result{},signal{},savedFrames{};
     std::atomic<bool> stopping{},finished{},ready{};
     std::thread thread;
     ~Recorder(){stopping=true;if(thread.joinable())thread.join();}
@@ -164,7 +164,7 @@ struct Recorder final:cue080::EventTap {
             seconds=U((now-start)/10000000);signal=out.signal;
             if(seconds>=1800)break;
             if(now-save>=10000000){
-                out.checkpoint();save=now;
+                out.checkpoint();savedFrames=out.frames;save=now;
                 if(fs::space(dir).available<5120ull*1024*1024){hr=HRESULT_FROM_WIN32(ERROR_DISK_FULL);break;}
             }
         }
@@ -183,9 +183,9 @@ struct Recorder final:cue080::EventTap {
         if(!fs::create_directory(dir)){result=ERROR_ALREADY_EXISTS;return;}
         Files out;out.open(dir);
         result=U(collect(out,dir));stopping=true;
-        drain(out);out.checkpoint();
+        drain(out);out.checkpoint();savedFrames=out.frames;
         std::ofstream info(dir/"session.json");
-        info<<"{\"mod\":\"0.8.16\",\"rate\":48000,\"frames\":"<<out.frames
+        info<<"{\"mod\":\"0.8.17\",\"rate\":48000,\"frames\":"<<out.frames
             <<",\"valid_frames\":"<<out.valid<<",\"signal\":"<<out.signal<<",\"dropped\":"<<dropped.load()
             <<",\"error\":"<<result.load()<<"}\n";
         info.close();if(!info)result=ERROR_WRITE_FAULT;
