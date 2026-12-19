@@ -63,9 +63,9 @@ struct Bitmap {
         if(!dc)return false;
         // Native mode delegates text to the game. For custom positions use a
         // locally installed Chinese face, never the Latin-only HUD atlas.
-        for(auto name:{L"Noto Sans SC",L"Microsoft YaHei UI",L"Microsoft YaHei"}){
-            font=CreateFontW(-px,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,name);
+        for(auto name:{L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans SC"}){
+            font=CreateFontW(-px,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,name);
             if(!font)continue;
             oldFont=SelectObject(dc,font);
             WORD glyphs[2]{};
@@ -81,7 +81,8 @@ struct Bitmap {
         // Recompute wrapped height using the actual output width.
         RECT bounds{0,0,w-6,0};
         if(!DrawTextW(dc,text.c_str(),-1,&bounds,flags|DT_CALCRECT))return false;
-        h=std::clamp<int>(bounds.bottom+6,8,2048);
+        h=std::max<int>(bounds.bottom+6,8);
+        if(h>1024)return false;
         BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
         bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;bi.bmiHeader.biPlanes=1;
         bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
@@ -123,35 +124,62 @@ struct Bitmap {
 struct Layer {
     uint32_t id{};
     int width{},height{},pixels{},wrap{},align{};
+    int capacityW{},capacityH{};
     std::wstring cached;
     void clear(const CanvasApi& api){
         if(id)api.destroy(api.ctx,id);
-        id=0;cached.clear();
+        id=0;capacityW=capacityH=0;cached.clear();
+    }
+    bool upload(const CanvasApi& api,const std::wstring& text,int px,int limit,int justify){
+        int w{},h{};std::vector<uint8_t> rgba;
+        // Only unusually tall multi-speaker blocks need a smaller font.
+        for(int size=px;;){
+            h=0;
+            if(Bitmap{}.render(text,size,limit,justify,w,h,rgba))break;
+            if(h<=1024||size<=12)return false;
+            size=std::max(12,std::min(size-1,int(size*std::sqrt(1018.0/h))));
+        }
+        // Grow in blocks. A line break or a shorter sentence normally only
+        // changes pixels in the same texture. Clear the entire unused tail.
+        int cw=std::max(capacityW,(w+255)/256*256);
+        int ch=std::max(capacityH,(h+127)/128*128);
+        bool grow=!id||cw!=capacityW||ch!=capacityH;
+        std::vector<uint8_t> padded(size_t(cw)*ch*4,0);
+        for(int y=0;y<h;++y)
+            std::copy_n(rgba.data()+y*w*4,w*4,padded.data()+y*cw*4);
+        auto target=grow?api.create(api.ctx,cw,ch):id;
+        if(!target)return false;
+        if(!api.update(api.ctx,target,padded.data(),padded.size(),cw*4)){
+            if(grow)api.destroy(api.ctx,target);
+            else clear(api);
+            return false;
+        }
+        if(grow&&id)api.destroy(api.ctx,id);
+        id=target;capacityW=cw;capacityH=ch;
+        cached=text;width=w;height=h;pixels=px;wrap=limit;align=justify;
+        return true;
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                const std::wstring& text,bool selected,Box& box){
         const float vw=hud.viewport_width,vh=hud.viewport_height;
-        // Keep the raster resolution bounded on 4K displays. Moving an anchor
-        // or changing opacity only changes the draw call, never the texture.
-        float size=std::clamp(vh*a.scale/4000.f,12.f,144.f);
-        int px=std::clamp(int(std::round(size)),12,54);
-        // Keep each VISE canvas within the conservative 1018px texture width
-        // used by the host. The smoother edge is produced in the glyph mask.
-        int factorPx=px;
-        float factor=size/factorPx;
-        int limit=std::clamp(int(vw*.8f/factor),100,1018);
-        if(!id||text!=cached||factorPx!=pixels||limit!=wrap||align!=a.align){
-            int w{},h{};std::vector<uint8_t> rgba;
-            if(!Bitmap{}.render(text,factorPx,limit,a.align,w,h,rgba))return false;
-            if(id&&(w!=width||h!=height))clear(api);
-            if(!id)id=api.create(api.ctx,w,h);
-            if(!id||!api.update(api.ctx,id,rgba.data(),rgba.size(),w*4)){clear(api);return false;}
-            cached=text;width=w;height=h;pixels=factorPx;wrap=limit;align=a.align;
+        // Rasterize at the physical pixel size. A fractional shift alone can
+        // soften every stroke when a canvas is sampled with linear filtering.
+        int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
+        int limit=std::clamp(int(vw*.8f),100,1018);
+        if(!id||text!=cached||px!=pixels||limit!=wrap||align!=a.align){
+            if(!upload(api,text,px,limit,a.align)&&!upload(api,text,px,limit,a.align))return false;
         }
-        box=place(a,vw,vh,width*factor,height*factor);
+        box=place(a,vw,vh,float(width),float(height));
+        box.x=std::round(box.x);box.y=std::round(box.y);
         auto [x,y,w,h]=box;
         if(hud.draw_rect&&a.backdrop)hud.draw_rect(hud.ctx,x-3,y,w+6,h,0.02f,0.03f,0.05f,a.backdrop*.01f,4);
-        if(!api.draw(api.ctx,id,x,y,w,h,1,1,1,1)){clear(api);return false;}
+        // Anchor the content, not the transparent padding. Retry a lost
+        // canvas once in this frame without resubmitting the subtitle.
+        auto draw=[&]{return api.draw(api.ctx,id,x,y,capacityW*(w/width),capacityH*(h/height),1,1,1,1);};
+        if(!draw()){
+            clear(api);
+            if(!upload(api,text,px,limit,a.align)||!draw()){clear(api);return false;}
+        }
         if(selected&&hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,x-3,y,w+6,h,1,1,1,1,2,2);
         return true;
     }

@@ -7,7 +7,10 @@ using namespace lc;
 static vise_hud_fn hudCallback;
 static void* hudUser;
 static int uploads,draws,created,destroyed;
-static bool reject;
+static int rejectDraw,rejectUpload;
+static bool failLeft;
+static int canvasW,canvasH;
+static std::vector<uint8_t> uploaded;
 static caption::Box lastBox;
 static void drawFrame(){
     vise_draw_api_v1 d{};
@@ -64,17 +67,46 @@ int main(){
         assert(id.id==42);hudCallback=nullptr;return VISE_OK;
     };
     CanvasApi api{};api.size=sizeof api;
-    api.create=[](void*,uint32_t w,uint32_t h){assert(w&&h);return uint32_t(++created);};
+    api.create=[](void*,uint32_t w,uint32_t h){
+        assert(w&&h&&w<=1024&&h<=1024);canvasW=w;canvasH=h;return uint32_t(++created);
+    };
     api.update=[](void*,uint32_t,const uint8_t* pixels,size_t bytes,uint32_t pitch){
         assert(bytes%pitch==0);
+        if(rejectUpload){--rejectUpload;return 0;}
+        uploaded.assign(pixels,pixels+bytes);
         size_t ink=0;
         for(size_t i=3;i<bytes;i+=4)ink+=pixels[i]!=0;
         assert(ink>20&&ink<bytes/4);++uploads;return 1;
     };
     api.draw=[](void*,uint32_t,float x,float y,float w,float h,float,float,float,float){
-        ++draws;lastBox={x,y,w,h};return int(!reject);
+        ++draws;lastBox={x,y,w,h};
+        if(rejectDraw){--rejectDraw;return 0;}
+        return int(!failLeft||x>=200);
     };
     api.destroy=[](void*,uint32_t){++destroyed;};
+    {
+        caption::Layer layer;
+        Anchor a{true,1,27,100,0};
+        vise_draw_api_v1 hud{};hud.viewport_width=2560;hud.viewport_height=1440;
+        Box box;
+        for(int i=0;i<60;++i){
+            auto text=(i/10)%2?L"调度中心：请附近警员前往支援。\n收到。":L"调度中心：请附近警员前往支援。";
+            assert(layer.paint(api,hud,a,text,false,box));
+            assert(box.x==std::round(box.x)&&box.y==std::round(box.y));
+            assert(lastBox.w==canvasW&&lastBox.h==canvasH);
+            assert(box.w==layer.width&&box.h==layer.height&&layer.pixels==36);
+        }
+        assert(created==1&&uploads==6&&destroyed==0);
+        assert(layer.paint(api,hud,a,L"收到",false,box));
+        for(int y=0;y<canvasH;y++)for(int x=0;x<canvasW;x++)
+            if(x>=layer.width||y>=layer.height)assert(!uploaded[4*(y*canvasW+x)+3]);
+        hud.viewport_width=3840;hud.viewport_height=2160;a.scale=200;
+        assert(layer.paint(api,hud,a,L"中文",false,box)&&layer.pixels==108);
+        assert(layer.paint(api,hud,a,std::wstring(160,L'字'),false,box));
+        layer.clear(api);
+        assert(created==destroyed);
+        draws=0;
+    }
     Runtime r;
     r.root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
     auto dir=r.root/L"plugins/LeonidaCue";
@@ -132,7 +164,27 @@ int main(){
     auto now=d.clockMs();
     d.publish({{91,now+3000,0,"字幕第一句"},{92,now,1,"过期"},{93,now+3000,2,"原生"}},now);
     drawFrame();assert(d.visible(91)&&!d.visible(92)&&!d.visible(93));
-    reject=true;drawFrame();assert(!d.visible(91)&&!d.ready());
+    // A delayed script callback used to discard a still-current line at 300 ms.
+    d.publish({{91,now+3000,0,"字幕第一句"}},now-350);
+    count=uploads;drawFrame();assert(d.visible(91)&&uploads==count);
+    rejectDraw=1;drawFrame();assert(d.visible(91)&&d.ready());
+    rejectUpload=1;
+    d.anchors[0].align=0;d.anchors[0].x=1;d.anchors[3].custom=true;
+    d.publish({{91,now+3000,0,"字幕第二句"},{94,now+3000,3,"歌词"}},now);
+    drawFrame();assert(d.visible(91)&&d.visible(94));
+    Live::Source source;
+    source.ticket.line.kind=0;source.ticket.line.token=91;source.ticket.line.end=1000;
+    source.ticket.deadline=now+500;source.advanced=now;
+    std::vector<Live::Ticket*> opts;
+    r.live.trace.now=now+70;r.live.recoverReadMiss(source,opts);
+    assert(opts.size()==1&&opts.front()->line.position==570&&source.ticket.deadline==now+500);
+    opts.clear();r.live.trace.now=now+146;r.live.recoverReadMiss(source,opts);assert(opts.empty());
+    source.advanced=now+146;source.ticket.done=true;r.live.recoverReadMiss(source,opts);assert(opts.empty());
+    failLeft=true;drawFrame();assert(!d.visible(91)&&d.visible(94)&&d.ready()&&d.custom(0));
+    drawFrame();drawFrame();assert(!d.custom(0)&&d.custom(3)&&d.ready());
+    failLeft=false;d.preview(0);drawFrame();assert(d.custom(0)&&d.visible(91));
+    d.preview(-1);d.publish({},now+100);drawFrame();assert(!d.visible(91)&&!d.visible(94));
+    std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);
     fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(r.root);
     std::cout<<"PASS in-game HUD, mouse drag, resize, sliders, controls, Chinese alpha, reuse, save/cancel and fallback\n";

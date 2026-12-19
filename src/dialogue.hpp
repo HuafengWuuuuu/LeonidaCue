@@ -409,9 +409,9 @@ public:
         });
         size_t bytes=0;
         std::vector<CaptionDisplay::Row> overlay;
-        const bool hudReady=display.ready();
+        const unsigned hudLanes=display.available();
         auto customKind=[&](unsigned kind){
-            return hudReady&&kind<display.anchors.size()&&display.anchors[kind].custom;
+            return kind<display.anchors.size()&&(hudLanes&(1u<<kind))&&display.anchors[kind].custom;
         };
         std::vector<Choice> nextLines;
         uint32_t duration=0;

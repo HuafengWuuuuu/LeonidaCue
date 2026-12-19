@@ -626,17 +626,40 @@ struct Live {
         s.prev.id.decoder=0;s.prev.initial=true;
         return true;
     }
+    // Only an inconclusive read can use this path. An inactive slot, paused
+    // route, changed resource or real end must still clear the row immediately.
+    void recoverReadMiss(Source& s,std::vector<Ticket*>& options){
+        auto& t=s.ticket;
+        if(!ui||!t.line.token||!ui->display.presenting(t.line.token)||
+           !ui->display.visible(t.line.token)||t.quiet||s.silentRun)return;
+        auto r=t.line.kind>=2?resolveStation(s.control):Radio{};
+        if(!mayHold(s,r,trace.now)||t.deadline-trace.now>t.line.end)return;
+        if(t.line.kind>=2&&r.ms!=NA&&s.clock.ms!=NA&&t.line.track&&
+           (r.ms<s.clock.ms||r.ms>=t.line.end||r.ms<t.line.start))return;
+        t.line.position=std::max(t.line.position,U(t.line.end-(t.deadline-trace.now)));
+        options.push_back(&t);
+        trace.event("hud_read_gap",t.line);
+    }
     void scan(std::vector<Ticket*>& options){
         Pool pool{};Block<256> bits;Block<2048> types;P banks{};
         auto reader=[](P addr,auto& v){return read(addr,v);};
         if(!read(base+0x9af29f8,pool)||!pool.base||!pool.count||pool.count>2048||
            pool.stride<512||pool.stride>65536||!read(base+0x9aeb630,bits)||
-           !read(base+0x9aeb630+0xaa8,types)||!read(base+0xa9246e8,banks)||!banks){++failures;return;}
+           !read(base+0x9aeb630+0xaa8,types)||!read(base+0xa9246e8,banks)||!banks){
+            ++failures;
+            for(auto& [index,s]:states)recoverReadMiss(s,options);
+            return;
+        }
         Mix mix;bool sampled=false;
         for(U j=0;j<pool.count;++j){
             if(!(bits.bytes[j/8]&(1u<<(j%8)))||types.bytes[j]!=0)continue;
             P node=pool.base+P(j)*pool.stride;Block<0x200> n;
-            if(!read(node,n)||n.at<P>(0)!=base+0x65f4e20)continue;
+            if(!read(node,n)){
+                auto it=states.find(j);
+                if(it!=states.end()&&it->second.prev.id.node==node)recoverReadMiss(it->second,options);
+                continue;
+            }
+            if(n.at<P>(0)!=base+0x65f4e20)continue;
             if(!n.at<P>(0x60)){
                 auto it=states.find(j);
                 if(it!=states.end()&&it->second.prev.id.node==node&&n.at<H>(8)==0xffff){

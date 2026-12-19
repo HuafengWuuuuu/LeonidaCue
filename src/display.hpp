@@ -38,7 +38,8 @@ public:
         const auto lastBeat=beat.load();
         return !failed&&lastBeat&&lastBeat+1000>=clockMs();
     }
-    bool custom(unsigned kind)const{return kind<4&&anchors[kind].custom&&ready();}
+    unsigned available()const{return ready()?15u&~failedLanes.load():0u;}
+    bool custom(unsigned kind)const{return kind<4&&anchors[kind].custom&&(available()&(1u<<kind));}
     bool presenting(uint64_t token)const{
         return std::any_of(current.begin(),current.end(),[&](auto& r){return r.token==token;});
     }
@@ -87,6 +88,7 @@ public:
     void preview(int selected){
         std::lock_guard guard(lock);
         positions=anchors;editing=selected>=0&&selected<4?selected:-1;
+        if(editing>=0)failedLanes.fetch_and(~(1u<<editing));
     }
     bool setPanel(menu::Model model){
         std::lock_guard guard(lock);
@@ -101,9 +103,10 @@ public:
     bool interactive()const{return registered&&ready()&&!panelFailed;}
     void publish(std::vector<Row> rows,uint64_t now){
         if(rows.empty()&&current.empty())return;
+        std::erase_if(rows,[&](const Row& row){return row.until<=now;});
         current=std::move(rows);
         std::lock_guard guard(lock);
-        pending=current;last=now;positions=anchors;
+        pending=current;positions=anchors;
 #ifdef LC_TEST
         if(!registered){
             painted.clear();for(auto& row:current)painted.push_back(row.token);
@@ -132,7 +135,8 @@ private:
     std::vector<uint64_t> painted;
     Layout positions=caption::defaults;
     int editing=-1;
-    uint64_t last{};
+    std::array<unsigned,4> misses{};
+    std::atomic<unsigned> failedLanes{};
     std::atomic_bool failed{};
     std::atomic<uint64_t> beat{};
     bool registered{};
@@ -169,14 +173,16 @@ private:
             cursor=pointer;
             if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};painted.clear();return;}
             style=positions;focus=editing;
-            if(now<=last+300)for(auto& row:pending)
+            // A delayed script callback is not an instruction to hide a cue.
+            // Explicit clears and each cue's original deadline remain authoritative.
+            for(auto& row:pending)
                 if(row.kind<4&&style[row.kind].custom&&row.until>now)rows.push_back(row);
         }
         static constexpr const wchar_t* examples[]={
             L"警务语音 · 预览　附近有巡逻车吗？",L"路人 A: 晚上一起去海边吗？",
             L"电台 · 预览　接下来请欣赏",L"♪ 歌词预览　沿着海岸一路向南 ♪"};
         std::wstring text[4];
-        std::vector<uint64_t> shown;
+        std::vector<uint64_t> shown, tokens[4];
         for(auto& row:rows){
             auto& str=text[row.kind];
             int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
@@ -184,7 +190,7 @@ private:
             if(!str.empty())str+=L'\n';
             size_t begin=str.size();str.resize(begin+n);
             MultiByteToWideChar(CP_UTF8,0,row.text.data(),int(row.text.size()),str.data()+begin,n);
-            shown.push_back(row.token);
+            tokens[row.kind].push_back(row.token);
         }
         // Draw the selected lane last, without manufacturing any playback tickets.
         for(int pass=0;pass<5;pass++){
@@ -194,8 +200,12 @@ private:
             if(text[i].empty())continue;
             caption::Box box;
             if(!layers[i].paint(canvas,draw,style[i],text[i],i==focus,box)){
-                failed=true;shown.clear();break;
+                // A lost texture must not disable the settings panel or other lanes.
+                if(++misses[i]>=3)failedLanes.fetch_or(1u<<i);
+                continue;
             }
+            misses[i]=0;
+            shown.insert(shown.end(),tokens[i].begin(),tokens[i].end());
             geometry.captions[i]=box;
             if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w})for(float y:{box.y,box.y+box.h})
                 draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);
