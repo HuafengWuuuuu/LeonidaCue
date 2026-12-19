@@ -10,6 +10,8 @@ struct Settings {
     int db=initial;
     bool enabled=true;
     U revision{};
+    float distanceDb{};
+    float effective()const{return std::min(0.f,float(db)+distanceDb);}
     void change(int delta,bool toggle=false,bool reset=false,int defaultDb=initial){
         if(reset){db=defaultDb;enabled=true;}
         if(toggle)enabled=!enabled;
@@ -538,7 +540,7 @@ struct Decision {
             visible=known=false;low=0;
         }
         if(!batch.count||batch.power<0||!std::isfinite(batch.power)||
-           (batch.unknown&&batch.power<std::pow(10.f,s.db/10.f))){
+           (batch.unknown&&batch.power<std::pow(10.f,s.effective()/10.f))){
             if(!requireSend)low=0;
             if(!requireSend&&!known&&!batch.spatialWait&&now-began>=100)visible=true;
             return visible;
@@ -546,9 +548,9 @@ struct Decision {
         if(now-last>120)low=0;
         last=batch.last?std::min(batch.last,now):now;known=true;
         db=10.f*std::log10(std::max(1e-12f,batch.power));
-        if(db>=s.db){visible=true;low=0;}
+        if(db>=s.effective()){visible=true;low=0;}
         else if(changed||!visible){visible=false;low=0;}
-        else if(requireSend||db<s.db-3){
+        else if(requireSend||db<s.effective()-3){
             if(!low)low=now;
             if(now-low>=releaseMs)visible=false;
         }else low=0;

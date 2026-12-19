@@ -15,7 +15,7 @@ def rows(path):
 def distance(event):
     key = event["event"]
     value = int(event["value"])
-    if key == "gate_range":
+    if key in ("gate_range", "gate_range_mdb"):
         return int(event["handle"])
     if key in ("range_lead", "range_other"):
         if ((value >> 32) & 65535) != 1:  # historical single complete receiver only
@@ -34,6 +34,14 @@ def smooth(cm, start=12, end=20):
 CURVES = ((8,20), (10,20), (10,22), (12,20), (12,22), (12,24), (14,22))
 
 
+def gradual(cm):
+    m = cm / 100
+    if m > 20:
+        return 22 + 2*(m-20)/(8+(m-20))
+    t = max(0, (m-12)/8)
+    return .25*m + 17*t*t*(3-2*t)
+
+
 def compare(folder, curves=False):
     samples = defaultdict(list)
     for event in rows(folder/"aligned.tsv"):
@@ -42,16 +50,16 @@ def compare(folder, curves=False):
     counts = defaultdict(int)
     slopes = (4,) if curves else (2,4,6)
     ramps = CURVES if curves else ()
-    bands = defaultdict(lambda: [0]*(1+len(slopes)+len(ramps)))
+    bands = defaultdict(lambda: [0]*(1+len(slopes)+len(ramps)+int(curves)))
     for cue in rows(folder/"cues.tsv"):
         kind = cue["kind"]
         if not cue["visible"] or kind == "police":
             continue
         counts[kind] += 1
         events = samples[cue["token"]]
-        exact = any(e["event"] == "gate_range" for e in events)
+        exact = any(e["event"] in ("gate_range", "gate_range_mdb") for e in events)
         points = [(float(e["wav_ms"]), distance(e)) for e in events
-                  if (not exact or e["event"] == "gate_range") and distance(e) is not None]
+                  if (not exact or e["event"] in ("gate_range", "gate_range_mdb")) and distance(e) is not None]
         pairs = []
         for e in events:
             if not points or e["event"] not in ("gate_pass", "gate_wait") or not e["dbfs"]:
@@ -72,6 +80,8 @@ def compare(folder, curves=False):
                              for db,d in pairs)
         for i,(start,end) in enumerate(ramps,1+len(slopes)):
             result[i] += any(db >= -40 + smooth(d,start,end) for db,d in pairs)
+        if curves:
+            result[-1] += any(db >= -40 + gradual(d) for db,d in pairs)
     return dict(counts), dict(bands)
 
 
@@ -83,7 +93,7 @@ if __name__ == "__main__":
     totals, report = compare(args.folder, args.curves)
     print("Visible", totals)
     if args.curves:
-        print("kind upper_m matched linear", *(f"S{a}-{b}" for a,b in CURVES))
+        print("kind upper_m matched linear", *(f"S{a}-{b}" for a,b in CURVES), "0.8.23")
     else:
         print("kind upper_m matched pass_2 pass_4 pass_6")
     for (kind, boundary), row in sorted(report.items()):

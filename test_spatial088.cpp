@@ -192,20 +192,21 @@ static void checkPosition(P b,P node){
 static void distanceGate(){
     Live l;l.trace.now=4000;
     level::Settings base;
-    assert(Live::distanceLimit(base,NA).db==-40);
-    int prior=-40;
+    assert(Live::distanceLimit(base,NA).effective()==-40);
+    float prior=-40;
     for(U cm=0;cm<10000;cm++){
         auto limit=Live::distanceLimit(base,cm);
-        assert(limit.db>=prior&&limit.db<=-16&&limit.revision==base.revision);
-        assert(limit.db-prior<=1);
-        if(cm<=1200)assert(limit.db==-40);
-        if(cm>=2000)assert(limit.db==-16);
-        constexpr int expected[]={-40,-39,-36,-32,-28,-24,-20,-17,-16};
-        if(cm%100==0&&cm>=1200&&cm<=2000)assert(limit.db==expected[(cm-1200)/100]);
-        prior=limit.db;
+        float db=limit.effective();
+        assert(limit.db==base.db&&limit.revision==base.revision);
+        assert((cm==0?db==prior:db>prior)&&db<-16&&db-prior<.035f);
+        if(cm<=1200)assert(std::abs(db-(-40.f+cm*.0025f))<.00001f);
+        if(cm==1600)assert(db==-27.5f);
+        if(cm==2000)assert(db==-18.f);
+        if(cm==2800)assert(db==-17.f);
+        prior=db;
     }
-    base.change(30);assert(Live::distanceLimit(base,4000).db==0);
-    base.change(0,true);assert(Live::distanceLimit(base,4000).db==-10);
+    base.change(30);assert(Live::distanceLimit(base,4000).effective()==0);
+    base.change(0,true);assert(Live::distanceLimit(base,4000).effective()==-10);
     auto& n=l.states[97];auto& t=n.ticket;
     t.line.kind=1;t.line.token=880;t.line.end=5100;
     l.roster[0].id=500;
@@ -246,7 +247,13 @@ static void distanceGate(){
     ++t.line.token;assert(!drive(1600,.001f));
     assert(drive(1500,.001f));
     for(U d:{1590u,1610u,1590u,1610u})assert(drive(d,.001f));
-    ++t.line.token;assert(drive(1200,.00011f));
+    ++t.line.token;assert(!drive(1200,.00011f));
+    assert(drive(100,.00011f));
+    // 4.0 and 4.4 metres have different limits even within one dB.
+    ++t.line.token;assert(!drive(440,std::pow(10.f,-38.95f/10.f)));
+    assert(drive(400,std::pow(10.f,-38.95f/10.f)));
+    ++t.line.token;assert(!drive(2800,.018f));
+    assert(drive(2000,.018f));
     level::running=false;
     std::cout<<"PASS distance curve, sole speaker, group and receiver binding, stale data, near/far and release\n";
 }

@@ -39,6 +39,20 @@ class CalibrationTests(unittest.TestCase):
         c = list(rows(self.path/"cues.tsv"))
         self.assertEqual((c[0]["submitted"], c[0]["visible"], c[1]["visible"]), ("11.0", "20.0", ""))
 
+    def test_distance_precision(self):
+        from distance0821 import gradual
+        self.assertEqual([gradual(x) for x in (0,400,1200,1600,2000,2800)],
+                         [0,1,3,12.5,22,23])
+        p = self.path/"events.tsv"
+        lines = p.read_text(encoding="utf-8").splitlines()
+        event = lines[2].split("\t")
+        event[1], event[11], event[12] = "gate_range_mdb", "1600", "27500"
+        lines[2:3] = ["\t".join(event), lines[2], lines[2]]
+        p.write_text("\n".join(lines)+"\n",encoding="utf-8")
+        align(self.path)
+        a = list(rows(self.path/"aligned.tsv"))
+        self.assertEqual((a[2]["limit_dbfs"],a[3]["limit_dbfs"]),("-27.5","-40"))
+
     def test_missing_and_recovery(self):
         p = self.path/"game.wav"
         data = bytearray(p.read_bytes())

@@ -70,7 +70,7 @@ struct Live {
             }
             if(!on){admitted=0;return false;}
             if(limit.enabled&&admitted!=cue&&(!b.count||!(b.power>0)||
-               !std::isfinite(b.power)||(b.unknown&&volume.db<limit.db)))return false;
+               !std::isfinite(b.power)||(b.unknown&&volume.db<limit.effective())))return false;
             admitted=cue;
             return true;
         }
@@ -124,13 +124,18 @@ struct Live {
     // Centimetres. The F11 setting is a near-field base. A change of range
     // must not reset the broadcast binding, user revision or release timer.
     static level::Settings distanceLimit(level::Settings base,U cm){
-        if(!base.enabled||cm==NA||cm<=1200)return base;
-        // Smoothstep between 12 and 20 m. Round the penalty once to whole
-        // dB, with flat endpoints and the steepest rise around 16 m.
-        constexpr P span=800,scale=span*span*span;
-        P x=std::min(cm-1200u,U(span));
-        int extra=int((24*x*x*(3*span-2*x)+scale/2)/scale);
-        base.db=std::min(0,base.db+extra);
+        base.distanceDb=0;
+        if(!base.enabled||cm==NA)return base;
+        // Retain a 0.25 dB/m slope through both joins. The extra rise
+        // between 12 and 20 m has zero slope at either end. Beyond 20 m
+        // approach +24 dB gradually. Never quantize the comparison to 1 dB.
+        const double m=cm/100.;
+        if(m<=20.){
+            const double t=std::max(0.,(m-12.)/8.);
+            base.distanceDb=float(.25*m+17.*t*t*(3.-2.*t));
+        }else{
+            base.distanceDb=float(22.+2.*(m-20.)/(8.+m-20.));
+        }
         return base;
     }
     U receiverCm(const Source& s)const{
@@ -156,7 +161,7 @@ struct Live {
         // Allow a foreground instrumental break to hold its lane, but never
         // let a sub-threshold background broadcast take priority by proximity.
         auto limit=distanceLimit(thresholds[s.match->kind],receiverCm(s));
-        return !limit.enabled||(s.admitted&&s.volume.visible)||s.broadcastPower>=std::pow(10.f,limit.db/10.f);
+        return !limit.enabled||(s.admitted&&s.volume.visible)||s.broadcastPower>=std::pow(10.f,limit.effective()/10.f);
     }
     void chooseBroadcast(std::vector<Ticket*>& options){
         std::array<U,2> loud{NA,NA},nearby{NA,NA};
@@ -279,13 +284,13 @@ struct Live {
                 auto& d=s.volume;
                 bool newLine=s.lineToken!=c.token,was=d.visible,known=d.known;
                 bool allowed=c.kind>=2?s.accept(c.token,trace.now,b,threshold,leaders[c.kind-2]==index)
-                                      :d.allow(c.token,trace.now,b,threshold,c.kind==1&&threshold.db>thresholds[1].db);
-                if(newLine&&allowed&&c.kind>=2&&threshold.enabled&&d.db<threshold.db)
+                                      :d.allow(c.token,trace.now,b,threshold,c.kind==1&&threshold.effective()>thresholds[1].db);
+                if(newLine&&allowed&&c.kind>=2&&threshold.enabled&&d.db<threshold.effective())
                     trace.event("program_continue",c,index,bits(b.power));
                 s.lineToken=c.token;
                 if(trace.tap){
-                    if(c.kind)trace.tap->push("gate_range",c,cm,U(-threshold.db),b.peakAt);
-                    trace.tap->push(allowed?"gate_pass":"gate_wait",c,U(-threshold.db),b.count?bits(b.power):NA,b.peakAt);
+                    if(c.kind)trace.tap->push("gate_range_mdb",c,cm,U(std::lround(-1000*threshold.effective())),b.peakAt);
+                    trace.tap->push(allowed?"gate_pass":"gate_wait",c,U(std::lround(-threshold.effective())),b.count?bits(b.power):NA,b.peakAt);
                     auto path=[&](const level::PathPeak& v,const char* upstream,const char* downstream){
                         if(v.out<0)return;
                         trace.tap->push(upstream,c,v.tick,bits(v.in),v.at);
@@ -312,7 +317,7 @@ struct Live {
                 bool firstRoute=c.kind==0&&(routes&~s.scannerSeen);
                 s.scannerSeen|=routes;
                 if(newLine||firstRoute||was!=allowed||known!=d.known||trace.now-s.logged>=500){
-                    if(c.kind)trace.event("distance_limit",c,cm,U(-threshold.db));
+                    if(c.kind)trace.event("distance_mdb",c,cm,U(std::lround(-1000*threshold.effective())));
                     trace.event(!threshold.enabled?"level_off":!b.count?"level_unknown":
                         allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
                     if(c.kind>=2&&b.count)

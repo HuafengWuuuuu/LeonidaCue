@@ -91,6 +91,7 @@ def align(root):
     summary = json.loads(meta.read_text()) if meta.exists() else {"incomplete": True}
     summary.update(duration_ms=round(clock.end*1000/RATE), gaps=len(clock.gaps),
                    recovered_header=clock.recovered, unaligned=0, samples=0)
+    precise = None
     cues = {}
     enabled = {}
     with (root/"aligned.tsv").open("w", encoding="utf-8", newline="") as f:
@@ -108,6 +109,15 @@ def align(root):
             gate = event in ("gate_wait", "gate_pass")
             level = db(r["value"]) if gate or event in ("police_mix", "pos_mix", "pos_lane", "room_lane", "room_send", "fe_lane", "fe_bed", "pos_raw", "pos_sum", "shared_raw", "shared_low") else ""
             limit = -int(r["handle"]) if gate else ""
+            # 0.8.23 emits a paired millidecibel value immediately before
+            # the gate. Never reuse it for another token or sample.
+            key = token, kind, r["sample100ns"]
+            if gate and precise and precise[0] == key:
+                limit = precise[1]
+            precise = None
+            if event == "gate_range_mdb":
+                limit = -int(r["value"])/1000
+                precise = (key, limit)
             output.writerow([at, sample, event, token, kind, level, limit, enabled.get(kind, ""),
                              r["pos"], r["handle"], r["value"]])
             if not token or kind not in range(4):
