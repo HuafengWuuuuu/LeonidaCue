@@ -77,7 +77,7 @@ struct FakeUI {
             }
             auto began=log.now;
             keep.tick(opts,log);
-            assert(!keep.focus(log.now)&&keep.own_->text=="0~n~1~n~2");
+            assert(keep.heldPed.empty()&&keep.own_->text=="0~n~1~n~2");
             auto render=[&](U n){
                 id=n;put(m+12,1u);put(m+0x5c,1u);put(table+16,id);
                 U x=id;x=(x^(x>>16))*0x85ebca6b;x=(x^(x>>13))*0xc2b2ae35;x^=x>>16;table[0]=x&127;
@@ -85,9 +85,9 @@ struct FakeUI {
                 put(mem+keep.next_id_rva,n+1);
             };
             render(123);log.now+=55;keep.tick(opts,log);
-            assert(keep.heldPed.size()==3&&keep.focus(log.now)==0);
+            assert(keep.heldPed.size()==3&&keep.heldPed.front().party==0);
             lanes[0].quiet=true;lanes[1].done=true;
-            lanes[4].party=8;opts={&lanes[0],&lanes[1],&lanes[3],&lanes[4]};
+            lanes[4].party=8;lanes[4].quiet=true;opts={&lanes[0],&lanes[1],&lanes[3],&lanes[4]};
             log.now+=170;keep.tick(opts,log);
             assert(keep.own_->id==123&&!keep.own_->retiring&&keep.heldPed.size()==3);
             assert(keep.heldPed[0].deadline==began+1000);
@@ -102,8 +102,49 @@ struct FakeUI {
             assert(keep.own_->text=="2"&&keep.own_->end_us==int64_t(began+2000)*1000);
             render(125);log.now+=60;keep.tick(opts,log);
             log.now=began+2000;keep.tick(opts,log);
-            assert(!keep.focus(log.now)&&keep.own_->retiring);
+            assert(keep.heldPed.empty()&&keep.own_->retiring);
             put(m+12,0u);put(m+0x5c,0u);put(mem+ui.next_id_rva,123u);
+            // Two trios share a single native record. Only the current winner
+            // can start a sentence. No new sentence displaces a confirmed one.
+            for(uint64_t second:{0ULL,19ULL}){
+                keep.own_.reset();keep.clearPed();
+                NativeDialogue::Ticket crowd[10]{};
+                for(U i=0;i<10;i++){
+                    auto& q=crowd[i];auto& c=q.line;
+                    c=line;c.token=1210-i;c.cue=300+i;c.id=c.text=std::to_string(i);
+                    c.end=c.position+1200+100*i;
+                    q.party=i<3?7:i<7?second:24;
+                }
+                began=log.now;opts={&crowd[0],&crowd[1],&crowd[2]};
+                keep.tick(opts,log);render(123);log.now+=50;keep.tick(opts,log);
+                assert(keep.heldPed.size()==3&&keep.own_->text=="2~n~1~n~0");
+                opts={&crowd[3],&crowd[4],&crowd[5]};
+                log.now+=90;keep.tick(opts,log);
+                const std::string six="2~n~1~n~0~n~5~n~4~n~3";
+                assert(keep.own_->id==124&&keep.own_->text==six);
+                render(124);log.now+=60;keep.tick(opts,log);
+                assert(keep.heldPed.size()==6&&keep.own_->end_us==int64_t(began+1200)*1000);
+                opts={&crowd[6]};keep.tick(opts,log);
+                assert(crowd[6].waiting&&keep.own_->id==124);
+                crowd[8].line.kind=0;crowd[8].line.text=std::string(980,'p');
+                opts={&crowd[7],&crowd[8]};log.now+=100;keep.tick(opts,log);
+                assert(crowd[7].waiting&&crowd[8].waiting&&keep.own_->text==six&&!keep.own_->retiring);
+                crowd[8].line.text="P";crowd[9].line.kind=3;
+                opts.push_back(&crowd[9]);keep.tick(opts,log);
+                assert(keep.own_->id==125&&keep.own_->text=="P~n~"+six+"~n~9");
+                render(125);log.now+=60;keep.tick(opts,log);
+                assert(keep.heldPed.size()==6&&!keep.own_->retiring);
+                log.now=began+1200;crowd[7].line.position=crowd[7].line.end-375;
+                keep.tick(opts,log);
+                assert(keep.own_->text=="P~n~2~n~1~n~5~n~4~n~3~n~7~n~9");
+                assert(crowd[7].deadline==began+1575);
+                render(126);log.now+=60;keep.tick(opts,log);
+                assert(keep.heldPed.size()==6&&keep.confirmed(crowd[7].line.token));
+                log.now=began+1575;opts.clear();keep.tick(opts,log);
+                assert(keep.own_->text=="5~n~4~n~3");
+                put(m+12,0u);put(m+0x5c,0u);put(mem+ui.next_id_rva,123u);
+            }
+            std::cout<<"PASS two NPC trios, overflow, expiry, ungrouped transition and text budget\n";
             // 0.8.17 recording, token 298. Already visible by +58 ms.
             // Detach at +228, return at +340 with the old ticket marked done.
             keep.own_.reset();keep.clearPed();
@@ -111,7 +152,7 @@ struct FakeUI {
             actual.line.token=298;actual.line.position=4669;actual.line.end=8080;
             opts={&actual};began=log.now;keep.tick(opts,log);render(123);
             log.now=began+58;keep.tick(opts,log);
-            assert(keep.focus(log.now)==79&&actual.deadline==began+3411);
+            assert(keep.heldPed.size()==1&&keep.heldPed.front().party==79&&actual.deadline==began+3411);
             log.now=began+228;opts.clear();keep.tick(opts,log);
             assert(keep.confirmed(298)&&!keep.own_->retiring);
             actual.done=true;opts={&actual,&lanes[4]};
@@ -126,7 +167,7 @@ struct FakeUI {
             opts.clear();log.now=began+3410;keep.tick(opts,log);
             assert(keep.confirmed(298));
             log.now++;keep.tick(opts,log);
-            assert(!keep.focus(log.now)&&keep.own_->retiring);
+            assert(keep.heldPed.empty()&&keep.own_->retiring);
             put(m+12,0u);put(m+0x5c,0u);put(mem+ui.next_id_rva,123u);
             std::cout<<"PASS three independent NPC deadlines, group exclusion and 298 detach/return\n";
         }

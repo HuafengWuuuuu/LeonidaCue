@@ -686,7 +686,6 @@ struct Live {
         std::vector<Member> members;
         std::vector<Unit> units;
         U prior=NA;
-        auto locked=ui?ui->focus(trace.now):std::optional<P>{};
         for(auto& [j,s]:states){
             auto& t=s.ticket;
             if(!selectable(t,trace.now)||std::find(options.begin(),options.end(),&t)==options.end()){
@@ -694,10 +693,6 @@ struct Live {
             }
             P group=grouped(s)?s.groupId:0;
             t.party=group;
-            if(locked&&group!=*locked){
-                if(!s.distant)trace.event("party_locked",t.line,j,*locked);
-                s.distant=true;t.quiet=true;++suppressed;continue;
-            }
             U index=U(units.size());
             if(group)for(U i=0;i<units.size();++i)if(units[i].group==group){index=i;break;}
             if(index==units.size())units.push_back({t.line.token,group});
@@ -768,7 +763,7 @@ struct Live {
             }
         }
         // Keep the original distance/power vote between parties and individuals.
-        // A verified party owns all rows. Otherwise fill spare rows only with
+        // A verified party wins new admissions. Otherwise fill spare rows only with
         // independent voices, without adding their powers to the primary vote.
         std::array<U,3> picks{best,NA,NA};
         if(!units[best].group){

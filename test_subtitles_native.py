@@ -19,6 +19,44 @@ class NativeSubtitleTests(unittest.TestCase):
         m.put(self.obj+0x1f,'B',128)
         m.put(self.obj+0x40,'I',500)
 
+    def test_manager_queue_sizes(self):
+        m=AudioMachine(self.image,(0x5b35aa4,))
+        m.call(0x5b35aa4,end=0x5b35ab6,RAX=self.manager)
+        for off in (0x68,0x110):
+            self.assertEqual(m.get(self.manager+off),20)
+
+    def test_display_admission(self):
+        # Run the real counting loop after the empty category 0, through
+        # the direct admission, eviction and higher-priority refusal branches.
+        m=AudioMachine(self.image,(0x2aac1a9,))
+        s,obj=self.manager,self.obj
+        for ids,priority,total,higher,stop in (
+            ([11,12],0,2,2,0x2aac5ed),
+            ([11,12,13],0,3,3,0x2aac56e),
+            ([11,12,13],1,3,2,0x2aac274),
+            ([11,12,99],0,2,2,0x2aac5ed)):
+            for i in range(1,5):
+                addr=0x30000+16*i
+                m.put(s+0xc+16*i,'IQ',int(i<=len(ids)),addr)
+                if i<=len(ids):m.put(addr,'I',ids[i-1])
+            m.put(obj+0x34,'I',99)
+            m.put(obj+0x58,'B',priority)
+            m.call(0x2aac1a9,end=stop,RBX=s,R14=obj,RAX=0,R15=0)
+            self.assertEqual((m.reg('EAX'),m.reg('R15D')),(total,higher))
+
+    def test_six_sentences_one_pending_item(self):
+        # Real game admission and copy setup only, no allocator or HUD draw.
+        m,s,obj=self.m,self.manager,self.obj
+        buf=0x30000
+        text='~n~'.join('~HC_0x30a77f66~路人:~s~ 第%d句。'%i for i in range(6)).encode()
+        m.cpu.mem_write(buf,text+b'\0')
+        m.put(obj+0x10,'QHHI',buf,len(text),len(text)+1,0)
+        m.call(0x14194c0,s,obj,end=0x1419580,R8=99)
+        self.assertEqual((m.get(s+0x114),m.get(s+0x120)),(1,99))
+        dst=m.reg('RCX')
+        m.call(0x1419594,dst,obj,end=0x14195a7,RDI=obj,RSI=dst)
+        self.assertEqual((m.reg('RCX'),m.reg('RDX'),m.reg('R8')),(dst+16,buf,len(text)))
+
     def test_acceptance(self):
         m,obj,s=self.m,self.obj,self.manager
         m.call(0x2a91960,obj,125)

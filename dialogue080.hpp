@@ -277,6 +277,7 @@ public:
     };
 private:
     // Detached copies, never pointers to a disappearing or recycled audio slot.
+    static constexpr size_t partyLimit=3, pedLimit=6;
     std::vector<Ticket> sentPed,heldPed;
     uintptr_t heldManager{};
     bool holding(uint64_t token)const{
@@ -284,16 +285,12 @@ private:
     }
     void confirmPed(uint64_t now){
         for(auto& p:sentPed){
-            if(!p.deadline||now>=p.deadline||holding(p.line.token)||heldPed.size()>=3)continue;
+            if(!p.deadline||now>=p.deadline||holding(p.line.token)||heldPed.size()>=pedLimit)continue;
             heldPed.push_back(p);
             heldManager=own_->manager;
         }
     }
 public:
-    std::optional<uint64_t> focus(uint64_t now)const{
-        for(auto& p:heldPed)if(p.deadline>now)return p.party;
-        return {};
-    }
     void clearPed(){
         sentPed.clear();heldPed.clear();heldManager=0;
     }
@@ -346,7 +343,7 @@ public:
                 auto& c=q->line;
                 if(c.position>=c.end)p.deadline=trace.now;
                 else p.deadline=std::min(p.deadline,trace.now+(c.end-c.position));
-                if(!p.party&&q->party&&heldPed.size()==1)p.party=q->party;
+                if(!p.party&&q->party)p.party=q->party;
             }
             if(native&&originals.contains(p.line.plain)){
                 trace.event("native_same_text",p.line);p.deadline=trace.now;
@@ -359,21 +356,20 @@ public:
         std::vector<Ticket*> render;
         for(auto& p:heldPed)render.push_back(&p);
         for(auto p:options)if(!holding(p->line.token))render.push_back(p);
-        std::sort(render.begin(),render.end(),[&](auto a,auto b){
+        // Reserve space for confirmed sentences in first-visible order. The
+        // current distance vote only governs new admissions, never these tails.
+        std::sort(render.begin()+heldPed.size(),render.end(),[](auto a,auto b){
             if(a->line.kind!=b->line.kind)return a->line.kind<b->line.kind;
-            bool keepA=holding(a->line.token),keepB=holding(b->line.token);
-            if(keepA!=keepB)return keepA;
             return a->line.token<b->line.token;
         });
-        std::string text;
+        size_t bytes=0;
         std::vector<Choice> nextLines;
-        uint32_t duration=0,npcCount=0;
+        uint32_t duration=0;
         std::vector<Ticket> nextPed;
-        auto locked=focus(trace.now);
+        std::optional<uint64_t> admitting; // zero is the ungrouped pool
         for(auto p:render){
             const auto& c=p->line;
             bool keep=holding(c.token);
-            if(c.kind==1&&!keep&&locked&&p->party!=*locked)continue;
             if(p->done)continue;
             if(p->resume&&native)continue;
             p->resume=false;
@@ -396,26 +392,39 @@ public:
             if(!contains(c.token)&&c.end-c.position<30){
                 p->done=true;trace.event("too_late",c);continue;
             }
-            if(std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){
+            if(!keep&&std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){
                 return x.cue==c.cue&&x.id==c.id&&(std::max(x.position,c.position)-std::min(x.position,c.position))<100;
             }))continue;
-            if(c.kind==1&&npcCount>=3){
-                if(!p->waiting)trace.event("npc_limit",c);
-                p->waiting=true;continue;
+            if(c.kind==1&&!keep){
+                if(!admitting)admitting=p->party;
+                if(*admitting!=p->party)continue;
+                auto occupied=std::count_if(nextPed.begin(),nextPed.end(),
+                    [&](const Ticket& q){return q.party==p->party;});
+                if(nextPed.size()>=pedLimit||size_t(occupied)>=partyLimit){
+                    if(!p->waiting)trace.event("npc_limit",c);
+                    p->waiting=true;continue;
+                }
             }
-            if(text.size()+c.text.size()+(text.empty()?0:3)>999){
+            size_t combined=bytes+c.text.size()+(nextLines.empty()?0:3);
+            if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
                 p->waiting=true;continue;
             }
-            if(!text.empty())text+="~n~";
-            text+=c.text;
-            if(c.kind==1)++npcCount;
+            bytes=combined;
             nextLines.push_back(c);
             // Never extend the original expiry when a different speaker joins.
             auto end=trace.now+c.end-c.position;
             if(!p->deadline||end<p->deadline)p->deadline=end;
             if(c.kind==1)nextPed.push_back(*p);
             duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-trace.now));
+        }
+        // Keep police, pedestrians, programmes and lyrics in their usual order.
+        std::stable_sort(nextLines.begin(),nextLines.end(),[](auto& a,auto& b){return a.kind<b.kind;});
+        std::string text;
+        text.reserve(bytes);
+        for(auto& c:nextLines){
+            if(!text.empty())text+="~n~";
+            text+=c.text;
         }
         auto now=int64_t(trace.now)*1000;
         if(own_){
