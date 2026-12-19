@@ -129,7 +129,7 @@ struct Layer {
         auto [x,y,w,h]=box;
         if(hud.draw_rect&&a.backdrop)hud.draw_rect(hud.ctx,x-3,y,w+6,h,0.02f,0.03f,0.05f,a.backdrop*.01f,4);
         if(!api.draw(api.ctx,id,x,y,w,h,1,1,1,1)){clear(api);return false;}
-        if(selected&&hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,x-3,y,w+6,h,.3f,.85f,1,1,4,2);
+        if(selected&&hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,x-3,y,w+6,h,1,1,1,1,2,2);
         return true;
     }
 };

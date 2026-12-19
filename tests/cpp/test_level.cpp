@@ -104,38 +104,20 @@ static void checkPolicy(){
     Runtime panel;
     constexpr int initialDb[]={-35,-37,-35,-40};
     for(U i=0;i<4;++i)assert(panel.live.thresholds[i].db==initialDb[i]);
-    auto key=[&](bool local,bool f,bool up,bool down,bool home,bool reset,bool capture){
-        return panel.controls(local,f,up,down,home,reset,capture);
-    };
-    assert(!key(true,true,false,false,false,false,false)&&panel.panel&&!panel.session);
-    assert(!key(true,true,false,false,false,false,true));
-    panel.testMode=true;
-    key(true,true,true,false,false,false,false);
-    key(true,false,true,false,false,false,false);
-    assert(panel.live.thresholds[0].db==-34);
-    key(false,false,false,true,false,false,false);
-    assert(panel.live.thresholds[0].db==-34);
-    key(true,false,false,false,true,false,false);
-    assert(!panel.live.thresholds[0].enabled);
-    assert(key(true,false,false,false,false,true,true));
-    assert(panel.live.thresholds[0].enabled&&panel.live.thresholds[0].db==-35);
-    assert(!key(true,true,false,false,false,false,true)&&!panel.panel);
-    assert(panel.live.thresholds[3].db==-40);
-    auto input=[&](P now,int dir,bool reset=false,bool f11=false){
-        panel.controls(true,f11,dir==1,dir==-1,false,reset,false,dir==2,dir==-2,now);
-    };
-    input(950,0); // release F11 before the next key press
-    input(1000,0,false,true);assert(panel.panel);
-    input(1050,2);input(1100,2);assert(panel.live.selected==3);
-    input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-41);
-    input(1620,-1);assert(panel.live.thresholds[3].db==-42&&panel.live.thresholds[0].db==-35);
-    input(1800,0,true);assert(panel.live.thresholds[3].db==-40);
-    for(U i=0;i<4;++i){
-        input(1900+100*i,-2);assert(panel.live.selected==i);
-        input(1950+100*i,1);assert(panel.live.thresholds[i].db==initialDb[i]+1);
-        input(1980+100*i,0,true);assert(panel.live.thresholds[i].db==initialDb[i]);
+    panel.controls(true,true);
+    assert(panel.panel&&!panel.session);
+    panel.controls(true,true);assert(panel.panel);
+    panel.setLimit(-34);assert(panel.live.thresholds[0].db==-34);
+    panel.setLimit(0,true);
+    for(auto& v:panel.live.thresholds)assert(!v.enabled);
+    for(U i=0;i<4;i++){
+        panel.live.selected=i;
+        panel.setLimit(initialDb[i]+1);
+        assert(panel.live.thresholds[i].db==initialDb[i]+1);
+        panel.setLimit(initialDb[i]+1,false,true);
+        assert(panel.live.thresholds[i].db==initialDb[i]);
     }
-    input(2400,0,false,true);assert(!panel.panel);
+    panel.controls(true,false);panel.controls(true,true);assert(!panel.panel);
     std::cout<<"PASS independent attack, release, gap, cue turnover and F11 settings\n";
 }
 static void checkIntegration(){

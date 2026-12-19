@@ -163,8 +163,8 @@ static void simulatedHost(fs::path root){
  fs::remove(config);
  r.process(t,true);assert(!r.session&&!simulation.calls&&simulation.status.find("unsupported")!=std::string::npos);
  simulation.supported=true;
- assert(!r.controls(true,true,false,false,false,false,false)&&r.panel&&!r.session);
- r.controls(true,false,true,false,false,false,false);
+ r.controls(true,true);assert(r.panel&&!r.session);
+ r.setLimit(-34);
  r.status(t,"ready");
  assert(simulation.status.find("\"panel\":1")!=std::string::npos);
  assert(simulation.status.find("\"threshold\":-34")!=std::string::npos);
@@ -183,8 +183,8 @@ static void simulatedHost(fs::path root){
  host=nullptr;std::cout<<"PASS repeated ASI sessions, unsupported build, F11 status events\n";
 }
 static void testRecording(const fs::path& root){
- Runtime r;r.testMode=true;r.audio(true,true,true);assert(!r.rec&&r.panel);
- r.audio(true,true,true);assert(!r.rec);r.audio(false,true,true);
+ Runtime r;r.testMode=true;r.audio(true,true,true);assert(!r.rec&&!r.panel);
+ r.panel=true;
  r.audio(true,false,true);assert(!r.rec);r.audio(false,true,true);
  r.audio(true,true,false);assert(!r.rec);
  auto path=root/"calibration";fs::create_directory(path);

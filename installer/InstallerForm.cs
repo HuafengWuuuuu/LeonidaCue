@@ -74,7 +74,7 @@ internal sealed class InstallerForm:Form {
         if(Target==null)return;
         zip.Text="自动复用本地资源，缺失或校验失败时从 GitHub 下载 v1.2.0";
         status.Text=(File.Exists(Target.At(Setup.Files[5]))?"已找到字幕包，安装前将校验。":"首次安装将自动下载约 127 MiB，已有有效索引可离线使用。")+
-            "\r\n进游戏按 F11 打开面板，再按 L 调整各类字幕的位置、大小和对齐方式。";
+            "\r\n进游戏按 F11 打开面板，点击「编辑字幕布局」调整各类字幕的位置、大小和对齐方式。";
     }
     async void Run(int op){
         var runner=Target;
@@ -87,7 +87,7 @@ internal sealed class InstallerForm:Form {
             string result=await Task.Run(delegate{
                 if(op==0)return "检查通过。游戏目录为 "+runner.Check(pack);
                 Setup.Change(runner,pack,op==1,msg=>BeginInvoke(new Action(()=>status.Text=msg)));
-                return op==1?"已回滚。":"安装完成。进游戏按 F11，再按 L 编辑字幕布局。";
+                return op==1?"已回滚。":"安装完成。进游戏按 F11，点击「编辑字幕布局」。";
             });
             if(op!=0){LoadRunner();runners.Refresh();}
             status.Text=result;

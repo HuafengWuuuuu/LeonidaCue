@@ -1,58 +1,50 @@
 #pragma once
+#include <format>
 namespace lc {
-struct RepeatKey {
-    P next{},began{};
-    bool pressed{};
-    bool hit(bool down,P now,bool repeat=true){
-        if(!down){pressed=false;return false;}
-        if(!pressed){pressed=true;began=now;next=now+420;return true;}
-        if(!repeat||now<next)return false;
-        next=now+(now-began>=1400?80:145);return true;
+struct MenuInput {
+    using Set=void(VISE_CALL*)(int);
+    Set capture{},menuOpen{};
+    bool owns{},pressed{},escape{};
+    menu::Pointer pos;
+    menu::Hit drag;
+    struct Point{float x{},y{};} start;
+    caption::Anchor original;
+    bool tools{};
+    void release(){
+        if(owns){capture(0);menuOpen(0);}
+        owns=false;pressed=false;drag={};tools=false;
+    }
+    void acquire(const vise_host_api_v1* host){
+        if(owns||!host)return;
+        int32_t busy=0;
+        if(host->is_menu_open&&host->is_menu_open(host->ctx,&busy)==VISE_OK&&busy)return;
+        auto dll=GetModuleHandleW(L"vise_core.dll");
+        if(!dll)return;
+        capture=reinterpret_cast<Set>(GetProcAddress(dll,"vise_core_set_input_capture"));
+        menuOpen=reinterpret_cast<Set>(GetProcAddress(dll,"vise_core_set_menu_open"));
+        if(!capture||!menuOpen)return;
+        pressed=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;
+        capture(1);menuOpen(1);owns=true;
     }
 };
-struct LayoutKeys {
-    bool toggle{},save{},left{},right{},up{},down{},align{},less{},more{},fast{};
-};
+inline const wchar_t* catalogMessage(U code){
+    switch(code){
+    case 0:return L"";
+    case 1:return L"正在准备本地字幕…";
+    case 2:return L"未找到字幕包，已使用本地缓存";
+    case 3:return L"缺少字幕包 pack.zh-Hans.zip";
+    case 4:return L"字幕包校验失败，已使用本地缓存";
+    case 5:return L"需要原版 v1.2.0 简体中文字幕包";
+    case 6:return L"未找到游戏目录，请配置 GameDir";
+    case 7:return L"请检查 LeonidaCue.ini 中的 GameDir";
+    case 8:return L"请检查游戏文件及版本 1.0.2.1";
+    case 11:return L"无法启动 LeonidaCatalog.exe";
+    default:return L"请检查游戏版本、目录和文件权限";
+    }
+}
 struct LayoutEditor {
     bool active{};
-    U message{}; // 1 saved, 2 cancelled, 3 write error, 4 HUD unavailable
+    U message{};
     CaptionDisplay::Layout original{};
-    RepeatKey held[9]{};
-    bool input(CaptionDisplay* display,bool panel,bool local,P now,U selected,
-               const LayoutKeys& input,const bool* hits){
-        bool down[]={input.toggle,input.save,input.left,input.right,input.up,input.down,input.align,input.less,input.more};
-        bool press[9]{};
-        for(int i=0;i<9;i++)press[i]=held[i].hit(down[i],now,i>=2&&i!=6)&&local&&panel;
-        if(!active){
-            if(!panel)message=0;
-            if(!press[0])return false;
-            if(!display||!display->ready()){message=4;return true;}
-            original=display->anchors;active=true;message=0;
-        }else if(!display||!local||!panel||press[0]||!display->ready()){
-            if(display){display->anchors=original;display->preview(-1);}
-            active=false;message=display&&display->ready()?2:4;
-            return true;
-        }else if(press[1]){
-            if(display->save()){active=false;message=1;display->preview(-1);}
-            else message=3;
-            return true;
-        }else{
-            auto& a=display->anchors[selected];
-            int step=input.fast?5:1;
-            int dx=int(press[3])-int(press[2]),dy=int(press[5])-int(press[4]);
-            int scale=int(hits[0])-int(hits[1]),opacity=int(press[8])-int(press[7]);
-            if(hits[2])a.custom=!a.custom;
-            else if(hits[3]){bool mode=a.custom;a=caption::defaults[selected];a.custom=mode;}
-            else if(dx||dy||scale||opacity||press[6]){
-                a.custom=true;
-                a.x=std::clamp(a.x+dx*step,1,99);a.y=std::clamp(a.y+dy*step,1,99);
-                a.scale=std::clamp(a.scale+5*scale,50,200);
-                a.backdrop=std::clamp(a.backdrop+5*opacity,0,100);
-                if(press[6])a.align=(a.align+1)%3;
-            }
-        }
-        display->preview(int(selected));
-        return true;
-    }
 };
 }

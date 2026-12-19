@@ -1,6 +1,7 @@
 #pragma once
 #include "cue.hpp"
 #include "hud.hpp"
+#include "menu.hpp"
 #include <atomic>
 #include <mutex>
 #include <chrono>
@@ -87,6 +88,17 @@ public:
         std::lock_guard guard(lock);
         positions=anchors;editing=selected>=0&&selected<4?selected:-1;
     }
+    bool setPanel(menu::Model model){
+        std::lock_guard guard(lock);
+        panelModel=std::move(model);
+        return registered&&ready()&&!panelFailed;
+    }
+    menu::Frame geometry(menu::Pointer point){
+        std::lock_guard guard(lock);
+        pointer=point;
+        return frame;
+    }
+    bool interactive()const{return registered&&ready()&&!panelFailed;}
     void publish(std::vector<Row> rows,uint64_t now){
         if(rows.empty()&&current.empty())return;
         current=std::move(rows);
@@ -110,6 +122,7 @@ public:
         std::lock_guard guard(renderLock);
         registered=false;failed=true;
         for(auto& layer:layers)layer.clear(canvas);
+        panelLayer.clear(canvas);
     }
 private:
     static constexpr const wchar_t* names[]={L"Police",L"NPC",L"Radio",L"Music"};
@@ -127,6 +140,11 @@ private:
     caption::CanvasApi canvas{};
     std::mutex renderLock;
     std::array<caption::Layer,4> layers;
+    menu::Surface panelLayer;
+    menu::Model panelModel;
+    menu::Frame frame;
+    menu::Pointer pointer;
+    std::atomic_bool panelFailed{};
     static void VISE_CALL callback(void* user,const vise_draw_api_v1* draw) noexcept{
         auto& self=*static_cast<CaptionDisplay*>(user);
         try{
@@ -143,9 +161,13 @@ private:
         uint64_t now=clockMs();beat=now;
         std::vector<Row> rows;
         Layout style;int focus;
+        menu::Model model;menu::Pointer cursor;
+        menu::Frame geometry{draw.viewport_width,draw.viewport_height};
         {
             std::lock_guard guard(lock);
-            if(pending.empty()&&editing<0){painted.clear();return;}
+            if(!panelFailed)model=panelModel;
+            cursor=pointer;
+            if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};painted.clear();return;}
             style=positions;focus=editing;
             if(now<=last+300)for(auto& row:pending)
                 if(row.kind<4&&style[row.kind].custom&&row.until>now)rows.push_back(row);
@@ -174,7 +196,26 @@ private:
             if(!layers[i].paint(canvas,draw,style[i],text[i],i==focus,box)){
                 failed=true;shown.clear();break;
             }
+            geometry.captions[i]=box;
+            if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w})for(float y:{box.y,box.y+box.h})
+                draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);
         }
-        std::lock_guard guard(lock);painted=std::move(shown);
+        if(model.page!=menu::Page::Hidden){
+            try{
+                if(!panelLayer.draw(canvas,model,cursor,geometry))panelFailed=true;
+                if(cursor.x>=0&&cursor.y>=0&&model.mouse){
+                    auto x=cursor.x*geometry.vw,y=cursor.y*geometry.vh;
+                    auto hit=geometry.hit(x,y,model.selected);
+                    if(hit.action!=menu::Action::None&&hit.action!=menu::Action::Move&&draw.draw_rect_outline){
+                        auto b=hit.area;draw.draw_rect_outline(draw.ctx,b.x,b.y,b.w,b.h,1,1,1,.9f,2,1);
+                    }
+                    if(cursor.draw&&draw.draw_rect){
+                        draw.draw_rect(draw.ctx,x-6,y-6,12,12,.01f,.05f,.1f,1,6);
+                        draw.draw_rect(draw.ctx,x-4,y-4,8,8,1,1,1,1,4);
+                    }
+                }
+            }catch(...){panelFailed=true;}
+        }
+        std::lock_guard guard(lock);painted=std::move(shown);frame=std::move(geometry);
     }
 };
