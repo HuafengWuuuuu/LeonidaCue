@@ -30,9 +30,10 @@ def build_installer(output: Path, app: Path | None = None) -> None:
     source = sorted((root / "installer").glob("*.cs"))
     run_checked([
         find_csc(), "/nologo", "/platform:x64", "/optimize+", "/codepage:65001",
-        "/target:exe", "/r:System.Web.Extensions.dll", "/r:System.Windows.Forms.dll",
+        "/target:exe", "/main:Setup", "/r:System.IO.Compression.dll",
+        "/r:System.Web.Extensions.dll", "/r:System.Windows.Forms.dll",
         "/r:System.Drawing.dll", f"/out:{output / 'LeonidaInstaller.exe'}",
-        *resources, root / "src/catalog/GamePath.cs", *source,
+        *resources, *sorted((root / "src/catalog").glob("*.cs")), *source,
     ])
 
 

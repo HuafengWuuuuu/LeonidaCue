@@ -43,7 +43,7 @@ python scripts/test.py --installer
 - `--replay` 额外读取本机构建目录里的 `replay.txt`。
 - 历史数据对照需要本机配置 `gameSub` 对应目录下的 `music/tracks.sqlite` 和 `radio/tracks.sqlite`。缺少这两个文件时，可加 `--allow-missing-tracks` 显式跳过依赖它们的对照。数据库损坏或断言失败仍会报错。
 
-## 安装检查与回滚
+## 安装检查、卸载与回滚
 
 退出游戏后，先列出启动器，再指定目标目录进行只读检查。示例中的路径需要替换为实际运行目录。
 
@@ -52,7 +52,7 @@ python scripts/install.py --list
 python scripts/install.py --target "D:\Games\VODKA\app" --verify-only
 ```
 
-确认目标无误后去掉 `--verify-only` 即可安装，改为 `--rollback` 可回退。省略 `--target` 时优先使用配置中的 `app`。可用 `--pack` 指定本地原始字幕包。安装器保留已有设置，并在写入前校验目标和安装文件。
+确认目标无误后去掉 `--verify-only` 即可安装并生成映射表。改为 `--uninstall` 可卸载并保留设置，`--rollback` 可回退上一次操作。省略 `--target` 时优先使用配置中的 `app`。可用 `--pack` 指定本地原始字幕包。安装器保留已有设置，并在写入前校验目标和安装文件。
 
 ## 导出源码
 

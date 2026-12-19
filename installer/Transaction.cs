@@ -14,7 +14,8 @@ internal static partial class Setup {
         "plugins/LeonidaCue/LeonidaCatalog.exe","plugins/LeonidaCue/MinHook-LICENSE.txt",
         "scripts/diagnostic.luau","plugins/LeonidaAudioBridge.asi","plugins/LeonidaCue/LeonidaCue.ini",
         "plugins/LeonidaCue/LICENSE.txt","plugins/LeonidaCue/THIRD_PARTY_NOTICES.md",
-        "plugins/LeonidaCue/pack.zh-Hans.zip","plugins/LeonidaCue/Display.ini"
+        "plugins/LeonidaCue/pack.zh-Hans.zip","plugins/LeonidaCue/Display.ini",
+        "plugins/LeonidaCue/catalog.bin","plugins/LeonidaCue/catalog.version"
     };
     const string Store=".leonida-install";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
@@ -58,6 +59,7 @@ internal static partial class Setup {
         public string After {get;set;}
     }
     public class Journal {
+        public bool Removal {get;set;}
         public string Target {get;set;}
         public string Parent {get;set;}
         public List<Entry> Items {get;set;}
@@ -87,6 +89,13 @@ internal static partial class Setup {
         Safe(dir);
         if(ReadId(dir,"pending")!="")throw new IOException("上次安装意外中断，请先回滚。");
     }
+    internal static bool CanRestore(Runner runner){
+        if(runner==null)return false;
+        try{
+            string dir=runner.At(Store);
+            return ReadId(dir,"pending")!=""||ReadId(dir,"latest")!="";
+        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+    }
     static void Restore(Runner runner,string dir,string id,bool interrupted){
         string folder=Path.Combine(dir,id), manifest=Path.Combine(folder,"manifest.json");
         Safe(manifest);
@@ -97,7 +106,9 @@ internal static partial class Setup {
             journal.Items==null||journal.Items.Count==0||journal.Items.Select(e=>e.Index).Distinct().Count()!=journal.Items.Count)
             throw new IOException("回滚记录与所选目录不符。");
         foreach(var item in journal.Items){
-            if(item.Index<0||item.Index>=Files.Length||String.IsNullOrEmpty(item.After))throw new IOException("回滚项目无效。");
+            if(item.Index<0||item.Index>=Files.Length||
+               (journal.Removal?(item.After!=null||String.IsNullOrEmpty(item.Before)):String.IsNullOrEmpty(item.After)))
+                throw new IOException("回滚项目无效。");
             string current=Snapshot(runner.At(Files[item.Index]));
             if(current!=item.After && current!=item.Before)throw new IOException("文件已被外部修改，保留现状 "+Files[item.Index]);
             if(item.Before!=null && Snapshot(Path.Combine(folder,item.Index+".bak"))!=item.Before)
@@ -128,10 +139,13 @@ internal static partial class Setup {
         return String.Join("|",files.Select(n=>File.Exists(runner.At(n))?Hash(runner.At(n)):"-")
             .Concat(entries.Select(path=>Path.GetFileName(path)+"="+Hash(path))));
     }
-    static void Commit(Runner runner,string pack,bool rollback){
+    static void Commit(Runner runner,string pack,bool rollback,bool remove,string game,Action<string> progress){
         runner.Stopped();
         string dir=runner.At(Store);
         Safe(dir);
+        foreach(string file in Files)Safe(runner.At(file));
+        if(remove&&!runner.Installed&&!File.Exists(runner.At(Files[0])))
+            throw new IOException("未找到已安装的 Leonida Cue。");
         if(!rollback){CheckState(runner);}
         else if(!Directory.Exists(dir))throw new IOException("此目录还没有回滚点。");
         Directory.CreateDirectory(dir);
@@ -145,46 +159,95 @@ internal static partial class Setup {
                 return;
             }
             CheckState(runner);
-            string host=HostState(runner),id=Guid.NewGuid().ToString("N"),folder=Path.Combine(dir,id);
-            var data=Payload(runner,pack);
-            var journal=new Journal{Target=runner.Root,Parent=previous,Items=new List<Entry>()};
-            foreach(var pair in data.OrderBy(p=>p.Key==3?10:p.Key)){
-                string old=Snapshot(runner.At(Files[pair.Key])),next=pair.Key==PackIndex?Catalog.PackHash:Digest(pair.Value);
-                if(old!=next)journal.Items.Add(new Entry{Index=pair.Key,Before=old,After=next});
-            }
-            if(journal.Items.Count==0)return;
-            Directory.CreateDirectory(folder);
-            // Stage and validate every replacement and backup before touching the first live file.
-            foreach(var item in journal.Items){
-                string dest=runner.At(Files[item.Index]), stem=Path.Combine(folder,item.Index.ToString());
-                Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                if(item.Before!=null){
-                    File.Copy(dest,stem+".bak");
-                    if(Hash(stem+".bak")!=item.Before)throw new IOException("备份校验失败 "+dest);
-                }
-                if(item.Index==PackIndex){
-                    using(var src=new FileStream(pack,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-                    using(var dst=new FileStream(stem+".new",FileMode.CreateNew,FileAccess.Write))src.CopyTo(dst);
-                }else File.WriteAllBytes(stem+".new",data[item.Index]);
-                if(Hash(stem+".new")!=item.After)throw new IOException("暂存校验失败 "+dest);
-            }
-            File.WriteAllText(Path.Combine(folder,"manifest.json"),new JavaScriptSerializer().Serialize(journal),Utf8);
-            runner.Stopped();
-            Point(dir,"pending",id);
+            string id=Guid.NewGuid().ToString("N"),work=Path.Combine(dir,"work-"+id);
+            var journal=new Journal{Target=runner.Root,Parent=previous,Removal=remove,Items=new List<Entry>()};
+            var data=remove?new Dictionary<int,byte[]>():Payload(runner,pack);
             try{
-                foreach(var item in journal.Items){
-                    string dest=runner.At(Files[item.Index]);
-                    if(Snapshot(dest)!=item.Before)throw new IOException("安装期间文件发生变化 "+dest);
-                    Replace(Path.Combine(folder,item.Index+".new"),dest);
-                    if(Snapshot(dest)!=item.After)throw new IOException("写入校验失败 "+dest);
+                string script=runner.At(Files[2]);
+                if(File.Exists(script)&&!File.ReadAllText(script).Contains("leonida.bridge.status"))
+                    throw new IOException("diagnostic.luau 属于其他程序，已保留原文件。请先确认文件归属。");
+                if(remove){
+                    // Disable the ASI first. Keep both user INIs and unrelated files.
+                    foreach(int i in new[]{3,2,0,1,5,6,7,9,10}){
+                        string old=Snapshot(runner.At(Files[i]));
+                        if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old});
+                    }
+                }else{
+                    if(!runner.Indexed()){
+                        progress("正在准备字幕映射表…");
+                        Directory.CreateDirectory(work);
+                        Catalog.Generate(pack??runner.At(Files[PackIndex]),game,work,progress);
+                        data[9]=data[10]=null;
+                    }else progress("已校验现有字幕映射表，直接复用。");
+                    foreach(var pair in data.OrderBy(p=>p.Key==3?Files.Length:p.Key)){
+                        int i=pair.Key;
+                        string old=Snapshot(runner.At(Files[i]));
+                        string next=i==PackIndex?Catalog.PackHash:i>=9?Hash(Path.Combine(work,Path.GetFileName(Files[i]))):Digest(pair.Value);
+                        if(old!=next)journal.Items.Add(new Entry{Index=i,Before=old,After=next});
+                    }
                 }
-                if(host!=HostState(runner))throw new IOException("启动器文件发生变化。");
-                Point(dir,"latest",id);Point(dir,"pending","");
-            }catch(Exception error){
-                try{Restore(runner,dir,id,true);}
-                catch(Exception restore){throw new IOException(error.Message+" 恢复未完成，请保留备份并重试回滚。"+restore.Message);}
-                throw new IOException("已自动恢复原文件。"+error.Message);
+                if(journal.Items.Count==0)return;
+                progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");
+                try{Apply(runner,dir,id,work,pack,data,journal);}
+                catch{
+                    // Only discard staging for a transaction that was never
+                    // committed or has already been completely recovered.
+                    string failed=Path.Combine(dir,id);
+                    if(Directory.Exists(failed)&&ReadId(dir,"pending")!=id&&ReadId(dir,"latest")!=id){
+                        foreach(var item in journal.Items){
+                            File.Delete(Path.Combine(failed,item.Index+".new"));
+                            File.Delete(Path.Combine(failed,item.Index+".bak"));
+                        }
+                        File.Delete(Path.Combine(failed,"manifest.json"));
+                        Directory.Delete(failed);
+                    }
+                    throw;
+                }
+            }finally{
+                if(Directory.Exists(work)){
+                    foreach(string file in new[]{"catalog.bin","catalog.version","part.sqlite","cues","text"})
+                        File.Delete(Path.Combine(work,file));
+                    Directory.Delete(work);
+                }
             }
+        }
+    }
+    static void Apply(Runner runner,string dir,string id,string work,string pack,Dictionary<int,byte[]> data,Journal journal){
+        string host=HostState(runner),folder=Path.Combine(dir,id);
+        Directory.CreateDirectory(folder);
+        // Stage and validate every replacement and backup before touching the first live file.
+        foreach(var item in journal.Items){
+            string dest=runner.At(Files[item.Index]), stem=Path.Combine(folder,item.Index.ToString());
+            Directory.CreateDirectory(Path.GetDirectoryName(dest));
+            if(item.Before!=null){
+                File.Copy(dest,stem+".bak");
+                if(Hash(stem+".bak")!=item.Before)throw new IOException("备份校验失败 "+dest);
+            }
+            if(journal.Removal)continue;
+            if(item.Index>=9)File.Move(Path.Combine(work,Path.GetFileName(dest)),stem+".new");
+            else if(item.Index==PackIndex){
+                using(var src=new FileStream(pack,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                using(var dst=new FileStream(stem+".new",FileMode.CreateNew,FileAccess.Write))src.CopyTo(dst);
+            }else File.WriteAllBytes(stem+".new",data[item.Index]);
+            if(Hash(stem+".new")!=item.After)throw new IOException("暂存校验失败 "+dest);
+        }
+        File.WriteAllText(Path.Combine(folder,"manifest.json"),new JavaScriptSerializer().Serialize(journal),Utf8);
+        runner.Stopped();
+        Point(dir,"pending",id);
+        try{
+            foreach(var item in journal.Items){
+                string dest=runner.At(Files[item.Index]);
+                if(Snapshot(dest)!=item.Before)throw new IOException("安装期间文件发生变化 "+dest);
+                if(journal.Removal)File.Delete(dest);
+                else Replace(Path.Combine(folder,item.Index+".new"),dest);
+                if(Snapshot(dest)!=item.After)throw new IOException("写入校验失败 "+dest);
+            }
+            if(host!=HostState(runner))throw new IOException("启动器文件发生变化。");
+            Point(dir,"latest",id);Point(dir,"pending","");
+        }catch(Exception error){
+            try{Restore(runner,dir,id,true);}
+            catch(Exception restore){throw new IOException(error.Message+" 恢复未完成，请保留备份并重试回滚。"+restore.Message);}
+            throw new IOException("已自动恢复原文件。"+error.Message);
         }
     }
 }

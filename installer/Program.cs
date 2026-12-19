@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Collections.Generic;
 using System.Windows.Forms;
@@ -10,6 +11,18 @@ using System.Web.Script.Serialization;
 
 // Compile with the same path resolver and resource profile as the catalog helper.
 internal sealed partial class Catalog {
+    internal static void Generate(string pack,string game,string work,Action<string> progress){
+        string file=Path.Combine(work,"catalog.bin");
+        // Automatic downloads keep the validated temporary ZIP open with
+        // DeleteOnClose until all staging and file checks have finished.
+        using(var input=new FileStream(pack,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+            if(Digest(input)!=PackHash)throw new IOException("字幕包校验失败。");
+            input.Position=0;
+            using(var zip=new ZipArchive(input,ZipArchiveMode.Read))
+                new Catalog().Build(zip,Path.Combine(game,"audio.rpf"),work,file,progress);
+        }
+        File.WriteAllText(Path.Combine(work,"catalog.version"),Profile+" "+PackHash+" "+Digest(file),Utf8);
+    }
     internal static string Resolve(string runner) {
         root=Path.Combine(runner,"plugins","LeonidaCue");
         string game;
@@ -26,6 +39,12 @@ internal sealed class Runner {
         return Kind+(File.Exists(At(Setup.Files[3]))?"   ·   已安装     ":"   ·   未安装     ")+Root;
     }
     internal string At(string relative){return Path.Combine(Root,relative);}
+    internal bool Installed {get{return File.Exists(At(Setup.Files[3]));}}
+    internal bool Indexed(){
+        string cache=At(Setup.Files[9]),stamp=At(Setup.Files[10]);
+        return File.Exists(stamp)&&File.Exists(cache)&&new FileInfo(stamp).Length<512&&
+            File.ReadAllText(stamp)==Catalog.Profile+" "+Catalog.PackHash+" "+Setup.Hash(cache);
+    }
     internal static IEnumerable<Runner> Discover(string hint){
         var found=new Dictionary<string,Runner>(StringComparer.OrdinalIgnoreCase);
         Action<string> probe=delegate(string path){
@@ -98,9 +117,7 @@ internal sealed class Runner {
         }
         string zip=At(Setup.Files[Setup.PackIndex]);
         if(File.Exists(zip))return Setup.Hash(zip)!=Catalog.PackHash;
-        string cache=At("plugins/LeonidaCue/catalog.bin"), stamp=At("plugins/LeonidaCue/catalog.version");
-        return !File.Exists(stamp)||!File.Exists(cache)||
-               File.ReadAllText(stamp)!=Catalog.Profile+" "+Catalog.PackHash+" "+Setup.Hash(cache);
+        return !Indexed();
     }
     internal string Check(string pack){
         string game=CheckHost();
@@ -131,9 +148,9 @@ internal static partial class Setup {
                 string opt=args[i];
                 if(opt=="--target" && i+1<args.Length)target=args[++i];
                 else if(opt=="--pack" && i+1<args.Length)pack=Path.GetFullPath(args[++i]);
-                else if(action==null && new[]{"--list","--verify","--install","--rollback"}.Contains(opt))action=opt;
+                else if(action==null && new[]{"--list","--verify","--install","--rollback","--uninstall"}.Contains(opt))action=opt;
                 else if(opt=="--help"){
-                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback] [--target folder] [--pack zip]");
+                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder] [--pack zip]");
                     return 0;
                 }else throw new ArgumentException("参数错误 "+opt);
             }
@@ -143,9 +160,11 @@ internal static partial class Setup {
             if(choices.Count!=1 || action==null)throw new IOException("请指定一个启动器目录及操作，详见 --help。");
             var selected=choices[0];
             if(action=="--rollback")Change(selected,null,true);
+            else if(action=="--uninstall")Uninstall(selected);
             else if(action=="--install")Change(selected,pack,false);
             else{
                 Console.WriteLine(selected.Check(pack));
+                Console.WriteLine(selected.Indexed()?"Catalog ready":"Catalog will be generated during installation");
 
                 foreach(var pair in Payload(selected,pack)){
                     string dest=selected.At(Files[pair.Key]);

@@ -142,12 +142,14 @@ internal sealed partial class Catalog {
             if(db!=IntPtr.Zero)sqlite3_close(db);
         }
     }
-    void Build(ZipArchive zip,string archive,string work,string output) {
+    void Build(ZipArchive zip,string archive,string work,string output,Action<string> progress=null) {
         string[] names={"police_unified","npc","radio","music"};
+        string[] labels={"警务语音","路人对话","电台节目","歌曲歌词"};
         string rowsFile=Path.Combine(work,"cues"),poolFile=Path.Combine(work,"text");
         using(var rows=new BinaryWriter(File.Create(rowsFile)))
         using(var pool=new BinaryWriter(File.Create(poolFile))) {
             for(int k=0;k<4;k++) {
+                if(progress!=null)progress("正在整理"+labels[k]+"  ·  "+(k+1)+" / 6");
                 string db=Path.Combine(work,"part.sqlite");
                 using(var src=zip.GetEntry("zh-Hans/"+names[k]+".sqlite").Open())
                 using(var dst=File.Create(db))src.CopyTo(dst);
@@ -156,7 +158,9 @@ internal sealed partial class Catalog {
             }
         }
         Check(total==1263234,"Unexpected cue count");
+        if(progress!=null)progress("正在关联游戏音频与台词  ·  5 / 6");
         Bind(archive);
+        if(progress!=null)progress("正在生成并校验字幕映射表  ·  6 / 6");
         links.Sort(delegate(byte[] x,byte[] y) {
             for(int i=0;i<80;i++)if(x[i]!=y[i])return x[i]-y[i];
             return 0;

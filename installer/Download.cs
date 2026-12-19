@@ -8,18 +8,23 @@ internal static partial class Setup {
     const long PackBytes=133281565L;
     internal static void Change(Runner runner,string pack,bool rollback,Action<string> progress=null){
         runner.Stopped();
+        if(progress==null)progress=Console.WriteLine;
+        string game=null;
         if(!rollback){
-            runner.CheckHost();CheckState(runner);
+            game=runner.CheckHost();CheckState(runner);
             if(runner.NeedsDownload(pack)){
                 string tmp=Path.Combine(Path.GetTempPath(),"LeonidaCue-"+Guid.NewGuid().ToString("N")+".zip");
                 using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read|FileShare.Delete,65536,FileOptions.DeleteOnClose)){
                     Download(output,progress);
-                    Commit(runner,tmp,false);
+                    Commit(runner,tmp,false,false,game,progress);
                 }
                 return;
             }
         }
-        Commit(runner,pack,rollback);
+        Commit(runner,pack,rollback,false,game,progress);
+    }
+    internal static void Uninstall(Runner runner,Action<string> progress=null){
+        Commit(runner,null,false,true,null,progress??Console.WriteLine);
     }
     static void Download(FileStream output,Action<string> progress){
         if(progress==null)progress=Console.WriteLine;

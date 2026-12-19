@@ -67,7 +67,7 @@ def main() -> None:
         write(mod / "LeonidaCatalog.exe", "old")
         write(bin_dir / "scripts/other.luau", "other")
         write(asi, "old")
-        protected = [mod / "LeonidaCue.ini", mod / "Display.ini", mod / "catalog.bin", bin_dir / "scripts/other.luau"]
+        protected = [mod / "LeonidaCue.ini", mod / "Display.ini", bin_dir / "scripts/other.luau"]
         hashes = [digest(path) for path in protected]
         output = invoke(1, "--install", asi)
         assert_fixture(not (bin_dir / ".leonida-install").exists(), "bad explicit ZIP rejected", output)
@@ -86,6 +86,14 @@ def main() -> None:
                        and not (bin_dir / "scripts/diagnostic.luau").exists(),
                        "mid-commit lock and automatic recovery", output)
         output = invoke(0, "--install")
+        cache, stamp = mod / "catalog.bin", mod / "catalog.version"
+        assert_fixture(stamp.exists() and stamp.read_text().split()[-1] == digest(cache)
+                       and cache.stat().st_size > 100000000, "catalog ready before first game launch", output)
+        created = cache.stat().st_mtime_ns
+        check = subprocess.run([str(mod / "LeonidaCatalog.exe"), str(args.game / "game_scarlett_master.exe")],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        assert_fixture(check.returncode == 0 and created == cache.stat().st_mtime_ns and
+                       b"Local catalog ready" not in check.stdout, "startup reuses installer catalog", str(check.stdout))
         assert_fixture((mod / "LICENSE.txt").exists() and (mod / "THIRD_PARTY_NOTICES.md").exists(), "license notices installed", output)
         output = invoke(0, "--verify")
         assert_fixture("Update " not in output and "Same plugins/LeonidaCue/LICENSE.txt" in output,
@@ -93,8 +101,26 @@ def main() -> None:
         latest = bin_dir / ".leonida-install/latest"
         point = latest.read_text(encoding="utf-8").strip()
         output = invoke(0, "--install")
-        assert_fixture(latest.read_text(encoding="utf-8").strip() == point and [digest(path) for path in protected] == hashes,
+        assert_fixture(latest.read_text(encoding="utf-8").strip() == point and [digest(path) for path in protected] == hashes
+                       and cache.stat().st_mtime_ns == created,
                        "upgrade and repeated install preserve old settings and cache", output)
+        write(mod / "personal.txt", "keep")
+        script = bin_dir / "scripts/diagnostic.luau"
+        own_script = script.read_bytes()
+        write(script, "other plugin")
+        output = invoke(1, "--uninstall")
+        assert_fixture(asi.exists() and script.read_text() == "other plugin", "foreign script protected", output)
+        script.write_bytes(own_script)
+        with cache.open("rb"):
+            output = invoke(1, "--uninstall")
+        assert_fixture(asi.exists() and script.exists() and stamp.exists(), "interrupted uninstall restores files", output)
+        output = invoke(0, "--uninstall")
+        assert_fixture(not any(path.exists() for path in (asi, script, cache, stamp, mod / "pack.zh-Hans.zip",
+                       mod / "LeonidaCatalog.exe")) and (mod / "personal.txt").exists()
+                       and [digest(path) for path in protected] == hashes, "uninstall keeps settings and unrelated files", output)
+        output = invoke(0, "--rollback")
+        assert_fixture(asi.exists() and script.exists() and stamp.read_text().split()[-1] == digest(cache)
+                       and latest.read_text().strip() == point, "undo uninstall restores catalog and program", output)
         backup = bin_dir / ".leonida-install" / point / "3.bak"
         original = backup.read_bytes()
         backup.write_text("bad", encoding="utf-8")
@@ -102,15 +128,26 @@ def main() -> None:
         assert_fixture(digest(asi) == digest(args.build_dir / "LeonidaAudioBridge.asi"), "corrupt backup blocked", output)
         backup.write_bytes(original)
         output = invoke(0, "--rollback")
-        assert_fixture(asi.read_text() == "old" and not (bin_dir / "scripts/diagnostic.luau").exists()
+        assert_fixture(asi.read_text() == "old" and cache.read_text() == "fixture-cache" and not stamp.exists()
+                       and not (bin_dir / "scripts/diagnostic.luau").exists()
                        and (mod / "pack.zh-Hans.zip").exists(), "explicit rollback", output)
         (bin_dir / "larp.exe").rename(bin_dir / "vodka.exe")
         write(bin_dir / "launcher-config.json", json.dumps({"paths": {"gameDir": str(args.game)}}))
         output = invoke(0, "--verify")
         assert_fixture("VODKA" in output, "VODKA config", output)
+        for path in (mod / "pack.zh-Hans.zip", asi, cache, mod / "LeonidaCatalog.exe", mod / "LeonidaCue.ini", mod / "Display.ini"):
+            path.unlink()
+        output = invoke(0, "--install", args.pack)
+        assert_fixture(asi.exists() and stamp.read_text().split()[-1] == digest(cache)
+                       and digest(mod / "pack.zh-Hans.zip") == digest(args.pack)
+                       and "TestMode=0" in (mod / "LeonidaCue.ini").read_text()
+                       and not list(latest.parent.glob("work-*")), "fresh install with external pack and mapping", output)
+        output = invoke(0, "--rollback")
+        assert_fixture(not any(p.exists() for p in (cache, stamp, asi, mod / "pack.zh-Hans.zip")),
+                       "fresh install rollback removes new mapping", output)
         write(bin_dir / "larp.exe", "fixture")
         output = invoke(1, "--install")
-        assert_fixture(asi.read_text() == "old", "ambiguous runner refused", output)
+        assert_fixture(not asi.exists(), "ambiguous runner refused", output)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

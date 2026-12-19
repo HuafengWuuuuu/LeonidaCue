@@ -15,6 +15,7 @@ def main() -> None:
     modes.add_argument("--verify-only", dest="action", action="store_const", const="--verify")
     modes.add_argument("--list", dest="action", action="store_const", const="--list")
     modes.add_argument("--rollback", dest="action", action="store_const", const="--rollback")
+    modes.add_argument("--uninstall", dest="action", action="store_const", const="--uninstall")
     parser.set_defaults(action="--install")
     parser.add_argument("--pack")
     args = parser.parse_args()
