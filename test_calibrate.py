@@ -46,6 +46,14 @@ class CalibrationTests(unittest.TestCase):
         slopes = [accelerating(cm+1)-accelerating(cm) for cm in range(2400)]
         self.assertTrue(all(a < b for a,b in zip(slopes,slopes[1:])))
 
+    def test_steeper(self):
+        from distance0821 import accelerating, steeper
+        self.assertAlmostEqual(steeper(1000), 4.725)
+        self.assertAlmostEqual(steeper(2000), 28.35)
+        for cm in range(2216):
+            self.assertAlmostEqual(steeper(cm+1)-steeper(cm),
+                                   1.35*(accelerating(cm+1)-accelerating(cm)))
+
     def test_distance_precision(self):
         from distance0821 import gradual
         self.assertEqual([gradual(x) for x in (0,400,1200,1600,2000,2800)],

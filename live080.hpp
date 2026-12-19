@@ -128,10 +128,10 @@ struct Live {
         if(!base.enabled||cm==NA)return base;
         // Evaluate at the latest measured distance for every gate decision.
         // No metre buckets or switch point. The slope reaches 1 dB/m at
-        // ~12.33 m, then keeps increasing up to the normal 0 dBFS ceiling.
+        // ~10.71 m, then keeps increasing up to the normal 0 dBFS ceiling.
         const double m=double(cm)*0.01;
         const double squared=(m/10.)*(m/10.);
-        base.distanceDb=float(.25*m+squared*squared);
+        base.distanceDb=float(1.35*(.25*m+squared*squared));
         return base;
     }
     U receiverCm(const Source& s)const{

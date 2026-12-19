@@ -47,6 +47,10 @@ def accelerating(cm):
     return .25*m + (m/10)**4
 
 
+def steeper(cm):
+    return 1.35 * accelerating(cm)
+
+
 def compare(folder, curves=False):
     samples = defaultdict(list)
     for event in rows(folder/"aligned.tsv"):
@@ -55,7 +59,7 @@ def compare(folder, curves=False):
     counts = defaultdict(int)
     slopes = (4,) if curves else (2,4,6)
     ramps = CURVES if curves else ()
-    bands = defaultdict(lambda: [0]*(1+len(slopes)+len(ramps)+2*int(curves)))
+    bands = defaultdict(lambda: [0]*(1+len(slopes)+len(ramps)+3*int(curves)))
     for cue in rows(folder/"cues.tsv"):
         kind = cue["kind"]
         if not cue["visible"] or kind == "police":
@@ -86,8 +90,8 @@ def compare(folder, curves=False):
         for i,(start,end) in enumerate(ramps,1+len(slopes)):
             result[i] += any(db >= -40 + smooth(d,start,end) for db,d in pairs)
         if curves:
-            result[-2] += any(db >= -40 + gradual(d) for db,d in pairs)
-            result[-1] += any(db >= min(0, -40 + accelerating(d)) for db,d in pairs)
+            for idx, curve in enumerate((gradual, accelerating, steeper), -3):
+                result[idx] += any(db >= min(0, -40 + curve(d)) for db,d in pairs)
     return dict(counts), dict(bands)
 
 
@@ -99,7 +103,7 @@ if __name__ == "__main__":
     totals, report = compare(args.folder, args.curves)
     print("Visible", totals)
     if args.curves:
-        print("kind upper_m matched linear", *(f"S{a}-{b}" for a,b in CURVES), "0.8.23", "0.8.24")
+        print("kind upper_m matched linear", *(f"S{a}-{b}" for a,b in CURVES), "0.8.23", "0.8.24", "0.8.25")
     else:
         print("kind upper_m matched pass_2 pass_4 pass_6")
     for (kind, boundary), row in sorted(report.items()):

@@ -199,14 +199,19 @@ static void distanceGate(){
         float db=limit.effective();
         assert(limit.db==base.db&&limit.revision==base.revision);
         const double m=cm/100.;
-        const double expected=std::min(0.,-40.+m/4.+std::pow(m/10.,4));
+        const double expected=std::min(0.,-40.+1.35*(m/4.+std::pow(m/10.,4)));
         assert(std::abs(db-expected)<.00001);
         assert(cm==0||db==0||db>prior);
-        assert(db>=prior&&db-prior<.061f);
+        assert(db>=prior&&db-prior<.064f);
         prior=db;
     }
     auto limitAt=[&](U cm){return Live::distanceLimit(base,cm).effective();};
     assert(limitAt(1231)<limitAt(1232));
+    assert(std::abs(limitAt(1000)+35.275f)<.00001f);
+    assert(std::abs(limitAt(2000)+11.65f)<.00001f);
+    assert(limitAt(2215)<0&&limitAt(2216)==0);
+    assert(limitAt(1070)-limitAt(1069)<.01f);
+    assert(limitAt(1072)-limitAt(1071)>.01f);
     assert(limitAt(1232)-limitAt(1231)>limitAt(401)-limitAt(400));
     assert(limitAt(2001)-limitAt(2000)>limitAt(1601)-limitAt(1600));
     assert(limitAt(NA-1)==0.f);
@@ -248,22 +253,23 @@ static void distanceGate(){
     assert(drive(2000,.001f)); // release survives movement
     ++t.line.token;assert(!drive(2000,.001f));
     assert(!drive(2000,.005f));
-    assert(drive(2000,.03f)); // still audible above the far-field limit
-    ++t.line.token;assert(!drive(1600,.001f));
-    assert(drive(1500,.001f));
-    for(U d:{1590u,1610u,1590u,1610u})assert(drive(d,.001f));
+    assert(!drive(2000,.03f));
+    assert(drive(2000,.08f)); // still audible above the far-field limit
+    ++t.line.token;assert(!drive(1500,.001f));
+    assert(drive(1400,.001f));
+    for(U d:{1390u,1410u,1390u,1410u})assert(drive(d,.001f));
     ++t.line.token;assert(!drive(1200,.00011f));
     assert(drive(100,.00011f));
     // 4.0 and 4.4 metres have different limits even within one dB.
-    ++t.line.token;assert(!drive(440,std::pow(10.f,-38.95f/10.f)));
-    assert(drive(400,std::pow(10.f,-38.95f/10.f)));
+    ++t.line.token;assert(!drive(440,std::pow(10.f,-38.55f/10.f)));
+    assert(drive(400,std::pow(10.f,-38.55f/10.f)));
     ++t.line.token;
     const float between=std::pow(10.f,(Live::distanceLimit({},1231).effective()+
                                        Live::distanceLimit({},1232).effective())/20.f);
     assert(!drive(1232,between));
     assert(drive(1231,between)); // same source, same power, one centimetre closer
     ++t.line.token;assert(!drive(2800,.018f));
-    assert(drive(2000,.018f));
+    assert(drive(1800,.018f));
     level::running=false;
     std::cout<<"PASS distance curve, sole speaker, group and receiver binding, stale data, near/far and release\n";
 }
