@@ -35,7 +35,7 @@ internal static partial class Setup {
         if(Directory.Exists(path))throw new IOException("文件路径被目录占用 "+path);
         return File.Exists(path)?Hash(path):null;
     }
-    static Dictionary<int,byte[]> Payload(Runner runner,string pack,string layout){
+    static Dictionary<int,byte[]> Payload(Runner runner,string pack){
         var data=new Dictionary<int,byte[]>();
         for(int i=0;i<=4;i++){
             // Existing settings, comments and encoding are left byte-for-byte intact.
@@ -47,7 +47,7 @@ internal static partial class Setup {
             }
         }
         if(pack!=null && Snapshot(runner.At(Files[5]))!=Catalog.PackHash)data[5]=null;
-        if(layout!=null)data[6]=Utf8.GetBytes(layout);
+
         return data;
     }
     public class Entry {
@@ -123,7 +123,7 @@ internal static partial class Setup {
             "xinput1_4.dll","plugins/vise-luau.asi","bindings.ini","launch.ps1","../game-dir.txt","../options.ini"}
             .Select(n=>File.Exists(runner.At(n))?Hash(runner.At(n)):"-"));
     }
-    static void Commit(Runner runner,string pack,string layout,bool rollback){
+    static void Commit(Runner runner,string pack,bool rollback){
         runner.Stopped();
         string dir=runner.At(Store);
         Safe(dir);
@@ -141,7 +141,7 @@ internal static partial class Setup {
             }
             CheckState(runner);
             string host=HostState(runner),id=Guid.NewGuid().ToString("N"),folder=Path.Combine(dir,id);
-            var data=Payload(runner,pack,layout);
+            var data=Payload(runner,pack);
             var journal=new Journal{Target=runner.Root,Parent=previous,Items=new List<Entry>()};
             foreach(var pair in data.OrderBy(p=>p.Key==3?10:p.Key)){
                 string old=Snapshot(runner.At(Files[pair.Key])),next=pair.Key==5?Catalog.PackHash:Digest(pair.Value);

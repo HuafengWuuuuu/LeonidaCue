@@ -372,6 +372,10 @@ public:
         });
         size_t bytes=0;
         std::vector<CaptionDisplay::Row> overlay;
+        const bool hudReady=display.ready();
+        auto customKind=[&](unsigned kind){
+            return hudReady&&kind<display.anchors.size()&&display.anchors[kind].custom;
+        };
         std::vector<Choice> nextLines;
         uint32_t duration=0;
         std::vector<Ticket> nextPed;
@@ -414,7 +418,7 @@ public:
                     p->waiting=true;continue;
                 }
             }
-            bool custom=display.custom(c.kind);
+            bool custom=customKind(c.kind);
             size_t combined=custom?bytes:bytes+c.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
@@ -436,7 +440,7 @@ public:
         // Split only after the common priority, timing, party and duplicate checks.
         customManager=s.manager;
         display.publish(std::move(overlay),trace.now);
-        std::erase_if(nextLines,[&](auto& c){return display.custom(c.kind);});
+        std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
         if(!customPed.empty())nextPed.clear();
         // Keep police, pedestrians, programmes and lyrics in their usual order.
         std::stable_sort(nextLines.begin(),nextLines.end(),[](auto& a,auto& b){return a.kind<b.kind;});

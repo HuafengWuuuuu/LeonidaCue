@@ -14,7 +14,7 @@ try {
     $env:PYTHONDONTWRITEBYTECODE = '1'
     python -m unittest discover -s "$ProjectRoot/tests/python"
     if ($LASTEXITCODE) { throw 'Python tests failed' }
-    foreach ($unit in 'test_level','test_spatial','test_mix','test_priority','test_subtitles','test_voice') {
+    foreach ($unit in 'test_level','test_spatial','test_mix','test_priority','test_subtitles','test_voice','test_layout') {
         & "$BuildDir/$unit.exe"
         if ($LASTEXITCODE) { throw "Test failed: $unit" }
     }

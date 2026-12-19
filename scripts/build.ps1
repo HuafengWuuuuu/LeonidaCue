@@ -18,7 +18,7 @@ try {
         $mh+=$obj
     }
     $units = if ($PluginOnly) { 'bridge' } elseif ($TestOnly) { 'test_subtitles' } else {
-        'bridge','test_spatial','test_level','test_capture','test_subtitles','test_voice','test_priority','test_mix','test_runner'
+        'bridge','test_spatial','test_level','test_capture','test_subtitles','test_voice','test_priority','test_mix','test_runner','test_layout'
     }
     foreach ($unit in $units) {
         if ($unit -eq 'bridge') {

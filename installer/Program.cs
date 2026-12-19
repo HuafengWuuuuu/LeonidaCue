@@ -123,7 +123,7 @@ internal static partial class Setup {
                 SetProcessDPIAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new Editor());
+                Application.Run(new InstallerForm());
                 return 0;
             }
             string target=null,pack=null,action=null;
@@ -142,12 +142,12 @@ internal static partial class Setup {
             if(action=="--list")return choices.Count==0?1:0;
             if(choices.Count!=1 || action==null)throw new IOException("请指定一个启动器目录及操作，详见 --help。");
             var selected=choices[0];
-            if(action=="--rollback")Change(selected,null,null,true);
-            else if(action=="--install")Change(selected,pack,null,false);
+            if(action=="--rollback")Change(selected,null,true);
+            else if(action=="--install")Change(selected,pack,false);
             else{
                 Console.WriteLine(selected.Check(pack));
 
-                foreach(var pair in Payload(selected,pack,null)){
+                foreach(var pair in Payload(selected,pack)){
                     string dest=selected.At(Files[pair.Key]);
                     Console.WriteLine((File.Exists(dest)?Hash(dest)==(pair.Key==5?Catalog.PackHash:Digest(pair.Value))?"Same ":"Update ":"New ")+Files[pair.Key]);
                 }

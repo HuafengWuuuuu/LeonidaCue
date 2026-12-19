@@ -1,0 +1,88 @@
+#define LC_TEST
+#include "bridge.cpp"
+#include <cassert>
+#include <iostream>
+using namespace lc;
+
+static vise_hud_fn hudCallback;
+static void* hudUser;
+static int uploads,draws,created,destroyed;
+static bool reject;
+static caption::Box lastBox;
+static void drawFrame(){
+    vise_draw_api_v1 d{};
+    d.size=sizeof d;d.viewport_width=1920;d.viewport_height=1080;
+    hudCallback(hudUser,&d);
+}
+int main(){
+    _set_error_mode(_OUT_TO_STDERR);
+    using namespace caption;
+    for(int align=0;align<3;++align){
+        Anchor a;a.align=align;
+        auto b=place(a,1920,1080,500,50);
+        assert(b.x==960-250*align&&b.y==515);
+        a.x=99;a.y=99;b=place(a,640,480,2000,2500);
+        assert(b.x>=0&&b.y>=0&&b.x+b.w<=640&&b.y+b.h<=480);
+    }
+    vise_host_api_v1 host{};
+    host.size=sizeof host;
+    host.register_hud=[](void*,vise_hud_fn fn,void* user,vise_handle_t* out){
+        hudCallback=fn;hudUser=user;*out={42,1};return VISE_OK;
+    };
+    host.unregister_hud=[](void*,vise_handle_t id){
+        assert(id.id==42);hudCallback=nullptr;return VISE_OK;
+    };
+    CanvasApi api{};api.size=sizeof api;
+    api.create=[](void*,uint32_t w,uint32_t h){assert(w&&h);return uint32_t(++created);};
+    api.update=[](void*,uint32_t,const uint8_t* pixels,size_t bytes,uint32_t pitch){
+        assert(bytes%pitch==0);
+        size_t ink=0;
+        for(size_t i=3;i<bytes;i+=4)ink+=pixels[i]!=0;
+        assert(ink>20&&ink<bytes/4);++uploads;return 1;
+    };
+    api.draw=[](void*,uint32_t,float x,float y,float w,float h,float,float,float,float){
+        ++draws;lastBox={x,y,w,h};return int(!reject);
+    };
+    api.destroy=[](void*,uint32_t){++destroyed;};
+    Runtime r;
+    r.root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
+    auto dir=r.root/L"plugins/LeonidaCue";
+    assert(fs::create_directories(dir));
+    r.configure();
+    auto& d=r.live.ui->display;
+    assert(!d.connect(&host,{}));
+    assert(d.connect(&host,api)&&!d.ready());
+    drawFrame();assert(d.ready()&&!draws);
+    auto input=[&](LayoutKeys k={},bool f11=false,bool pgUp=false,bool home=false,bool next=false){
+        r.controls(true,f11,pgUp,false,home,false,false,false,next,us()/1000,k);
+        r.controls(true,false,false,false,false,false,false,false,false,us()/1000);
+    };
+    r.live.selected=0;
+    input({},true);
+    input({.toggle=true});assert(r.layout.active);
+    input({},false,false,true);
+    drawFrame();assert(draws==1&&uploads==1&&!d.visible(0));
+    auto before=lastBox;
+    input({.right=true,.fast=true});
+    drawFrame();assert(lastBox.x>before.x&&uploads==1);
+    input({},false,true);drawFrame();assert(lastBox.h>before.h);
+    input({.align=true,.less=true});
+    auto a=d.anchors[0];
+    assert(a.custom&&a.x==55&&a.scale==105&&a.align==2&&a.backdrop==55);
+    input({},false,false,false,true);
+    input({.up=true});assert(d.anchors[1].custom&&d.anchors[1].y==44);
+    input({.save=true});assert(!r.layout.active&&r.layout.message==1);
+    CaptionDisplay reload;reload.configure(dir/L"Display.ini");
+    assert(reload.anchors==d.anchors);
+    input({.toggle=true});input({.left=true});input({.toggle=true});
+    assert(!r.layout.active&&reload.anchors==d.anchors);
+    input({.toggle=true});input({.left=true});input({},true);
+    assert(!r.layout.active&&reload.anchors==d.anchors);
+    auto now=d.clockMs();
+    d.publish({{91,now+3000,0,"字幕第一句"},{92,now,1,"过期"},{93,now+3000,2,"原生"}},now);
+    drawFrame();assert(d.visible(91)&&!d.visible(92)&&!d.visible(93));
+    reject=true;drawFrame();assert(!d.visible(91)&&!d.ready());
+    d.disconnect(&host);assert(!hudCallback&&created==destroyed);
+    fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(r.root);
+    std::cout<<"PASS in-game HUD, layout keys, Chinese alpha, reuse, save/cancel and fallback\n";
+}

@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 internal static partial class Setup {
     internal const string PackUrl="https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.2.0/pack.zh-Hans.zip";
     const long PackBytes=133281565L;
-    internal static void Change(Runner runner,string pack,string layout,bool rollback,Action<string> progress=null){
+    internal static void Change(Runner runner,string pack,bool rollback,Action<string> progress=null){
         runner.Stopped();
         if(!rollback){
             runner.CheckHost();CheckState(runner);
@@ -14,12 +14,12 @@ internal static partial class Setup {
                 string tmp=Path.Combine(Path.GetTempPath(),"LeonidaCue-"+Guid.NewGuid().ToString("N")+".zip");
                 using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read|FileShare.Delete,65536,FileOptions.DeleteOnClose)){
                     Download(output,progress);
-                    Commit(runner,tmp,layout,false);
+                    Commit(runner,tmp,false);
                 }
                 return;
             }
         }
-        Commit(runner,pack,layout,rollback);
+        Commit(runner,pack,rollback);
     }
     static void Download(FileStream output,Action<string> progress){
         if(progress==null)progress=Console.WriteLine;

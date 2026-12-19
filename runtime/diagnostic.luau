@@ -38,6 +38,29 @@ vise.ui.on_hud(function()
         elseif s.catalog == 11 then vise.ui.text("Cannot start LeonidaCatalog.exe")
         elseif s.catalog ~= 0 then vise.ui.text("Check game version, gameDir and permissions") end
         if s.testMode == 1 then vise.ui.text(message) end
+        if s.editing == 1 then
+            local channels = {"Police", "NPC", "Radio", "Music"}
+            local alignments = {"Left", "Center", "Right"}
+            local channel = channels[s.selected + 1]
+            local style = s.custom == 1 and "Custom HUD" or "Native"
+            vise.ui.text("LAYOUT   |   " .. channel .. "   |   " .. style)
+            if s.custom == 1 then
+                vise.ui.text(string.format("X %d%%    Y %d%%    %s aligned", s.posX, s.posY, alignments[s.align + 1]))
+                vise.ui.text(string.format("Size %d%%    Background %d%%", s.fontPct, s.backdrop))
+            else
+                vise.ui.text("Game placement. Home to customize.")
+            end
+            vise.ui.text(", / .   Channel       Home   Native / HUD")
+            vise.ui.text("Arrows  Move          Shift  Larger steps")
+            vise.ui.text("PgUp/Dn Size          Del    Alignment")
+            vise.ui.text("- / +   Background    End    Reset style")
+            vise.ui.text("Enter   Save all      L      Cancel")
+            if s.layoutMsg == 3 then vise.ui.text("Save failed. Check Display.ini and retry.") end
+            return
+        end
+        if s.layoutMsg == 1 then vise.ui.text("Layout saved")
+        elseif s.layoutMsg == 2 then vise.ui.text("Layout changes discarded")
+        elseif s.layoutMsg == 4 or s.hudReady == 0 then vise.ui.text("VISE HUD unavailable - native fallback") end
         local mode = "ON"
         if s.enabled ~= 1 then mode = "OFF" end
         if s.meter ~= 1 then mode = "BYPASS  " .. s.hook end
@@ -61,7 +84,7 @@ vise.ui.on_hud(function()
         vise.ui.text("  NPC / Radio / Music: continuous distance curve x1.35")
         vise.ui.text("  Radio + Music = receiver only")
         vise.ui.text(", / . Select   PgUp / PgDn Adjust   F11 Close")
-        vise.ui.text("Home Filter   End Reset row")
+        vise.ui.text("Home Filter   End Reset row   L Layout")
         if s.testMode ~= 1 then return end
         vise.ui.text("Test mode   Ctrl+R Data only")
         if s.audioDrops > 0 then vise.ui.text("Timing events lost " .. s.audioDrops) end

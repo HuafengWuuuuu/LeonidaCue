@@ -50,6 +50,15 @@ def test():
         assert part in text, text
     normal=show(panel=1,testMode=0)
     assert "PgUp" in normal and "Ctrl+" not in normal and "AUDIO" not in normal
+    assert "L Layout" in normal
+    editing=show(panel=1,editing=1,selected=3,custom=1,posX=77,posY=48,fontPct=125,align=2,backdrop=25)
+    for expected in ("Music","Custom HUD","X 77%","Y 48%","Right aligned","Size 125%","Background 25%","Save all"):
+        assert expected in editing, editing
+    assert "Filter " not in editing
+    assert "Game placement" in show(panel=1,editing=1,custom=0,selected=0)
+    assert "Save failed" in show(panel=1,editing=1,layoutMsg=3)
+    assert "Layout saved" in show(panel=1,layoutMsg=1)
+    assert "discarded" in show(panel=1,layoutMsg=2)
     assert show(panel=0,testMode=0,audio=2)==""
     assert "Preparing" in show(panel=1,catalog=1)
     assert "pack.zh-Hans.zip" in show(panel=1,catalog=3)

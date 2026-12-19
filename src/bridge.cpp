@@ -265,9 +265,12 @@ struct Runtime {
   auto file=root/L"plugins/LeonidaCue/LeonidaCue.ini";
   GetPrivateProfileStringW(L"LeonidaCue",L"TestMode",L"0",setting,16,file.c_str());
   testMode=std::wstring_view(setting)==L"1";
+  live.ui=std::make_unique<NativeDialogue>(host);
+  live.ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
  }
+ LayoutEditor layout;
  RepeatKey keysHeld[7]{};
- bool controls(bool local,bool f11,bool up,bool down,bool home,bool end,bool record,bool left=false,bool right=false,P now=0){
+ bool controls(bool local,bool f11,bool up,bool down,bool home,bool end,bool record,bool left=false,bool right=false,P now=0,LayoutKeys edit={}){
   bool keyboard=toggle(f11,local);
   if(keyboard){
    panel=!panel;notify=0;
@@ -280,6 +283,11 @@ struct Runtime {
   }
   if(hit[5]!=hit[6]){
    live.selected=(live.selected+(hit[6]?1:3))%4;notify=0;
+  }
+  bool wasEditing=layout.active;
+  if(layout.input(live.ui?&live.ui->display:nullptr,panel,local,now,live.selected,edit,hit)){
+   if(wasEditing!=layout.active||edit.save||edit.toggle||hit[2]||hit[3]||edit.align)notify=0;
+   return false;
   }
   if(hit[0]||hit[1]||hit[2]||hit[3]){
    auto& selected=live.thresholds[live.selected];
@@ -308,9 +316,10 @@ struct Runtime {
  }
  void status(P now,const char* state){
   auto p=probe.get();auto s=session.get();
-  char buf[1250],vol[32]="n/a";
+  char buf[2048],vol[32]="n/a";
+  auto row=live.ui?live.ui->display.anchors[live.selected]:caption::defaults[live.selected];
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.30","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u})",
+  sprintf_s(buf,R"({"version":"0.8.30","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
@@ -320,8 +329,9 @@ struct Runtime {
    live.programs,live.measured,live.suppressed,live.unknown,live.levels[0],live.levels[1],live.levels[2],live.levels[3],
    level::faults.load(),level::skipped.load(),
    rec?(rec->stopping?3u:rec->ready?2u:1u):audioSaved?4u:0u,
-   rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames);
-  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+250;
+   rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames,
+   U(layout.active),layout.message,U(row.custom),row.x,row.y,row.scale,row.align,row.backdrop,U(live.ui&&live.ui->display.ready()));
+  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+(layout.active?50:250);
  }
  bool toggle(bool down,bool local){
   bool edge=down&&!held&&local;held=down;return edge;
@@ -336,9 +346,11 @@ struct Runtime {
   auto key=[](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;};
   bool old=panel;
   bool local=pid==GetCurrentProcessId();
+  LayoutKeys edit{key('L'),key(VK_RETURN),key(VK_LEFT),key(VK_RIGHT),key(VK_UP),key(VK_DOWN),
+       key(VK_DELETE),key(VK_OEM_MINUS)||key(VK_SUBTRACT),key(VK_OEM_PLUS)||key(VK_ADD),key(VK_SHIFT)};
   bool capture=controls(local,down,key(VK_PRIOR),key(VK_NEXT),key(VK_HOME),key(VK_END),
-       testMode&&key(VK_CONTROL)&&key('R'),key(VK_OEM_COMMA)||key(VK_LEFT),
-       key(VK_OEM_PERIOD)||key(VK_RIGHT),now);
+       testMode&&key(VK_CONTROL)&&key('R'),key(VK_OEM_COMMA)||(!layout.active&&edit.left),
+       key(VK_OEM_PERIOD)||(!layout.active&&edit.right),now,edit);
   vise_target_image_info_v1 image{sizeof image};
   bool valid=host->target_image(host->ctx,&image)==VISE_OK&&supported(image);
   if(testMode)audio(key(VK_CONTROL)&&key('T'),local,valid);
@@ -397,9 +409,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
  *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.30"),sv("Leonida")};
+ rt->live.ui->display.connect(api);
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
- if(result!=VISE_OK){delete rt;rt=nullptr;}return result;
+ if(result!=VISE_OK){rt->live.ui->display.disconnect(api);delete rt;rt=nullptr;}return result;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
- api->unregister_tick(api->ctx,lc::tickToken);lc::pedpos::stop();lc::receiver::stop();lc::level::stop();delete lc::rt;lc::rt=nullptr;
+ api->unregister_tick(api->ctx,lc::tickToken);
+ lc::rt->live.ui->display.disconnect(api);
+ lc::pedpos::stop();lc::receiver::stop();lc::level::stop();delete lc::rt;lc::rt=nullptr;
 }
