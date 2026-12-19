@@ -276,7 +276,14 @@ public:
         bool resume{},quiet{},secondary{},farther{},deferred{};
         uint64_t party{},actor{};
         char letter{};
-        bool named{};
+        bool named{},scannerRoute{};
+        void applyRoute(Choice& copy)const{
+            constexpr std::string_view generic="~警务语音:~s~";
+            if(copy.kind||!scannerRoute||!copy.text.starts_with("~HC_0x"))return;
+            auto pos=copy.text.find('~',1);
+            if(pos!=std::string::npos&&copy.text.compare(pos,generic.size(),generic)==0)
+                copy.text.replace(pos,generic.size(),"~警用无线电:~s~");
+        }
     };
     // A letter belongs to a verified entity (pool index AND generation).
     // It is independent of the current conversation, voice and audio slot.
@@ -468,6 +475,7 @@ public:
             if(p->deadline)end=std::min(end,p->deadline);
             auto line=c;
             labels.label(*p,line,trace.now,end);
+            p->applyRoute(line);
             size_t combined=custom?bytes:bytes+line.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
@@ -479,6 +487,7 @@ public:
             p->deadline=end;
             if(c.kind==1)nextPed.push_back(*p);
             if(custom){
+                if(!display.presenting(c.token))trace.event("hud_submit",nextLines.back(),uint32_t(p->letter),end-trace.now);
                 overlay.push_back(CaptionDisplay::format(nextLines.back(),p->deadline,p->letter));
                 if(c.kind==1)customPed.push_back(*p);
                 continue;

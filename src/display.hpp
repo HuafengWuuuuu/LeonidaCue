@@ -30,7 +30,10 @@ public:
         static constexpr uint32_t people[]{0x71ddff,0xffacde,0x94efb2,0xffd286,0xc6acff,0x82f1e7};
         if(c.kind==1)row.rgb=letter>='A'&&letter<='Z'?people[(letter-'A')%6]:0x71ddff;
         else if(c.kind==2)row.rgb=0x82f1e7;
-        else row.rgb=row.text.starts_with("调度")?0xffd16a:0xff8985;
+        else if(row.text.starts_with("调度"))row.rgb=0xffd16a;
+        else if(row.text.starts_with("机组警员:"))row.rgb=0xffab63;
+        else if(row.text.starts_with("军方:"))row.rgb=0xc1d67d;
+        else row.rgb=0xff8985;
         return row;
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
@@ -108,6 +111,24 @@ public:
         return frame;
     }
     bool interactive()const{return registered&&ready()&&!panelFailed;}
+    // Called by the script thread. The HUD thread only appends bounded
+    // transitions, never writes files or calls into the recording subsystem.
+    void drainHud(cue::Trace& trace){
+        if(!trace.f&&!trace.tap)return;
+        std::vector<Transition> events;
+        unsigned lost{};
+        {
+            std::lock_guard guard(lock);
+            tracking=true;
+            if(changes.empty()&&!dropped)return;
+            events.swap(changes);lost=dropped;dropped=0;
+        }
+        for(auto& change:events){
+            cue::Choice c;c.token=change.token;c.kind=change.kind;
+            trace.event(change.event,c,0,change.ms>=trace.start?change.ms-trace.start:0);
+        }
+        if(lost)trace.event("hud_overflow",{},0,lost);
+    }
     void publish(std::vector<Row> rows,uint64_t now){
         if(rows.empty()&&current.empty())return;
         std::erase_if(rows,[&](const Row& row){return row.until<=now;});
@@ -140,6 +161,33 @@ private:
     std::vector<Row> current,pending;
     mutable std::mutex lock;
     std::vector<uint64_t> painted;
+    struct Transition {const char* event;uint64_t token,ms;unsigned kind;};
+    std::vector<Transition> changes;
+    bool tracking{};
+    unsigned dropped{};
+    std::vector<std::pair<uint64_t,unsigned>> seenRows;
+    void updatePainted(std::vector<uint64_t> shown,const std::vector<Row>& rows,uint64_t now,bool preview,unsigned faults){
+        if(tracking){
+            auto note=[&](const char* name,uint64_t token,unsigned kind){
+                if(changes.size()<256)changes.push_back({name,token,now,kind});
+                else ++dropped;
+            };
+            for(auto [token,kind]:seenRows)if(std::find(shown.begin(),shown.end(),token)==shown.end())
+                note(preview?"hud_edit":(faults&(1u<<kind))?"hud_draw_error":"hud_hide",token,kind);
+            seenRows.clear();
+            for(auto& row:rows){
+                if(std::find(shown.begin(),shown.end(),row.token)==shown.end()){
+                    if(!preview&&(faults&(1u<<row.kind))&&std::find(painted.begin(),painted.end(),row.token)==painted.end())
+                        note("hud_draw_error",row.token,row.kind);
+                    continue;
+                }
+                if(std::find(painted.begin(),painted.end(),row.token)==painted.end())
+                    note("hud_show",row.token,row.kind);
+                seenRows.emplace_back(row.token,row.kind);
+            }
+        }
+        painted=std::move(shown);
+    }
     Layout positions=caption::defaults;
     int editing=-1;
     std::array<unsigned,4> misses{};
@@ -178,7 +226,7 @@ private:
             std::lock_guard guard(lock);
             if(!panelFailed)model=panelModel;
             cursor=pointer;
-            if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};painted.clear();return;}
+            if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};updatePainted({},rows,now,false,0);return;}
             style=positions;focus=editing;
             // A delayed script callback is not an instruction to hide a cue.
             // Explicit clears and each cue's original deadline remain authoritative.
@@ -187,10 +235,11 @@ private:
         }
         std::vector<caption::Line> lines[4];
         std::vector<uint64_t> shown;
+        unsigned faults=0;
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
             static const caption::Line sample[]{
-                {0,L"调度: 附近有巡逻车吗？",3,0xffd16a},
+                {0,L"调度中心: 附近有巡逻车吗？",5,0xffd16a},
                 {0,L"路人 A: 晚上一起去海边吗？",5,0x71ddff},
                 {0,L"电台: 接下来请欣赏",3,0x82f1e7},
                 {0,L"♪ 沿着海岸一路向南 ♪"}};
@@ -212,6 +261,7 @@ private:
             caption::Box box;
             if(!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box)){
                 // A lost texture must not disable the settings panel or other lanes.
+                faults|=1u<<i;
                 if(++misses[i]>=3)failedLanes.fetch_or(1u<<i);
                 continue;
             }
@@ -237,6 +287,8 @@ private:
                 }
             }catch(...){panelFailed=true;}
         }
-        std::lock_guard guard(lock);painted=std::move(shown);frame=std::move(geometry);
+        std::lock_guard guard(lock);
+        updatePainted(std::move(shown),rows,now,focus>=0,faults);
+        frame=std::move(geometry);
     }
 };

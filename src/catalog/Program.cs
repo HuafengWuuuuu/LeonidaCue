@@ -98,7 +98,7 @@ internal sealed partial class Catalog {
         if(kind==2)return Station(span.bank);
         if(kind==3)return text.StartsWith("纯音乐",StringComparison.Ordinal)?"instrumental":"";
         switch(speaker) {
-            case "Central/heli dispatch":return "调度";
+            case "Central/heli dispatch":return "调度中心";
             case "air_unit":return "机组警员";
             case "military":return "军方";
             case "":case "警务无线电":return "警用无线电";

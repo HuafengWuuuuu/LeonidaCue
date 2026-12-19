@@ -130,7 +130,8 @@ struct Recorder final:cue::EventTap {
             f<<r.when<<'\t'<<r.what<<'\t'<<r.token<<'\t'<<r.kind<<'\t'<<r.asset<<'\t'
              <<r.cue<<'\t'<<r.pos<<'\t'<<r.start<<'\t'<<r.end<<'\t'<<std::hex<<r.station
              <<'\t'<<r.track<<std::dec<<'\t'<<r.handle<<'\t'<<r.value<<'\t'<<r.sample<<'\t';
-            if(r.token&&r.text[0]&&out.labeled.insert(r.token).second)
+            if(r.token&&r.text[0]&&(out.labeled.insert(r.token).second||
+               std::string_view(r.what)=="hud_submit"||std::string_view(r.what)=="submitted"))
                 for(auto p=r.text;*p;p++)f<<(*p=='\t'||*p=='\n'||*p=='\r'?' ':*p);
             f<<'\n';++tail;
         }

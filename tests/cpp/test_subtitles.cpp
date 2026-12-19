@@ -462,7 +462,10 @@ int main(int argc,char** argv){
             assert(!live.states[5].ticket.line.token&&opts.empty());
         }
         cue::Choice ignored;
-        if(!line.kind)assert(!live.catalog.resolve(*e,line.end,ignored));
+        if(e->kind==0){
+            assert(CaptionDisplay::readable(line).starts_with("调度中心:"));
+            assert(!live.catalog.resolve(*e,line.end,ignored));
+        }
     }
     Frame f{};f.id.ord=1;f.id.stream=49522517;f.id.length=28911370;f.id.rate=48000;f.channels=2;
     f.ms=4995;f.sample=12687480;
@@ -474,6 +477,40 @@ int main(int argc,char** argv){
     run(12);run(12);assert(opts.empty());run(13);run(13);assert(opts.size()==1);
     assert(opts.front()->line.text.starts_with("♪ ")&&opts.front()->line.id=="1c5fa59e");
     auto songToken=opts.front()->line.token;
+    {
+        const auto saved=live.states.at(242);
+        auto& s=live.states.at(242);
+        live.ui=std::make_unique<NativeDialogue>(nullptr);
+        live.ui->display.anchors[3].custom=true;
+        for(U gap:{127u,145u,211u,279u,294u,359u}){
+            s=saved;live.leaders[1]=242;
+            auto& t=s.ticket;
+            t.deadline=s.last+t.line.end-t.line.position;
+            assert(t.deadline>s.last+gap);
+            live.ui->display.publish({{songToken,t.deadline,3,t.line.text}},s.last);
+            s.lineToken=s.admitted=songToken;s.volume.visible=true;
+            s.gateAt=live.previousScan=s.last;
+            auto next=s.prev;next.ms+=gap;next.sample+=gap*96;
+            auto clock=s.clock;clock.ms+=gap;
+            live.trace.now=next.ms;
+            assert(s.continuousCue(next,clock,13,s.match));
+            auto other=clock;++other.station;assert(!s.continuousCue(next,other,13,s.match));
+            other=clock;++other.track;assert(!s.continuousCue(next,other,13,s.match));
+            other=clock;other.ms+=1000;assert(!s.continuousCue(next,other,13,s.match));
+            t.quiet=true;assert(!s.continuousCue(next,clock,13,s.match));t.quiet=false;
+            assert(live.ui->confirmed(songToken));
+            opts.clear();live.observe(242,next,true,13,clock,opts);
+            assert(opts.size()==1&&opts.front()->line.token==songToken&&s.bridgeAt==next.ms);
+            level::running=true;
+            live.applyLevels(opts);
+            assert(!t.quiet&&t.deadline==saved.last+saved.ticket.line.end-saved.ticket.line.position);
+            live.trace.now+=50;
+            live.applyLevels(opts);assert(t.quiet); // never bridge two consecutive misses
+            level::running=false;
+        }
+        s=saved;live.ui.reset();live.leaders[1]=NA;
+        std::cout<<"PASS same broadcast cue across delayed callbacks, no repeat on missing data\n";
+    }
     f.id.decoder=123456;run(13);
     assert(opts.size()==1&&opts.front()->line.token==songToken);
     ++r.track;run(13);assert(opts.empty());

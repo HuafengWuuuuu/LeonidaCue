@@ -186,6 +186,18 @@ int main(){
         layer.clear(api);draws=0;
         std::cout<<"PASS stable seats through departure, order changes, slot reuse and six NPCs\n";
     }
+    {
+        NativeDialogue::Ticket t;
+        cue::Choice generic;generic.text="~HC_0x142600a0~警务语音:~s~ 收到。";
+        auto copy=generic;t.applyRoute(copy);
+        assert(CaptionDisplay::readable(copy)=="警务语音: 收到。");
+        t.scannerRoute=true;t.applyRoute(copy);
+        assert(CaptionDisplay::readable(copy)=="警用无线电: 收到。");
+        copy.text="~HC_0x96085f9c~调度中心:~s~ 收到。";
+        t.applyRoute(copy);
+        assert(CaptionDisplay::readable(copy)=="调度中心: 收到。");
+        assert(CaptionDisplay::format(copy,100).rgb==0xffd16a);
+    }
     Runtime r;
     r.root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
     auto dir=r.root/L"plugins/LeonidaCue";
@@ -248,6 +260,14 @@ int main(){
     press(Close);assert(!r.panel);
     assert(r.panelModel("off").page==menu::Page::Hidden);
     d.setPanel({});d.anchors[0].custom=true;d.anchors[2].custom=false;
+    struct Journal : cue::EventTap {
+        std::vector<std::string> events;
+        void push(const char* name,const cue::Choice& c,U,P,P)override{
+            if(c.token==91)events.push_back(name);
+        }
+    } journal;
+    cue::Trace hudTrace;hudTrace.tap=&journal;
+    d.drainHud(hudTrace);
     auto now=d.clockMs();
     d.publish({{91,now+3000,0,"字幕第一句"},{92,now,1,"过期"},{93,now+3000,2,"原生"}},now);
     drawFrame();assert(d.visible(91)&&!d.visible(92)&&!d.visible(93));
@@ -269,9 +289,14 @@ int main(){
     source.advanced=now+146;source.ticket.done=true;r.live.recoverReadMiss(source,opts);assert(opts.empty());
     failLeft=true;drawFrame();assert(!d.visible(91)&&d.visible(94)&&d.ready()&&d.custom(0));
     drawFrame();drawFrame();assert(!d.custom(0)&&d.custom(3)&&d.ready());
+    d.drainHud(hudTrace);
+    assert((journal.events==std::vector<std::string>{"hud_show","hud_draw_error","hud_draw_error","hud_draw_error"}));
     failLeft=false;d.preview(0);drawFrame();assert(d.custom(0)&&!d.visible(91));
-    d.preview(-1);d.publish({},now+100);drawFrame();assert(!d.visible(91)&&!d.visible(94));
+    d.preview(-1);drawFrame();drawFrame();d.drainHud(hudTrace);
+    assert(journal.events.size()==5&&journal.events.back()=="hud_show");
+    d.publish({},now+100);drawFrame();assert(!d.visible(91)&&!d.visible(94));
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
+    d.drainHud(hudTrace);assert(journal.events.size()==6&&journal.events.back()=="hud_hide");
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);
     fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(r.root);
     std::cout<<"PASS in-game HUD, mouse drag, resize, sliders, controls, Chinese alpha, reuse, save/cancel and fallback\n";

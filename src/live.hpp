@@ -44,7 +44,22 @@ struct Live {
         level::Decision volume;
         // Admission belongs to one continuous broadcast. Display tickets,
         // native handles and deadlines always belong to individual cues.
-        P run{},gateAt{},lineToken{},admitted{};
+        P run{},gateAt{},lineToken{},admitted{},bridgeAt{};
+        // Only bridge a delayed callback within one already painted broadcast
+        // cue. A shared title, a wall clock or an active station alone cannot
+        // identify an uninterrupted playback.
+        bool continuousCue(const Frame& f,const Radio& r,U ctrl,const cue::Entry* entry)const{
+            const auto& c=ticket.line;
+            if(!entry||entry!=match||entry->kind<2||!entry->track||ctrl!=control||
+               !station||station!=r.station||r.control!=ctrl||clock.track!=r.track||
+               r.track!=entry->track||clock.ms==NA||r.ms==NA||r.ms<=clock.ms||
+               !c.token||c.token!=admitted||c.token!=lineToken||!volume.visible||
+               ticket.done||ticket.quiet||ticket.deadline<=f.ms||!advanced||
+               r.ms<c.start||r.ms>=c.end||!last||gateAt!=last||f.ms<=last||
+               f.id.node!=prev.id.node||f.channels!=prev.channels||f.sample<=prev.sample)return false;
+            P elapsed=f.ms-last,delta=r.ms-clock.ms;
+            return elapsed>120&&elapsed<=400&&delta+40>=elapsed&&delta<=elapsed+40;
+        }
         U tuned{},trackId{},sound{},revision{};
         const cue::Entry* program{};
         P binding(P now,P& counter,const level::Settings& limit){
@@ -285,6 +300,15 @@ struct Live {
                 bool newLine=s.lineToken!=c.token,was=d.visible,known=d.known;
                 bool allowed=c.kind>=2?s.accept(c.token,trace.now,b,threshold,leaders[c.kind-2]==index)
                                       :d.allow(c.token,trace.now,b,threshold,c.kind==1&&threshold.effective()>thresholds[1].db);
+                if(c.kind>=2&&s.bridgeAt&&s.bridgeAt==trace.now&&!newLine&&!allowed&&
+                   !b.count&&b.progress==2&&t->deadline>trace.now){
+                    // Binding reset means no measurement this tick. A real
+                    // mute, a competing winner or a second miss still wins.
+                    allowed=true;
+                    trace.event("hud_meter_bridge",c,index,trace.now-previousScan);
+                }
+                if(!c.kind&&!t->deadline&&allowed)
+                    t->scannerRoute=(b.front.in>0&&b.front.out>0)||(b.spatial.in>0&&b.spatial.out>0);
                 if(newLine&&allowed&&c.kind>=2&&threshold.enabled&&d.db<threshold.effective())
                     trace.event("program_continue",c,index,bits(b.power));
                 s.lineToken=c.token;
@@ -370,7 +394,7 @@ struct Live {
         chooseBroadcast(options);
     }
     U programs{};
-    P meterSerial{},serial{},lastScan{},summary{},cost{},peak{};
+    P meterSerial{},serial{},lastScan{},previousScan{},summary{},cost{},peak{};
     U scans{},reads{},hits{},progress{},lines{},failures{};
     bool initialized{},disabled{};
     P base{};
@@ -467,6 +491,13 @@ struct Live {
         if(entry&&entry->kind>=2&&!r.station)r=resolveStation(control);
         bool reset=!s.last||f.id!=old.id||f.channels!=old.channels||f.sample<old.sample||
             f.ms-s.last>150||s.control!=control;
+        if(layered&&s.continuousCue(f,r,control,entry)&&ui&&ui->confirmed(s.ticket.line.token)&&
+           ui->display.presenting(s.ticket.line.token)&&s.advanced==s.last&&s.last==previousScan&&
+           leaders[entry->kind-2]==j&&s.revision==thresholds[entry->kind].revision){
+            // Keep the deadline and token. Let binding() re-arm the meter.
+            s.bridgeAt=f.ms;
+            reset=false;
+        }
         if(reset&&s.last&&layered&&s.match&&s.match->track&&s.match->track==r.track&&
            s.match->key==key(f,true)&&s.station==r.station&&
            s.control==control&&s.advanced&&f.ms-s.advanced<=145&&previous.ms!=NA&&
@@ -1032,7 +1063,7 @@ struct Live {
     }
     void tick(const fs::path& root,P image,P now,bool diagnostics=false){
         if(disabled||now-lastScan<20)return;
-        P began=us();lastScan=trace.now=now;
+        P began=us();previousScan=lastScan;lastScan=trace.now=now;
         if(!initialized){
             initialized=true;base=image;
             if(diagnostics)trace.open(root/L"leonida-diagnostics",now);
@@ -1053,6 +1084,7 @@ struct Live {
             }
 #endif
         }
+        if(diagnostics)ui->display.drainHud(trace);
         Handle subject{};
         std::vector<Ticket*> options;
         if(one(0x6f9a64f38e2b40a7ull)==0&&one(0xe140157f368c1995ull)!=1){
