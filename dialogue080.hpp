@@ -273,7 +273,30 @@ public:
         bool done{},blocked{},waiting{};
         uint64_t deadline{};
         bool resume{},quiet{},secondary{},farther{},deferred{};
+        uint64_t party{};
     };
+private:
+    // Detached copies, never pointers to a disappearing or recycled audio slot.
+    std::vector<Ticket> sentPed,heldPed;
+    uintptr_t heldManager{};
+    bool holding(uint64_t token)const{
+        return std::any_of(heldPed.begin(),heldPed.end(),[&](auto& p){return p.line.token==token;});
+    }
+    void confirmPed(uint64_t now){
+        for(auto& p:sentPed){
+            if(!p.deadline||now>=p.deadline||holding(p.line.token)||heldPed.size()>=3)continue;
+            heldPed.push_back(p);
+            heldManager=own_->manager;
+        }
+    }
+public:
+    std::optional<uint64_t> focus(uint64_t now)const{
+        for(auto& p:heldPed)if(p.deadline>now)return p.party;
+        return {};
+    }
+    void clearPed(){
+        sentPed.clear();heldPed.clear();heldManager=0;
+    }
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool confirmed(uint64_t token) const {return contains(token)&&own_->seen&&!own_->retiring;}
     bool presenting(uint64_t token) const {return contains(token)&&!own_->retiring;}
@@ -284,18 +307,23 @@ public:
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}
         if(first)trace.event("manager_bound");
-        if(!own_&&options.empty())return;
+        if(!own_&&options.empty()&&heldPed.empty())return;
         if(trace.now>outgoingUntil)outgoingManager=0;
         Snapshot s;
         if(!inspect(s)){
             if(!lastError||trace.now-lastError>=1000){trace.event("unstable_manager");lastError=trace.now;}
             return;
         }
-        if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();}
+        if(heldManager&&heldManager!=s.manager)clearPed();
+        if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();clearPed();}
+        std::erase_if(heldPed,[&](auto& p){return p.deadline<=trace.now;});
         if(own_&&!own_->seen&&s.own_visible&&s.own_active_record){
             auto check=record_text(s.own_active_record,own_->text);
-            if(check==TextCheck::match){record(trace,"visible");own_->seen=true;}
-            if(check==TextCheck::different){record(trace,"text_mismatch");own_.reset();return;}
+            if(check==TextCheck::match){
+                record(trace,"visible");own_->seen=true;
+                if(!own_->retiring)confirmPed(trace.now);
+            }
+            if(check==TextCheck::different){record(trace,"text_mismatch");own_.reset();clearPed();return;}
         }
         // Native requests can be cancelled or rejected without ever entering
         // a display vector. A queued ID must not retire an active line.
@@ -304,25 +332,52 @@ public:
         const bool native=s.story_visible;
         const bool queuedOther=s.pending>unsigned(s.own_pending_record!=0);
         voice::Lines originals;
-        if(native&&std::any_of(options.begin(),options.end(),[](auto p){
+        if(native&&(!heldPed.empty()||std::any_of(options.begin(),options.end(),[](auto p){
             return !p->done&&p->line.kind>=2;
-        })){
+        }))){
             std::unordered_set<uint32_t> ours;
             if(own_)ours.insert(own_->id);
             voice::inspect(base_,[](uint64_t a,auto& v){return read(a,v);},ours,&originals);
         }
-        std::sort(options.begin(),options.end(),[](auto a,auto b){
-            return a->line.kind!=b->line.kind?a->line.kind<b->line.kind:a->line.token<b->line.token;
+        // A confirmed line owns its row until its original deadline. A newer
+        // playback sample may shorten it, but can never restart its duration.
+        for(auto& p:heldPed){
+            for(auto q:options)if(q->line.token==p.line.token){
+                auto& c=q->line;
+                if(c.position>=c.end)p.deadline=trace.now;
+                else p.deadline=std::min(p.deadline,trace.now+(c.end-c.position));
+                if(!p.party&&q->party&&heldPed.size()==1)p.party=q->party;
+            }
+            if(native&&originals.contains(p.line.plain)){
+                trace.event("native_same_text",p.line);p.deadline=trace.now;
+            }
+            if(p.deadline<=trace.now){
+                for(auto q:options)if(q->line.token==p.line.token)q->done=true;
+            }else p.line.position=p.line.end-uint32_t(p.deadline-trace.now);
+        }
+        std::erase_if(heldPed,[&](auto& p){return p.deadline<=trace.now;});
+        std::vector<Ticket*> render;
+        for(auto& p:heldPed)render.push_back(&p);
+        for(auto p:options)if(!holding(p->line.token))render.push_back(p);
+        std::sort(render.begin(),render.end(),[&](auto a,auto b){
+            if(a->line.kind!=b->line.kind)return a->line.kind<b->line.kind;
+            bool keepA=holding(a->line.token),keepB=holding(b->line.token);
+            if(keepA!=keepB)return keepA;
+            return a->line.token<b->line.token;
         });
         std::string text;
         std::vector<Choice> nextLines;
         uint32_t duration=0,npcCount=0;
-        for(auto p:options){
+        std::vector<Ticket> nextPed;
+        auto locked=focus(trace.now);
+        for(auto p:render){
             const auto& c=p->line;
+            bool keep=holding(c.token);
+            if(c.kind==1&&!keep&&locked&&p->party!=*locked)continue;
             if(p->done)continue;
             if(p->resume&&native)continue;
             p->resume=false;
-            if(native){
+            if(native&&!keep){
                 if(!p->blocked)trace.event(c.kind<2?"native_priority":"native_overlap",c);
                 p->blocked=true;
                 if(c.kind<2)p->done=true;
@@ -333,7 +388,7 @@ public:
             }
             if(p->quiet)continue;
             // Wait for unrelated pending requests before adding a new line.
-            if(queuedOther&&!contains(c.token)){
+            if(queuedOther&&!keep&&!contains(c.token)){
                 if(!p->waiting)trace.event("queue_wait",c);
                 p->waiting=true;continue;
             }
@@ -359,6 +414,7 @@ public:
             // Never extend the original expiry when a different speaker joins.
             auto end=trace.now+c.end-c.position;
             if(!p->deadline||end<p->deadline)p->deadline=end;
+            if(c.kind==1)nextPed.push_back(*p);
             duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-trace.now));
         }
         auto now=int64_t(trace.now)*1000;
@@ -368,7 +424,8 @@ public:
                 std::equal(nextLines.begin(),nextLines.end(),submitted.begin(),
                     [](auto& a,auto& b){return a.token==b.token;});
             bool present=s.own_active_record||s.own_pending_record;
-            if(present&&same&&!o.retiring&&now<o.end_us)return;
+            if(present&&!o.retiring&&now<o.end_us&&
+               (same||(!heldPed.empty()&&duration&&duration<30)))return;
             if(present){
                 if(!o.retiring){
                     for(const auto& old:submitted){
@@ -388,7 +445,7 @@ public:
                 record(trace,"replaced");
             }else{
                 record(trace,o.seen?"retired":"not_confirmed");
-                if(same&&!o.retiring){
+                if(same&&!o.retiring&&heldPed.empty()){
                     if(native&&std::all_of(nextLines.begin(),nextLines.end(),[](auto& c){return c.kind>=2;})){
                         // If the game evicts a background row, do not fight it.
                         // Retry on the current position after the story ends.
@@ -414,7 +471,7 @@ public:
             unavailable_=true;trace.event("add_fault",nextLines.front());return;
         }
 #endif
-        submitted=std::move(nextLines);
+        submitted=std::move(nextLines);sentPed=std::move(nextPed);
         own_.emplace(Owner{manager,id,now+1000LL*duration,0,false,false,text});
         for(auto& c:submitted)trace.event("submitted",c,id,c.end-c.position);
         if(submitted.size()>1)trace.event("multiline",{},id,submitted.size());

@@ -246,7 +246,14 @@ struct Live {
                 s.lineToken=c.token;
                 if(trace.tap){
                     trace.tap->push(allowed?"gate_pass":"gate_wait",c,U(-threshold.db),b.count?bits(b.power):NA,b.peakAt);
-                    if(b.scannerPos>=0)trace.tap->push("pos_mix",c,b.scannerBus,bits(b.scannerPos));
+                    auto path=[&](const level::PathPeak& v,const char* upstream,const char* downstream){
+                        if(v.out<0)return;
+                        trace.tap->push(upstream,c,v.tick,bits(v.in),v.at);
+                        trace.tap->push(downstream,c,v.tick,bits(v.out),v.at);
+                    };
+                    path(b.spatial,"pos_lane","pos_mix");
+                    path(b.room,"room_lane","room_send");
+                    path(b.front,"fe_lane","fe_bed");
                     if(b.scannerOut>=0)trace.tap->push("police_mix",c,b.bus,bits(b.scannerOut));
                 }
                 t->quiet=!allowed;
@@ -266,7 +273,7 @@ struct Live {
                     if(c.kind>=2&&b.viaDynamic)
                         trace.event("dyn_receiver",c,b.bus,bits(b.power));
                     if(c.kind==0&&b.scannerPos>=0)
-                        trace.event("scanner_pos_mix",c,b.scannerBus,bits(b.scannerPos));
+                        trace.event("scanner_pos_mix",c,b.spatial.bus,bits(b.scannerPos));
                     if(c.kind==0&&b.scannerOut>=0)
                         trace.event("scanner_pair",c,bits(b.scannerIn),bits(b.scannerOut));
                     s.logged=trace.now;
@@ -679,12 +686,18 @@ struct Live {
         std::vector<Member> members;
         std::vector<Unit> units;
         U prior=NA;
+        auto locked=ui?ui->focus(trace.now):std::optional<P>{};
         for(auto& [j,s]:states){
             auto& t=s.ticket;
             if(!selectable(t,trace.now)||std::find(options.begin(),options.end(),&t)==options.end()){
                 s.distant=false;continue;
             }
             P group=grouped(s)?s.groupId:0;
+            t.party=group;
+            if(locked&&group!=*locked){
+                if(!s.distant)trace.event("party_locked",t.line,j,*locked);
+                s.distant=true;t.quiet=true;++suppressed;continue;
+            }
             U index=U(units.size());
             if(group)for(U i=0;i<units.size();++i)if(units[i].group==group){index=i;break;}
             if(index==units.size())units.push_back({t.line.token,group});
@@ -908,7 +921,10 @@ struct Live {
         }
         for(auto it=states.begin();it!=states.end();)
             if(now-it->second.last>600){pedpos::watch(it->first,0);it=states.erase(it);}else ++it;
-        if(!subject.a)for(auto& [j,s]:states)s.run=0;
+        if(!subject.a){
+            ui->clearPed();
+            for(auto& [j,s]:states)s.run=0;
+        }
         applyLevels(options,subject);
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;

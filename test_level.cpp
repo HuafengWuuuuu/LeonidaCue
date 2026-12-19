@@ -303,6 +303,30 @@ static void checkIntegration(){
     police.direct(m,31,hash("spchdsp_4"),4,.01f,now);
     auto tail=police.pull(who,12,now);
     assert(!tail.count&&tail.scannerPos>0&&tail.scannerPos<tail.scannerOut);
+    put(sink,0x810,hash("spatial_reverb"));first(32);last(32);
+    police.direct(m,32,hash("spchdsp_4"),4,.04f,now);
+    auto room=police.pull(who,12,now);
+    assert(room.room.out>0&&room.front.out<0&&room.spatial.out<0);
+    // A delayed SFX return remains bound to its original tick.
+    put(sink,0x810,hash("sfx mix"));last(32);
+    auto late=police.pull(who,12,now+10);
+    assert(late.spatial.tick==32&&late.spatial.out>0&&!late.count);
+    put(mid,0x810,hash("scannerfe"));put(sink,0x810,hash("bed channels"));
+    first(33);last(33);
+    police.direct(m,33,hash("spchdsp_4"),4,.1f,now);
+    auto fe=police.pull(who,12,now+11);
+    assert(fe.front.tick==33&&fe.front.out>0&&fe.spatial.out<0&&!fe.count);
+    // Loudest scanner input and loudest spatial output are on different ticks.
+    for(U tick:{34u,35u}){
+        float send=tick==34?.1f:.01f;
+        scanner[4][tick%32].publish(tick,m,send);
+        scannerPosIn[4][tick%32].publish(tick,m,send);
+        scannerPosOutput[tick%32].publish(tick,m,tick==34?.001f:.006f);
+        police.direct(m,tick,hash("spchdsp_4"),4,.5f,now);
+    }
+    auto peak=police.pull(who,12,now+20);
+    assert(!peak.count&&peak.scannerOut==.1f&&peak.spatial.tick==35&&
+           peak.spatial.out==.006f&&peak.spatial.in==.01f&&peak.front.out<0);
     assert(!faults.load());VirtualFree((void*)image,0,MEM_RELEASE);
     running=false;sample();for(auto t:options)assert(!t->quiet);
     assert(MH_DisableHook((void*)&fakeSend)==MH_OK);

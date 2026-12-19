@@ -63,6 +63,73 @@ struct FakeUI {
             rows[0].quiet=true;vacancy.tick(choices,log);
             assert(vacancy.own_&&vacancy.own_->text=="1~n~2~n~3~n~4~n~5");
         }
+        // Confirmed NPCs outlive source detachment, station changes and
+        // competition. Their copies never outlive the original cue deadlines.
+        {
+            NativeDialogue keep(nullptr);keep.base_=P(mem);
+            NativeDialogue::Ticket lanes[5]{};
+            std::vector<NativeDialogue::Ticket*> opts;
+            for(U i=0;i<5;i++){
+                auto& q=lanes[i];auto& c=q.line;
+                c=line;c.token=1100+i;c.cue=200+i;c.id=c.text=std::to_string(i);
+                c.end=c.position+1000+i*500;
+                if(i<3)opts.push_back(&q);
+            }
+            auto began=log.now;
+            keep.tick(opts,log);
+            assert(!keep.focus(log.now)&&keep.own_->text=="0~n~1~n~2");
+            auto render=[&](U n){
+                id=n;put(m+12,1u);put(m+0x5c,1u);put(table+16,id);
+                U x=id;x=(x^(x>>16))*0x85ebca6b;x=(x^(x>>13))*0xc2b2ae35;x^=x>>16;table[0]=x&127;
+                put(table+48,P(keep.own_->text.data()));put(table+56,H(keep.own_->text.size()));
+                put(mem+keep.next_id_rva,n+1);
+            };
+            render(123);log.now+=55;keep.tick(opts,log);
+            assert(keep.heldPed.size()==3&&keep.focus(log.now)==0);
+            lanes[0].quiet=true;lanes[1].done=true;
+            lanes[4].party=8;opts={&lanes[0],&lanes[1],&lanes[3],&lanes[4]};
+            log.now+=170;keep.tick(opts,log);
+            assert(keep.own_->id==123&&!keep.own_->retiring&&keep.heldPed.size()==3);
+            assert(keep.heldPed[0].deadline==began+1000);
+            opts.clear();log.now=began+999;keep.tick(opts,log);
+            assert(keep.own_->id==123&&!keep.own_->retiring);
+            log.now++;keep.tick(opts,log);
+            assert(keep.own_->id==124&&keep.own_->text=="1~n~2");
+            assert(keep.own_->end_us==int64_t(began+1500)*1000);
+            render(124);log.now+=60;opts={&lanes[4]};keep.tick(opts,log);
+            assert(keep.heldPed.size()==2&&keep.own_->text=="1~n~2");
+            opts.clear();log.now=began+1500;keep.tick(opts,log);
+            assert(keep.own_->text=="2"&&keep.own_->end_us==int64_t(began+2000)*1000);
+            render(125);log.now+=60;keep.tick(opts,log);
+            log.now=began+2000;keep.tick(opts,log);
+            assert(!keep.focus(log.now)&&keep.own_->retiring);
+            put(m+12,0u);put(m+0x5c,0u);put(mem+ui.next_id_rva,123u);
+            // 0.8.17 recording, token 298. Already visible by +58 ms.
+            // Detach at +228, return at +340 with the old ticket marked done.
+            keep.own_.reset();keep.clearPed();
+            NativeDialogue::Ticket actual{line};actual.party=79;
+            actual.line.token=298;actual.line.position=4669;actual.line.end=8080;
+            opts={&actual};began=log.now;keep.tick(opts,log);render(123);
+            log.now=began+58;keep.tick(opts,log);
+            assert(keep.focus(log.now)==79&&actual.deadline==began+3411);
+            log.now=began+228;opts.clear();keep.tick(opts,log);
+            assert(keep.confirmed(298)&&!keep.own_->retiring);
+            actual.done=true;opts={&actual,&lanes[4]};
+            log.now=began+340;keep.tick(opts,log);
+            assert(keep.own_->text==line.text&&keep.confirmed(298));
+            // New native speech does not cut off the already visible NPC.
+            U parallel[]={123,501};
+            put(m+8,2u);put(m+12,2u);put(m+16,P(parallel));
+            log.now=began+400;keep.tick(opts,log);
+            assert(keep.confirmed(298)&&keep.own_->id==123);
+            put(m+8,1u);put(m+12,1u);put(m+16,P(&id));
+            opts.clear();log.now=began+3410;keep.tick(opts,log);
+            assert(keep.confirmed(298));
+            log.now++;keep.tick(opts,log);
+            assert(!keep.focus(log.now)&&keep.own_->retiring);
+            put(m+12,0u);put(m+0x5c,0u);put(mem+ui.next_id_rva,123u);
+            std::cout<<"PASS three independent NPC deadlines, group exclusion and 298 detach/return\n";
+        }
         // Two separate NPCs and a song use three independently timed lines.
         NativeDialogue::Ticket a{line},b{line},song{line};
         a.line.token=701;b.line.token=702;song.line.token=703;
@@ -93,7 +160,8 @@ struct FakeUI {
         assert(a.deadline==due&&!a.done&&!song.done);
         log.now+=30;put(m+0x114,1u);put(m+0x120,124u);
         ui.tick(v,log);assert(ui.own_&&!ui.own_->retiring&&!a.done);
-        // Genuine story dialogue takes precedence over speech, not music.
+        // A reset discards held speech. Genuine story dialogue blocks new speech.
+        ui.clearPed();
         put(m+0x114,0u);put(m+0x5c,0u);id=500;put(mem+ui.next_id_rva,501u);
         v={&song};log.now+=50;ui.tick(v,log);
         assert(ui.own_&&ui.own_->text==song.line.text&&!song.done);

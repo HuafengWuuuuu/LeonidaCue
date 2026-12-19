@@ -57,6 +57,34 @@ class ScannerTests(unittest.TestCase):
         m.call(0x5cb1bae,end=0x180e2b0,RSI=self.src)
         self.assertEqual(m.reg('EDX'),0)
 
+    def test_positional_outputs_and_shared_return(self):
+        # Actual ScannerPos connection requests. The first three slots
+        # correspond to SFX Mix, Spatial_Reverb and Delay_Reflection.
+        slots=[0xaa36932,0xaa36924,0xaa36928,0xaa3460c,0xaa3468c,0xaa3468e,0xaa34690]
+        code=list(self.g.instructions(0x5cb28a4,0x5cb2982-0x5cb28a4))
+        starts=[(a,a+n+int(v.split(" + ")[1][:-1],16))
+                for a,n,k,v in code if k=="movsx" and v.startswith("edx, word ptr [rip + ")]
+        self.assertEqual([x for a,x in starts],slots)
+        for i,(a,x) in enumerate(starts):
+            self.m.put(self.m.base+x,"H",40+i)
+            self.m.call(a,end=0x180e2b0,RSI=self.src)
+            self.assertEqual(self.m.reg("EDX"),40+i)
+        # Two independent type-3 readers of the same selected bus channel
+        # get the same plane. The selector carries no originating speech ID.
+        m=AudioMachine(self.g,[0x4dcee00,0x4dccaf0,0x4dcf200])
+        m.cpu.mem_map(m.base+0xa924000,4096)
+        m.put(m.base+0xa924088,"Q",self.mix)
+        m.put(self.mix+0x14,"IQ",2,self.src)
+        m.put(self.dst+0x802,"B",1)
+        m.put(self.dst+0x7d0,"I",2)
+        m.put(self.dst+0x670,"QQ",0x70000,0x72000)
+        for row,mask,scalar in [(0x51000,1,0x3c00),(0x52000,1,0x3800),(0x53000,2,0x3c00)]:
+            m.put(row,"QHH",mask,scalar,1)
+            m.call(0x4dcee68,end=0x4dceed3,RSI=row)
+            self.assertEqual((m.reg("RDX"),m.reg("R8D")),(0x70000 if mask==1 else 0x72000,scalar))
+        for a,op in [(0x4dcef17,"vaddps"),(0x4dcf5ab,"vfmadd213ps"),(0x4dce0f7,"vfmadd213ps")]:
+            self.assertEqual(next(self.g.instructions(a,12))[2],op)
+
     def test_link_direction_and_limits(self):
         m=self.m
         cmd=0x50000

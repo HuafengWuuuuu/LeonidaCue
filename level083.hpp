@@ -63,6 +63,16 @@ inline float energy(const float* x,U n,P bus,const float* cur,const float* prev)
     float value=float(best/256);
     return std::isfinite(value)?value:-1;
 }
+// A downstream peak and its own upstream observation must belong to
+// the same mixer iteration. No speech admission reads these aggregates.
+struct PathPeak {
+    float out=-1,in=-1;
+    U tick{},bus{};
+    P at{};
+    void consider(float x,float y,U t,U h,P stamp){
+        if(x>=0&&y>out){in=x;out=y;tick=t;bus=h;at=stamp;}
+    }
+};
 struct Batch {
     float power=-1;
     U count{},unknown{},bus{};
@@ -72,6 +82,7 @@ struct Batch {
     bool viaDynamic{};
     U scannerBus{};
     P peakAt{};
+    PathPeak spatial,room,front;
     void add(float value,U target,P now){
         if(value<0||!std::isfinite(value)){++unknown;return;}
         last=now;
@@ -150,7 +161,8 @@ struct Relay {
     }
 };
 inline Relay relays[32];
-inline ReturnPower scannerPosIn[8][32],scannerPosOutput[32];
+inline ReturnPower scannerPosIn[8][32],scannerPosOutput[32],scannerReverb[32];
+inline ReturnPower scannerFEIn[8][32],scannerBed[32];
 // A scanner return is shared. Keep independent observations for diagnostics
 // only. Never substitute this measurement for the individual speech send.
 inline ReturnPower scanner[8][32];
@@ -165,6 +177,7 @@ struct Pending {
     U tick,target;
     int lane;
     float power;
+    bool retried{};
 };
 struct alignas(64) Watch {
     std::atomic_flag busy{};
@@ -190,17 +203,29 @@ struct alignas(64) Watch {
             result.progress=batch.progress;
             result.target=batch.target;
             for(U i=0;i<used;++i){
-                const auto& p=pending[i];
+                const auto p=pending[i];
                 if(p.at>now+20||p.at+100<now)continue;
                 if(id.family==1){
                     float down=scanner[p.lane][p.tick%32].get(p.tick,p.mixer);
                     // The scanner callback can arrive just after polling.
                     // Retry the diagnostic pair only, never the voice gate.
                     if(down<0){pending[waiting++]=p;continue;}
-                    if(down>result.scannerOut){
+                    U slot=p.tick%32;
+                    auto pos=scannerPosIn[p.lane][slot].get(p.tick,p.mixer);
+                    auto fe=scannerFEIn[p.lane][slot].get(p.tick,p.mixer);
+                    auto tail=scannerPosOutput[slot].get(p.tick,p.mixer);
+                    auto bed=scannerBed[slot].get(p.tick,p.mixer);
+                    // Leave a late return one poll to arrive. No substitution
+                    // from a later mix tick even when the same node is reused.
+                    if(!p.retried&&((pos>=0&&tail<0)||(fe>=0&&bed<0))){
+                        pending[waiting]=p;pending[waiting].retried=true;++waiting;
+                    }
+                    result.spatial.consider(pos,tail,p.tick,p.target,p.at);
+                    result.room.consider(pos,scannerReverb[slot].get(p.tick,p.mixer),p.tick,p.target,p.at);
+                    result.front.consider(fe,bed,p.tick,p.target,p.at);
+                    result.scannerPos=result.spatial.out;
+                    if(!p.retried&&down>result.scannerOut){
                         result.scannerIn=p.power;result.scannerOut=down;result.scannerBus=p.target;
-                        result.scannerPos=scannerPosIn[p.lane][p.tick%32].get(p.tick,p.mixer)>=0?
-                            scannerPosOutput[p.tick%32].get(p.tick,p.mixer):-1.f;
                     }
                     continue;
                 }
@@ -253,11 +278,18 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
     U target=at<U>(bus,0x810),origin=at<U>(up,0x810);
     const bool toMix=target==hash("sfx mix");
     const bool speech=target==hash("scannerpos")||target==hash("scannerfe");
+    const bool room=target==hash("spatial_reverb")&&origin==hash("scannerpos");
+    const bool bed=target==hash("bed channels")&&origin==hash("scannerfe");
     auto stable=[&]{
         return at<U>(mixer,0x1548)==tick&&at<H>(node,0x4a)==src&&at<H>(input,0x5f8)==index&&
                at<U>(bus,0x810)==target&&at<U>(up,0x810)==origin;
     };
     int lane=speech?speechLane(origin):radioLane(origin,true);
+    if(room||bed){
+        float power=(!samples||at<B>(bus,0x802))?0:energy(samples,n,bus,cur,prev);
+        if(stable()&&power>=0)(room?scannerReverb:scannerBed)[tick%32].publish(tick,mixer,power);
+        return;
+    }
     if(!toMix&&!speech){
         // 4dcc9b1 counts sends before this callback. Require a single
         // active ordinary send, never use the intermediate level as a gate.
@@ -286,6 +318,7 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
     }
     if(relayed&&at<U>(up,0x7dc)!=1)return;
     if(target==hash("scannerpos"))scannerPosIn[lane][tick%32].publish(tick,mixer,power);
+    if(target==hash("scannerfe"))scannerFEIn[lane][tick%32].publish(tick,mixer,power);
     auto& sink=speech?scanner:(relayed?dynamicReturns:returns);
     sink[lane][tick%32].publish(tick,mixer,power);
 }
@@ -342,9 +375,10 @@ inline void meter(P input,U n,const float* samples,P bus,const float* current,co
         U index=at<H>(input,0x5f8);
         if(index>=2048)return;
         U target=at<U>(bus,0x810);
-        if(target==hash("sfx mix")||target==hash("scannerpos")||target==hash("scannerfe")||dynSlot(target)>=0){
+        bool auxiliary=target==hash("spatial_reverb")||target==hash("bed channels");
+        if(auxiliary||target==hash("sfx mix")||target==hash("scannerpos")||target==hash("scannerfe")||dynSlot(target)>=0){
             receiver(index,input,n,samples,bus,current,previous);
-            if(target==hash("sfx mix"))return;
+            if(auxiliary||target==hash("sfx mix"))return;
         }
         Watch& w=watches[index];
         P until=w.until.load(std::memory_order_relaxed);
