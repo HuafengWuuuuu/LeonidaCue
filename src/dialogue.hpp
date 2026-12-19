@@ -281,7 +281,7 @@ public:
     // A letter belongs to a verified entity (pool index AND generation).
     // It is independent of the current conversation, voice and audio slot.
     struct SpeakerLabels {
-        struct Lease {uint64_t actor{},until{};};
+        struct Lease {uint64_t actor{},until{},visibleUntil{};};
         std::array<Lease,26> leases{};
         char assign(uint64_t actor,uint64_t now,uint64_t end){
             if(!actor)return 0;
@@ -291,12 +291,20 @@ public:
                 if(slot.until>now){
                     if(slot.actor!=actor)continue;
                     slot.until=std::max(slot.until,end+15000);
+                    slot.visibleUntil=std::max(slot.visibleUntil,end);
                     return char('A'+i);
                 }
                 if(pick==leases.size())pick=i;
             }
-            if(pick==leases.size())return 0;
-            leases[pick]={actor,end+15000};
+            // In a dense crowd evict the oldest finished reservation only.
+            if(pick==leases.size()){
+                auto oldest=std::min_element(leases.begin(),leases.end(),[](auto& a,auto& b){
+                    return a.visibleUntil<b.visibleUntil;
+                });
+                if(oldest->visibleUntil>now)return 0;
+                pick=size_t(oldest-leases.begin());
+            }
+            leases[pick]={actor,end+15000,end};
             return char('A'+pick);
         }
         void label(Ticket& ticket,Choice& copy,uint64_t now,uint64_t end){
@@ -471,7 +479,7 @@ public:
             p->deadline=end;
             if(c.kind==1)nextPed.push_back(*p);
             if(custom){
-                overlay.push_back({c.token,p->deadline,c.kind,CaptionDisplay::readable(nextLines.back())});
+                overlay.push_back(CaptionDisplay::format(nextLines.back(),p->deadline,p->letter));
                 if(c.kind==1)customPed.push_back(*p);
                 continue;
             }

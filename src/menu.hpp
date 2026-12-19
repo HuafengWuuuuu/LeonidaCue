@@ -8,12 +8,12 @@
 namespace menu {
 using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
-    Align,Backdrop,Save,Cancel,Diagnostics,Record,Capture,Marker,Return,Text,Corner};
+    Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner};
 enum class Page {Hidden,Levels,Editor,Tools,Recording};
 struct Model {
     Page page{};
     int selected{};
-    bool enabled{},testing{},capturing{},recording{},mouse{};
+    bool enabled{},testing{},capturing{},recording{},mouse{},canUndo{},canRedo{};
     std::array<int,4> threshold{},level{};
     caption::Anchor style;
     std::wstring note,diagnostics;
@@ -140,9 +140,13 @@ struct Painter {
             slide(105,245,273,a.backdrop/100.f,Action::Backdrop);
             text(390,228,74,34,std::format(L"{}%",a.backdrop),white,16,2);
             text(16,260,450,30,m.note.empty()?(a.custom?L"拖动字幕调整位置，拖动选框四角缩放":L"选择自定义或调整样式，即可预览字幕"):m.note,muted,14);
-            button(16,296,112,L"重置本类",Action::Reset);
-            button(248,296,91,L"取消",Action::Cancel);
-            button(348,296,116,L"保存布局",Action::Save,0,true);
+            if(m.canUndo)button(16,296,64,L"撤销",Action::Undo);
+            else text(16,296,64,34,L"撤销",muted,15,1);
+            if(m.canRedo)button(86,296,64,L"重做",Action::Redo);
+            else text(86,296,64,34,L"重做",muted,15,1);
+            button(156,296,94,L"重置本类",Action::Reset);
+            button(278,296,68,L"取消",Action::Cancel);
+            button(352,296,112,L"保存布局",Action::Save,0,true);
         }else if(m.page==Page::Levels){
             text(16,61,233,34,L"响度过滤",white,17,0,true);
             button(377,61,87,m.enabled?L"已开启":L"已关闭",Action::Filter,0,m.enabled);

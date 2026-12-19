@@ -275,7 +275,7 @@ struct Runtime {
  bool recordClick{},captureClick{};
  void editMode(bool begin,bool save=false){
   auto& d=live.ui->display;
-  if(begin){layout.original=d.anchors;layout.active=true;layout.message=0;mouse.tools=false;}
+  if(begin){layout={};layout.original=d.anchors;layout.active=true;layout.message=0;mouse.tools=false;}
   else if(layout.active){
    if(save&&!d.save()){layout.message=3;notify=0;return;}
    if(!save)d.anchors=layout.original;
@@ -313,12 +313,13 @@ struct Runtime {
    if(action==None)return;
    notify=0;
    if(action==Select||action==Threshold||action==Text||action==Corner)live.selected=i;
-   auto& a=d.anchors[live.selected];mouse.original=a;
+   auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
    switch(action){
     case Close:editMode(false);panel=false;break;
     case Layout:editMode(true);break;
     case Save:editMode(false,true);break;
     case Cancel:editMode(false);break;
+    case Undo:case Redo:layout.restore(action==Undo,d.anchors,live.selected);break;
     case Mode:a.custom=i!=0;break;
     case Align:a.custom=true;a.align=i;break;
     case Reset:
@@ -333,7 +334,10 @@ struct Runtime {
     case Marker:if(testMode&&probe)probe->marker=i+1;break;
     default:break;
    }
-   if(layout.active)d.preview(live.selected);
+   if(layout.active){
+    if(action==Mode||action==Align||action==Reset)layout.remember(live.selected,mouse.original,a);
+    d.preview(live.selected);
+   }
   }
   auto area=mouse.drag.area;
   if(!area.w)return;
@@ -363,7 +367,7 @@ struct Runtime {
     case Backdrop:a.custom=true;a.backdrop=int(std::round(fraction*100));break;
     default:return;
    }
-   if(a!=before){d.preview(live.selected);notify=0;}
+   if(a!=before){layout.remember(live.selected,mouse.original,a);d.preview(live.selected);notify=0;}
   }
  }
  void handleMouse(bool local,bool esc){
@@ -402,6 +406,7 @@ struct Runtime {
   m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns;
   m.enabled=live.thresholds[0].enabled;
   m.style=live.ui->display.anchors[live.selected];
+  m.canUndo=!layout.undo.empty();m.canRedo=!layout.redo.empty();
   m.page=layout.active?menu::Page::Editor:menu::Page::Levels;
   if(panel&&!layout.active&&!mouse.tools)
    for(int i=0;i<4;++i){m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;}
@@ -411,6 +416,7 @@ struct Runtime {
   if(layout.message==1)m.note=L"已保存所有字幕布局";
   if(layout.message==2)m.note=L"已取消布局修改";
   if(layout.message==3)m.note=L"保存失败，请检查 Display.ini 写入权限";
+  if(mouse.owns&&mouse.blockFailed)m.note=L"游戏输入拦截失败，请先关闭面板";
   if(!testMode)return m;
   auto s=session.get();auto p=probe.get();
   m.recording=bool(rec);m.capturing=bool(s);
@@ -478,13 +484,17 @@ struct Runtime {
   auto now=us()/1000;
   bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
-  bool old=panel;
+  bool old=panel,wasOwned=mouse.owns;
   bool local=pid==GetCurrentProcessId();
   controls(local,down);
   handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
   bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
   bool valid=host->target_image(host->ctx,&image)==VISE_OK&&supported(image);
+  if(mouse.owns||wasOwned||mouse.draining){
+   bool pressed=((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON)|GetAsyncKeyState(VK_MBUTTON))&0x8000)!=0;
+   mouse.blockGame(host,local,valid,wasOwned,pressed);
+  }
   if(testMode)audio(recordClick,local,valid);
   recordClick=false;
   if(valid&&bootstrap.ready(root)){

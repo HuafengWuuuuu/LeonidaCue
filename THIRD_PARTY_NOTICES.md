@@ -39,7 +39,7 @@ Leonida Cue Native 的源代码由本项目贡献者以仓库根目录的 [MIT L
 
 ### 游戏、启动器和系统字体
 
-本项目不包含 GTA VI 游戏文件、音频、纹理、字库资源或启动器文件。VODKA、LARP、GTA VI 以及其中的游戏资源属于各自权利人。本项目只在运行时读取用户已经安装的游戏和启动器。自定义字幕优先使用用户系统中已有的 `Noto Sans SC` 或 `Microsoft YaHei UI`，不随项目分发字体文件。
+本项目不包含 GTA VI 游戏文件、音频、纹理、字库资源或启动器文件。VODKA、LARP、GTA VI 以及其中的游戏资源属于各自权利人。本项目只在运行时读取用户已经安装的游戏和启动器。自定义字幕优先使用用户系统中已有的 `Microsoft YaHei UI`，缺失时尝试 `Microsoft YaHei` 和 `Noto Sans SC`，不随项目分发字体文件。
 
 ## 代码与素材边界
 

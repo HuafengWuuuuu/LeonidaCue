@@ -49,7 +49,57 @@ int main(){
         t.actor=88;labels.label(t,line,320,900);assert(line.text==t.line.text);
         for(int i=3;i<26;++i)assert(labels.assign(200+i,500,1500)=='A'+i);
         assert(!labels.assign(999,800,1700));
+        assert(labels.assign(1000,1150,2300)=='B'); // only B has finished
+        assert(labels.assign(88,1150,2300)=='A');
+        auto styled=CaptionDisplay::format(t.line,5600,'A');
+        assert(styled.text=="路人: 你好"&&styled.prefix==strlen("路人:"));
+        assert(styled.rgb!=CaptionDisplay::format(t.line,5600,'B').rgb);
+        t.line.kind=3;t.line.text="♪ 晚安 ♪";
+        assert(!CaptionDisplay::format(t.line,1000).prefix);
         assert(labels.assign(999,18000,18900)=='A');
+    }
+    {
+        for(int align=0;align<3;++align){
+            int w{},h{};std::vector<uint8_t> pixels;
+            assert(Bitmap{}.render(L"路人 A: 今晚去海边看看吗？",30,150,align,w,h,pixels,5,0x71ddff));
+            int blue=0,white=0;
+            for(int i=0;i<w*h;i++)if(pixels[4*i+3]>225){
+                auto r=pixels[4*i],b=pixels[4*i+2];
+                if(b>220&&r<130){++blue;assert(i/w<48);}
+                if(r>220&&b>220)++white;
+            }
+            assert(blue>50&&white>150&&h>80);
+        }
+        std::cout<<"PASS prefix tint, white body and wrapped CJK on all alignments\n";
+    }
+    {
+        MenuInput input;
+        vise_host_api_v1 game{};
+        std::vector<uint64_t> calls;
+        game.ctx=&calls;
+        game.invoke_native=[](void* ctx,uint64_t hash,vise_native_ctx_v1* c)->vise_status_t{
+            assert(hash==0xf863094301664992ull&&c->arg_count==3&&!c->args[0]&&!c->args[2]);
+            static_cast<std::vector<uint64_t>*>(ctx)->push_back(c->args[1]);return VISE_OK;
+        };
+        input.blockGame(&game,true,true,false,true);
+        assert(calls.empty());
+        input.owns=true;
+        input.blockGame(&game,true,true,false,false);
+        size_t n=calls.size();
+        for(auto code:{0xa987235fu,0xd2047988u,0x07ce1e61u,0xf84fa74fu,0xf4330038u})
+            assert(std::count(calls.begin(),calls.end(),code)==1);
+        input.blockGame(&game,true,true,true,true);
+        input.owns=false;
+        input.blockGame(&game,true,true,true,true);assert(input.draining);
+        input.blockGame(&game,true,true,false,true);
+        input.blockGame(&game,true,true,false,false);assert(!input.draining&&calls.size()==5*n);
+        input.blockGame(&game,true,true,false,false);
+        input.blockGame(&game,false,true,true,true);
+        input.blockGame(&game,true,false,true,true);
+        assert(!input.draining&&calls.size()==5*n);
+        input.owns=true;game.invoke_native=[](void*,uint64_t,vise_native_ctx_v1*){return VISE_ERR_UNAVAILABLE;};
+        input.blockGame(&game,true,true,false,false);assert(input.blockFailed);
+        std::cout<<"PASS gameplay input suppression, close while held, release, focus loss, unsupported build\n";
     }
     for(int align=0;align<3;++align){
         Anchor a;a.align=align;
@@ -107,6 +157,35 @@ int main(){
         assert(created==destroyed);
         draws=0;
     }
+    {
+        caption::Layer layer;
+        vise_draw_api_v1 hud{};hud.viewport_width=1920;hud.viewport_height=1080;
+        Box b;
+        for(int align=0;align<3;++align){
+            Anchor a{true,98,90,100,align};
+            std::vector<caption::Line> lines{{101,L"路人 A: 在吗？",5,0x71ddff},
+                {102,L"路人 B: 你们准备去哪里？",5,0xffacde},{103,L"路人 C: 好。",5,0x94efb2}};
+            assert(layer.paint(api,hud,a,lines,false,b));
+            auto old=layer.seats;
+            lines.erase(lines.begin()+1);
+            std::reverse(lines.begin(),lines.end());
+            assert(layer.paint(api,hud,a,lines,false,b));
+            assert(layer.seats[0].top==old[2].top&&layer.seats[0].left==old[2].left);
+            assert(layer.seats[1].top==old[0].top&&layer.seats[1].left==old[0].left);
+            lines.push_back({104,L"路人 D: 出发！"});
+            assert(layer.paint(api,hud,a,lines,false,b));
+            assert(layer.seats[2].top==old[1].top);
+            for(int n=0;n<3;++n)lines.push_back({uint64_t(105+n),std::wstring(46,L'字')});
+            assert(layer.paint(api,hud,a,lines,false,b));
+            for(auto& u:layer.seats){
+                assert(u.top>=0&&u.top+u.height<=1080&&u.left>=0&&u.left+u.width<=1920);
+                for(auto& v:layer.seats)if(u.token!=v.token)
+                    assert(u.top+u.height<=v.top||v.top+v.height<=u.top);
+            }
+        }
+        layer.clear(api);draws=0;
+        std::cout<<"PASS stable seats through departure, order changes, slot reuse and six NPCs\n";
+    }
     Runtime r;
     r.root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
     auto dir=r.root/L"plugins/LeonidaCue";
@@ -147,10 +226,18 @@ int main(){
     drag(b.x+b.w/2,b.y+b.h/2,192,108);assert(style.x==60&&style.y==71);
     board=refresh();b=board.captions[2];
     drag(b.x+b.w,b.y+b.h,40,10);assert(style.scale>125);
+    auto enlarged=style;
+    press(Undo);assert(style.scale==125&&style.x==60);
+    press(Undo);assert(style.x==50&&style.y==61);
+    press(Redo);press(Redo);assert(style==enlarged);
+    press(Select,0);press(Undo);assert(r.live.selected==2&&style.scale==125);
+    press(Redo);assert(style==enlarged);
     press(Save);
     CaptionDisplay reload;reload.configure(dir/L"Display.ini");
     assert(!r.layout.active&&reload.anchors==d.anchors&&reload.anchors[2].scale>125);
     press(Layout);press(Mode,0);assert(!style.custom);
+    press(Undo);assert(style.custom);
+    press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);
     press(Layout);press(Reset);togglePanel();
     assert(!r.layout.active&&!r.panel&&reload.anchors==d.anchors);
@@ -182,7 +269,7 @@ int main(){
     source.advanced=now+146;source.ticket.done=true;r.live.recoverReadMiss(source,opts);assert(opts.empty());
     failLeft=true;drawFrame();assert(!d.visible(91)&&d.visible(94)&&d.ready()&&d.custom(0));
     drawFrame();drawFrame();assert(!d.custom(0)&&d.custom(3)&&d.ready());
-    failLeft=false;d.preview(0);drawFrame();assert(d.custom(0)&&d.visible(91));
+    failLeft=false;d.preview(0);drawFrame();assert(d.custom(0)&&!d.visible(91));
     d.preview(-1);d.publish({},now+100);drawFrame();assert(!d.visible(91)&&!d.visible(94));
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);

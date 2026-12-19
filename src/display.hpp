@@ -14,19 +14,26 @@ public:
         uint64_t token{},until{};
         uint32_t kind{};
         std::string text;
+        size_t prefix{};
+        uint32_t rgb=0xffffff;
         bool operator==(const Row&)const=default;
     };
     Layout anchors=caption::defaults; // script thread only
-    static std::string readable(const cue::Choice& c){
-        std::string text=c.text;
-        if(text.starts_with("~HC_0x")){
-            size_t end=text.find('~',1);
-            if(end!=std::string::npos)text.erase(0,end+1);
-            auto reset=text.find("~s~");
-            if(reset!=std::string::npos)text.erase(reset,3);
-        }
-        return text;
+    static Row format(const cue::Choice& c,uint64_t until,char letter=0){
+        Row row{c.token,until,c.kind,c.text};
+        if(c.kind==3||!c.text.starts_with("~HC_0x"))return row;
+        auto marker=c.text.find('~',1),reset=c.text.find("~s~");
+        if(marker==std::string::npos||reset==std::string::npos||reset<=marker+1)return row;
+        row.prefix=reset-marker-1;
+        row.text=c.text.substr(marker+1,row.prefix)+c.text.substr(reset+3);
+        // Native color keys are palette identifiers, not RGB values.
+        static constexpr uint32_t people[]{0x71ddff,0xffacde,0x94efb2,0xffd286,0xc6acff,0x82f1e7};
+        if(c.kind==1)row.rgb=letter>='A'&&letter<='Z'?people[(letter-'A')%6]:0x71ddff;
+        else if(c.kind==2)row.rgb=0x82f1e7;
+        else row.rgb=row.text.starts_with("调度")?0xffd16a:0xff8985;
+        return row;
     }
+    static std::string readable(const cue::Choice& c){return format(c,0).text;}
     static uint64_t clockMs(){
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -178,34 +185,38 @@ private:
             for(auto& row:pending)
                 if(row.kind<4&&style[row.kind].custom&&row.until>now)rows.push_back(row);
         }
-        static constexpr const wchar_t* examples[]={
-            L"警务语音 · 预览　附近有巡逻车吗？",L"路人 A: 晚上一起去海边吗？",
-            L"电台 · 预览　接下来请欣赏",L"♪ 歌词预览　沿着海岸一路向南 ♪"};
-        std::wstring text[4];
-        std::vector<uint64_t> shown, tokens[4];
-        for(auto& row:rows){
-            auto& str=text[row.kind];
+        std::vector<caption::Line> lines[4];
+        std::vector<uint64_t> shown;
+        if(focus>=0){
+            // Stable editing samples never count as real displayed subtitles.
+            static const caption::Line sample[]{
+                {0,L"调度: 附近有巡逻车吗？",3,0xffd16a},
+                {0,L"路人 A: 晚上一起去海边吗？",5,0x71ddff},
+                {0,L"电台: 接下来请欣赏",3,0x82f1e7},
+                {0,L"♪ 沿着海岸一路向南 ♪"}};
+            for(int i=0;i<4;++i)lines[i].push_back(sample[i]);
+        }else for(auto& row:rows){
             int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
             if(n<=0)continue;
-            if(!str.empty())str+=L'\n';
-            size_t begin=str.size();str.resize(begin+n);
-            MultiByteToWideChar(CP_UTF8,0,row.text.data(),int(row.text.size()),str.data()+begin,n);
-            tokens[row.kind].push_back(row.token);
+            caption::Line line{row.token,std::wstring(n,L'\0'),0,row.rgb};
+            if(!MultiByteToWideChar(CP_UTF8,0,row.text.data(),int(row.text.size()),line.text.data(),n))continue;
+            if(row.prefix&&row.prefix<=row.text.size())
+                line.prefix=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.prefix),nullptr,0);
+            lines[row.kind].push_back(std::move(line));
         }
         // Draw the selected lane last, without manufacturing any playback tickets.
         for(int pass=0;pass<5;pass++){
             int i=pass==4?focus:pass;
             if(i<0||(pass<4&&i==focus)||!style[i].custom)continue;
-            if(text[i].empty()&&focus>=0)text[i]=examples[i];
-            if(text[i].empty())continue;
+            if(lines[i].empty()){misses[i]=0;continue;}
             caption::Box box;
-            if(!layers[i].paint(canvas,draw,style[i],text[i],i==focus,box)){
+            if(!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box)){
                 // A lost texture must not disable the settings panel or other lanes.
                 if(++misses[i]>=3)failedLanes.fetch_or(1u<<i);
                 continue;
             }
             misses[i]=0;
-            shown.insert(shown.end(),tokens[i].begin(),tokens[i].end());
+            if(focus<0)for(auto& line:lines[i])shown.push_back(line.token);
             geometry.captions[i]=box;
             if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w})for(float y:{box.y,box.y+box.h})
                 draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);

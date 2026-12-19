@@ -47,6 +47,13 @@ struct CanvasApi {
 };
 static_assert(offsetof(CanvasApi,create)==176 && sizeof(CanvasApi)==208);
 
+struct Line {
+    uint64_t token{};
+    std::wstring text;
+    size_t prefix{};
+    uint32_t rgb=0xffffff;
+    bool operator==(const Line&)const=default;
+};
 struct Bitmap {
     HDC dc=CreateCompatibleDC(nullptr);
     HFONT font{};
@@ -59,7 +66,8 @@ struct Bitmap {
         if(font)DeleteObject(font);
         if(dc)DeleteDC(dc);
     }
-    bool render(const std::wstring& text,int px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba){
+    bool render(const std::wstring& text,int px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,
+                size_t prefix=0,uint32_t rgb=0xffffff){
         if(!dc)return false;
         // Native mode delegates text to the game. For custom positions use a
         // locally installed Chinese face, never the Latin-only HUD atlas.
@@ -74,14 +82,37 @@ struct Bitmap {
             SelectObject(dc,oldFont);oldFont=nullptr;DeleteObject(font);font=nullptr;
         }
         if(!font)return false;
-        constexpr UINT flags=DT_WORDBREAK|DT_NOPREFIX|DT_EDITCONTROL;
-        RECT box{0,0,limit,0};
-        if(!DrawTextW(dc,text.c_str(),-1,&box,flags|DT_CALCRECT))return false;
-        w=std::clamp<int>(box.right+6,8,limit+6);
-        // Recompute wrapped height using the actual output width.
-        RECT bounds{0,0,w-6,0};
-        if(!DrawTextW(dc,text.c_str(),-1,&bounds,flags|DT_CALCRECT))return false;
-        h=std::max<int>(bounds.bottom+6,8);
+        // Measure once, then draw both runs on exactly the same baseline.
+        // Wrap the whole sentence before splitting out the speaker's name.
+        TEXTMETRICW metrics{};
+        if(text.empty()||!GetTextMetricsW(dc,&metrics))return false;
+        struct Run { size_t at;int count,width; };
+        std::vector<Run> runs;
+        int longest=0;
+        for(size_t at=0;at<text.size();){
+            size_t stop=std::min(text.size(),text.find(L'\n',at));
+            int count=0;SIZE extent{};
+            if(stop>at){
+                if(!GetTextExtentExPointW(dc,text.data()+at,int(stop-at),limit,&count,nullptr,&extent))return false;
+                count=std::max(1,count);
+                if(at+count<stop){
+                    auto split=[&](wchar_t c){return c<128&&iswalnum(c);};
+                    int cut=count;
+                    while(cut>0&&split(text[at+cut])&&split(text[at+cut-1]))--cut;
+                    if(cut>0)count=cut;
+                    if(count>1&&wcschr(L"，。、！？：；”》）…",text[at+count]))--count;
+                    if(IS_HIGH_SURROGATE(text[at+count-1])&&IS_LOW_SURROGATE(text[at+count]))count+=count==1?1:-1;
+                }
+                if(!GetTextExtentPoint32W(dc,text.data()+at,count,&extent))return false;
+            }
+            longest=std::max(longest,int(extent.cx));
+            runs.push_back({at,count,int(extent.cx)});
+            at+=count;
+            while(at<stop&&text[at]==L' ')++at;
+            if(at==stop)++at;
+        }
+        w=std::clamp(longest+6,8,limit+6);
+        h=int(runs.size())*metrics.tmHeight+6;
         if(h>1024)return false;
         BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
         bi.bmiHeader.biWidth=w;bi.bmiHeader.biHeight=-h;bi.bmiHeader.biPlanes=1;
@@ -92,9 +123,22 @@ struct Bitmap {
         oldImage=SelectObject(dc,image);
         RECT full{0,0,w,h};FillRect(dc,&full,(HBRUSH)GetStockObject(BLACK_BRUSH));
         SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));
-        RECT inner{3,3,w-3,h-3};
-        UINT justify=align==VISE_TEXT_ALIGN_LEFT?DT_LEFT:align==VISE_TEXT_ALIGN_RIGHT?DT_RIGHT:DT_CENTER;
-        if(!DrawTextW(dc,text.c_str(),-1,&inner,flags|justify))return false;
+        int baseline=3;
+        for(auto [at,n,advance]:runs){
+            int x=3+(w-6-advance)*align/2;
+            int lead=at<prefix?std::min(n,int(prefix-at)):0;
+            if(lead){
+                // Red marks the prefix in this private coverage mask.
+                SetTextColor(dc,RGB(255,0,0));
+                SIZE size{};
+                if(!TextOutW(dc,x,baseline,text.data()+at,lead)||
+                   !GetTextExtentPoint32W(dc,text.data()+at,lead,&size))return false;
+                x+=size.cx;
+            }
+            SetTextColor(dc,RGB(255,255,255));
+            if(n>lead&&!TextOutW(dc,x,baseline,text.data()+at+lead,n-lead))return false;
+            baseline+=metrics.tmHeight;
+        }
         GdiFlush();
         auto gray=static_cast<const uint32_t*>(bits);
         rgba.resize(size_t(w)*h*4);
@@ -103,50 +147,118 @@ struct Bitmap {
         // not become jagged when the texture is reduced to screen size.
         for(int y=0;y<h;++y)for(int x=0;x<w;++x){
             int i=y*w+x;
-            unsigned white=gray[i]&255u, shadow=0;
+            unsigned white=(gray[i]>>16)&255u, shadow=0;
+            // Mild contrast at the edge, preserving partial coverage for small text.
+            if(px>=22)white=(white*255+white*white*(765-2*white)/255)/510;
             for(int dy=-2;dy<=3;++dy)for(int dx=-2;dx<=2;++dx){
                 if(dx*dx+dy*dy>10)continue;
                 int sx=x-dx,sy=y-dy;
                 if(sx<0||sx>=w||sy<0||sy>=h)continue;
-                unsigned coverage=gray[sy*w+sx]&255u;
+                unsigned coverage=(gray[sy*w+sx]>>16)&255u;
                 unsigned weight=(dy==3)?60u:(dx*dx+dy*dy>3?70u:211u);
                 shadow=std::max(shadow,coverage*weight/255u);
             }
             auto alpha=white+(255-white)*shadow/255;
             auto color=uint8_t(alpha?white*255/alpha:0);
-            rgba[4*i]=rgba[4*i+1]=rgba[4*i+2]=color;
+            if((gray[i]&255u)==0&&prefix){
+                rgba[4*i]=uint8_t(color*(rgb>>16)/255);
+                rgba[4*i+1]=uint8_t(color*((rgb>>8)&255)/255);
+                rgba[4*i+2]=uint8_t(color*(rgb&255)/255);
+            }else rgba[4*i]=rgba[4*i+1]=rgba[4*i+2]=color;
             rgba[4*i+3]=uint8_t(alpha);
         }
         return true;
     }
 };
 
+// Absolute coordinates let a continuing sentence keep its place even when
+// another sentence above it expires. Only new arrivals compete for free space.
+struct Seat {uint64_t token;int top,height,left{},width{};};
+inline bool arrange(std::vector<Seat>& seats,const std::vector<Seat>& old,int center,int screen){
+    std::vector<Seat> used;
+    for(auto& seat:seats){
+        for(auto& prev:old)if(prev.token==seat.token&&prev.height==seat.height){
+            seat.top=prev.top;used.push_back(seat);break;
+        }
+    }
+    int total=0;
+    for(auto& seat:seats)total+=seat.height;
+    int room=std::min(screen,1024);
+    if(total>room)return false;
+    for(auto& seat:seats)if(seat.top<0){
+        std::sort(used.begin(),used.end(),[](auto& a,auto& b){return a.top<b.top;});
+        int low=0,high=screen;
+        if(!used.empty()){
+            low=std::max(low,used.back().top+used.back().height-room);
+            high=std::min(high,used.front().top+room);
+        }
+        int preferred=center-seat.height/2;
+        auto consider=[&](int end){
+            if(end-low<seat.height)return;
+            int y=std::clamp(preferred,low,end-seat.height);
+            if(seat.top<0||std::abs(y-preferred)<=std::abs(seat.top-preferred))seat.top=y;
+        };
+        for(auto& busy:used){consider(busy.top);low=busy.top+busy.height;}
+        consider(high);
+        if(seat.top<0){
+            // Fragmented space or a screen edge: compact only when unavoidable.
+            int y=std::clamp(center-total/2,0,screen-total);
+            for(auto& item:seats){item.top=y;y+=item.height;}
+            break;
+        }
+        used.push_back(seat);
+    }
+    return true;
+}
+
 struct Layer {
     uint32_t id{};
     int width{},height{},pixels{},wrap{},align{};
-    int capacityW{},capacityH{};
-    std::wstring cached;
+    int capacityW{},capacityH{},center{},screen{},anchorX{},viewport{};
+    std::vector<Line> cached;
+    std::vector<Seat> seats;
     void clear(const CanvasApi& api){
         if(id)api.destroy(api.ctx,id);
         id=0;capacityW=capacityH=0;cached.clear();
     }
-    bool upload(const CanvasApi& api,const std::wstring& text,int px,int limit,int justify){
-        int w{},h{};std::vector<uint8_t> rgba;
-        // Only unusually tall multi-speaker blocks need a smaller font.
+    bool upload(const CanvasApi& api,const std::vector<Line>& lines,int px,int limit,int justify,int cy,int vh,int cx,int vw){
+        struct Image {int w{},h{};std::vector<uint8_t> data;};
+        std::vector<Image> images(lines.size());
+        std::vector<Seat> next;
+        int w=0,h=0;
+        // Keep one VISE canvas per category, even for six simultaneous NPCs.
         for(int size=px;;){
-            h=0;
-            if(Bitmap{}.render(text,size,limit,justify,w,h,rgba))break;
-            if(h<=1024||size<=12)return false;
-            size=std::max(12,std::min(size-1,int(size*std::sqrt(1018.0/h))));
+            next.clear();w=h=0;
+            for(size_t i=0;i<lines.size();++i){
+                auto& line=lines[i];auto& im=images[i];im.h=0;
+                if(!Bitmap{}.render(line.text,size,limit,justify,im.w,im.h,im.data,line.prefix,line.rgb)&&im.h<=1024)return false;
+                next.push_back({line.token,-1,im.h,std::clamp(cx-im.w*justify/2,0,vw-im.w),im.w});
+                h+=im.h;
+            }
+            if(h<=std::min(vh,1024))break;
+            if(size<=12)return false;
+            size=std::max(12,std::min(size-1,int(size*std::sqrt(double(std::min(vh,1024))/h))));
         }
+        bool retain=cy==center&&screen==vh&&px==pixels&&wrap==limit&&align==justify;
+        if(!arrange(next,retain?seats:std::vector<Seat>{},cy,vh))return false;
+        int top=vh,bottom=0,leftmost=vw,rightmost=0;
+        for(auto& seat:next){
+            top=std::min(top,seat.top);bottom=std::max(bottom,seat.top+seat.height);
+            leftmost=std::min(leftmost,seat.left);rightmost=std::max(rightmost,seat.left+seat.width);
+        }
+        h=bottom-top;w=rightmost-leftmost;
         // Grow in blocks. A line break or a shorter sentence normally only
         // changes pixels in the same texture. Clear the entire unused tail.
         int cw=std::max(capacityW,(w+255)/256*256);
         int ch=std::max(capacityH,(h+127)/128*128);
         bool grow=!id||cw!=capacityW||ch!=capacityH;
         std::vector<uint8_t> padded(size_t(cw)*ch*4,0);
-        for(int y=0;y<h;++y)
-            std::copy_n(rgba.data()+y*w*4,w*4,padded.data()+y*cw*4);
+        for(size_t i=0;i<images.size();++i){
+            auto& im=images[i];
+            int left=next[i].left-leftmost;
+            for(int y=0;y<im.h;++y)
+                std::copy_n(im.data.data()+y*im.w*4,im.w*4,padded.data()+((y+next[i].top-top)*cw+left)*4);
+        }
         auto target=grow?api.create(api.ctx,cw,ch):id;
         if(!target)return false;
         if(!api.update(api.ctx,target,padded.data(),padded.size(),cw*4)){
@@ -156,29 +268,47 @@ struct Layer {
         }
         if(grow&&id)api.destroy(api.ctx,id);
         id=target;capacityW=cw;capacityH=ch;
-        cached=text;width=w;height=h;pixels=px;wrap=limit;align=justify;
+        cached=lines;seats=std::move(next);center=cy;screen=vh;anchorX=cx;viewport=vw;
+        width=w;height=h;pixels=px;wrap=limit;align=justify;
         return true;
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                const std::wstring& text,bool selected,Box& box){
+        return paint(api,hud,a,std::vector<Line>{{1,text}},selected,box);
+    }
+    bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
+               const std::vector<Line>& lines,bool selected,Box& box){
+        if(lines.empty())return false;
         const float vw=hud.viewport_width,vh=hud.viewport_height;
+        int cy=int(std::round(vh*a.y/100.f)),cx=int(std::round(vw*a.x/100.f));
         // Rasterize at the physical pixel size. A fractional shift alone can
         // soften every stroke when a canvas is sampled with linear filtering.
         int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
         int limit=std::clamp(int(vw*.8f),100,1018);
-        if(!id||text!=cached||px!=pixels||limit!=wrap||align!=a.align){
-            if(!upload(api,text,px,limit,a.align)&&!upload(api,text,px,limit,a.align))return false;
+        auto refresh=[&]{return upload(api,lines,px,limit,a.align,cy,int(vh),cx,int(vw));};
+        if(!id||lines!=cached||px!=pixels||limit!=wrap||align!=a.align||
+           screen!=int(vh)||viewport!=int(vw)||((center!=cy||anchorX!=cx)&&lines.size()>1)){
+            if(!refresh()&&!refresh())return false;
         }
-        box=place(a,vw,vh,float(width),float(height));
-        box.x=std::round(box.x);box.y=std::round(box.y);
+        if(lines.size()==1&&(center!=cy||anchorX!=cx)){
+            anchorX=cx;seats.front().left=std::clamp(cx-width*a.align/2,0,int(vw)-width);
+            center=cy;seats.front().top=std::clamp(cy-height/2,0,int(vh)-height);
+        }
+        int left=int(vw),top=int(vh);
+        for(auto& seat:seats){
+            left=std::min(left,seat.left);top=std::min(top,seat.top);
+        }
+        box={float(left),float(top),float(width),float(height)};
         auto [x,y,w,h]=box;
-        if(hud.draw_rect&&a.backdrop)hud.draw_rect(hud.ctx,x-3,y,w+6,h,0.02f,0.03f,0.05f,a.backdrop*.01f,4);
+        if(hud.draw_rect&&a.backdrop)for(auto& seat:seats)
+            hud.draw_rect(hud.ctx,float(seat.left)-3,float(seat.top),float(seat.width)+6,float(seat.height),
+                          0.02f,0.03f,0.05f,a.backdrop*.01f,4);
         // Anchor the content, not the transparent padding. Retry a lost
         // canvas once in this frame without resubmitting the subtitle.
         auto draw=[&]{return api.draw(api.ctx,id,x,y,capacityW*(w/width),capacityH*(h/height),1,1,1,1);};
         if(!draw()){
             clear(api);
-            if(!upload(api,text,px,limit,a.align)||!draw()){clear(api);return false;}
+            if(!refresh()||!draw()){clear(api);return false;}
         }
         if(selected&&hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,x-3,y,w+6,h,1,1,1,1,2,2);
         return true;
