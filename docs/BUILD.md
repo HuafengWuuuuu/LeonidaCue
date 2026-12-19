@@ -60,6 +60,8 @@ Copy-Item "$localRoot/cmake/Release/LeonidaAudioBridge.asi" "$localRoot/build/"
 - plugins/LeonidaCue/LeonidaCatalog.exe
 - plugins/LeonidaCue/LeonidaCue.ini
 - plugins/LeonidaCue/MinHook-LICENSE.txt
+- plugins/LeonidaCue/LICENSE.txt
+- plugins/LeonidaCue/THIRD_PARTY_NOTICES.md
 - scripts/diagnostic.luau
 
 按 [README](../README.md) 放好字幕包。首次启动时，`LeonidaCatalog.exe` 会在插件目录生成本地索引。停用时退出游戏并移出 ASI 和面板脚本即可。

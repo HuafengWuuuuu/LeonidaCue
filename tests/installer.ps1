@@ -44,6 +44,7 @@ try{
     try{Invoke-Fixture 1 '--install'}finally{$locked.Dispose()}
     Assert-Fixture ($result.Contains('已自动恢复') -and (Get-Content "$mod/LeonidaCatalog.exe") -eq 'old' -and !(Test-Path -LiteralPath "$bin/scripts/diagnostic.luau")) 'mid-commit lock and automatic recovery'
     Invoke-Fixture 0 '--install'
+    Assert-Fixture ((Test-Path "$mod/LICENSE.txt") -and (Test-Path "$mod/THIRD_PARTY_NOTICES.md")) 'license notices installed'
     $latest="$bin/.leonida-install/latest"
     $point=Get-Content -LiteralPath $latest -Raw
     Invoke-Fixture 0 '--install'

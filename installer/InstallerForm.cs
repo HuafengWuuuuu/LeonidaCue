@@ -73,7 +73,7 @@ internal sealed class InstallerForm:Form {
     void LoadRunner(){
         if(Target==null)return;
         zip.Text="自动复用本地资源，缺失或校验失败时从 GitHub 下载 v1.2.0";
-        status.Text=(File.Exists(Target.At(Setup.Files[5]))?"已找到字幕包，安装前将校验。":"首次安装将自动下载约 127 MiB，已有有效索引可离线使用。")+
+        status.Text=(File.Exists(Target.At(Setup.Files[Setup.PackIndex]))?"已找到字幕包，安装前将校验。":"首次安装将自动下载约 127 MiB，已有有效索引可离线使用。")+
             "\r\n进游戏按 F11 打开面板，点击「编辑字幕布局」调整各类字幕的位置、大小和对齐方式。";
     }
     async void Run(int op){

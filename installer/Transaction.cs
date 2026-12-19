@@ -9,9 +9,11 @@ using System.Web.Script.Serialization;
 
 internal static partial class Setup {
     // Only these paths may be changed. Backup manifests never provide filesystem paths.
+    internal const int PackIndex=7;
     internal static readonly string[] Files={
         "plugins/LeonidaCue/LeonidaCatalog.exe","plugins/LeonidaCue/MinHook-LICENSE.txt",
         "scripts/diagnostic.luau","plugins/LeonidaAudioBridge.asi","plugins/LeonidaCue/LeonidaCue.ini",
+        "plugins/LeonidaCue/LICENSE.txt","plugins/LeonidaCue/THIRD_PARTY_NOTICES.md",
         "plugins/LeonidaCue/pack.zh-Hans.zip","plugins/LeonidaCue/Display.ini"
     };
     const string Store=".leonida-install";
@@ -37,7 +39,7 @@ internal static partial class Setup {
     }
     static Dictionary<int,byte[]> Payload(Runner runner,string pack){
         var data=new Dictionary<int,byte[]>();
-        for(int i=0;i<=4;i++){
+        for(int i=0;i<=6;i++){
             // Existing settings, comments and encoding are left byte-for-byte intact.
             if(i==4 && File.Exists(runner.At(Files[i])))continue;
             using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("file"+i))
@@ -46,7 +48,7 @@ internal static partial class Setup {
                 s.CopyTo(m);data[i]=m.ToArray();
             }
         }
-        if(pack!=null && Snapshot(runner.At(Files[5]))!=Catalog.PackHash)data[5]=null;
+        if(pack!=null && Snapshot(runner.At(Files[PackIndex]))!=Catalog.PackHash)data[PackIndex]=null;
 
         return data;
     }
@@ -144,7 +146,7 @@ internal static partial class Setup {
             var data=Payload(runner,pack);
             var journal=new Journal{Target=runner.Root,Parent=previous,Items=new List<Entry>()};
             foreach(var pair in data.OrderBy(p=>p.Key==3?10:p.Key)){
-                string old=Snapshot(runner.At(Files[pair.Key])),next=pair.Key==5?Catalog.PackHash:Digest(pair.Value);
+                string old=Snapshot(runner.At(Files[pair.Key])),next=pair.Key==PackIndex?Catalog.PackHash:Digest(pair.Value);
                 if(old!=next)journal.Items.Add(new Entry{Index=pair.Key,Before=old,After=next});
             }
             if(journal.Items.Count==0)return;
@@ -157,7 +159,7 @@ internal static partial class Setup {
                     File.Copy(dest,stem+".bak");
                     if(Hash(stem+".bak")!=item.Before)throw new IOException("备份校验失败 "+dest);
                 }
-                if(item.Index==5){
+                if(item.Index==PackIndex){
                     using(var src=new FileStream(pack,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                     using(var dst=new FileStream(stem+".new",FileMode.CreateNew,FileAccess.Write))src.CopyTo(dst);
                 }else File.WriteAllBytes(stem+".new",data[item.Index]);

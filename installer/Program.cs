@@ -96,7 +96,7 @@ internal sealed class Runner {
             if(!File.Exists(pack)||Setup.Hash(pack)!=Catalog.PackHash)throw new IOException("所选 ZIP 校验失败，请选择原始 v1.2.0 简体中文包。");
             return false;
         }
-        string zip=At(Setup.Files[5]);
+        string zip=At(Setup.Files[Setup.PackIndex]);
         if(File.Exists(zip))return Setup.Hash(zip)!=Catalog.PackHash;
         string cache=At("plugins/LeonidaCue/catalog.bin"), stamp=At("plugins/LeonidaCue/catalog.version");
         return !File.Exists(stamp)||!File.Exists(cache)||

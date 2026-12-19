@@ -16,6 +16,8 @@ app/
 │       ├── LeonidaCatalog.exe
 │       ├── LeonidaCue.ini
 │       ├── MinHook-LICENSE.txt
+│       ├── LICENSE.txt
+│       ├── THIRD_PARTY_NOTICES.md
 │       └── pack.zh-Hans.zip     ← 单独下载，保持压缩
 └── scripts/
     └── diagnostic.luau
@@ -36,6 +38,10 @@ app/
 ## 排查
 
 若 F11 提示缺少字幕包或校验失败，请使用上述版本的原始 ZIP。其他版本或重新打包的文件不会覆盖有效缓存。若索引生成失败，请检查游戏版本、启动器游戏目录和插件目录写入权限。更换游戏版本后需要重新确认兼容性。
+
+## 开源协议
+
+本项目源代码和文档使用 [MIT License](LICENSE) 发布。第三方依赖、字幕译文、游戏文件和启动器不包含在本项目许可内，详见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
 ## 构建与来源
 
