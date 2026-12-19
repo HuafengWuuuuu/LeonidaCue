@@ -1,6 +1,13 @@
 # Leonida Cue Native
 
-为 GTA VI 离线单机补充简体中文字幕，覆盖路人对话、警务语音、电台节目和逐句歌词。适用于 **Windows x64、游戏 1.0.2.1 和支持 VISE 的 VODKA**。
+为 GTA VI 离线单机补充简体中文字幕，覆盖路人对话、警务语音、电台节目和逐句歌词。适用于 **Windows x64，以及支持 VISE 的 VODKA 或 LARP 启动器**。
+
+## 兼容性
+
+- Windows x64
+- VODKA 或 LARP 启动器，并已安装 VISE 前置
+- 离线单机环境
+- 其他启动器和平台尚未验证
 
 ## 安装
 
@@ -49,7 +56,7 @@ app/
 
 ## 构建与来源
 
-使用 Visual Studio 2022 的 x64 Developer PowerShell，安装 C++ 工具、Windows SDK 和 .NET Framework 4.8，指定含 `vise.h` 的 VISE SDK 目录。在发行源码根目录运行 `./build.ps1 -Vise '路径\include'`，成品在 `build/app/`。
+使用 Visual Studio 2022 的 x64 Developer PowerShell，安装 C++ 工具、Windows SDK 和 .NET Framework 4.8，指定含 `vise.h` 的 VISE SDK 目录。在源码根目录运行 `./scripts/build.ps1 -Vise '路径\include'`，成品在同级 `.local/build/`。
 
-- VODKA 的 VISE C ABI 和 Luau 提供插件回调与面板。随附的 [MinHook](https://github.com/TsudaKageyu/minhook) 用于观察音频处理，见[原许可](third_party/minhook/LICENSE.txt)。本地索引工具使用 Windows 自带的 SQLite 和 .NET Framework。
+- VODKA 和 LARP 的 VISE C ABI 与 Luau 提供插件回调和面板。随附的 [MinHook](https://github.com/TsudaKageyu/minhook) 用于观察音频处理，见[原许可](third_party/minhook/LICENSE.txt)。本地索引工具使用 Windows 自带的 SQLite 和 .NET Framework。
 - [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 提供译文和时间轴，使用请遵循[上游许可](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)。本仓库和发行包均不附带字幕库、游戏资源或预生成索引。
