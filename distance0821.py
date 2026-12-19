@@ -25,13 +25,24 @@ def distance(event):
     return value & 0xffffffff
 
 
-def compare(folder):
+def smooth(cm, start=12, end=20):
+    width = (end-start)*100
+    x = min(width, max(0, cm-start*100))
+    return (24*x*x*(3*width-2*x) + width**3//2) // width**3
+
+
+CURVES = ((8,20), (10,20), (10,22), (12,20), (12,22), (12,24), (14,22))
+
+
+def compare(folder, curves=False):
     samples = defaultdict(list)
     for event in rows(folder/"aligned.tsv"):
         if event["wav_ms"] and event["token"] != "0":
             samples[event["token"]].append(event)
     counts = defaultdict(int)
-    bands = defaultdict(lambda: [0, 0, 0, 0])
+    slopes = (4,) if curves else (2,4,6)
+    ramps = CURVES if curves else ()
+    bands = defaultdict(lambda: [0]*(1+len(slopes)+len(ramps)))
     for cue in rows(folder/"cues.tsv"):
         kind = cue["kind"]
         if not cue["visible"] or kind == "police":
@@ -56,17 +67,24 @@ def compare(folder):
         band = next(bound for bound in (10,15,20,30,99999999) if cm < 100*bound)
         result = bands[kind,band]
         result[0] += 1
-        for i,slope in enumerate((2,4,6),1):
+        for i,slope in enumerate(slopes,1):
             result[i] += any(db >= -40 + min(24, (slope*max(0,d-500)+250)//500)
                              for db,d in pairs)
+        for i,(start,end) in enumerate(ramps,1+len(slopes)):
+            result[i] += any(db >= -40 + smooth(d,start,end) for db,d in pairs)
     return dict(counts), dict(bands)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    totals, report = compare(parser.parse_args().folder)
+    parser.add_argument("--curves", action="store_true", help="Compare 0.8.21 with S curves")
+    args = parser.parse_args()
+    totals, report = compare(args.folder, args.curves)
     print("Visible", totals)
-    print("kind upper_m matched pass_2 pass_4 pass_6")
+    if args.curves:
+        print("kind upper_m matched linear", *(f"S{a}-{b}" for a,b in CURVES))
+    else:
+        print("kind upper_m matched pass_2 pass_4 pass_6")
     for (kind, boundary), row in sorted(report.items()):
         print(kind, boundary if boundary < 99999999 else "inf", *row)

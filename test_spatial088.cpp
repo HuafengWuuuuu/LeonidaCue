@@ -197,9 +197,11 @@ static void distanceGate(){
     for(U cm=0;cm<10000;cm++){
         auto limit=Live::distanceLimit(base,cm);
         assert(limit.db>=prior&&limit.db<=-16&&limit.revision==base.revision);
-        if(cm<=500)assert(limit.db==-40);
-        if(cm>=3500)assert(limit.db==-16);
-        if(cm%500==0&&cm>=500&&cm<=3500)assert(limit.db==-40+4*(int(cm/500)-1));
+        assert(limit.db-prior<=1);
+        if(cm<=1200)assert(limit.db==-40);
+        if(cm>=2000)assert(limit.db==-16);
+        constexpr int expected[]={-40,-39,-36,-32,-28,-24,-20,-17,-16};
+        if(cm%100==0&&cm>=1200&&cm<=2000)assert(limit.db==expected[(cm-1200)/100]);
         prior=limit.db;
     }
     base.change(30);assert(Live::distanceLimit(base,4000).db==0);
@@ -239,7 +241,12 @@ static void distanceGate(){
     assert(drive(500,.001f));
     assert(drive(2000,.001f)); // release survives movement
     ++t.line.token;assert(!drive(2000,.001f));
-    assert(drive(2000,.005f));
+    assert(!drive(2000,.005f));
+    assert(drive(2000,.03f)); // still audible above the far-field limit
+    ++t.line.token;assert(!drive(1600,.001f));
+    assert(drive(1500,.001f));
+    for(U d:{1590u,1610u,1590u,1610u})assert(drive(d,.001f));
+    ++t.line.token;assert(drive(1200,.00011f));
     level::running=false;
     std::cout<<"PASS distance curve, sole speaker, group and receiver binding, stale data, near/far and release\n";
 }

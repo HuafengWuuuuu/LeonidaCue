@@ -124,8 +124,12 @@ struct Live {
     // Centimetres. The F11 setting is a near-field base. A change of range
     // must not reset the broadcast binding, user revision or release timer.
     static level::Settings distanceLimit(level::Settings base,U cm){
-        if(!base.enabled||cm==NA||cm<=500)return base;
-        int extra=int((std::min(cm,3500u)-500+62)/125);
+        if(!base.enabled||cm==NA||cm<=1200)return base;
+        // Smoothstep between 12 and 20 m. Round the penalty once to whole
+        // dB, with flat endpoints and the steepest rise around 16 m.
+        constexpr P span=800,scale=span*span*span;
+        P x=std::min(cm-1200u,U(span));
+        int extra=int((24*x*x*(3*span-2*x)+scale/2)/scale);
         base.db=std::min(0,base.db+extra);
         return base;
     }

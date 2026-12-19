@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="425" viewBox="0 0 860 425" role="img" aria-labelledby="title desc">
+<title id="title">距离与字幕音量门槛</title>
+<desc id="desc">基础门槛为负40 dBFS。新版从12米到20米以S形上升，16米时为负28，20米起为负16。旧版从5至35米匀速上升。</desc>
+<rect width="860" height="425" fill="#fafbfd" rx="16"/>
+<g font-family="Segoe UI, Microsoft YaHei, sans-serif" fill="#172638" font-size="15">
+<text x="32" y="38" font-weight="bold" font-size="21">距离与字幕音量门槛</text>
+<path d="M466 32h40" stroke="#78899b" stroke-width="3" stroke-dasharray="6 4"/>
+<text x="516" y="37">0.8.21</text>
+<path d="M612 32h40" stroke="#007866" stroke-width="4"/>
+<text x="663" y="37" font-weight="bold" fill="#007866">0.8.22</text>
+<text x="28" y="73" fill="#526071">dBFS</text>
+<rect x="320" y="96" width="160" height="240" fill="#def3ee"/>
+<g stroke="#d8dfe7">
+<path d="M80 96H800M80 136H800M80 176H800M80 216H800M80 256H800M80 296H800M80 336H800"/>
+<path d="M80 96V336M180 96V336M320 96V336M400 96V336M480 96V336M580 96V336M680 96V336M780 96V336"/>
+</g>
+<g text-anchor="end" fill="#526071">
+<text x="65" y="101">−16</text><text x="65" y="141">−20</text><text x="65" y="181">−24</text>
+<text x="65" y="221">−28</text><text x="65" y="261">−32</text><text x="65" y="301">−36</text><text x="65" y="341">−40</text>
+</g>
+<path d="M80 336H180L780 96H800" stroke="#78899b" stroke-width="3" stroke-dasharray="6 5" fill="none"/>
+<path d="M80 336H320 C373.333 336 426.667 96 480 96 H800" stroke="#007866" stroke-width="4" fill="none" stroke-linecap="round"/>
+<g fill="#007866" stroke="#fff" stroke-width="2">
+<circle cx="320" cy="336" r="6"/><circle cx="400" cy="216" r="6"/><circle cx="480" cy="96" r="6"/>
+</g>
+<g text-anchor="middle" fill="#526071">
+<text x="80" y="362">0</text><text x="180" y="362">5</text><text x="320" y="362">12</text><text x="400" y="362">16</text><text x="480" y="362">20</text><text x="580" y="362">25</text><text x="680" y="362">30</text><text x="780" y="362">35 米</text>
+<text x="400" y="82" fill="#007866" font-weight="bold">快速上升区</text>
+</g>
+<text x="32" y="400" fill="#526071">以 F11 基础值 −40 dBFS 为例。曲线越高，声音需要越响才能显示字幕。实际门槛取整到 1 dB。</text>
+</g>
+</svg>
