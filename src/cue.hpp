@@ -104,7 +104,10 @@ public:
         if(e.kind==3)out.text="♪ "+zh+" ♪";
         else {
             if(role.empty())role=e.kind==2?"电台":e.kind?"路人":"警务语音";
-            if(role=="警用无线电")role="警务语音";
+            // Older local catalogs use the shorter name and combine unknown
+            // police roles with radio labels. Resolve the route per playback.
+            if(e.kind==0&&role=="调度")role="调度中心";
+            if(e.kind==0&&role=="警用无线电")role="警务语音";
             auto color=e.kind==2?"20D8288E":e.kind?"30a77f66":role.starts_with("调度")?"96085f9c":"142600a0";
             out.text=std::string("~HC_0x")+color+"~"+role+":~s~ "+zh;
         }

@@ -44,7 +44,22 @@ struct Live {
         level::Decision volume;
         // Admission belongs to one continuous broadcast. Display tickets,
         // native handles and deadlines always belong to individual cues.
-        P run{},gateAt{},lineToken{},admitted{};
+        P run{},gateAt{},lineToken{},admitted{},bridgeAt{};
+        // Only bridge a delayed callback within one already painted broadcast
+        // cue. A shared title, a wall clock or an active station alone cannot
+        // identify an uninterrupted playback.
+        bool continuousCue(const Frame& f,const Radio& r,U ctrl,const cue::Entry* entry)const{
+            const auto& c=ticket.line;
+            if(!entry||entry!=match||entry->kind<2||!entry->track||ctrl!=control||
+               !station||station!=r.station||r.control!=ctrl||clock.track!=r.track||
+               r.track!=entry->track||clock.ms==NA||r.ms==NA||r.ms<=clock.ms||
+               !c.token||c.token!=admitted||c.token!=lineToken||!volume.visible||
+               ticket.done||ticket.quiet||ticket.deadline<=f.ms||!advanced||
+               r.ms<c.start||r.ms>=c.end||!last||gateAt!=last||f.ms<=last||
+               f.id.node!=prev.id.node||f.channels!=prev.channels||f.sample<=prev.sample)return false;
+            P elapsed=f.ms-last,delta=r.ms-clock.ms;
+            return elapsed>120&&elapsed<=400&&delta+40>=elapsed&&delta<=elapsed+40;
+        }
         U tuned{},trackId{},sound{},revision{};
         const cue::Entry* program{};
         P binding(P now,P& counter,const level::Settings& limit){
@@ -285,6 +300,15 @@ struct Live {
                 bool newLine=s.lineToken!=c.token,was=d.visible,known=d.known;
                 bool allowed=c.kind>=2?s.accept(c.token,trace.now,b,threshold,leaders[c.kind-2]==index)
                                       :d.allow(c.token,trace.now,b,threshold,c.kind==1&&threshold.effective()>thresholds[1].db);
+                if(c.kind>=2&&s.bridgeAt&&s.bridgeAt==trace.now&&!newLine&&!allowed&&
+                   !b.count&&b.progress==2&&t->deadline>trace.now){
+                    // Binding reset means no measurement this tick. A real
+                    // mute, a competing winner or a second miss still wins.
+                    allowed=true;
+                    trace.event("hud_meter_bridge",c,index,trace.now-previousScan);
+                }
+                if(!c.kind&&!t->deadline&&allowed)
+                    t->scannerRoute=(b.front.in>0&&b.front.out>0)||(b.spatial.in>0&&b.spatial.out>0);
                 if(newLine&&allowed&&c.kind>=2&&threshold.enabled&&d.db<threshold.effective())
                     trace.event("program_continue",c,index,bits(b.power));
                 s.lineToken=c.token;
@@ -370,7 +394,7 @@ struct Live {
         chooseBroadcast(options);
     }
     U programs{};
-    P meterSerial{},serial{},lastScan{},summary{},cost{},peak{};
+    P meterSerial{},serial{},lastScan{},previousScan{},summary{},cost{},peak{};
     U scans{},reads{},hits{},progress{},lines{},failures{};
     bool initialized{},disabled{};
     P base{};
@@ -467,6 +491,13 @@ struct Live {
         if(entry&&entry->kind>=2&&!r.station)r=resolveStation(control);
         bool reset=!s.last||f.id!=old.id||f.channels!=old.channels||f.sample<old.sample||
             f.ms-s.last>150||s.control!=control;
+        if(layered&&s.continuousCue(f,r,control,entry)&&ui&&ui->confirmed(s.ticket.line.token)&&
+           ui->display.presenting(s.ticket.line.token)&&s.advanced==s.last&&s.last==previousScan&&
+           leaders[entry->kind-2]==j&&s.revision==thresholds[entry->kind].revision){
+            // Keep the deadline and token. Let binding() re-arm the meter.
+            s.bridgeAt=f.ms;
+            reset=false;
+        }
         if(reset&&s.last&&layered&&s.match&&s.match->track&&s.match->track==r.track&&
            s.match->key==key(f,true)&&s.station==r.station&&
            s.control==control&&s.advanced&&f.ms-s.advanced<=145&&previous.ms!=NA&&
@@ -626,17 +657,40 @@ struct Live {
         s.prev.id.decoder=0;s.prev.initial=true;
         return true;
     }
+    // Only an inconclusive read can use this path. An inactive slot, paused
+    // route, changed resource or real end must still clear the row immediately.
+    void recoverReadMiss(Source& s,std::vector<Ticket*>& options){
+        auto& t=s.ticket;
+        if(!ui||!t.line.token||!ui->display.presenting(t.line.token)||
+           !ui->display.visible(t.line.token)||t.quiet||s.silentRun)return;
+        auto r=t.line.kind>=2?resolveStation(s.control):Radio{};
+        if(!mayHold(s,r,trace.now)||t.deadline-trace.now>t.line.end)return;
+        if(t.line.kind>=2&&r.ms!=NA&&s.clock.ms!=NA&&t.line.track&&
+           (r.ms<s.clock.ms||r.ms>=t.line.end||r.ms<t.line.start))return;
+        t.line.position=std::max(t.line.position,U(t.line.end-(t.deadline-trace.now)));
+        options.push_back(&t);
+        trace.event("hud_read_gap",t.line);
+    }
     void scan(std::vector<Ticket*>& options){
         Pool pool{};Block<256> bits;Block<2048> types;P banks{};
         auto reader=[](P addr,auto& v){return read(addr,v);};
         if(!read(base+0x9af29f8,pool)||!pool.base||!pool.count||pool.count>2048||
            pool.stride<512||pool.stride>65536||!read(base+0x9aeb630,bits)||
-           !read(base+0x9aeb630+0xaa8,types)||!read(base+0xa9246e8,banks)||!banks){++failures;return;}
+           !read(base+0x9aeb630+0xaa8,types)||!read(base+0xa9246e8,banks)||!banks){
+            ++failures;
+            for(auto& [index,s]:states)recoverReadMiss(s,options);
+            return;
+        }
         Mix mix;bool sampled=false;
         for(U j=0;j<pool.count;++j){
             if(!(bits.bytes[j/8]&(1u<<(j%8)))||types.bytes[j]!=0)continue;
             P node=pool.base+P(j)*pool.stride;Block<0x200> n;
-            if(!read(node,n)||n.at<P>(0)!=base+0x65f4e20)continue;
+            if(!read(node,n)){
+                auto it=states.find(j);
+                if(it!=states.end()&&it->second.prev.id.node==node)recoverReadMiss(it->second,options);
+                continue;
+            }
+            if(n.at<P>(0)!=base+0x65f4e20)continue;
             if(!n.at<P>(0x60)){
                 auto it=states.find(j);
                 if(it!=states.end()&&it->second.prev.id.node==node&&n.at<H>(8)==0xffff){
@@ -688,10 +742,54 @@ struct Live {
     P nextRange{},nextGroupId{};
     struct Roster {std::array<U,3> ids{};P id{};};
     std::array<Roster,16> roster{};
+    // Same handle lookup used by the game's speech-context native (1.0.2.1).
+    // Run only on the script tick. No new hook and no guessed voice/position join.
+    static P resolvePed(P image,const Handle& handle){
+#ifdef LC_TEST
+        return 0;
+#else
+        using Lookup=P(*)(const Handle*);
+        __try{return reinterpret_cast<Lookup>(image+0x4372d0)(&handle);}
+        __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+#endif
+    }
+    bool lookupChecked{},lookupReady{};
+    bool nearbyActors(Handle player,P start,auto& snap,std::vector<spatial::Member>& active){
+        if(!snap.ready||!snap.player.valid()||us()-start>=3000)return false;
+        if(!lookupChecked){
+            lookupChecked=true;
+            constexpr std::array<B,22> signature={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,
+                0x53,0x48,0x83,0xec,0x38,0x48,0x83,0x39,0,0x0f,0x84,0x3f,1,0};
+            std::array<B,signature.size()> actual{};
+            lookupReady=read(base+0x4372d0,actual)&&actual==signature;
+        }
+        if(!lookupReady)return false;
+        alignas(16) P result[8]{};
+        query(0x8173b594dc070a03ull,{player.a,player.b,P(result),0xffffffff},0);
+        P list=result[0],count{},after{};
+        std::array<Handle,128> peds{};
+        SIZE_T got{};
+        if(!list||!read(list+16,count)||!count||count>peds.size()||
+           !ReadProcessMemory(GetCurrentProcess(),(void*)(list+40),peds.data(),count*sizeof(Handle),&got)||
+           got!=count*sizeof(Handle)||!read(list+16,after)||after!=count)return false;
+        for(size_t i=0;i<count;++i){
+            if(us()-start>=3000)return false;
+            auto h=peds[i];
+            if(!h.a||h==player||one(0xd1f0e9882bd42914ull,{h.a,h.b})!=1||
+               one(0xd225b15a307e896eull,{h.a,h.b})!=1||
+               one(0xa05c61368d6f8dcaull,{h.a,h.b})!=1)continue;
+            P ped=resolvePed(base,h);
+            spatial::Member speaker{};
+            if(snap.participant(ped,speaker)&&resolvePed(base,h)==ped)active.push_back(speaker);
+        }
+        return us()-start<3000;
+    }
     void noteGroup(Source& s,const spatial::Result& r){
         auto token=s.ticket.line.token;
         P id=r.slot<roster.size()?roster[r.slot].id:0;
         bool verified=!strcmp(r.status,"npc_unique");
+        if(!s.ticket.named&&(verified||!strcmp(r.status,"npc_no_pair")||!strcmp(r.status,"npc_provisional")))
+            s.ticket.actor=P(r.person)+1;
         bool keep=!strcmp(r.status,"npc_provisional")&&token==s.partyToken&&
             s.groupId==id&&s.groupMember==r.person&&trace.now-s.groupVerified<=350;
         if(token!=s.partyToken)s.distant=false;
@@ -903,6 +1001,7 @@ struct Live {
         if(!pos.valid()||(!xyz.a&&!U(xyz.b)))pos.x=NAN;
         auto reader=[&](P addr,auto& value){return us()-start<3000&&read(addr,value);};
         spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
+        std::vector<std::pair<U,Source*>> unlinked;
         if(npc){
             listener=pos;listenerAt=trace.now;
             snap.scan();
@@ -916,7 +1015,11 @@ struct Live {
                         (P(snap.incomplete)<<32)|(P(snap.pairs)<<16)|snap.speakers);
             for(auto& [j,s]:states)if(due(s)){
                 auto result=snap.match(j,s.prev.id);
+                if(!s.ticket.named)s.ticket.actor=0;
                 noteGroup(s,result);
+                if(!s.ticket.named&&!s.ticket.actor&&
+                   (!strcmp(result.status,"npc_unlinked")||!strcmp(result.status,"npc_partial")))
+                    unlinked.emplace_back(j,&s);
                 GroupLog entry{&s,j,result};
                 if(logs)logs->push_back(entry);else reportGroup(entry);
             }
@@ -946,18 +1049,32 @@ struct Live {
             trace.event("position_init",{},0,receiver::start(base));
         }
 #endif
+        // Extra identity work is last so it cannot crowd out any
+        // conversation matches. Unlinked speakers remain ungrouped.
+        std::vector<spatial::Member> active;
+        if(!unlinked.empty()&&nearbyActors(player,start,snap,active)){
+            for(auto [node,source]:unlinked){
+                source->ticket.actor=snap.independent(active,node,source->prev.id);
+                if(source->ticket.actor)
+                    trace.event("npc_actor",source->ticket.line,node,source->ticket.actor);
+            }
+        }
         trace.event("spatial_us",{},(npc?1:0)|(radio?2:0),us()-start);
     }
     void tick(const fs::path& root,P image,P now,bool diagnostics=false){
         if(disabled||now-lastScan<20)return;
-        P began=us();lastScan=trace.now=now;
+        P began=us();previousScan=lastScan;lastScan=trace.now=now;
         if(!initialized){
             initialized=true;base=image;
             if(diagnostics)trace.open(root/L"leonida-diagnostics",now);
             if(!catalog.open(root/L"plugins/LeonidaCue/catalog.bin")){
                 disabled=true;trace.event("catalog_error");return;
             }
-            ui=std::make_unique<NativeDialogue>(host);trace.event("ready");
+            if(!ui){
+                ui=std::make_unique<NativeDialogue>(host);
+                ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
+            }
+            trace.event("ready");
 #ifndef LC_TEST
             hookStatus=level::start(image);
             if(!hookStatus)trace.event("ped_position_init",{},0,pedpos::start(image));
@@ -967,6 +1084,7 @@ struct Live {
             }
 #endif
         }
+        if(diagnostics)ui->display.drainHud(trace);
         Handle subject{};
         std::vector<Ticket*> options;
         if(one(0x6f9a64f38e2b40a7ull)==0&&one(0xe140157f368c1995ull)!=1){

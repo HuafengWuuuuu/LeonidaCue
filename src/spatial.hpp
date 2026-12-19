@@ -264,6 +264,35 @@ template<class Reader> struct Snapshot {
         }
         ready=same(base+0x9dc5c30,manager)&&same(base+0xabb6918,pool);
     }
+    // Convert only a current entity in this very same pool. A script
+    // handle, pool slot without its generation or a coordinate is not an ID.
+    bool participant(P ped,Member& m)const{
+        if(!ready||!ped||ped<entities||!stride||(ped-entities)%stride)return false;
+        P index=(ped-entities)/stride;
+        U f{},key{};
+        if(index>=0x1ffff||!rd(flags+4*index,f))return false;
+        U id=U(index)|(f&0x7fe0000);
+        Speech link{};
+        if(entity(id)!=ped||!rd(ped+0x9c,key)||!speech(key,link)||!link.outer)return false;
+        m={NA,id,key,ped,link,NA};
+        return true;
+    }
+    bool playing(const Member& m,U j,const Identity& id)const{
+        Speech check{};Pool nodes{};
+        U packed=U(id.bank)|(U(id.ord)<<16);
+        return m.link.node==j&&entity(m.id)==m.ped&&same(m.ped+0x9c,m.component)&&
+            speech(m.component,check)&&check==m.link&&packed==check.bankOrd&&
+            rd(base+0x9af29f8,nodes)&&j<nodes.count&&nodes.base+P(j)*nodes.stride==id.node&&
+            same(id.node+0x68,packed)&&same(id.node+0x60,id.decoder)&&same(id.node+0x70,id.clip);
+    }
+    P independent(const std::vector<Member>& nearby,U j,const Identity& id)const{
+        const Member* only=nullptr;
+        for(auto& m:nearby)if(m.link.node==j){
+            if(only&&only->id!=m.id)return 0;
+            only=&m;
+        }
+        return only&&playing(*only,j,id)&&same(base+0xabb6918,pool)?P(only->id)+1:0;
+    }
     Result match(U j,const Identity& id)const{
         if(!ready)return {"npc_manager_gap"};
         if(!player.valid())return {"npc_position_gap"};
@@ -273,14 +302,8 @@ template<class Reader> struct Snapshot {
             auto& m=members[k];
             if(m.link.node!=j)continue;
             if(++hits>1)return {"npc_conflict"};
-            Party after{};Speech check{};
-            U packed=U(id.bank)|(U(id.ord)<<16);
-            Pool nodes{};
-            if(!party(m.slot,after)||after!=groups[m.slot]||entity(m.id)!=m.ped||
-               !same(m.ped+0x9c,m.component)||!speech(m.component,check)||check!=m.link||
-               packed!=check.bankOrd||!rd(base+0x9af29f8,nodes)||j>=nodes.count||
-               nodes.base+P(j)*nodes.stride!=id.node||!same(id.node+0x68,packed)||
-               !same(id.node+0x60,id.decoder)||!same(id.node+0x70,id.clip)){
+            Party after{};
+            if(!party(m.slot,after)||after!=groups[m.slot]||!playing(m,j,id)){
                 r={"npc_changed"};continue;
             }
             if(nearest[m.slot]==NA){r={"npc_no_pair",NA,m.id,NA,m.personal};continue;}

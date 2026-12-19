@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include "cue.hpp"
+#include "display.hpp"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -273,30 +274,86 @@ public:
         bool done{},blocked{},waiting{};
         uint64_t deadline{};
         bool resume{},quiet{},secondary{},farther{},deferred{};
-        uint64_t party{};
+        uint64_t party{},actor{};
+        char letter{};
+        bool named{},scannerRoute{};
+        void applyRoute(Choice& copy)const{
+            constexpr std::string_view generic="~警务语音:~s~";
+            if(copy.kind||!scannerRoute||!copy.text.starts_with("~HC_0x"))return;
+            auto pos=copy.text.find('~',1);
+            if(pos!=std::string::npos&&copy.text.compare(pos,generic.size(),generic)==0)
+                copy.text.replace(pos,generic.size(),"~警用无线电:~s~");
+        }
+    };
+    // A letter belongs to a verified entity (pool index AND generation).
+    // It is independent of the current conversation, voice and audio slot.
+    struct SpeakerLabels {
+        struct Lease {uint64_t actor{},until{},visibleUntil{};};
+        std::array<Lease,26> leases{};
+        char assign(uint64_t actor,uint64_t now,uint64_t end){
+            if(!actor)return 0;
+            size_t pick=leases.size();
+            for(size_t i=0;i<leases.size();++i){
+                auto& slot=leases[i];
+                if(slot.until>now){
+                    if(slot.actor!=actor)continue;
+                    slot.until=std::max(slot.until,end+15000);
+                    slot.visibleUntil=std::max(slot.visibleUntil,end);
+                    return char('A'+i);
+                }
+                if(pick==leases.size())pick=i;
+            }
+            // In a dense crowd evict the oldest finished reservation only.
+            if(pick==leases.size()){
+                auto oldest=std::min_element(leases.begin(),leases.end(),[](auto& a,auto& b){
+                    return a.visibleUntil<b.visibleUntil;
+                });
+                if(oldest->visibleUntil>now)return 0;
+                pick=size_t(oldest-leases.begin());
+            }
+            leases[pick]={actor,end+15000,end};
+            return char('A'+pick);
+        }
+        void label(Ticket& ticket,Choice& copy,uint64_t now,uint64_t end){
+            if(copy.kind!=1||!copy.text.starts_with("~HC_0x"))return;
+            auto pos=copy.text.find('~',1);
+            if(pos==std::string::npos||copy.text.compare(pos,strlen("~路人:~s~"),"~路人:~s~"))return;
+            if(!ticket.named){
+                ticket.letter=assign(ticket.actor,now,end);
+                ticket.named=true; // never rename an already visible sentence
+            }
+            if(ticket.letter)copy.text.insert(pos+strlen("~路人"),std::string(" ")+ticket.letter);
+        }
     };
 private:
     // Detached copies, never pointers to a disappearing or recycled audio slot.
     static constexpr size_t partyLimit=3, pedLimit=6;
+    SpeakerLabels labels;
+    uintptr_t labelManager{};
     std::vector<Ticket> sentPed,heldPed;
     uintptr_t heldManager{};
     bool holding(uint64_t token)const{
         return std::any_of(heldPed.begin(),heldPed.end(),[&](auto& p){return p.line.token==token;});
     }
-    void confirmPed(uint64_t now){
-        for(auto& p:sentPed){
+    void confirmPed(uint64_t now,const std::vector<Ticket>& rows,uintptr_t manager,bool overlay=false){
+        for(auto& p:rows){
+            if(overlay&&!display.visible(p.line.token))continue;
             if(!p.deadline||now>=p.deadline||holding(p.line.token)||heldPed.size()>=pedLimit)continue;
             heldPed.push_back(p);
-            heldManager=own_->manager;
+            heldManager=manager;
         }
     }
+    std::vector<Ticket> customPed;
+    uintptr_t customManager{};
 public:
+    CaptionDisplay display;
     void clearPed(){
-        sentPed.clear();heldPed.clear();heldManager=0;
+        sentPed.clear();heldPed.clear();customPed.clear();heldManager=0;
     }
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
-    bool confirmed(uint64_t token) const {return contains(token)&&own_->seen&&!own_->retiring;}
-    bool presenting(uint64_t token) const {return contains(token)&&!own_->retiring;}
+    bool confirmed(uint64_t token) const {return (contains(token)&&own_->seen&&!own_->retiring)||
+        (display.presenting(token)&&display.visible(token));}
+    bool presenting(uint64_t token) const {return (contains(token)&&!own_->retiring)||display.presenting(token);}
     // A single native row can carry independent timed lines. Keep order stable
     // across scans; rebuild only on membership change, never on clock updates.
     void tick(std::vector<Ticket*>& options,cue::Trace& trace){
@@ -304,21 +361,24 @@ public:
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}
         if(first)trace.event("manager_bound");
-        if(!own_&&options.empty()&&heldPed.empty())return;
+        if(!own_&&options.empty()&&heldPed.empty()&&customPed.empty()){display.publish({},trace.now);return;}
         if(trace.now>outgoingUntil)outgoingManager=0;
         Snapshot s;
         if(!inspect(s)){
             if(!lastError||trace.now-lastError>=1000){trace.event("unstable_manager");lastError=trace.now;}
             return;
         }
+        if(labelManager!=s.manager){labels={};labelManager=s.manager;}
         if(heldManager&&heldManager!=s.manager)clearPed();
         if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();clearPed();}
+        if(customManager==s.manager)confirmPed(trace.now,customPed,s.manager,true);
+        customPed.clear();
         std::erase_if(heldPed,[&](auto& p){return p.deadline<=trace.now;});
         if(own_&&!own_->seen&&s.own_visible&&s.own_active_record){
             auto check=record_text(s.own_active_record,own_->text);
             if(check==TextCheck::match){
                 record(trace,"visible");own_->seen=true;
-                if(!own_->retiring)confirmPed(trace.now);
+                if(!own_->retiring)confirmPed(trace.now,sentPed,s.manager);
             }
             if(check==TextCheck::different){record(trace,"text_mismatch");own_.reset();clearPed();return;}
         }
@@ -363,6 +423,11 @@ public:
             return a->line.token<b->line.token;
         });
         size_t bytes=0;
+        std::vector<CaptionDisplay::Row> overlay;
+        const unsigned hudLanes=display.available();
+        auto customKind=[&](unsigned kind){
+            return kind<display.anchors.size()&&(hudLanes&(1u<<kind))&&display.anchors[kind].custom;
+        };
         std::vector<Choice> nextLines;
         uint32_t duration=0;
         std::vector<Ticket> nextPed;
@@ -384,12 +449,12 @@ public:
             }
             if(p->quiet)continue;
             // Wait for unrelated pending requests before adding a new line.
-            if(queuedOther&&!keep&&!contains(c.token)){
+            if(queuedOther&&!keep&&!presenting(c.token)){
                 if(!p->waiting)trace.event("queue_wait",c);
                 p->waiting=true;continue;
             }
             if(c.position>=c.end||(p->deadline&&trace.now>=p->deadline)){p->done=true;continue;}
-            if(!contains(c.token)&&c.end-c.position<30){
+            if(!presenting(c.token)&&c.end-c.position<30){
                 p->done=true;trace.event("too_late",c);continue;
             }
             if(!keep&&std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){
@@ -405,19 +470,35 @@ public:
                     p->waiting=true;continue;
                 }
             }
-            size_t combined=bytes+c.text.size()+(nextLines.empty()?0:3);
+            bool custom=customKind(c.kind);
+            auto end=trace.now+c.end-c.position;
+            if(p->deadline)end=std::min(end,p->deadline);
+            auto line=c;
+            labels.label(*p,line,trace.now,end);
+            p->applyRoute(line);
+            size_t combined=custom?bytes:bytes+line.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
                 p->waiting=true;continue;
             }
             bytes=combined;
-            nextLines.push_back(c);
+            nextLines.push_back(std::move(line));
             // Never extend the original expiry when a different speaker joins.
-            auto end=trace.now+c.end-c.position;
-            if(!p->deadline||end<p->deadline)p->deadline=end;
+            p->deadline=end;
             if(c.kind==1)nextPed.push_back(*p);
+            if(custom){
+                if(!display.presenting(c.token))trace.event("hud_submit",nextLines.back(),uint32_t(p->letter),end-trace.now);
+                overlay.push_back(CaptionDisplay::format(nextLines.back(),p->deadline,p->letter));
+                if(c.kind==1)customPed.push_back(*p);
+                continue;
+            }
             duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-trace.now));
         }
+        // Split only after the common priority, timing, party and duplicate checks.
+        customManager=s.manager;
+        display.publish(std::move(overlay),trace.now);
+        std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
+        if(!customPed.empty())nextPed.clear();
         // Keep police, pedestrians, programmes and lyrics in their usual order.
         std::stable_sort(nextLines.begin(),nextLines.end(),[](auto& a,auto& b){return a.kind<b.kind;});
         std::string text;

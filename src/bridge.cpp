@@ -22,7 +22,7 @@ struct Collector:Probe {
  std::unordered_map<U,U> speaking;
  std::unordered_set<U> nearby;
  U stationId{},track{},wanted=NA,loudness=NA,lastTimer{},lastLoad{},nativeCalls{};
- U enabled{1},keys[9]{};bool pressed[9]{};
+ U marker{};
  bool invoke(P name,std::initializer_list<P> args,U n,Handle& h){
   vise_native_ctx_v1 c{sizeof c,U(args.size())};
   std::copy(args.begin(),args.end(),c.args);++nativeCalls;
@@ -187,12 +187,7 @@ struct Collector:Probe {
   }else bad(74);
   if(!rd(base+0xa9246e8,banks))banks=0;
   if(page->gap>250)page->mark(CallbackGap,U(page->gap));
-  DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
-  if(enabled&&pid==GetCurrentProcessId())for(U i=0;i<9;i++){
-   bool down=keys[i]&&keys[i]<256&&(GetAsyncKeyState(keys[i])&0x8000);
-   if(down&&!pressed[i]){page->mark(i+1);page->hot=i+1;}
-   pressed[i]=down;
-  }
+  if(marker){page->mark(marker);page->hot=marker;marker=0;}
   page->done|=1u<<Core;++cur[Core].round;
  }
  U strain{},cool{};
@@ -218,16 +213,12 @@ struct Collector:Probe {
 struct Runtime {
  Live live;
  std::unique_ptr<calibration::Recorder> rec;
- bool audioHeld{},audioActive{};
+ bool audioActive{};
  U audioFrames{};
  U audioError{},audioDrops{},audioSaved{};
  void audio(bool down,bool local,bool valid){
   if(!testMode)return;
-  bool edge=down&&!audioHeld&&local;
-  audioHeld=down;
-  if(edge&&!rec&&!panel&&valid){
-   panel=true;notify=0;live.trace.event("audio_open_panel");return;
-  }
+  bool edge=down&&local&&panel;
   if(rec&&rec->ready&&!audioActive){
    audioActive=true;live.trace.event("audio_ready");
   }
@@ -258,6 +249,7 @@ struct Runtime {
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
  bool held{},unsupported{},panel{};
+ P nextMouseReport{};
  CatalogSetup bootstrap;
  bool testMode{};
  void configure(){
@@ -265,52 +257,211 @@ struct Runtime {
   auto file=root/L"plugins/LeonidaCue/LeonidaCue.ini";
   GetPrivateProfileStringW(L"LeonidaCue",L"TestMode",L"0",setting,16,file.c_str());
   testMode=std::wstring_view(setting)==L"1";
+  live.ui=std::make_unique<NativeDialogue>(host);
+  live.ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
  }
- RepeatKey keysHeld[7]{};
- bool controls(bool local,bool f11,bool up,bool down,bool home,bool end,bool record,bool left=false,bool right=false,P now=0){
-  bool keyboard=toggle(f11,local);
-  if(keyboard){
-   panel=!panel;notify=0;
-   for(auto& key:keysHeld)key={};
-  }
-  bool keys[]={up,down,home,end,record,left,right};
-  bool hit[7]{};
-  for(int i=0;i<7;i++){
-   hit[i]=keysHeld[i].hit(keys[i],now,i<2)&&local&&panel;
-  }
-  if(hit[5]!=hit[6]){
-   live.selected=(live.selected+(hit[6]?1:3))%4;notify=0;
-  }
-  if(hit[0]||hit[1]||hit[2]||hit[3]){
-   auto& selected=live.thresholds[live.selected];
-   bool enabled=hit[2]?!selected.enabled:true;
-   for(U i=0;i<4;i++){
-    auto& setting=live.thresholds[i];
-    if(i==live.selected&&!hit[2])
-     setting.change(int(hit[0])-int(hit[1]),false,hit[3],Live::defaults[i].db);
-    else if(setting.enabled!=enabled)setting.change(0,true);
-    else continue;
-    cue::Choice id;id.kind=i;
-    live.trace.event("level_setting",id,setting.enabled,U(-setting.db));
-   }
-   notify=0;
-  }
-  return testMode&&hit[4];
+ LayoutEditor layout;
+ void controls(bool local,bool f11){
+  if(!toggle(f11,local))return;
+  if(layout.active)editMode(false);
+  panel=!panel;notify=0;
+  if(!panel)mouse.release();
  }
  void begin(P now){
   if(!testMode)return;
   probe=std::make_unique<Collector>();session=std::make_unique<Session>();
-  auto ini=(root/L"leonida-diagnostics.ini").wstring();
-  probe->enabled=GetPrivateProfileIntW(L"markers",L"enabled",1,ini.c_str());
-  for(U i=0;i<9;i++)probe->keys[i]=GetPrivateProfileIntW(L"markers",std::to_wstring(i+1).c_str(),0x61+i,ini.c_str());
-  last=lastFrame=hide=notify=lostFrom=lostTo=wall=0;dropped=errors=lastMark=displayError=0;
   began=now;session->start(root/L"leonida-diagnostics");
+ }
+ MenuInput mouse;
+ bool recordClick{},captureClick{};
+ void editMode(bool begin,bool save=false){
+  auto& d=live.ui->display;
+  if(begin){layout={};layout.original=d.anchors;layout.active=true;layout.message=0;mouse.tools=false;}
+  else if(layout.active){
+   if(save&&!d.save()){layout.message=3;notify=0;return;}
+   if(!save)d.anchors=layout.original;
+   layout.active=false;layout.message=save?1:2;
+  }
+  d.preview(layout.active?int(live.selected):-1);notify=0;
+ }
+ void setLimit(int n,bool toggle=false,bool reset=false){
+  bool on=toggle?!live.thresholds[0].enabled:true;
+  for(U i=0;i<4;++i){
+   auto& setting=live.thresholds[i];
+   if(i==live.selected&&!toggle){
+    auto delta=n-setting.db;
+    if(delta||reset)setting.change(delta,false,reset,Live::defaults[i].db);
+    else if(!on||setting.enabled)continue;
+    else setting.change(0,true);
+   }else if(setting.enabled!=on)setting.change(0,true);
+   else continue;
+   cue::Choice id;id.kind=i;
+   live.trace.event("level_setting",id,setting.enabled,U(-setting.db));
+  }
+  notify=0;
+ }
+ void pointer(const menu::Frame& f,float x,float y,bool button){
+  using enum menu::Action;
+  auto& d=live.ui->display;
+  bool edge=button&&!mouse.pressed;
+  mouse.pressed=button;
+  if(!button){mouse.drag={};return;}
+  if(!f.vw||!f.vh||f.page!=(layout.active?menu::Page::Editor:mouse.tools?menu::Page::Tools:menu::Page::Levels))return;
+  if(edge){
+   mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
+   auto i=mouse.drag.index;
+   auto action=mouse.drag.action;
+   if(action==None)return;
+   notify=0;
+   if(action==Select||action==Threshold||action==Text||action==Corner)live.selected=i;
+   auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
+   switch(action){
+    case Close:editMode(false);panel=false;break;
+    case Layout:editMode(true);break;
+    case Save:editMode(false,true);break;
+    case Cancel:editMode(false);break;
+    case Undo:case Redo:layout.restore(action==Undo,d.anchors,live.selected);break;
+    case Mode:a.custom=i!=0;break;
+    case Align:a.custom=true;a.align=i;break;
+    case Reset:
+     if(layout.active){bool custom=a.custom;a=caption::defaults[live.selected];a.custom=custom;}
+     else setLimit(live.thresholds[live.selected].db,false,true);
+     break;
+    case Filter:setLimit(0,true);break;
+    case Diagnostics:mouse.tools=testMode;break;
+    case Return:mouse.tools=false;break;
+    case Record:recordClick=testMode;break;
+    case Capture:captureClick=testMode;break;
+    case Marker:if(testMode&&probe)probe->marker=i+1;break;
+    default:break;
+   }
+   if(layout.active){
+    if(action==Mode||action==Align||action==Reset)layout.remember(live.selected,mouse.original,a);
+    d.preview(live.selected);
+   }
+  }
+  auto area=mouse.drag.area;
+  if(!area.w)return;
+  float fraction=std::clamp((x-area.x)/area.w,0.f,1.f);
+  auto& a=d.anchors[live.selected];
+  float dx=x-mouse.start.x,dy=y-mouse.start.y;
+  if(mouse.drag.action==Move){
+   mouse.pos.dx=std::clamp((x-(mouse.start.x-mouse.drag.area.x))/f.vw,0.f,1-f.panel.w/f.vw);
+   mouse.pos.dy=std::clamp((y-(mouse.start.y-mouse.drag.area.y))/f.vh,0.f,1-f.panel.h/f.vh);
+  }else if(mouse.drag.action==Threshold&&!layout.active){
+   int db=int(std::round(fraction*90))-90;
+   if(edge||live.thresholds[live.selected].db!=db)setLimit(db);
+  }else if(layout.active){
+   auto before=a;
+   switch(mouse.drag.action){
+    case Text:
+     a.x=std::clamp(mouse.original.x+int(std::round(dx*100/f.vw)),1,99);
+     a.y=std::clamp(mouse.original.y+int(std::round(dy*100/f.vh)),1,99);
+     break;
+    case Corner:{
+     float cx=area.x+area.w/2,cy=area.y+area.h/2;
+     float dist=std::max(1.f,std::hypot(mouse.start.x-cx,mouse.start.y-cy));
+     a.scale=std::clamp(int(std::round(mouse.original.scale*std::hypot(x-cx,y-cy)/dist)),50,200);
+     break;
+    }
+    case Scale:a.custom=true;a.scale=50+int(std::round(fraction*150));break;
+    case Backdrop:a.custom=true;a.backdrop=int(std::round(fraction*100));break;
+    default:return;
+   }
+   if(a!=before){layout.remember(live.selected,mouse.original,a);d.preview(live.selected);notify=0;}
+  }
+ }
+ void handleMouse(bool local,bool esc){
+  bool cancel=esc&&!mouse.escape;mouse.escape=esc;
+  if(!live.ui){mouse.release();return;}
+  auto& d=live.ui->display;
+  if(!panel||!local||cancel||!d.interactive()){
+   if(layout.active&&!d.interactive())editMode(false);
+   if(!local&&panel){editMode(false);panel=false;}
+   if(cancel&&panel){
+    if(layout.active)editMode(false);
+    else if(mouse.tools){mouse.tools=false;notify=0;}
+    else panel=false;
+   }
+   if(!panel||!d.interactive())mouse.release();
+   return;
+  }
+  mouse.acquire(host);
+  if(!mouse.owns)return;
+  auto window=GetForegroundWindow();
+  POINT point{};RECT client{};
+  DWORD owner{};GetWindowThreadProcessId(window,&owner);
+  if(owner!=GetCurrentProcessId()||!GetClientRect(window,&client)||!client.right||!client.bottom||
+     !GetCursorPos(&point)||!ScreenToClient(window,&point)){mouse.release();return;}
+  auto& pos=mouse.pos;
+  CURSORINFO info{sizeof info};
+  bool visible=GetCursorInfo(&info)&&(info.flags&CURSOR_SHOWING);
+  bool clicked=mouse.route.sample(window,pos,point,client.right,client.bottom,visible);
+  auto f=d.geometry(pos);
+  pointer(f,pos.x*f.vw,pos.y*f.vh,clicked||(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
+  if(!panel)mouse.release();
+ }
+ menu::Model panelModel(std::string_view state){
+  menu::Model m;
+  if(!panel&&!(testMode&&rec))return m;
+  m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns;
+  m.enabled=live.thresholds[0].enabled;
+  m.style=live.ui->display.anchors[live.selected];
+  m.canUndo=!layout.undo.empty();m.canRedo=!layout.redo.empty();
+  m.page=layout.active?menu::Page::Editor:menu::Page::Levels;
+  if(panel&&!layout.active&&!mouse.tools)
+   for(int i=0;i<4;++i){m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;}
+  m.note=catalogMessage(bootstrap.status);
+  if(m.note.empty()&&!layout.active&&!level::running.load())m.note=L"响度过滤尚未就绪";
+  if(!m.mouse&&m.note.empty())m.note=L"鼠标不可用，请关闭其他菜单或检查 VISE";
+  if(layout.message==1)m.note=L"已保存所有字幕布局";
+  if(layout.message==2)m.note=L"已取消布局修改";
+  if(layout.message==3)m.note=L"保存失败，请检查 Display.ini 写入权限";
+  if(mouse.owns&&mouse.blockFailed)m.note=L"游戏输入拦截失败，请先关闭面板";
+  if(!testMode)return m;
+  auto s=session.get();auto p=probe.get();
+  m.recording=bool(rec);m.capturing=bool(s);
+  std::wstring audio;
+  if(rec){
+   if(rec->stopping)audio=L"录音正在保存…";
+   else if(!rec->ready)audio=L"录音准备中…";
+   else audio=std::format(L"录音 {} 秒　{:.1f} MiB　F11 查看{}",rec->seconds.load(),
+       rec->savedFrames.load()/262144.,rec->signal.load()?L"":L"　等待声音");
+  }else if(audioError)audio=std::format(L"录音错误 {}，请重试",audioError);
+  else audio=audioSaved?L"录音已保存":L"仅录制本机游戏声音";
+  if(!panel){m.page=menu::Page::Recording;m.note=audio;return m;}
+  if(!mouse.tools||layout.active){
+   if(rec||audioError)m.note=audio;
+   else if(s)m.note=L"正在采集诊断数据，可在测试工具中停止";
+   return m;
+  }
+  m.page=menu::Page::Tools;m.note=audio;
+
+  auto label=state=="saving"?L"保存中":state=="capturing"?L"采集中":state=="saved"?L"已保存":
+      state=="unsupported"?L"版本不兼容":state=="starting"?L"准备中":state=="error"?L"异常":L"待机";
+  auto& text=m.diagnostics; text=std::format(L"数据采集　{}",label);
+  U lost=rec?rec->dropped.load():audioDrops;
+  if(lost)text+=std::format(L"\n录音时间事件丢失 {}",lost);
+  if(level::faults.load())text+=std::format(L"\n响度读数异常 {}",level::faults.load());
+  if(s&&p){
+   text+=std::format(L"\n节目 {}　过滤 {}　无读数 {}\n采集 {} 秒　{:.1f} MiB　漏采 {}",
+     live.programs,live.suppressed,live.unknown,s->duration.load()/1000,s->written.load()/1048576.,level::skipped.load());
+   auto v=std::bit_cast<float>(p->loudness);
+   text+=std::format(L"\n电台 {:08x}　曲目 {:08x}　通缉 {}\n车载音量 {}　上次标记 {}",
+     p->stationId,p->track,int(p->wanted),std::isfinite(v)?std::format(L"{:.4g}",v):L"暂无",lastMark);
+   text+=std::format(L"\n节点 {}　分层 {}　解码 {}　分类 {}\n{:.2f} ms　队列 {}/32　等级 {}\n丢弃 {}　读取错误 {}",
+     p->nodes,p->voices,p->decs,p->categories,wall/1000.,s->queue.pending(),p->level,s->lost.load()+s->shortRows.load(),errors);
+  }
+  if(U error=s?s->error.load():displayError)text+=std::format(L"\n诊断状态 {}",error);
+  return m;
  }
  void status(P now,const char* state){
   auto p=probe.get();auto s=session.get();
-  char buf[1250],vol[32]="n/a";
+  char buf[2048],vol[32]="n/a";
+  auto row=live.ui?live.ui->display.anchors[live.selected]:caption::defaults[live.selected];
+  const bool chinese=live.ui&&live.ui->display.setPanel(panelModel(state));
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.30","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u})",
+  sprintf_s(buf,R"({"version":"0.8.30","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
@@ -320,8 +471,9 @@ struct Runtime {
    live.programs,live.measured,live.suppressed,live.unknown,live.levels[0],live.levels[1],live.levels[2],live.levels[3],
    level::faults.load(),level::skipped.load(),
    rec?(rec->stopping?3u:rec->ready?2u:1u):audioSaved?4u:0u,
-   rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames);
-  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+250;
+   rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames,
+   U(layout.active),layout.message,U(row.custom),row.x,row.y,row.scale,row.align,row.backdrop,U(live.ui&&live.ui->display.ready()),U(chinese));
+  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+(layout.active?50:panel?150:250);
  }
  bool toggle(bool down,bool local){
   bool edge=down&&!held&&local;held=down;return edge;
@@ -333,15 +485,22 @@ struct Runtime {
   auto now=us()/1000;
   bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
-  auto key=[](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;};
-  bool old=panel;
+  bool old=panel,wasOwned=mouse.owns;
   bool local=pid==GetCurrentProcessId();
-  bool capture=controls(local,down,key(VK_PRIOR),key(VK_NEXT),key(VK_HOME),key(VK_END),
-       testMode&&key(VK_CONTROL)&&key('R'),key(VK_OEM_COMMA)||key(VK_LEFT),
-       key(VK_OEM_PERIOD)||key(VK_RIGHT),now);
+  controls(local,down);
+  handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
+  bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
   bool valid=host->target_image(host->ctx,&image)==VISE_OK&&supported(image);
-  if(testMode)audio(key(VK_CONTROL)&&key('T'),local,valid);
+  if(mouse.owns||wasOwned||mouse.draining){
+   bool pressed=((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON)|GetAsyncKeyState(VK_MBUTTON))&0x8000)!=0;
+   mouse.blockGame(host,local,valid,wasOwned,pressed);
+   if(testMode&&mouse.owns&&(!wasOwned||now>=nextMouseReport)){
+    mouse.route.report(live.trace);nextMouseReport=now+1000;
+   }
+  }
+  if(testMode)audio(recordClick,local,valid);
+  recordClick=false;
   if(valid&&bootstrap.ready(root)){
    try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
    catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
@@ -397,9 +556,13 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
  *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.30"),sv("Leonida")};
+ rt->live.ui->display.connect(api);
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
- if(result!=VISE_OK){delete rt;rt=nullptr;}return result;
+ if(result!=VISE_OK){rt->live.ui->display.disconnect(api);delete rt;rt=nullptr;}return result;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
- api->unregister_tick(api->ctx,lc::tickToken);lc::pedpos::stop();lc::receiver::stop();lc::level::stop();delete lc::rt;lc::rt=nullptr;
+ api->unregister_tick(api->ctx,lc::tickToken);
+ lc::rt->mouse.release();
+ lc::rt->live.ui->display.disconnect(api);
+ lc::pedpos::stop();lc::receiver::stop();lc::level::stop();delete lc::rt;lc::rt=nullptr;
 }

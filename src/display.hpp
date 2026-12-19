@@ -1,0 +1,294 @@
+#pragma once
+#include "cue.hpp"
+#include "hud.hpp"
+#include "menu.hpp"
+#include <atomic>
+#include <mutex>
+#include <chrono>
+
+class CaptionDisplay {
+public:
+    using Anchor=caption::Anchor;
+    using Layout=caption::Layout;
+    struct Row {
+        uint64_t token{},until{};
+        uint32_t kind{};
+        std::string text;
+        size_t prefix{};
+        uint32_t rgb=0xffffff;
+        bool operator==(const Row&)const=default;
+    };
+    Layout anchors=caption::defaults; // script thread only
+    static Row format(const cue::Choice& c,uint64_t until,char letter=0){
+        Row row{c.token,until,c.kind,c.text};
+        if(c.kind==3||!c.text.starts_with("~HC_0x"))return row;
+        auto marker=c.text.find('~',1),reset=c.text.find("~s~");
+        if(marker==std::string::npos||reset==std::string::npos||reset<=marker+1)return row;
+        row.prefix=reset-marker-1;
+        row.text=c.text.substr(marker+1,row.prefix)+c.text.substr(reset+3);
+        // Native color keys are palette identifiers, not RGB values.
+        static constexpr uint32_t people[]{0x71ddff,0xffacde,0x94efb2,0xffd286,0xc6acff,0x82f1e7};
+        if(c.kind==1)row.rgb=letter>='A'&&letter<='Z'?people[(letter-'A')%6]:0x71ddff;
+        else if(c.kind==2)row.rgb=0x82f1e7;
+        else if(row.text.starts_with("调度"))row.rgb=0xffd16a;
+        else if(row.text.starts_with("机组警员:"))row.rgb=0xffab63;
+        else if(row.text.starts_with("军方:"))row.rgb=0xc1d67d;
+        else row.rgb=0xff8985;
+        return row;
+    }
+    static std::string readable(const cue::Choice& c){return format(c,0).text;}
+    static uint64_t clockMs(){
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    bool ready()const{
+#ifdef LC_TEST
+        if(!registered)return !failed;
+#endif
+        const auto lastBeat=beat.load();
+        return !failed&&lastBeat&&lastBeat+1000>=clockMs();
+    }
+    unsigned available()const{return ready()?15u&~failedLanes.load():0u;}
+    bool custom(unsigned kind)const{return kind<4&&anchors[kind].custom&&(available()&(1u<<kind));}
+    bool presenting(uint64_t token)const{
+        return std::any_of(current.begin(),current.end(),[&](auto& r){return r.token==token;});
+    }
+    bool visible(uint64_t token)const{
+        std::lock_guard guard(lock);
+        return std::find(painted.begin(),painted.end(),token)!=painted.end();
+    }
+    void configure(const std::filesystem::path& file){
+        path=file;anchors=caption::defaults;
+        for(int i=0;i<4;i++){
+            wchar_t value[20]{};
+            std::wstring name(names[i]);
+            GetPrivateProfileStringW(L"Display",name.c_str(),L"Native",value,20,file.c_str());
+            auto& a=anchors[i];
+            a.custom=!_wcsicmp(value,L"Custom");
+            auto read=[&](const wchar_t* suffix,int& dest,int lo,int hi){
+                int n=GetPrivateProfileIntW(L"Display",(name+suffix).c_str(),dest,file.c_str());
+                if(n>=lo&&n<=hi)dest=n;
+            };
+            read(L"X",a.x,1,99);read(L"Y",a.y,1,99);read(L"Scale",a.scale,50,200);
+            read(L"Align",a.align,0,2);read(L"Backdrop",a.backdrop,0,100);
+        }
+        preview(-1);
+    }
+    bool save()const{
+        if(path.empty())return false;
+        std::wstring text=L"[Display]\r\n";
+        for(int i=0;i<4;i++){
+            auto& a=anchors[i];
+            std::wstring name(names[i]);
+            text+=name+(a.custom?L"=Custom\r\n":L"=Native\r\n");
+            auto put=[&](const wchar_t* key,int value){text+=name+key+L"="+std::to_wstring(value)+L"\r\n";};
+            put(L"X",a.x);put(L"Y",a.y);put(L"Scale",a.scale);put(L"Align",a.align);put(L"Backdrop",a.backdrop);
+        }
+        std::string data;
+        for(auto ch:text)data.push_back(static_cast<char>(ch)); // ASCII keys and numbers only
+        auto temp=path.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+        auto f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE)return false;
+        DWORD count{};
+        bool ok=WriteFile(f,data.data(),DWORD(data.size()),&count,nullptr)&&count==data.size()&&FlushFileBuffers(f);
+        CloseHandle(f);
+        if(ok&&MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return true;
+        DeleteFileW(temp.c_str());return false;
+    }
+    void preview(int selected){
+        std::lock_guard guard(lock);
+        positions=anchors;editing=selected>=0&&selected<4?selected:-1;
+        if(editing>=0)failedLanes.fetch_and(~(1u<<editing));
+    }
+    bool setPanel(menu::Model model){
+        std::lock_guard guard(lock);
+        panelModel=std::move(model);
+        return registered&&ready()&&!panelFailed;
+    }
+    menu::Frame geometry(menu::Pointer point){
+        std::lock_guard guard(lock);
+        pointer=point;
+        return frame;
+    }
+    bool interactive()const{return registered&&ready()&&!panelFailed;}
+    // Called by the script thread. The HUD thread only appends bounded
+    // transitions, never writes files or calls into the recording subsystem.
+    void drainHud(cue::Trace& trace){
+        if(!trace.f&&!trace.tap)return;
+        std::vector<Transition> events;
+        unsigned lost{};
+        {
+            std::lock_guard guard(lock);
+            tracking=true;
+            if(changes.empty()&&!dropped)return;
+            events.swap(changes);lost=dropped;dropped=0;
+        }
+        for(auto& change:events){
+            cue::Choice c;c.token=change.token;c.kind=change.kind;
+            trace.event(change.event,c,0,change.ms>=trace.start?change.ms-trace.start:0);
+        }
+        if(lost)trace.event("hud_overflow",{},0,lost);
+    }
+    void publish(std::vector<Row> rows,uint64_t now){
+        if(rows.empty()&&current.empty())return;
+        std::erase_if(rows,[&](const Row& row){return row.until<=now;});
+        current=std::move(rows);
+        std::lock_guard guard(lock);
+        pending=current;positions=anchors;
+#ifdef LC_TEST
+        if(!registered){
+            painted.clear();for(auto& row:current)painted.push_back(row.token);
+        }
+#endif
+    }
+    bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
+        if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||
+           !host->register_hud||!host->unregister_hud||!api.valid())return false;
+        canvas=api;
+        registered=host->register_hud(host->ctx,callback,this,&handle)==VISE_OK;
+        return registered;
+    }
+    void disconnect(const vise_host_api_v1* host){
+        if(registered)host->unregister_hud(host->ctx,handle);
+        std::lock_guard guard(renderLock);
+        registered=false;failed=true;
+        for(auto& layer:layers)layer.clear(canvas);
+        panelLayer.clear(canvas);
+    }
+private:
+    static constexpr const wchar_t* names[]={L"Police",L"NPC",L"Radio",L"Music"};
+    std::filesystem::path path;
+    std::vector<Row> current,pending;
+    mutable std::mutex lock;
+    std::vector<uint64_t> painted;
+    struct Transition {const char* event;uint64_t token,ms;unsigned kind;};
+    std::vector<Transition> changes;
+    bool tracking{};
+    unsigned dropped{};
+    std::vector<std::pair<uint64_t,unsigned>> seenRows;
+    void updatePainted(std::vector<uint64_t> shown,const std::vector<Row>& rows,uint64_t now,bool preview,unsigned faults){
+        if(tracking){
+            auto note=[&](const char* name,uint64_t token,unsigned kind){
+                if(changes.size()<256)changes.push_back({name,token,now,kind});
+                else ++dropped;
+            };
+            for(auto [token,kind]:seenRows)if(std::find(shown.begin(),shown.end(),token)==shown.end())
+                note(preview?"hud_edit":(faults&(1u<<kind))?"hud_draw_error":"hud_hide",token,kind);
+            seenRows.clear();
+            for(auto& row:rows){
+                if(std::find(shown.begin(),shown.end(),row.token)==shown.end()){
+                    if(!preview&&(faults&(1u<<row.kind))&&std::find(painted.begin(),painted.end(),row.token)==painted.end())
+                        note("hud_draw_error",row.token,row.kind);
+                    continue;
+                }
+                if(std::find(painted.begin(),painted.end(),row.token)==painted.end())
+                    note("hud_show",row.token,row.kind);
+                seenRows.emplace_back(row.token,row.kind);
+            }
+        }
+        painted=std::move(shown);
+    }
+    Layout positions=caption::defaults;
+    int editing=-1;
+    std::array<unsigned,4> misses{};
+    std::atomic<unsigned> failedLanes{};
+    std::atomic_bool failed{};
+    std::atomic<uint64_t> beat{};
+    bool registered{};
+    vise_handle_t handle{};
+    caption::CanvasApi canvas{};
+    std::mutex renderLock;
+    std::array<caption::Layer,4> layers;
+    menu::Surface panelLayer;
+    menu::Model panelModel;
+    menu::Frame frame;
+    menu::Pointer pointer;
+    std::atomic_bool panelFailed{};
+    static void VISE_CALL callback(void* user,const vise_draw_api_v1* draw) noexcept{
+        auto& self=*static_cast<CaptionDisplay*>(user);
+        try{
+            if(!draw||draw->size<offsetof(vise_draw_api_v1,measure_text)+sizeof(void*)||
+                !std::isfinite(draw->viewport_width)||!std::isfinite(draw->viewport_height)||
+                draw->viewport_width<320||draw->viewport_height<200||
+                draw->viewport_width>32768||draw->viewport_height>32768)return;
+            std::lock_guard guard(self.renderLock);
+            if(!self.failed)self.render(*draw);
+        }catch(...){self.failed=true;}
+    }
+    // Never access game objects or retain draw pointers across HUD callbacks.
+    void render(const vise_draw_api_v1& draw){
+        uint64_t now=clockMs();beat=now;
+        std::vector<Row> rows;
+        Layout style;int focus;
+        menu::Model model;menu::Pointer cursor;
+        menu::Frame geometry{draw.viewport_width,draw.viewport_height};
+        {
+            std::lock_guard guard(lock);
+            if(!panelFailed)model=panelModel;
+            cursor=pointer;
+            if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};updatePainted({},rows,now,false,0);return;}
+            style=positions;focus=editing;
+            // A delayed script callback is not an instruction to hide a cue.
+            // Explicit clears and each cue's original deadline remain authoritative.
+            for(auto& row:pending)
+                if(row.kind<4&&style[row.kind].custom&&row.until>now)rows.push_back(row);
+        }
+        std::vector<caption::Line> lines[4];
+        std::vector<uint64_t> shown;
+        unsigned faults=0;
+        if(focus>=0){
+            // Stable editing samples never count as real displayed subtitles.
+            static const caption::Line sample[]{
+                {0,L"调度中心: 附近有巡逻车吗？",5,0xffd16a},
+                {0,L"路人 A: 晚上一起去海边吗？",5,0x71ddff},
+                {0,L"电台: 接下来请欣赏",3,0x82f1e7},
+                {0,L"♪ 沿着海岸一路向南 ♪"}};
+            for(int i=0;i<4;++i)lines[i].push_back(sample[i]);
+        }else for(auto& row:rows){
+            int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
+            if(n<=0)continue;
+            caption::Line line{row.token,std::wstring(n,L'\0'),0,row.rgb};
+            if(!MultiByteToWideChar(CP_UTF8,0,row.text.data(),int(row.text.size()),line.text.data(),n))continue;
+            if(row.prefix&&row.prefix<=row.text.size())
+                line.prefix=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.prefix),nullptr,0);
+            lines[row.kind].push_back(std::move(line));
+        }
+        // Draw the selected lane last, without manufacturing any playback tickets.
+        for(int pass=0;pass<5;pass++){
+            int i=pass==4?focus:pass;
+            if(i<0||(pass<4&&i==focus)||!style[i].custom)continue;
+            if(lines[i].empty()){misses[i]=0;continue;}
+            caption::Box box;
+            if(!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box)){
+                // A lost texture must not disable the settings panel or other lanes.
+                faults|=1u<<i;
+                if(++misses[i]>=3)failedLanes.fetch_or(1u<<i);
+                continue;
+            }
+            misses[i]=0;
+            if(focus<0)for(auto& line:lines[i])shown.push_back(line.token);
+            geometry.captions[i]=box;
+            if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w})for(float y:{box.y,box.y+box.h})
+                draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);
+        }
+        if(model.page!=menu::Page::Hidden){
+            try{
+                if(!panelLayer.draw(canvas,model,cursor,geometry))panelFailed=true;
+                if(cursor.x>=0&&cursor.y>=0&&model.mouse){
+                    auto x=cursor.x*geometry.vw,y=cursor.y*geometry.vh;
+                    auto hit=geometry.hit(x,y,model.selected);
+                    if(hit.action!=menu::Action::None&&hit.action!=menu::Action::Move&&draw.draw_rect_outline){
+                        auto b=hit.area;draw.draw_rect_outline(draw.ctx,b.x,b.y,b.w,b.h,1,1,1,.9f,2,1);
+                    }
+                    if(cursor.draw&&draw.draw_rect){
+                        draw.draw_rect(draw.ctx,x-6,y-6,12,12,.01f,.05f,.1f,1,6);
+                        draw.draw_rect(draw.ctx,x-4,y-4,8,8,1,1,1,1,4);
+                    }
+                }
+            }catch(...){panelFailed=true;}
+        }
+        std::lock_guard guard(lock);
+        updatePainted(std::move(shown),rows,now,focus>=0,faults);
+        frame=std::move(geometry);
+    }
+};

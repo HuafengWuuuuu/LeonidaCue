@@ -8,10 +8,6 @@ using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 
 internal sealed partial class Catalog {
-    const string PackHash = "057d58271c8ad6238023e16859e32006e4b16476bc80e8ffaa6e5576deb315f6";
-    const string Profile = "1.0.2.1-v1.2.0-3";
-    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false,true);
-    static string root;
     static void Check(bool ok,string why) { if(!ok) throw new InvalidDataException(why); }
     static string Hex(byte[] bytes) {return BitConverter.ToString(bytes).Replace("-","").ToLowerInvariant();}
     static string Digest(Stream s) {using(var h=SHA256.Create())return Hex(h.ComputeHash(s));}
@@ -49,8 +45,8 @@ internal sealed partial class Catalog {
                 int result=LocateGame(title,out game);
                 if(result!=0)return result;
                 string archive=Path.Combine(game,"audio.rpf");
-                if(new FileInfo(archive).Length!=28543454672L ||
-                   Digest(Path.Combine(game,TitleName))!="e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993"){
+                if(new FileInfo(archive).Length!=AudioSize ||
+                   Digest(Path.Combine(game,TitleName))!=GameHash){
                     Log("Unsupported game files. Expected 1.0.2.1.");
                     return 8;
                 }
@@ -102,7 +98,7 @@ internal sealed partial class Catalog {
         if(kind==2)return Station(span.bank);
         if(kind==3)return text.StartsWith("纯音乐",StringComparison.Ordinal)?"instrumental":"";
         switch(speaker) {
-            case "Central/heli dispatch":return "调度";
+            case "Central/heli dispatch":return "调度中心";
             case "air_unit":return "机组警员";
             case "military":return "军方";
             case "":case "警务无线电":return "警用无线电";
@@ -146,12 +142,14 @@ internal sealed partial class Catalog {
             if(db!=IntPtr.Zero)sqlite3_close(db);
         }
     }
-    void Build(ZipArchive zip,string archive,string work,string output) {
+    void Build(ZipArchive zip,string archive,string work,string output,Action<string> progress=null) {
         string[] names={"police_unified","npc","radio","music"};
+        string[] labels={"警务语音","路人对话","电台节目","歌曲歌词"};
         string rowsFile=Path.Combine(work,"cues"),poolFile=Path.Combine(work,"text");
         using(var rows=new BinaryWriter(File.Create(rowsFile)))
         using(var pool=new BinaryWriter(File.Create(poolFile))) {
             for(int k=0;k<4;k++) {
+                if(progress!=null)progress("正在整理"+labels[k]+"  ·  "+(k+1)+" / 6");
                 string db=Path.Combine(work,"part.sqlite");
                 using(var src=zip.GetEntry("zh-Hans/"+names[k]+".sqlite").Open())
                 using(var dst=File.Create(db))src.CopyTo(dst);
@@ -160,7 +158,9 @@ internal sealed partial class Catalog {
             }
         }
         Check(total==1263234,"Unexpected cue count");
+        if(progress!=null)progress("正在关联游戏音频与台词  ·  5 / 6");
         Bind(archive);
+        if(progress!=null)progress("正在生成并校验字幕映射表  ·  6 / 6");
         links.Sort(delegate(byte[] x,byte[] y) {
             for(int i=0;i<80;i++)if(x[i]!=y[i])return x[i]-y[i];
             return 0;
