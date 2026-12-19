@@ -23,18 +23,20 @@ internal sealed partial class Catalog {
         }
         File.WriteAllText(Path.Combine(work,"catalog.version"),Profile+" "+PackHash+" "+Digest(file),Utf8);
     }
-    internal static string Resolve(string runner) {
+    internal static string Resolve(string runner,string scope) {
         root=Path.Combine(runner,"plugins","LeonidaCue");
         string game;
-        int code=LocateGame(null,out game);
+        int code=LocateGame(null,out game,scope);
         if(code!=0)throw new IOException(code==7?"请检查 LeonidaCue.ini 中的 GameDir。":"未找到游戏，请先在启动器中配置游戏目录。");
         return game;
     }
 }
 
-internal sealed class Runner {
-    internal readonly string Root, Kind;
-    internal Runner(string path,string kind){Root=path; Kind=kind;}
+internal sealed partial class Runner {
+    internal readonly string Root, Kind, Scope, SelectedExe;
+    internal Runner(string path,string kind,string scope,string exe){
+        Root=path;Kind=kind;Scope=scope;SelectedExe=exe;
+    }
     public override string ToString(){
         return Kind+(File.Exists(At(Setup.Files[3]))?"   ·   已安装     ":"   ·   未安装     ")+Root;
     }
@@ -45,51 +47,17 @@ internal sealed class Runner {
         return File.Exists(stamp)&&File.Exists(cache)&&new FileInfo(stamp).Length<512&&
             File.ReadAllText(stamp)==Catalog.Profile+" "+Catalog.PackHash+" "+Setup.Hash(cache);
     }
-    internal static IEnumerable<Runner> Discover(string hint){
-        var found=new Dictionary<string,Runner>(StringComparer.OrdinalIgnoreCase);
-        Action<string> probe=delegate(string path){
-            if(String.IsNullOrWhiteSpace(path))return;
-            string dir=new DirectoryInfo(path).FullName;
-            if(!Directory.Exists(dir) || (File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)return;
-            bool v=File.Exists(Path.Combine(dir,"vodka.exe")), l=File.Exists(Path.Combine(dir,"larp.exe"));
-            if(v && l)throw new IOException("同一目录包含两个运行程序，请检查目录。 "+dir);
-            if(v||l)found[dir]=new Runner(dir,v?"VODKA":"LARP");
-        };
-        Action<string> inspect=delegate(string path){
-            if(String.IsNullOrWhiteSpace(path)||!Directory.Exists(path))return;
-            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return;
-            probe(path);probe(Path.Combine(path,"app"));probe(Path.Combine(path,"bin"));
-        };
-        if(!String.IsNullOrEmpty(hint)){
-            inspect(File.Exists(hint)?Path.GetDirectoryName(Path.GetFullPath(hint)):hint);
-            return found.Values;
-        }
-        foreach(var here in new[]{AppDomain.CurrentDomain.BaseDirectory,Environment.CurrentDirectory})inspect(here);
-        var bases=new List<string>{
-            Environment.GetEnvironmentVariable("LEONIDA_CUE_TARGET"),Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs")};
-        foreach(var drive in DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed && d.IsReady)){
-            string root=drive.RootDirectory.FullName;
-            foreach(string name in new[]{"Game","Games","VODKA","Larp","LarpCity","游戏"})bases.Add(Path.Combine(root,name));
-        }
-        foreach(var path in bases.Distinct(StringComparer.OrdinalIgnoreCase)){
-            if(String.IsNullOrWhiteSpace(path)||!Directory.Exists(path))continue;
-            try{
-                inspect(path);
-                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)continue;
-                foreach(var sub in Directory.EnumerateDirectories(path)){
-                    try{inspect(sub);}catch(UnauthorizedAccessException){}catch(IOException){}
-                }
-            }catch(UnauthorizedAccessException){}catch(IOException){}
-        }
-        return found.Values.OrderBy(r=>r.Root);
-    }
     internal void Stopped(){
-        foreach(string name in new[]{"vodka","larp","vodka-launcher","larp-launcher","LeonidaCatalog","game_scarlett_master"}){
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"vodka","larp","vodka-launcher","larp-launcher","LeonidaCatalog","game_scarlett_master"};
+        if(SelectedExe!=null)names.Add(Path.GetFileNameWithoutExtension(SelectedExe));
+        foreach(string exe in Directory.EnumerateFiles(Root,"*.exe"))names.Add(Path.GetFileNameWithoutExtension(exe));
+        int self=Process.GetCurrentProcess().Id;
+        foreach(string name in names){
             foreach(var proc in Process.GetProcessesByName(name))using(proc){
+                if(proc.Id==self)continue;
                 string path;
                 try{path=proc.MainModule.FileName;}catch(InvalidOperationException){continue;}
-                if(path.StartsWith(Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase) || name=="game_scarlett_master")
+                if(String.Equals(path,SelectedExe,StringComparison.OrdinalIgnoreCase)||path.StartsWith(Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase) || name=="game_scarlett_master")
                     throw new IOException("请先退出游戏和所选启动器。 "+name);
             }
         }
@@ -97,14 +65,23 @@ internal sealed class Runner {
     internal string CheckHost(){
         Setup.Safe(Root);
         foreach(string rel in Setup.Files)Setup.Safe(At(rel));
-        foreach(string rel in new[]{"vise_core.dll","plugins/vise-luau.asi","profiles/1.0.2.1.json","profiles/natives.1.0.2.1.json"}){
-            string path=At(rel);
+        foreach(string rel in Required){
+            string path=At(rel);Setup.Safe(path);
             if(!File.Exists(path)||new FileInfo(path).Length==0)throw new IOException("缺少 VISE 组件，请先安装或修复 VISE。 "+rel);
         }
-        var profile=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(At("profiles/1.0.2.1.json")));
-        if((string)profile["build"]!="1.0.2.1" || !String.Equals((string)profile["sha256"],Catalog.GameHash,StringComparison.OrdinalIgnoreCase))
+        if(!IsModule(At(Required[0]))||!IsModule(At(Required[1])))
+            throw new IOException("VISE 核心或 Luau 插件不是有效的 Windows x64 模块，请检查安装目录。");
+        var json=new JavaScriptSerializer();
+        var profile=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(At(Required[2])));
+        var native=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(At(Required[3])));
+        object build,hash,entries;
+        if(profile==null||!profile.TryGetValue("build",out build)||(build as string)!="1.0.2.1"||
+           !profile.TryGetValue("sha256",out hash)||!String.Equals(hash as string,Catalog.GameHash,StringComparison.OrdinalIgnoreCase))
             throw new IOException("VISE 游戏配置不匹配。");
-        string game=Catalog.Resolve(Root);
+        if(native==null||!native.TryGetValue("build",out build)||(build as string)!="1.0.2.1"||
+           !native.TryGetValue("natives",out entries)||!(entries is System.Collections.IList)||((System.Collections.IList)entries).Count==0)
+            throw new IOException("VISE 原生接口表与游戏版本不匹配。");
+        string game=Catalog.Resolve(Root,Scope);
         if(new FileInfo(Path.Combine(game,"audio.rpf")).Length!=Catalog.AudioSize ||
             Setup.Hash(Path.Combine(game,Catalog.TitleName))!=Catalog.GameHash)
             throw new IOException("游戏文件与 1.0.2.1 不匹配。");
@@ -150,14 +127,15 @@ internal static partial class Setup {
                 else if(opt=="--pack" && i+1<args.Length)pack=Path.GetFullPath(args[++i]);
                 else if(action==null && new[]{"--list","--verify","--install","--rollback","--uninstall"}.Contains(opt))action=opt;
                 else if(opt=="--help"){
-                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder] [--pack zip]");
+                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|exe|vise_core.dll] [--pack zip]");
                     return 0;
                 }else throw new ArgumentException("参数错误 "+opt);
             }
             var choices=Runner.Discover(target).ToList();
             foreach(var item in choices)Console.WriteLine(item);
             if(action=="--list")return choices.Count==0?1:0;
-            if(choices.Count!=1 || action==null)throw new IOException("请指定一个启动器目录及操作，详见 --help。");
+            if(choices.Count==0)throw new IOException("未找到 VISE，请选择包含 vise_core.dll 的目录。");
+            if(choices.Count!=1 || action==null)throw new IOException("请指定唯一的 VISE 目录及操作，详见 --help。");
             var selected=choices[0];
             if(action=="--rollback")Change(selected,null,true);
             else if(action=="--uninstall")Uninstall(selected);

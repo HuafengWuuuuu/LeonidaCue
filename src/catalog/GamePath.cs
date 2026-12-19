@@ -54,27 +54,41 @@ internal sealed partial class Catalog {
         return dir!=null && File.Exists(Path.Combine(dir,TitleName)) && File.Exists(Path.Combine(dir,"audio.rpf"));
     }
 
-    static IEnumerable<string> LauncherPaths(string app) {
+    static IEnumerable<string> LauncherPaths(string app,string scope) {
         bool vodka=File.Exists(Path.Combine(app,"vodka.exe"));
+        bool larp=File.Exists(Path.Combine(app,"larp.exe"));
         string json=Path.Combine(app,"launcher-config.json");
-        if(vodka || (!File.Exists(Path.Combine(app,"larp.exe")) && File.Exists(json))){
-            yield return VodkaPath(app);
-            string roaming=Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            if(vodka && !String.IsNullOrEmpty(roaming) && !File.Exists(json) && !File.Exists(Path.Combine(app,"vodka-portable.txt")))
-                yield return VodkaPath(Path.Combine(roaming,"app.skuza.vodka"));
-            yield break;
-        }
-        // LarpCity reads the first line one level above bin.
         var runner=new DirectoryInfo(app);
-        var folder=runner.Name.Equals("bin",StringComparison.OrdinalIgnoreCase) ? runner.Parent : runner;
-        string file=Path.Combine(folder.FullName,"game-dir.txt");
-        if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
-        yield return Environment.GetEnvironmentVariable("LARP_GAME_DIR");
+        bool bin=runner.Parent!=null&&runner.Name.Equals("bin",StringComparison.OrdinalIgnoreCase);
+        if(larp&&bin){
+            string file=Path.Combine(runner.Parent.FullName,"game-dir.txt");
+            if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
+        }
+        // Bundles may keep their game path next to the selected launcher
+        // while loading VISE several directories below it. Prefer local data.
+        var limit=new DirectoryInfo(scope??app);
+        if(!vodka&&!larp&&bin&&runner.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase))
+            limit=runner.Parent;
+        for(var dir=runner;dir!=null;dir=dir.Parent){
+            if(!dir.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase)&&
+               !dir.FullName.StartsWith(limit.FullName.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))break;
+            yield return VodkaPath(dir.FullName);
+            string file=Path.Combine(dir.FullName,"game-dir.txt");
+            if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
+            yield return dir.FullName;
+            if(dir.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase))break;
+        }
+        if(vodka){
+            string roaming=Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if(!String.IsNullOrEmpty(roaming) && !File.Exists(json) && !File.Exists(Path.Combine(app,"vodka-portable.txt")))
+                yield return VodkaPath(Path.Combine(roaming,"app.skuza.vodka"));
+        }
+        if(larp)yield return Environment.GetEnvironmentVariable("LARP_GAME_DIR");
     }
 
     // A user override or an explicit running title is authoritative. Never silently
     // substitute another installation if either one points to missing files.
-    static int LocateGame(string title,out string game) {
+    static int LocateGame(string title,out string game,string scope=null) {
         string manual=ManualPath();
         if(!String.IsNullOrWhiteSpace(manual)){
             game=LocalPath(manual);
@@ -88,7 +102,7 @@ internal sealed partial class Catalog {
             if(game!=null)return HasFiles(game)?0:6;
         }
         string app=Path.GetFullPath(Path.Combine(root,@"..\.."));
-        foreach(string raw in LauncherPaths(app)){
+        foreach(string raw in LauncherPaths(app,scope)){
             game=LocalPath(raw);
             if(HasFiles(game))return 0;
         }

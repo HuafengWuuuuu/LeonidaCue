@@ -82,7 +82,7 @@ internal sealed class InstallerForm:Form {
 
         var top=Card(88,132);
         Caption(top,"启动器",18,10,150,30,Ink,11,true);
-        Caption(top,"可将启动程序、快捷方式或文件夹拖到此窗口",222,10,435,30,Muted,9).TextAlign=ContentAlignment.MiddleRight;
+        Caption(top,"拖入启动程序、快捷方式、目录或 vise_core.dll",190,10,485,30,Muted,9).TextAlign=ContentAlignment.MiddleRight;
         choices.Renderer=new MenuStyle();
         select=ButtonAt(top,"请选择启动器",20,44,450,ShowChoices);
         select.TextAlign=ContentAlignment.MiddleLeft;
@@ -93,7 +93,7 @@ internal sealed class InstallerForm:Form {
         };
         ButtonAt(top,"选择 EXE",482,44,90,ChooseExe);
         ButtonAt(top,"选择目录",580,44,96,ChooseFolder);
-        gameInfo=Caption(top,"正在查找 VODKA 和 LARP…",20,88,651,30,Muted,9);
+        gameInfo=Caption(top,"正在查找 VISE 安装目录…",20,88,651,30,Muted,9);
         var resources=Card(232,116);
         Caption(resources,"中文字幕包",19,12,125,38,Ink,10,true);
         packInfo=Caption(resources,"自动下载或复用本地字幕包",151,12,395,38,Muted,10);
@@ -132,15 +132,19 @@ internal sealed class InstallerForm:Form {
             Busy(true);
             int pick=-1;
             try{
-                string remembered="";
-                try{if(File.Exists(last))remembered=File.ReadAllText(last);}catch(IOException){}catch(UnauthorizedAccessException){}
-                var items=await Task.Run(()=>Runner.Discover(null).ToList());
-                if(!String.IsNullOrEmpty(remembered)&&!items.Any(r=>Same(r.Root,remembered))){
-                    try{items.AddRange(Runner.Discover(remembered).Where(r=>Same(r.Root,remembered)));}
-                    catch(IOException){}catch(UnauthorizedAccessException){}
-                }
+                string[] saved=new string[0];
+                try{if(File.Exists(last))saved=File.ReadAllLines(last);}catch(IOException){}catch(UnauthorizedAccessException){}
+                var items=await Task.Run(delegate{
+                    var list=Runner.Discover(null).ToList();
+                    if(saved.Length>0&&!String.IsNullOrWhiteSpace(saved[0])){
+                        string hint=saved.Length>1&&!String.IsNullOrWhiteSpace(saved[1])?saved[1]:saved[0];
+                        try{list.AddRange(Runner.Discover(hint).Where(r=>Same(r.Root,saved[0])));}
+                        catch(IOException){}catch(UnauthorizedAccessException){}catch(InvalidOperationException){}
+                    }
+                    return list;
+                });
                 foreach(var item in items)Add(item);
-                pick=items.Count==1?0:items.FindIndex(r=>Same(r.Root,remembered));
+                pick=runners.Count==1?0:runners.FindIndex(r=>Same(r.Root,saved.FirstOrDefault()));
                 if(pick<0){
                     badge.Text="待选择";
                     gameInfo.Text=items.Count>0?"找到多套启动器，请选择平时使用的一套。":"未找到启动器，请选择启动程序或目录。";
@@ -192,11 +196,11 @@ internal sealed class InstallerForm:Form {
             if(picker.ShowDialog(this)==DialogResult.OK){pack=picker.FileName;zip.Text="自动获取";packInfo.Text=Path.GetFileName(pack);if(Target!=null)Run(0);}
     }
     void ChooseExe(){
-        using(var picker=new OpenFileDialog{Title="选择平时使用的启动程序",Filter="启动程序或快捷方式|*.exe;*.lnk"})
+        using(var picker=new OpenFileDialog{Title="选择启动程序或 VISE 核心文件",Filter="启动程序、快捷方式或 VISE|*.exe;*.lnk;vise_core.dll"})
             if(picker.ShowDialog(this)==DialogResult.OK)SelectPath(picker.FileName);
     }
     void ChooseFolder(){
-        using(var picker=new FolderBrowserDialog{Description="选择启动器目录、app 或 bin",ShowNewFolderButton=false}){
+        using(var picker=new FolderBrowserDialog{Description="选择启动器目录或包含 vise_core.dll 的目录",ShowNewFolderButton=false}){
             if(Target!=null)picker.SelectedPath=Target.Root;
             if(picker.ShowDialog(this)==DialogResult.OK)SelectPath(picker.SelectedPath);
         }
@@ -219,10 +223,11 @@ internal sealed class InstallerForm:Form {
         hints.SetToolTip(select,runner==null?"":runner.Root);
         if(runner!=null)Run(0);
     }
-    void ShowChoices(){
-        if(runners.Count==0){ChooseExe();return;}
+    void ShowChoices(){ShowChoices(runners);}
+    void ShowChoices(List<Runner> options){
+        if(options.Count==0){ChooseExe();return;}
         choices.Items.Clear();
-        foreach(var candidate in runners){
+        foreach(var candidate in options){
             var item=choices.Items.Add(candidate.ToString(),null,delegate{Choose(candidate);});
             item.Font=Font;item.ForeColor=Target==candidate?Mint:Ink;
             item.Padding=new Padding(10,7,10,7);
@@ -231,27 +236,35 @@ internal sealed class InstallerForm:Form {
         choices.Show(select,0,select.Height);
     }
     void Add(Runner r){
-        if(!runners.Any(v=>Same(v.Root,r.Root)))runners.Add(r);
+        int i=runners.FindIndex(v=>Same(v.Root,r.Root));
+        if(i<0)runners.Add(r);else runners[i]=r;
     }
-    void SelectPath(string path){
+    async void SelectPath(string path){
+        if(busy)return;
+        Busy(true);Choose(null);
+        gameInfo.Text="正在查找 vise_core.dll…";indexInfo.Text="待检查";badge.Text="正在查找";
+        Note("正在检查所选目录及子目录中的 VISE 组件…");
+        List<Runner> entries;
         try{
             if(File.Exists(path)&&Same(Path.GetExtension(path),".lnk"))path=LinkTarget(path);
             if(String.IsNullOrWhiteSpace(path)||(!File.Exists(path)&&!Directory.Exists(path)))
                 throw new IOException("路径无效，请选择本机启动程序或文件夹。");
-            var entries=Runner.Discover(path).ToList();
-            if(entries.Count==0)throw new IOException("未找到 vodka.exe 或 larp.exe，请选择启动器目录。");
+            entries=await Task.Run(()=>Runner.Discover(path).ToList());
+            if(entries.Count==0)throw new IOException("未找到 VISE，请选择含 vise_core.dll 的目录或直接拖入该文件。");
             foreach(var r in entries)Add(r);
-            if(entries.Count>1){Choose(null);go.Enabled=remove.Enabled=undo.Enabled=false;
-                Note("该目录包含多套启动器，请在上方选择。");return;}
-            Choose(runners.First(r=>Same(r.Root,entries[0].Root)));
         }catch(Exception e){
-            Choose(null);go.Enabled=undo.Enabled=remove.Enabled=false;
             badge.Text="待选择";gameInfo.Text="请重新选择启动程序。";indexInfo.Text="待检查";
-            Note(e.GetBaseException().Message,true);
+            Note(e.GetBaseException().Message,true);return;
+        }finally{Busy(false);}
+        if(entries.Count>1){
+            badge.Text="待选择";gameInfo.Text="找到多处安装位置，请核对完整路径。";
+            Note("选择要安装到的 VISE 目录，或单独拖入对应的 vise_core.dll。");
+            ShowChoices(entries);return;
         }
+        Choose(entries[0]);
     }
     void Remember(Runner r){
-        try{Directory.CreateDirectory(Path.GetDirectoryName(last));File.WriteAllText(last,r.Root);}
+        try{Directory.CreateDirectory(Path.GetDirectoryName(last));File.WriteAllLines(last,new[]{r.Root,r.SelectedExe??r.Scope});}
         catch(IOException){}catch(UnauthorizedAccessException){}
     }
     async void Run(int op){

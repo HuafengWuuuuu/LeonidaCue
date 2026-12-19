@@ -33,8 +33,8 @@ def main() -> None:
     mod = bin_dir / "plugins/LeonidaCue"
     asi = bin_dir / "plugins/LeonidaAudioBridge.asi"
 
-    def invoke(expected: int, action: str, zip_path: Path | None = None) -> str:
-        command = [str(exe), "--target", str(install_root), action]
+    def invoke(expected: int, action: str, zip_path: Path | None = None, *, target: Path = install_root) -> str:
+        command = [str(exe), "--target", str(target), action]
         if zip_path:
             command += ["--pack", str(zip_path)]
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -61,6 +61,46 @@ def main() -> None:
         output = invoke(1, "--install")
         assert_fixture("VISE" in output and not (bin_dir / ".leonida-install").exists(), "missing VISE, no writes", output)
         shutil.copy2(args.runner / "plugins/vise-luau.asi", bin_dir / "plugins/vise-luau.asi")
+        wrapper = root / "整合启动器" / "Start Here.exe"
+        write(wrapper, "not executable")
+        nested = wrapper.parent / "runtime" / "custom" / "host"
+        nested.parent.mkdir(parents=True)
+        shutil.copytree(bin_dir, nested)
+        (nested / "larp.exe").rename(nested / "Renamed.exe")
+        write(wrapper.parent / "launcher-config.json", json.dumps({"paths": {"gameDir": str(args.game)}}))
+        output = invoke(0, "--verify", target=wrapper)
+        assert_fixture("VISE" in output and "OK --verify" in output and not (nested / ".leonida-install").exists(),
+                       "renamed nested runtime and outer launcher config", output)
+        write(nested / "game-dir.txt", str(args.game))
+        output = invoke(0, "--verify", target=nested / "Renamed.exe")
+        assert_fixture("OK --verify" in output, "renamed EXE and local game path", output)
+        shutil.copytree(nested, wrapper.parent / ".leonida-install" / "backup")
+        write(wrapper.parent / "runtime" / "partial" / "vise_core.dll", "incomplete")
+        output = invoke(0, "--verify", target=wrapper)
+        assert_fixture("OK --verify" in output, "skip backups and incomplete copies", output)
+        second = wrapper.parent / "other"
+        shutil.copytree(nested, second)
+        output = invoke(1, "--install", target=wrapper)
+        assert_fixture(not any((d / ".leonida-install").exists() for d in (nested, second)),
+                       "multiple valid VISE targets require selection", output)
+        output = invoke(0, "--verify", target=second / "vise_core.dll")
+        assert_fixture("OK --verify" in output, "explicit VISE target", output)
+        write(second / "profiles/natives.1.0.2.1.json", '{"build":"wrong"}')
+        output = invoke(1, "--verify", target=second)
+        assert_fixture("VISE" in output, "incompatible native profile rejected", output)
+        shutil.copy2(nested / "profiles/natives.1.0.2.1.json", second / "profiles/natives.1.0.2.1.json")
+        write(second / "vise_core.dll", "wrong module")
+        output = invoke(1, "--install", target=second / "Renamed.exe")
+        assert_fixture("VISE" in output and not (second / ".leonida-install").exists(),
+                       "invalid core rejected before writing", output)
+        output = invoke(0, "--verify", target=wrapper)
+        assert_fixture("OK --verify" in output, "ignore invalid modules in other folders", output)
+        outer = install_root / "Launcher.exe"
+        write(outer, "not executable")
+        (bin_dir / "larp.exe").rename(bin_dir / "CustomHost.exe")
+        output = invoke(0, "--verify", target=bin_dir / "CustomHost.exe")
+        assert_fixture("OK --verify" in output, "renamed bin host and parent game-dir.txt", output)
+        (bin_dir / "CustomHost.exe").rename(bin_dir / "larp.exe")
         write(mod / "LeonidaCue.ini", "[LeonidaCue]\nTestMode=1\nUserKey=保留\n", bom=True)
         write(mod / "Display.ini", "[Display]\nNPC=Custom\nNPCX=34\n")
         write(mod / "catalog.bin", "fixture-cache")
@@ -137,14 +177,16 @@ def main() -> None:
         assert_fixture("VODKA" in output, "VODKA config", output)
         for path in (mod / "pack.zh-Hans.zip", asi, cache, mod / "LeonidaCatalog.exe", mod / "LeonidaCue.ini", mod / "Display.ini"):
             path.unlink()
-        output = invoke(0, "--install", args.pack)
+        (bin_dir / "vodka.exe").rename(bin_dir / "CustomHost.exe")
+        output = invoke(0, "--install", args.pack, target=outer)
         assert_fixture(asi.exists() and stamp.read_text().split()[-1] == digest(cache)
                        and digest(mod / "pack.zh-Hans.zip") == digest(args.pack)
                        and "TestMode=0" in (mod / "LeonidaCue.ini").read_text()
                        and not list(latest.parent.glob("work-*")), "fresh install with external pack and mapping", output)
-        output = invoke(0, "--rollback")
+        output = invoke(0, "--rollback", target=outer)
         assert_fixture(not any(p.exists() for p in (cache, stamp, asi, mod / "pack.zh-Hans.zip")),
                        "fresh install rollback removes new mapping", output)
+        (bin_dir / "CustomHost.exe").rename(bin_dir / "vodka.exe")
         write(bin_dir / "larp.exe", "fixture")
         output = invoke(1, "--install")
         assert_fixture(not asi.exists(), "ambiguous runner refused", output)
