@@ -50,11 +50,25 @@ static void checkEnergy(){
 }
 static void checkPolicy(){
     level::Decision d;level::Settings s;
-    assert(s.db==-40 && s.enabled);
+    assert(s.db==-35 && s.enabled);
     level::Decision boundary;
-    assert(!boundary.allow(1,50,{.000099f,1},s));
-    assert(boundary.allow(1,75,{.0001f,1},s));
-    assert(boundary.allow(1,100,{.000101f,1},s));
+    Batch nearLimit{.0004f,1};
+    assert(!boundary.allow(1,50,{.00031f,1},s));
+    assert(!boundary.allow(1,75,nearLimit,s));
+    assert(!boundary.allow(1,125,nearLimit,s));
+    assert(boundary.allow(1,175,nearLimit,s));
+    assert(!boundary.allow(2,200,nearLimit,s));
+    assert(!boundary.allow(2,250,nearLimit,s));
+    assert(!boundary.allow(2,405,nearLimit,s));
+    assert(!boundary.allow(2,450,nearLimit,s));
+    assert(!boundary.allow(3,505,nearLimit,s));
+    assert(!boundary.allow(3,555,nearLimit,s));
+    ++s.revision;
+    assert(!boundary.allow(3,605,nearLimit,s));
+    assert(boundary.allow(3,625,{.00064f,1},s));
+    assert(!boundary.allow(4,700,nearLimit,s));
+    for(U t=701;t<799;++t)assert(!boundary.allow(4,t,nearLimit,s));
+    assert(boundary.allow(4,800,nearLimit,s));
     Batch loud{.01f,1},soft{1e-9f,1},silence{0,1};
     assert(!d.allow(1,1,{},s)&&!d.allow(1,50,soft,s));
     assert(d.allow(1,100,loud,s));
@@ -94,15 +108,15 @@ static void checkPolicy(){
     assert(!key(true,true,false,false,false,false,false)&&panel.panel&&!panel.session);
     key(true,true,true,false,false,false,false);
     key(true,false,true,false,false,false,false);
-    assert(panel.live.thresholds[0].db==-39);
+    assert(panel.live.thresholds[0].db==-34);
     key(false,false,false,true,false,false,false);
-    assert(panel.live.thresholds[0].db==-39);
+    assert(panel.live.thresholds[0].db==-34);
     key(true,false,false,false,true,false,false);
     assert(!panel.live.thresholds[0].enabled);
     assert(key(true,false,false,false,false,true,true));
-    assert(panel.live.thresholds[0].enabled&&panel.live.thresholds[0].db==-40);
+    assert(panel.live.thresholds[0].enabled&&panel.live.thresholds[0].db==-35);
     assert(!key(true,true,false,false,false,false,true)&&!panel.panel);
-    assert(panel.live.thresholds[3].db==-40);
+    assert(panel.live.thresholds[3].db==-35);
     auto input=[&](P now,int dir,bool reset=false,bool combo=false){
         panel.controls(true,false,dir==1,dir==-1,false,reset,false,dir==2,dir==-2,now,combo);
     };
@@ -115,12 +129,12 @@ static void checkPolicy(){
     pad.sThumbRY=31000;assert(menu.move(pad)==2);
     input(1000,0,false,true);assert(panel.panel&&panel.padMenu.editing);
     input(1050,2);input(1100,2);assert(panel.live.selected==3);
-    input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-41);
-    input(1620,-1);assert(panel.live.thresholds[3].db==-42&&panel.live.thresholds[0].db==-40);
-    input(1800,0,true);assert(panel.live.thresholds[3].db==-40);
+    input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-36);
+    input(1620,-1);assert(panel.live.thresholds[3].db==-37&&panel.live.thresholds[0].db==-35);
+    input(1800,0,true);assert(panel.live.thresholds[3].db==-35);
     for(U i=0;i<4;++i){
         input(1900+100*i,-2);assert(panel.live.selected==i);
-        input(1950+100*i,1);assert(panel.live.thresholds[i].db==-39);
+        input(1950+100*i,1);assert(panel.live.thresholds[i].db==-34);
     }
     input(2400,0,false,true);assert(!panel.panel&&!panel.padMenu.editing);
     assert(!menu.toggle(false,true,pad,2500)&&!menu.editing);
@@ -244,6 +258,39 @@ static void checkIntegration(){
     g[0]=.25f;meter(in,1,x,out,g,g);
     test.direct(m,8,routes[3],3,1.f,now);
     auto strong=test.pull(id,10,now);assert(strong.count&&strong.power>.01f);
+    // Only a different ordinary node in the same SFX Mix iteration
+    // may raise the receiver threshold. Type-3 radio outputs are excluded.
+    assert(strong.background<0);
+    put(in,0x5fa,H(0));put(in,0x5f8,H(3));
+    meter(in,1,x,out,g,g);
+    auto& bg=floorAt[8];
+    assert(bg.other(m,8,P(&nodes[3]))<0);
+    put(in,0x5f8,H(2));g[0]=.1f;meter(in,1,x,out,g,g);
+    assert(std::abs(bg.other(m,8,P(&nodes[3]))-.0025f)<1e-7);
+    assert(bg.other(m,40,1)<0&&bg.other(m+1,8,1)<0);
+    Watch songMeter;Binding srcId{P(&nodes[3]),2,3,4,2};
+    songMeter.pull(srcId,40,now);songMeter.direct(m,8,routes[3],3,1.f,now);
+    auto bkg=songMeter.pull(srcId,40,now);
+    assert(bkg.power==strong.power&&bkg.background==bg.other(m,8,srcId.node));
+    level::Settings base;
+    assert(std::abs(withBackground(base,.25f).effective()+12.0206f)<.001);
+    assert(withBackground(base,2.f).effective()==-6);
+    assert(withBackground(Live::distanceLimit(base,3000),1.f).effective()==0);
+    // A loud direct send can mask an otherwise strong song. A short
+    // interruption must not remove a lyric from an already admitted run.
+    level::Decision song;
+    auto masked=withBackground(base,.04f);
+    Batch receiverSample{.0064f,1};
+    assert(!song.allow(50,100,receiverSample,masked,true));
+    assert(song.allow(50,150,receiverSample,base,true));
+    assert(song.allow(50,200,receiverSample,masked,true));
+    assert(song.allow(50,250,receiverSample,base,true));
+    assert(withBackground(base,-1).effective()==-35);
+    assert(withBackground(base,.0001f).effective()==-35);
+    assert(std::abs(withBackground(base,bkg.background).effective()+32.0206f)<.001);
+    base.enabled=false;assert(withBackground(base,.25f).effective()==-35);
+    put(in,0x5f8,H(4));
+    std::cout<<"PASS direct competitor, receiver self exclusion, tick, mixer, relative threshold and bypass\n";
     // The scanner return remains diagnostic even if it is much quieter.
     Watch police;
     Binding who{1,2,3,4,1};
@@ -374,11 +421,12 @@ static void checkIntegration(){
         assert(ps.ticket.quiet==quiet&&live.levels[0]==expected);
     };
     verify(.001f,0,true,-66);verify(.1f,0,false,-26);
-    verify(.012f,1,false,-38);verify(.1f,6,true,-120);
+    verify(.012f,1,true,-38);verify(.1f,6,true,-120);
     verify(.001f,2,true,-66);verify(.1f,2,false,-26);
     verify(.001f,11,true,-66);
-    for(int mode:{3,4,5,7,8,9,10})verify(.001f,mode,false,-26);
-    live.thresholds[0].change(-30);verify(.001f,0,false,-66);
+    for(int mode:{3,5,7,9,10})verify(.001f,mode,false,-26);
+    for(int mode:{4,8})verify(.001f,mode,true,-66);
+    live.thresholds[0].change(-35);verify(.001f,0,false,-66);
     live.thresholds[0].change(0,false,true);
     std::cout<<"PASS spatial scanner return gate, FE, multi-input, ramp boundary, room, missing and other sends\n";
     assert(!faults.load());VirtualFree((void*)image,0,MEM_RELEASE);
@@ -571,6 +619,17 @@ static void scannerMath(){
     assert(!agg.read(7,1,r));
     agg.advance(7,2);
     assert(!agg.read(8,1,r)&&!agg.read(7,33,r)&&agg.read(7,1,r)&&!r.reason&&r.power==.25f);
+    auto unclear=r;unclear.reason=spatialGate::SharedPos;
+    Batch distant;distant.resolve(unclear,20,.01f,1,2,.00031623f,.00012f);
+    assert(distant.weakReturn.out==.00012f&&distant.power==.00012f);
+    distant.add(.02f,hash("speech"),2);assert(distant.power==.02f);
+    Batch ambient;ambient.resolve(unclear,20,.00001f,1,2,.00031623f,.05f);
+    assert(ambient.power==.00001f&&ambient.weakReturn.out<0);
+    for(U reason:{spatialGate::Front,spatialGate::Timeout,spatialGate::Unsupported}){
+        unclear.reason=reason;
+        Batch independent;independent.resolve(unclear,20,.1f,1,2,.00031623f,.00001f);
+        assert(independent.power==.1f&&independent.weakReturn.out<0);
+    }
     Batch cap;cap.resolve(r,20,.00001f,1,2,.0001f);
     assert(cap.power==.00001f&&cap.spatialCount==1);
     r.shared=true;
@@ -598,7 +657,20 @@ static void scannerMath(){
     settings.enabled=false;
     assert(hold.allow(8,1061,low,settings));
 }
-int main(){
+int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="onsets"){
+        P serial,ms;
+        U bitsPower;
+        float adjustment;
+        level::Settings s;
+        level::Decision gate;
+        while(std::cin>>serial>>ms>>bitsPower>>adjustment){
+            s.distanceDb=adjustment;
+            Batch sample;sample.add(std::bit_cast<float>(bitsPower),1,ms);
+            if(gate.allow(serial,ms,sample,s,true))std::cout<<serial<<" "<<ms<<"\n";
+        }
+        return std::cin.eof()?0:2;
+    }
     scannerMath();
     for(U k:{2u,3u}){
         Live::Source s;cue080::Entry program{};program.kind=k;s.match=&program;

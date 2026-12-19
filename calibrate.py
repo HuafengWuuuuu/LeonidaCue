@@ -107,7 +107,7 @@ def align(root):
             if event == "level_setting":
                 enabled[kind] = int(r["handle"])
             gate = event in ("gate_wait", "gate_pass")
-            level = db(r["value"]) if gate or event in ("police_mix", "pos_mix", "pos_lane", "room_lane", "room_send", "fe_lane", "fe_bed", "pos_raw", "pos_sum", "shared_raw", "shared_low") else ""
+            level = db(r["value"]) if gate or event in ("police_mix", "pos_mix", "pos_lane", "room_lane", "room_send", "fe_lane", "fe_bed", "pos_raw", "pos_sum", "shared_raw", "shared_low", "fallback_raw", "fallback_low", "mix_other") else ""
             limit = -int(r["handle"]) if gate else ""
             # 0.8.23 emits a paired millidecibel value immediately before
             # the gate. Never reuse it for another token or sample.

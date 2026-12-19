@@ -192,6 +192,10 @@ static void checkPosition(P b,P node){
 static void distanceGate(){
     Live l;l.trace.now=4000;
     level::Settings base;
+    assert(base.db==-35);
+    // Replay the original -40 distance fixtures with a manual F11 offset.
+    base.change(-5);
+    l.thresholds[1]=base;
     assert(Live::distanceLimit(base,NA).effective()==-40);
     float prior=-40;
     for(U cm=0;cm<10000;cm++){
@@ -240,7 +244,7 @@ static void distanceGate(){
     level::running=true;
     std::vector<Live::Ticket*> opts{&t};
     auto drive=[&](U cm,float power){
-        l.trace.now+=30;
+        l.trace.now+=50;
         l.noteGroup(n,{"npc_unique",0,42,cm,cm});
         auto& w=level::watches[97];
         w.pull(level::identify(n.prev,1),t.line.token,l.trace.now);
@@ -254,22 +258,23 @@ static void distanceGate(){
     ++t.line.token;assert(!drive(2000,.001f));
     assert(!drive(2000,.005f));
     assert(!drive(2000,.03f));
-    assert(drive(2000,.08f)); // still audible above the far-field limit
+    assert(!drive(2000,.08f));assert(!drive(2000,.08f));assert(drive(2000,.08f)); // still audible above the far-field limit
     ++t.line.token;assert(!drive(1500,.001f));
-    assert(drive(1400,.001f));
+    assert(!drive(1400,.001f));assert(!drive(1400,.001f));assert(drive(1400,.001f));
     for(U d:{1390u,1410u,1390u,1410u})assert(drive(d,.001f));
     ++t.line.token;assert(!drive(1200,.00011f));
-    assert(drive(100,.00011f));
+    assert(!drive(100,.00011f));assert(!drive(100,.00011f));assert(drive(100,.00011f));
     // 4.0 and 4.4 metres have different limits even within one dB.
     ++t.line.token;assert(!drive(440,std::pow(10.f,-38.55f/10.f)));
+    for(int i=0;i<2;++i)assert(!drive(400,std::pow(10.f,-38.55f/10.f)));
     assert(drive(400,std::pow(10.f,-38.55f/10.f)));
     ++t.line.token;
-    const float between=std::pow(10.f,(Live::distanceLimit({},1231).effective()+
-                                       Live::distanceLimit({},1232).effective())/20.f);
+    const float between=std::pow(10.f,(Live::distanceLimit(l.thresholds[1],1231).effective()+
+                                       Live::distanceLimit(l.thresholds[1],1232).effective())/20.f);
     assert(!drive(1232,between));
-    assert(drive(1231,between)); // same source, same power, one centimetre closer
+    assert(!drive(1231,between));assert(!drive(1231,between));assert(drive(1231,between)); // same source, same power, one centimetre closer
     ++t.line.token;assert(!drive(2800,.018f));
-    assert(drive(1800,.018f));
+    assert(!drive(1800,.018f));assert(!drive(1800,.018f));assert(drive(1800,.018f));
     level::running=false;
     std::cout<<"PASS distance curve, sole speaker, group and receiver binding, stale data, near/far and release\n";
 }

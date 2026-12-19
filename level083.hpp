@@ -4,7 +4,7 @@
 // The send callback is synchronous. Never retain samples, allocate, log,
 // call natives, or wait for a lock on the mixer thread.
 namespace lc::level {
-constexpr int initial=-40;
+constexpr int initial=-35;
 constexpr P releaseMs=1000;
 struct Settings {
     int db=initial;
@@ -86,13 +86,25 @@ struct Batch {
     U scannerBus{};
     P peakAt{};
     PathPeak spatial,room,front,filtered,sharedLow;
+    PathPeak weakReturn;
+    float background=-1;
     U spatialFallback{},spatialWait{},spatialCount{},spatialReaders{};
-    void resolve(const spatialGate::Reading& r,P dsp,float raw,U target,P now,float limit){
+    void resolve(const spatialGate::Reading& r,P dsp,float raw,U target,P now,float limit,float tail=-1){
         U why=r.reason;
         if(!why&&r.source!=dsp)why=spatialGate::SharedDsp;
         if(!why&&r.room>=limit)why=spatialGate::OtherPath;
         if(!why&&(!(r.power>=0)||!std::isfinite(r.power)))why=spatialGate::Unsupported;
-        if(why){spatialFallback|=1u<<why;add(raw,target,now);return;}
+        if(why){
+            spatialFallback|=1u<<why;
+            // A quiet spatial return can veto an ambiguous upstream send.
+            // Never boost it with a shared receiver or suppress a separate FE/Speech send.
+            if((why==spatialGate::SharedPos||why==spatialGate::OtherPath||
+                why==spatialGate::SharedDsp)&&tail>=0&&tail<limit){
+                weakReturn.consider(raw,tail,r.tick,target,now);
+                raw=std::min(raw,tail);
+            }
+            add(raw,target,now);return;
+        }
         if(r.shared){
             // Only a veto on the entire quiet destination. A loud shared bus
             // never supplies positive evidence for a particular voice.
@@ -157,6 +169,44 @@ struct ReturnPower {
 };
 static_assert(std::atomic<P>::is_always_lock_free);
 inline ReturnPower returns[8][32], dynamicReturns[8][32];
+// Use only separately identified type-0 sources sent straight to SFX Mix.
+// Keep the strongest two distinct nodes so a receiver never competes with
+// its own source. Never read the mixed samples or subtract unrelated peaks.
+struct DirectFloor {
+    std::atomic_flag busy{};
+    P mixer{},node[2]{};
+    U tick{};
+    float p[2]{-1,-1};
+    void publish(P m,U t,P src,float v){
+        if(!src||!(v>0)||!std::isfinite(v)||busy.test_and_set(std::memory_order_acquire))return;
+        if(m!=mixer||t!=tick){
+            mixer=m;tick=t;
+            node[0]=node[1]=0;p[0]=p[1]=-1;
+        }
+        int i=node[0]==src?0:1;
+        if(v>p[i]){node[i]=src;p[i]=v;}
+        if(p[1]>p[0]){std::swap(node[0],node[1]);std::swap(p[0],p[1]);}
+        busy.clear(std::memory_order_release);
+    }
+    float other(P m,U t,P src){
+        if(busy.test_and_set(std::memory_order_acquire))return -1;
+        float v=m==mixer&&t==tick?p[node[0]==src?1:0]:-1;
+        busy.clear(std::memory_order_release);
+        return v;
+    }
+};
+inline DirectFloor floorAt[32];
+inline std::atomic<U> listenUntil{};
+inline Settings withBackground(Settings limit,float other){
+    if(limit.enabled&&other>0&&std::isfinite(other)){
+        // Compare on the same destination bus. The receiver must be
+        // within 6 dB of a direct competitor. Cap only the reference
+        // at full scale, leaving stronger distance settings untouched.
+        float minimum=10.f*std::log10(std::min(1.f,other))-6.f;
+        limit.distanceDb+=std::max(0.f,minimum-limit.effective());
+    }
+    return limit;
+}
 // 180e110 creates 32 mono buses. Never identify them by a fixed bus
 // index alone. The game can assign the very same bus to another source.
 constexpr auto dynHashes=[]{
@@ -248,7 +298,12 @@ struct alignas(64) Watch {
                             }
                             r.reason=spatialGate::Timeout;
                         }
-                        result.resolve(r,p.dsp,p.power,p.target,p.at,limit);
+                        const U j=p.tick%32;
+                        float tail=-1;
+                        if(scannerPosIn[p.lane][j].get(p.tick,p.mixer)>=0&&
+                           !(scannerFEIn[p.lane][j].get(p.tick,p.mixer)>0))
+                            tail=scannerPosOutput[j].get(p.tick,p.mixer);
+                        result.resolve(r,p.dsp,p.power,p.target,p.at,limit,tail);
                         p.dsp=0; // later diagnostic retries must not re-admit this sample
                     }
                     float down=scanner[p.lane][p.tick%32].get(p.tick,p.mixer);
@@ -285,7 +340,10 @@ struct alignas(64) Watch {
                     pending[waiting++]=p;
                     continue;
                 }
-                if(downstream>result.power)result.viaDynamic=indirect>directPower;
+                if(downstream>result.power){
+                    result.viaDynamic=indirect>directPower;
+                    result.background=floorAt[p.tick%32].other(p.mixer,p.tick,id.node);
+                }
                 result.add(downstream,p.target,p.at);
             }
         }else result.progress=2;
@@ -308,6 +366,20 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
     U stride=at<U>(pool,12);
     if(index>=at<U>(pool,8)||stride<0x244||stride>65536)return;
     P node=at<P>(pool,0)+P(index)*stride;
+    if(at<P>(node,0)==image+0x65f4e20&&at<U>(bus,0x810)==hash("sfx mix")){
+        P m=at<P>(image,0xa924088);
+        if(!m||!samples)return;
+        U t=at<U>(m,0x1548),slot=at<U>(bus,0x7d4),ch=at<H>(input,0x5fa);
+        U buf=at<U>(input,0x5f4);
+        if(listenUntil.load(std::memory_order_relaxed)-t>24u||ch>=4||buf>=65535||
+           at<H>(node,8+2*ch)!=buf||slot>=4096||slot>=at<U>(m,0x14)||
+           at<P>(m,0x18)+P(slot)*0x820!=bus)return;
+        float v=energy(samples,n,bus,cur,prev);
+        if(v>0&&at<U>(m,0x1548)==t&&at<H>(input,0x5f8)==index&&
+           at<H>(node,8+2*ch)==buf&&at<U>(bus,0x810)==hash("sfx mix"))
+            floorAt[t%32].publish(m,t,node,v);
+        return;
+    }
     if(at<P>(node,0)!=image+0x65f4d30||at<B>(node,0x36)!=3)return;
     if(at<U>(node,0x240)!=1||(at<B>(node,0x38)&2)||
        at<U>(input,0x5f4)>=65535||at<U>(input,0x5f4)!=at<H>(node,8)||
@@ -435,6 +507,7 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
            at<U>(id.node,0x68)!=id.bankOrd||at<H>(input,0x5f8)!=index||
            at<U>(bus,0x810)!=target||at<U>(mixer,0x1548)!=tick)return;
         w.batch.progress=6;
+        listenUntil.store(tick+24,std::memory_order_relaxed);
         w.direct(mixer,tick,target,route,-1.f,now);
         return;
     }
@@ -527,11 +600,26 @@ struct Decision {
     U revision{};
     bool visible{},known{};
     float db=-120;
+    // A full-strength onset needs no delay. Near the limit, count only
+    // fresh polls, with real elapsed time even on a high-refresh display.
+    P hits[12]{};
+    U used{};
+    void forget(){used=0;}
+    bool onset(P now,float margin){
+        if(margin>=3.f){forget();return true;}
+        U kept=0;
+        for(U i=0;i<used;++i)if(now-hits[i]<=200)hits[kept++]=hits[i];
+        used=kept;
+        if((!used||now-hits[used-1]>=20)&&used<12)hits[used++]=now;
+        if(used<3||now-hits[0]<100)return false;
+        forget();return true;
+    }
     bool allow(P serial,P now,const Batch& batch,const Settings& s,bool requireSend=false){
         bool fresh=token!=serial;
         if(fresh){*this={};token=serial;began=now;}
         bool changed=revision!=s.revision;
         revision=s.revision;
+        if(changed||!s.enabled||now-last>120)forget();
         if(!s.enabled){visible=true;known=false;last=low=0;began=now;return true;}
         if(changed&&!known){visible=false;began=now;}
         // A preloaded program cannot pass just because no send was observed.
@@ -548,7 +636,10 @@ struct Decision {
         if(now-last>120)low=0;
         last=batch.last?std::min(batch.last,now):now;known=true;
         db=10.f*std::log10(std::max(1e-12f,batch.power));
-        if(db>=s.effective()){visible=true;low=0;}
+        if(db>=s.effective()){
+            if(!visible||changed)visible=onset(now,db-s.effective());
+            low=0;
+        }
         else if(changed||!visible){visible=false;low=0;}
         else if(requireSend||db<s.effective()-3){
             if(!low)low=now;

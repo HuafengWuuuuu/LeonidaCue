@@ -158,7 +158,7 @@ static void simulatedHost(fs::path root){
  r.status(t,"ready");
  assert(simulation.status.find("\"panel\":1")!=std::string::npos);
  assert(simulation.status.find("\"threshold\":-39")!=std::string::npos);
- assert(simulation.status.find("\"musicDb\":-40")!=std::string::npos);
+ assert(simulation.status.find("\"musicDb\":-35")!=std::string::npos);
  assert(simulation.status.find("\"rxDb\"")==std::string::npos);
  assert(simulation.status.find("\"meter\":0")!=std::string::npos);
  assert(!r.session);
