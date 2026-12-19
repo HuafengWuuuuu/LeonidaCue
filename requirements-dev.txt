@@ -1,0 +1,4 @@
+# Offline analysis, native instruction tests and panel smoke tests only.
+capstone==5.0.9
+unicorn==2.1.4
+lupa==2.9
