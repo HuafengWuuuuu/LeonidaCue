@@ -1,6 +1,6 @@
 #pragma once
-#include "survey072.hpp"
-#include "receiver0814.hpp"
+#include "survey.hpp"
+#include "receiver.hpp"
 // Diagnostic reader for 1.0.2.1. No game calls, ownership or display decisions.
 namespace lc::spatial {
 struct Point {

@@ -1,6 +1,6 @@
 local last = nil
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.29" then last = e end
+    if e.version == "0.8.30" then last = e end
 end)
 local function db(n)
     if not n or n < -120 then return "--" end
@@ -26,12 +26,15 @@ vise.ui.on_hud(function()
         if s.testMode == 1 and recording then vise.ui.window("Leonida Cue | Audio", function() vise.ui.text(message) end) end
         return
     end
-    vise.ui.window("Leonida Cue Native 0.8.29 | F11", function()
+    vise.ui.window("Leonida Cue Native 0.8.30 | F11", function()
         if s.catalog == 1 then vise.ui.text("Preparing local subtitles...")
         elseif s.catalog == 2 then vise.ui.text("Using local cache (pack missing)")
         elseif s.catalog == 3 then vise.ui.text("Missing plugins/LeonidaCue/pack.zh-Hans.zip")
         elseif s.catalog == 4 then vise.ui.text("Pack rejected. Using local cache")
         elseif s.catalog == 5 then vise.ui.text("Requires original v1.2.0 pack.zh-Hans.zip")
+        elseif s.catalog == 6 then vise.ui.text("Game folder missing. Set GameDir in LeonidaCue.ini")
+        elseif s.catalog == 7 then vise.ui.text("Invalid GameDir in LeonidaCue.ini")
+        elseif s.catalog == 8 then vise.ui.text("Check game files and version (1.0.2.1)")
         elseif s.catalog == 11 then vise.ui.text("Cannot start LeonidaCatalog.exe")
         elseif s.catalog ~= 0 then vise.ui.text("Check game version, gameDir and permissions") end
         if s.testMode == 1 then vise.ui.text(message) end

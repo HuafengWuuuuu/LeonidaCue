@@ -1,12 +1,12 @@
 #pragma once
-#include "dialogue080.hpp"
-#include "level083.hpp"
-#include "ped_position0815.hpp"
+#include "dialogue.hpp"
+#include "level.hpp"
+#include "ped_position.hpp"
 namespace lc {
 struct Live {
     using Ticket=NativeDialogue::Ticket;
-    cue080::Catalog catalog;
-    cue080::Trace trace;
+    cue::Catalog catalog;
+    cue::Trace trace;
     std::unique_ptr<NativeDialogue> ui;
     struct Radio {
         U station{},track{},control=NA,ms=NA,duration{};
@@ -46,7 +46,7 @@ struct Live {
         // native handles and deadlines always belong to individual cues.
         P run{},gateAt{},lineToken{},admitted{};
         U tuned{},trackId{},sound{},revision{};
-        const cue080::Entry* program{};
+        const cue::Entry* program{};
         P binding(P now,P& counter,const level::Settings& limit){
             if(!run||program!=match||tuned!=station||trackId!=clock.track||
                sound!=control||now-gateAt>120||revision!=limit.revision){
@@ -76,7 +76,7 @@ struct Live {
         }
         P logged{};
         Frame prev{};
-        const cue080::Entry* match{};
+        const cue::Entry* match{};
         Ticket ticket{};
         P advanced{},last{},mixed{},measuredToken{};
         bool identified{},silentRun{};
@@ -200,7 +200,7 @@ struct Live {
             if(vote.hold(incumbent,next,trace.now,closer)){
                 held[k]=true;
                 if(vote.since==trace.now){
-                    cue080::Choice id;id.kind=k+2;id.station=next;
+                    cue::Choice id;id.kind=k+2;id.station=next;
                     trace.event("station_wait",id,best[k],incumbent);
                 }
                 best[k]=leaders[k];
@@ -231,7 +231,7 @@ struct Live {
                 winner[k]=&s.ticket;
                 levels[k+2]=s.broadcastAt==trace.now?db(s.displayPower):-121;
                 if(best[k]!=leaders[k]){
-                    cue080::Choice id;id.kind=k+2;id.track=s.match->track;id.station=s.station;
+                    cue::Choice id;id.kind=k+2;id.track=s.match->track;id.station=s.station;
                     trace.event(k?"music_lead":"radio_lead",id,best[k],bits(s.broadcastPower));
                 }
             }
@@ -356,7 +356,7 @@ struct Live {
             s.accept(0,trace.now,b,limit,leaders[kind-2]==j);
             recordMeter(s,kind,b);
             if(!s.meterLog||trace.now-s.meterLog>=1000){
-                cue080::Choice id;id.kind=kind;id.station=s.station;id.track=s.match->track;
+                cue::Choice id;id.kind=kind;id.station=s.station;id.track=s.match->track;
                 id.cue=s.match->first;
                 trace.event(b.count?"program_meter":"program_no_send",id,j,b.count?bits(b.power):NA);
                 if(!b.count)trace.event("program_gap",id,b.progress,b.target);
@@ -453,8 +453,8 @@ struct Live {
         id.stream=word&0x1fffffff;
         f.enabled=f.source=true;f.ms=trace.now;return true;
     }
-    static cue080::Key key(const Frame& f,bool layered){
-        auto& id=f.id;cue080::Key k{};
+    static cue::Key key(const Frame& f,bool layered){
+        auto& id=f.id;cue::Key k{};
         if(!layered)memcpy(k.dir,id.dir.bytes.data(),40);
         k.ordinal=id.ord;k.stream=id.stream;k.samples=id.length;k.rate=id.rate;
         k.extent=layered?f.channels:id.size;k.layout=layered?37:2;
@@ -542,14 +542,14 @@ struct Live {
         }
         s.monitor=f.ms;
         if(!s.identified){
-            cue080::Choice id;
+            cue::Choice id;
             id.kind=e->kind;id.cue=e->first;id.position=pos;
             id.station=s.station;id.track=e->track;
             trace.event("playing",id,j,e->count);
             if(e->kind>=2)trace.event(layered&&e->track&&r.track&&r.ms!=NA?"station_clock":"source_clock",id,control,r.ms);
             s.identified=true;
         }
-        cue080::Choice c;
+        cue::Choice c;
         if(!catalog.resolve(*e,pos,c))return;
         if(e->kind>=2){c.station=r.station;c.track=e->track;}
         auto& t=s.ticket;
@@ -962,7 +962,7 @@ struct Live {
             hookStatus=level::start(image);
             if(!hookStatus)trace.event("ped_position_init",{},0,pedpos::start(image));
             for(U i=0;i<4;i++){
-                cue080::Choice id;id.kind=i;
+                cue::Choice id;id.kind=i;
                 trace.event("level_init",id,hookStatus,U(-thresholds[i].db));
             }
 #endif

@@ -75,7 +75,7 @@ struct PathPeak {
         if(x>=0&&y>out){in=x;out=y;tick=t;bus=h;at=stamp;}
     }
 };
-#include "scanner0820.hpp"
+#include "scanner.hpp"
 struct Batch {
     float power=-1;
     U count{},unknown{},bus{};

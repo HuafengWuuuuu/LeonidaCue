@@ -95,7 +95,7 @@ struct Files {
         frames+=n;
     }
 };
-struct Recorder final:cue080::EventTap {
+struct Recorder final:cue::EventTap {
     struct Row {
         P when,token,value;
         U kind,cue,pos,start,end,station,track,handle;
@@ -108,7 +108,7 @@ struct Recorder final:cue080::EventTap {
     std::atomic<bool> stopping{},finished{},ready{};
     std::thread thread;
     ~Recorder(){stopping=true;if(thread.joinable())thread.join();}
-    void push(const char* what,const cue080::Choice& c,U handle,P value,P sampleMs=0)override{
+    void push(const char* what,const cue::Choice& c,U handle,P value,P sampleMs=0)override{
         if(stopping||finished)return;
         U n=head.load();
         if(n-tail>=capacity){++dropped;return;}
@@ -185,7 +185,7 @@ struct Recorder final:cue080::EventTap {
         result=U(collect(out,dir));stopping=true;
         drain(out);out.checkpoint();savedFrames=out.frames;
         std::ofstream info(dir/"session.json");
-        info<<"{\"mod\":\"0.8.29\",\"rate\":48000,\"frames\":"<<out.frames
+        info<<"{\"mod\":\"0.8.30\",\"rate\":48000,\"frames\":"<<out.frames
             <<",\"valid_frames\":"<<out.valid<<",\"signal\":"<<out.signal<<",\"dropped\":"<<dropped.load()
             <<",\"error\":"<<result.load()<<"}\n";
         info.close();if(!info)result=ERROR_WRITE_FAULT;
