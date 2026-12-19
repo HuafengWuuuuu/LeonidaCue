@@ -135,18 +135,18 @@ struct Layer {
         // or changing opacity only changes the draw call, never the texture.
         float size=std::clamp(vh*a.scale/4000.f,12.f,144.f);
         int px=std::clamp(int(std::round(size)),12,54);
-        // Rasterize at 2x and let the overlay sampler reduce it. This keeps
-        // the game-like face smooth at fractional positions and scales.
-        int rasterPx=px*2;
-        float factor=size/rasterPx;
-        int limit=std::clamp(int(vw*.8f/factor),100,2036);
-        if(!id||text!=cached||rasterPx!=pixels||limit!=wrap||align!=a.align){
+        // Keep each VISE canvas within the conservative 1018px texture width
+        // used by the host. The smoother edge is produced in the glyph mask.
+        int factorPx=px;
+        float factor=size/factorPx;
+        int limit=std::clamp(int(vw*.8f/factor),100,1018);
+        if(!id||text!=cached||factorPx!=pixels||limit!=wrap||align!=a.align){
             int w{},h{};std::vector<uint8_t> rgba;
-            if(!Bitmap{}.render(text,rasterPx,limit,a.align,w,h,rgba))return false;
+            if(!Bitmap{}.render(text,factorPx,limit,a.align,w,h,rgba))return false;
             if(id&&(w!=width||h!=height))clear(api);
             if(!id)id=api.create(api.ctx,w,h);
             if(!id||!api.update(api.ctx,id,rgba.data(),rgba.size(),w*4)){clear(api);return false;}
-            cached=text;width=w;height=h;pixels=rasterPx;wrap=limit;align=a.align;
+            cached=text;width=w;height=h;pixels=factorPx;wrap=limit;align=a.align;
         }
         box=place(a,vw,vh,width*factor,height*factor);
         auto [x,y,w,h]=box;
