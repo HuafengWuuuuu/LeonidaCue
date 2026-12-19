@@ -121,13 +121,37 @@ struct Live {
         }
     };
     Contest contests[2]{};
+    // Centimetres. The F11 setting is a near-field base. A change of range
+    // must not reset the broadcast binding, user revision or release timer.
+    static level::Settings distanceLimit(level::Settings base,U cm){
+        if(!base.enabled||cm==NA||cm<=500)return base;
+        int extra=int((std::min(cm,3500u)-500+62)/125);
+        base.db=std::min(0,base.db+extra);
+        return base;
+    }
+    U receiverCm(const Source& s)const{
+        const auto& r=s.range;
+        if(!s.rangeAt||trace.now<s.rangeAt||trace.now-s.rangeAt>150||!s.station||
+           s.rangeStation!=s.station||s.rangeControl!=s.control||r.expired(trace.now)||
+           r.missing||!r.positive)return NA;
+        // For a shared station only tighten as far as the closest active
+        // receiver permits. Ranking still requires an unambiguous receiver.
+        return r.distance;
+    }
+    U gateCm(U index,const Source& s,U kind)const{
+        if(kind==2||kind==3)return receiverCm(s);
+        if(kind!=1)return NA;
+        if(grouped(s))return s.groupDistance;
+        const char* method=nullptr;
+        return individual(index,s,method);
+    }
     bool competing(const Source& s)const{
         if(!s.match||s.match->kind<2||s.match->kind>3||!s.advanced||trace.now-s.advanced>145||
            (s.monitor!=trace.now&&s.polled!=trace.now)||!s.broadcastAt||trace.now-s.broadcastAt>120)return false;
         if(s.polled==trace.now)return !s.ticket.quiet&&!s.ticket.done;
         // Allow a foreground instrumental break to hold its lane, but never
         // let a sub-threshold background broadcast take priority by proximity.
-        auto& limit=thresholds[s.match->kind];
+        auto limit=distanceLimit(thresholds[s.match->kind],receiverCm(s));
         return !limit.enabled||(s.admitted&&s.volume.visible)||s.broadcastPower>=std::pow(10.f,limit.db/10.f);
     }
     void chooseBroadcast(std::vector<Ticket*>& options){
@@ -146,8 +170,7 @@ struct Live {
             ++count[k];
             if(stronger(j,loud[k],k))loud[k]=j;
             auto& r=s.range;
-            if(!s.rangeAt||trace.now-s.rangeAt>150||!s.station||s.rangeStation!=s.station||
-               s.rangeControl!=s.control||r.expired(trace.now)||r.missing||r.positive!=1||r.distance==NA){
+            if(receiverCm(s)==NA||r.positive!=1){
                 complete[k]=false;continue;
             }
             if(r.distance<nearest[k]||(r.distance==nearest[k]&&stronger(j,nearby[k],k))){
@@ -224,7 +247,18 @@ struct Live {
     bool positionAttempted{};
     U hookStatus=99,measured{},suppressed{},unknown{};
     int levels[4]{-121,-121,-121,-121};
+    struct GroupLog {Source* source;U index;spatial::Result result;};
+    void reportGroup(const GroupLog& g){
+        const auto& result=g.result;
+        auto& t=g.source->ticket;
+        P key=0;
+        if(result.slot<16)key=((roster[result.slot].id&0x3fff)<<18)|
+            (P(!t.quiet)<<17)|(result.person&0x1ffff);
+        trace.event(result.status,t.line,g.index,(key<<32)|result.distance);
+    }
     void applyLevels(std::vector<Ticket*>& options,Handle player={}){
+        std::vector<GroupLog> groupLogs;
+        if(player.a)observeSpatial(player,options,&groupLogs);
         std::fill_n(levels,4,-121);
         measured=suppressed=unknown=0;
         for(auto t:options){
@@ -234,17 +268,19 @@ struct Live {
                 if(&s.ticket!=t||index>=2048)continue;
                 auto& c=t->line;
                 s.polled=trace.now;
-                auto& threshold=thresholds[c.kind];
+                U cm=player.a?gateCm(index,s,c.kind):NA;
+                auto threshold=distanceLimit(thresholds[c.kind],cm);
                 P binding=c.kind>=2?s.binding(trace.now,meterSerial,threshold):c.token;
                 auto b=level::watches[index].pull(level::identify(s.prev,c.kind),binding,trace.now,threshold.db);
                 auto& d=s.volume;
                 bool newLine=s.lineToken!=c.token,was=d.visible,known=d.known;
                 bool allowed=c.kind>=2?s.accept(c.token,trace.now,b,threshold,leaders[c.kind-2]==index)
-                                      :d.allow(c.token,trace.now,b,threshold);
+                                      :d.allow(c.token,trace.now,b,threshold,c.kind==1&&threshold.db>thresholds[1].db);
                 if(newLine&&allowed&&c.kind>=2&&threshold.enabled&&d.db<threshold.db)
                     trace.event("program_continue",c,index,bits(b.power));
                 s.lineToken=c.token;
                 if(trace.tap){
+                    if(c.kind)trace.tap->push("gate_range",c,cm,U(-threshold.db),b.peakAt);
                     trace.tap->push(allowed?"gate_pass":"gate_wait",c,U(-threshold.db),b.count?bits(b.power):NA,b.peakAt);
                     auto path=[&](const level::PathPeak& v,const char* upstream,const char* downstream){
                         if(v.out<0)return;
@@ -253,6 +289,7 @@ struct Live {
                     };
                     path(b.spatial,"pos_lane","pos_mix");
                     path(b.filtered,"pos_raw","pos_sum");
+                    path(b.sharedLow,"shared_raw","shared_low");
                     path(b.room,"room_lane","room_send");
                     path(b.front,"fe_lane","fe_bed");
                     if(b.scannerOut>=0)trace.tap->push("police_mix",c,b.bus,bits(b.scannerOut));
@@ -267,10 +304,11 @@ struct Live {
                     trace.event("meter_gap",c,b.progress,b.target);
                 s.gapStage=b.count?NA:b.progress;
                 if(newLine)s.scannerSeen=0;
-                U routes=b.spatialFallback|(b.spatialCount?1u:0u);
+                U routes=b.spatialFallback|(b.spatialCount?1u:0u)|(b.sharedLow.out>=0?512u:0u);
                 bool firstRoute=c.kind==0&&(routes&~s.scannerSeen);
                 s.scannerSeen|=routes;
                 if(newLine||firstRoute||was!=allowed||known!=d.known||trace.now-s.logged>=500){
+                    if(c.kind)trace.event("distance_limit",c,cm,U(-threshold.db));
                     trace.event(!threshold.enabled?"level_off":!b.count?"level_unknown":
                         allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
                     if(c.kind>=2&&b.count)
@@ -281,6 +319,8 @@ struct Live {
                         trace.event("pos_direct",c,b.filtered.tick,bits(b.filtered.out));
                         trace.event("pos_input",c,b.spatialReaders,bits(b.filtered.in));
                     }
+                    if(c.kind==0&&b.sharedLow.out>=0)
+                        trace.event("pos_shared_low",c,b.sharedLow.tick,bits(b.sharedLow.out));
                     if(c.kind==0&&b.spatialFallback)
                         trace.event("pos_fallback",c,b.spatialFallback,b.spatialCount);
                     if(c.kind==0&&b.scannerPos>=0)
@@ -298,7 +338,7 @@ struct Live {
             ++programs;
             if(!level::running||j>=2048||s.polled==trace.now)continue;
             U kind=s.match->kind;
-            auto& limit=thresholds[kind];
+            auto limit=distanceLimit(thresholds[kind],player.a?receiverCm(s):NA);
             auto binding=s.binding(trace.now,meterSerial,limit);
             auto b=level::watches[j].pull(level::identify(s.prev,kind),binding,trace.now);
             s.accept(0,trace.now,b,limit,leaders[kind-2]==j);
@@ -312,7 +352,7 @@ struct Live {
             }
         }
         if(player.a){
-            observeSpatial(player,options);
+            for(auto& g:groupLogs)reportGroup(g);
             chooseParty(options);
         }else{pedVote={};listenerAt=0;}
         chooseBroadcast(options);
@@ -633,7 +673,7 @@ struct Live {
             }
         }
     }
-    P nextRange{},lastRange{},nextGroupId{};
+    P nextRange{},nextGroupId{};
     struct Roster {std::array<U,3> ids{};P id{};};
     std::array<Roster,16> roster{};
     void noteGroup(Source& s,const spatial::Result& r){
@@ -824,7 +864,7 @@ struct Live {
         }
     }
     // Recheck member identity independently of trace availability.
-    void observeSpatial(Handle player,const std::vector<Ticket*>& options){
+    void observeSpatial(Handle player,const std::vector<Ticket*>& options,std::vector<GroupLog>* logs=nullptr){
         bool npc=false,radio=false;
         auto due=[&](const Source& s){
             const auto& t=s.ticket;
@@ -832,17 +872,17 @@ struct Live {
                    (s.partyToken!=t.line.token||trace.now-s.partyAt>=125)&&
                    std::find(options.begin(),options.end(),&t)!=options.end();
         };
-        U counts[2]{};
         for(auto& [j,s]:states){
             bool watch=s.ticket.line.kind==1&&s.ticket.line.token&&!s.ticket.done&&
                 std::find(options.begin(),options.end(),&s.ticket)!=options.end();
             pedpos::watch(j,watch?s.ticket.line.token:0);
             npc|=due(s);
-            if(competing(s))++counts[s.match->kind-2];
-            radio|=trace.now>=nextRange&&s.monitor==trace.now&&s.match&&s.match->kind>=2;
+            if(!s.match||s.match->kind<2||s.match->kind>3)continue;
+            bool visibleOption=std::find(options.begin(),options.end(),&s.ticket)!=options.end();
+            if(s.monitor!=trace.now&&!visibleOption)continue;
+            radio|=trace.now>=nextRange||!s.rangeAt||s.rangeStation!=s.station||
+                   s.rangeControl!=s.control||s.range.expired(trace.now);
         }
-        const bool contest=counts[0]>1||counts[1]>1;
-        if(contest&&trace.now>=lastRange+125)radio=true;
         if(!npc&&!radio)return;
         P start=us();
         auto xyz=query(0x6c660bb25792a0f9ull,{player.a,player.b,1},2);
@@ -865,17 +905,16 @@ struct Live {
             for(auto& [j,s]:states)if(due(s)){
                 auto result=snap.match(j,s.prev.id);
                 noteGroup(s,result);
-                P key=0;
-                if(result.slot<16)key=((roster[result.slot].id&0x3fff)<<18)|
-                    (P(!s.ticket.quiet)<<17)|(result.person&0x1ffff);
-                trace.event(result.status,s.ticket.line,j,(key<<32)|result.distance);
+                GroupLog entry{&s,j,result};
+                if(logs)logs->push_back(entry);else reportGroup(entry);
             }
         }
         bool needPosition=false;
         if(radio){
-            lastRange=trace.now;nextRange=trace.now+500;
+            nextRange=trace.now+100;
             for(auto& [j,s]:states){
-                if((s.monitor!=trace.now&&s.polled!=trace.now)||!s.match||s.match->kind<2||s.match->kind>3)continue;
+                if(!s.match||s.match->kind<2||s.match->kind>3)continue;
+                if(s.monitor!=trace.now&&std::find(options.begin(),options.end(),&s.ticket)==options.end())continue;
                 spatial::Range r{NA,0,1};
                 if(s.control<slots.size()){
                     auto& x=slots[s.control];

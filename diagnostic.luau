@@ -1,6 +1,6 @@
 local last = nil
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.20" then last = e end
+    if e.version == "0.8.21" then last = e end
 end)
 local function db(n)
     if not n or n < -120 then return "--" end
@@ -26,13 +26,13 @@ vise.ui.on_hud(function()
         if recording then vise.ui.window("Leonida Cue | Audio", function() vise.ui.text(message) end) end
         return
     end
-    vise.ui.window("Leonida Cue Native 0.8.20 | F11", function()
+    vise.ui.window("Leonida Cue Native 0.8.21 | F11", function()
         vise.ui.text(message)
         local mode = "ON"
         if s.enabled ~= 1 then mode = "OFF" end
         if s.meter ~= 1 then mode = "BYPASS  " .. s.hook end
         vise.ui.text("Filter " .. mode .. "   |   Hold 1.0s   |   " .. s.state)
-        vise.ui.text("  CHANNEL    LIMIT     LIVE   dBFS")
+        vise.ui.text("  CHANNEL     BASE     LIVE   dBFS")
         local function line(i, label, limit, value)
             local mark = "  "
             if s.selected == i then mark = "> " end
@@ -48,7 +48,8 @@ vise.ui.on_hud(function()
         line(1, "NPC", s.npcDb, s.npc)
         line(2, "Radio", s.radioDb, s.radio)
         line(3, "Music", s.musicDb, s.music)
-        vise.ui.text("  Radio + Music = receiver only")
+        vise.ui.text("  NPC / Radio / Music: +4 dB per 5m past 5m")
+        vise.ui.text("  Distance cap +24 dB | Radio + Music = receiver only")
         if s.edit == 1 then
             vise.ui.text("Stick R   Up/Down Select   Left/Right Adjust")
             vise.ui.text("Hold View + R-click to close   |   F11 Close")

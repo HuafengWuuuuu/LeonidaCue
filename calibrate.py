@@ -106,7 +106,7 @@ def align(root):
             if event == "level_setting":
                 enabled[kind] = int(r["handle"])
             gate = event in ("gate_wait", "gate_pass")
-            level = db(r["value"]) if gate or event in ("police_mix", "pos_mix", "pos_lane", "room_lane", "room_send", "fe_lane", "fe_bed") else ""
+            level = db(r["value"]) if gate or event in ("police_mix", "pos_mix", "pos_lane", "room_lane", "room_send", "fe_lane", "fe_bed", "pos_raw", "pos_sum", "shared_raw", "shared_low") else ""
             limit = -int(r["handle"]) if gate else ""
             output.writerow([at, sample, event, token, kind, level, limit, enabled.get(kind, ""),
                              r["pos"], r["handle"], r["value"]])

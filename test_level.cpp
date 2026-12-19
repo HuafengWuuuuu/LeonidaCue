@@ -349,10 +349,10 @@ static void checkIntegration(){
         sample(); // arm new binding
         put(m,0x1548,t);put(in,0x5f8,H(0));
         put(dsp,0x802,B(0));put(pos,0x802,B(0));put(feBus,0x80a,B(mode==3?0:1));
-        put(dsp,0x7dc,1u);put(pos,0x7dc,mode==4?2u:1u);
+        put(dsp,0x7dc,mode==11?3u:1u);put(pos,0x7dc,mode==4?2u:1u);
         g[0]=.1f;meter(in,1,x,dsp,g,g);
         if(mode==7){put(bus,0x810,hash("speech"));meter(in,1,x,bus,g,g);}
-        if(mode==2)put(dsp,0x7dc,2u);
+        if(mode==2||mode==3||mode==4||mode==7||mode==8)put(dsp,0x7dc,2u);
         put(dsp,0x802,B(1));put(in,0x5f8,H(4));put(ret,0x4a,H(0));
         meter(in,1,x,pos,g,g);
         put(pos,0x802,B(1));put(ret,0x4a,H(1));
@@ -375,7 +375,9 @@ static void checkIntegration(){
     };
     verify(.001f,0,true,-66);verify(.1f,0,false,-26);
     verify(.012f,1,false,-38);verify(.1f,6,true,-120);
-    for(int mode:{2,3,4,5,7,8,9,10})verify(.001f,mode,false,-26);
+    verify(.001f,2,true,-66);verify(.1f,2,false,-26);
+    verify(.001f,11,true,-66);
+    for(int mode:{3,4,5,7,8,9,10})verify(.001f,mode,false,-26);
     live.thresholds[0].change(-30);verify(.001f,0,false,-66);
     live.thresholds[0].change(0,false,true);
     std::cout<<"PASS spatial scanner return gate, FE, multi-input, ramp boundary, room, missing and other sends\n";
@@ -571,6 +573,15 @@ static void scannerMath(){
     assert(!agg.read(8,1,r)&&!agg.read(7,33,r)&&agg.read(7,1,r)&&!r.reason&&r.power==.25f);
     Batch cap;cap.resolve(r,20,.00001f,1,2,.0001f);
     assert(cap.power==.00001f&&cap.spatialCount==1);
+    r.shared=true;
+    Batch shared;shared.resolve(r,20,.00001f,1,2,.0001f);
+    assert(shared.power==.00001f&&!shared.spatialCount&&shared.sharedLow.out<0);
+    r.power=1e-8f;
+    Batch soft;soft.resolve(r,20,.05f,1,2,.0001f);
+    assert(soft.power==r.power&&soft.sharedLow.out==r.power&&!soft.spatialCount);
+    Batch wrong;wrong.resolve(r,21,.05f,1,2,.0001f);
+    assert(wrong.power==.05f&&wrong.sharedLow.out<0);
+    r.shared=false;
     Watch w;Binding id{1,2,3,4,1,true};w.pull(id,100,100);
     assert(w.direct(9,19,hash("spchdsp_0"),0,.25f,100,20));
     assert(w.pull(id,100,105).spatialWait==1);
@@ -589,6 +600,19 @@ static void scannerMath(){
 }
 int main(){
     scannerMath();
+    for(U k:{2u,3u}){
+        Live::Source s;cue080::Entry program{};program.kind=k;s.match=&program;
+        level::Settings base;P seq=0;
+        auto farLimit=Live::distanceLimit(base,3000);
+        const auto run=s.binding(500,seq,farLimit);
+        assert(!s.accept(1,500,{.001f,1},farLimit,true));
+        assert(s.binding(550,seq,base)==run&&s.accept(1,550,{.001f,1},base,true));
+        assert(s.binding(600,seq,farLimit)==run&&s.accept(2,600,{.001f,1},farLimit,true));
+        for(P now=650;now<1600;now+=50){
+            assert(s.binding(now,seq,farLimit)==run&&s.accept(2,now,{.001f,1},farLimit,true));
+        }
+        assert(!s.accept(2,1600,{.001f,1},farLimit,true));
+    }
     continuity();
     checkStationHold();
     checkEnergy();checkPolicy();checkIntegration();checkMusic();

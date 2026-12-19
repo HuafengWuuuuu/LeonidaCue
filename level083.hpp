@@ -83,7 +83,7 @@ struct Batch {
     bool viaDynamic{};
     U scannerBus{};
     P peakAt{};
-    PathPeak spatial,room,front,filtered;
+    PathPeak spatial,room,front,filtered,sharedLow;
     U spatialFallback{},spatialWait{},spatialCount{},spatialReaders{};
     void resolve(const spatialGate::Reading& r,P dsp,float raw,U target,P now,float limit){
         U why=r.reason;
@@ -91,6 +91,18 @@ struct Batch {
         if(!why&&r.room>=limit)why=spatialGate::OtherPath;
         if(!why&&(!(r.power>=0)||!std::isfinite(r.power)))why=spatialGate::Unsupported;
         if(why){spatialFallback|=1u<<why;add(raw,target,now);return;}
+        if(r.shared){
+            // Only a veto on the entire quiet destination. A loud shared bus
+            // never supplies positive evidence for a particular voice.
+            if(r.power<limit){
+                sharedLow.consider(raw,r.power,r.tick,target,now);
+                add(std::min(raw,r.power),target,now);
+            }else{
+                spatialFallback|=1u<<spatialGate::SharedDsp;
+                add(raw,target,now);
+            }
+            return;
+        }
         ++spatialCount;
         if(r.power>filtered.out)spatialReaders=r.readers;
         filtered.consider(raw,r.power,r.tick,target,now);
@@ -335,7 +347,8 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
     if(spatialGate::meter.active.load(std::memory_order_relaxed)==mixer&&
        (origin==hash("scannerpos")||speech)){
         const bool mono=at<P>(node,0x40)==1;
-        const bool single=spatialGate::sole(up)&&!at<U>(up,0x7c8);
+        const bool validDsp=spatialGate::activeMono(up)&&!at<U>(up,0x7c8);
+        const bool shared=at<U>(up,0x7dc)>1;
         const bool fromPos=origin==hash("scannerpos");
         const U reason=fromPos?spatialGate::checkPos(image,table,count,up):0;
         const float e=measured=samples?energy(samples,n,bus,cur,prev):-1;
@@ -344,7 +357,7 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
             if(!valid){b.reject(spatialGate::Unsupported);return;}
             if(speech){
                 if(target==hash("scannerfe")){if(e>0)b.reject(spatialGate::Front);}
-                else if(lane>=0&&n==1)b.link(up,bus,single);
+                else if(lane>=0&&n==1)b.link(up,bus,validDsp,shared);
                 else b.reject(spatialGate::SharedPos);
             }else if(reason)b.reject(reason);
             else if(toMix)b.receive(up,bus,samples,n,cur,prev);
@@ -436,7 +449,7 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
                 U tick=at<U>(mixer,0x1548),slot=at<U>(bus,0x7d4);
                 bool observePos=id.police&&value>0&&n==1&&slot<at<U>(mixer,0x14)&&
                     slot<4096&&at<P>(mixer,0x18)+P(slot)*0x820==bus&&
-                    at<U>(bus,0x7dc)==1&&spatialGate::meter.begin(mixer,tick);
+                    at<U>(bus,0x7dc)>0&&spatialGate::meter.begin(mixer,tick);
                 if(w.direct(mixer,tick,target,lane,value,now,observePos?bus:0)&&observePos)return;
                 if(id.police&&value>0)w.batch.spatialFallback|=1u<<(at<U>(bus,0x7dc)>1?
                     spatialGate::SharedDsp:spatialGate::Missing);

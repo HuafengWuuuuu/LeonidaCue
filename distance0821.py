@@ -1,0 +1,72 @@
+"""Compare distance penalties for previously visible cues in local aligned.tsv.
+Only tests whether any sampled level clears a threshold. Not a UI replay.
+"""
+import argparse
+from collections import defaultdict
+from pathlib import Path
+import csv
+
+
+def rows(path):
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        yield from csv.DictReader(f, delimiter="\t")
+
+
+def distance(event):
+    key = event["event"]
+    value = int(event["value"])
+    if key == "gate_range":
+        return int(event["handle"])
+    if key in ("range_lead", "range_other"):
+        if ((value >> 32) & 65535) != 1:  # historical single complete receiver only
+            return None
+    elif key not in ("npc_unique", "npc_provisional", "solo_member", "solo_emitter"):
+        return None
+    return value & 0xffffffff
+
+
+def compare(folder):
+    samples = defaultdict(list)
+    for event in rows(folder/"aligned.tsv"):
+        if event["wav_ms"] and event["token"] != "0":
+            samples[event["token"]].append(event)
+    counts = defaultdict(int)
+    bands = defaultdict(lambda: [0, 0, 0, 0])
+    for cue in rows(folder/"cues.tsv"):
+        kind = cue["kind"]
+        if not cue["visible"] or kind == "police":
+            continue
+        counts[kind] += 1
+        events = samples[cue["token"]]
+        exact = any(e["event"] == "gate_range" for e in events)
+        points = [(float(e["wav_ms"]), distance(e)) for e in events
+                  if (not exact or e["event"] == "gate_range") and distance(e) is not None]
+        pairs = []
+        for e in events:
+            if not points or e["event"] not in ("gate_pass", "gate_wait") or not e["dbfs"]:
+                continue
+            ms = float(e["wav_ms"])
+            gap, cm = min((abs(ms-t),d) for t,d in points)
+            if gap <= (5 if exact else 250) and cm != 0xffffffff:
+                pairs.append((float(e["dbfs"]), cm))
+        if not pairs:
+            continue
+        # Classify by the distance at peak input. Check passes at each pair's own distance.
+        cm = max(pairs, key=lambda v: v[0])[1]
+        band = next(bound for bound in (10,15,20,30,99999999) if cm < 100*bound)
+        result = bands[kind,band]
+        result[0] += 1
+        for i,slope in enumerate((2,4,6),1):
+            result[i] += any(db >= -40 + min(24, (slope*max(0,d-500)+250)//500)
+                             for db,d in pairs)
+    return dict(counts), dict(bands)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    totals, report = compare(parser.parse_args().folder)
+    print("Visible", totals)
+    print("kind upper_m matched pass_2 pass_4 pass_6")
+    for (kind, boundary), row in sorted(report.items()):
+        print(kind, boundary if boundary < 99999999 else "inf", *row)

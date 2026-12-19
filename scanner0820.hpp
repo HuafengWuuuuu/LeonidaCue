@@ -8,6 +8,7 @@ struct Reading {
     P mixer{},source{};
     U tick{},reason=Missing,readers{};
     float power=-1,room=-1;
+    bool shared{};
 };
 struct Sum {
     alignas(32) float planes[16][256]{};
@@ -48,8 +49,9 @@ struct Block {
         sum.clear();r={m,0,t,Direct};pos=dest=0;
     }
     void reject(U why){if(!r.reason)r.reason=why;}
-    void link(P dsp,P target,bool sole){
-        if(!sole)reject(SharedDsp);
+    void link(P dsp,P target,bool valid,bool shared=false){
+        if(!valid)reject(SharedDsp);
+        r.shared=shared;
         if(pos)reject(SharedPos);
         r.source=dsp;pos=target;
     }
@@ -126,12 +128,12 @@ struct Meter {
 inline Meter meter;
 // A single send count is necessary but insufficient. The corresponding
 // callback, mono selector and node binding are checked separately.
-inline bool sole(P b){
-    return at<U>(b,0x7dc)==1&&at<U>(b,0x7d0)==1&&at<B>(b,0x802)==1&&
+inline bool activeMono(P b){
+    return at<U>(b,0x7dc)>0&&at<U>(b,0x7d0)==1&&at<B>(b,0x802)==1&&
         !at<B>(b,0x80a)&&!at<B>(b,0x807)&&at<U>(b,0x7f8)==1;
 }
 inline U checkPos(P base,P table,U count,P up){
-    if(!sole(up))return SharedPos;
+    if(!activeMono(up)||at<U>(up,0x7dc)!=1)return SharedPos;
     U links=at<U>(up,0x7c8);
     if(!links)return Direct;
     if(links!=1)return SharedPos;

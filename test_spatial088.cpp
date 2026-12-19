@@ -189,7 +189,62 @@ static void checkPosition(P b,P node){
     pedpos::capture(b,ctx,work);assert(slot.point.token==100);
     pedpos::watch(2,0);
 }
+static void distanceGate(){
+    Live l;l.trace.now=4000;
+    level::Settings base;
+    assert(Live::distanceLimit(base,NA).db==-40);
+    int prior=-40;
+    for(U cm=0;cm<10000;cm++){
+        auto limit=Live::distanceLimit(base,cm);
+        assert(limit.db>=prior&&limit.db<=-16&&limit.revision==base.revision);
+        if(cm<=500)assert(limit.db==-40);
+        if(cm>=3500)assert(limit.db==-16);
+        if(cm%500==0&&cm>=500&&cm<=3500)assert(limit.db==-40+4*(int(cm/500)-1));
+        prior=limit.db;
+    }
+    base.change(30);assert(Live::distanceLimit(base,4000).db==0);
+    base.change(0,true);assert(Live::distanceLimit(base,4000).db==-10);
+    auto& n=l.states[97];auto& t=n.ticket;
+    t.line.kind=1;t.line.token=880;t.line.end=5100;
+    l.roster[0].id=500;
+    l.noteGroup(n,{"npc_unique",0,42,1000,2000});
+    assert(l.gateCm(97,n,1)==1000&&l.gateCm(97,n,0)==NA);
+    l.roster[0].id=501;
+    assert(l.gateCm(97,n,1)==2000);
+    l.trace.now+=251;assert(l.gateCm(97,n,1)==NA);
+    l.trace.now=4400;
+    n.rangeAt=4400;n.station=n.rangeStation=42;n.control=n.rangeControl=99;
+    n.range={2000,2,0,2};
+    for(U k:{2u,3u}){
+        assert(l.gateCm(97,n,k)==2000);
+        n.range.missing=1;assert(l.gateCm(97,n,k)==NA);n.range.missing=0;
+        n.rangeControl=11;assert(l.gateCm(97,n,k)==NA);n.rangeControl=99;
+        n.station=11;assert(l.gateCm(97,n,k)==NA);n.station=42;
+        n.range.nativeAt=4230;assert(l.gateCm(97,n,k)==NA);n.range.nativeAt=0;
+        l.trace.now=4551;assert(l.gateCm(97,n,k)==NA);l.trace.now=4400;
+    }
+    // No other contestant. The farther speaker must still clear the higher limit.
+    level::running=true;
+    std::vector<Live::Ticket*> opts{&t};
+    auto drive=[&](U cm,float power){
+        l.trace.now+=30;
+        l.noteGroup(n,{"npc_unique",0,42,cm,cm});
+        auto& w=level::watches[97];
+        w.pull(level::identify(n.prev,1),t.line.token,l.trace.now);
+        w.batch.add(power,1,l.trace.now);
+        l.applyLevels(opts,{1,0});
+        return !t.quiet;
+    };
+    assert(!drive(2000,.001f));
+    assert(drive(500,.001f));
+    assert(drive(2000,.001f)); // release survives movement
+    ++t.line.token;assert(!drive(2000,.001f));
+    assert(drive(2000,.005f));
+    level::running=false;
+    std::cout<<"PASS distance curve, sole speaker, group and receiver binding, stale data, near/far and release\n";
+}
 int main(){
+    distanceGate();
     checkSoloRows();checkNearest();checkTurnTaking();
     // Fake image only. Exercise the exact read-only code used in production.
     P b=P(VirtualAlloc(nullptr,0xac00000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
