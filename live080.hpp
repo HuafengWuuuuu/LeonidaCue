@@ -126,16 +126,12 @@ struct Live {
     static level::Settings distanceLimit(level::Settings base,U cm){
         base.distanceDb=0;
         if(!base.enabled||cm==NA)return base;
-        // Retain a 0.25 dB/m slope through both joins. The extra rise
-        // between 12 and 20 m has zero slope at either end. Beyond 20 m
-        // approach +24 dB gradually. Never quantize the comparison to 1 dB.
-        const double m=cm/100.;
-        if(m<=20.){
-            const double t=std::max(0.,(m-12.)/8.);
-            base.distanceDb=float(.25*m+17.*t*t*(3.-2.*t));
-        }else{
-            base.distanceDb=float(22.+2.*(m-20.)/(8.+m-20.));
-        }
+        // Evaluate at the latest measured distance for every gate decision.
+        // No metre buckets or switch point. The slope reaches 1 dB/m at
+        // ~12.33 m, then keeps increasing up to the normal 0 dBFS ceiling.
+        const double m=double(cm)*0.01;
+        const double squared=(m/10.)*(m/10.);
+        base.distanceDb=float(.25*m+squared*squared);
         return base;
     }
     U receiverCm(const Source& s)const{

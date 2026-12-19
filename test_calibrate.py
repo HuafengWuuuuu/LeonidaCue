@@ -39,6 +39,13 @@ class CalibrationTests(unittest.TestCase):
         c = list(rows(self.path/"cues.tsv"))
         self.assertEqual((c[0]["submitted"], c[0]["visible"], c[1]["visible"]), ("11.0", "20.0", ""))
 
+    def test_accelerating_distance(self):
+        from distance0821 import accelerating
+        self.assertEqual([accelerating(x) for x in (0,500,1000,2000)], [0,1.3125,3.5,21])
+        self.assertAlmostEqual(accelerating(1231), 3.0775 + 1.231**4)
+        slopes = [accelerating(cm+1)-accelerating(cm) for cm in range(2400)]
+        self.assertTrue(all(a < b for a,b in zip(slopes,slopes[1:])))
+
     def test_distance_precision(self):
         from distance0821 import gradual
         self.assertEqual([gradual(x) for x in (0,400,1200,1600,2000,2800)],

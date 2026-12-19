@@ -198,13 +198,18 @@ static void distanceGate(){
         auto limit=Live::distanceLimit(base,cm);
         float db=limit.effective();
         assert(limit.db==base.db&&limit.revision==base.revision);
-        assert((cm==0?db==prior:db>prior)&&db<-16&&db-prior<.035f);
-        if(cm<=1200)assert(std::abs(db-(-40.f+cm*.0025f))<.00001f);
-        if(cm==1600)assert(db==-27.5f);
-        if(cm==2000)assert(db==-18.f);
-        if(cm==2800)assert(db==-17.f);
+        const double m=cm/100.;
+        const double expected=std::min(0.,-40.+m/4.+std::pow(m/10.,4));
+        assert(std::abs(db-expected)<.00001);
+        assert(cm==0||db==0||db>prior);
+        assert(db>=prior&&db-prior<.061f);
         prior=db;
     }
+    auto limitAt=[&](U cm){return Live::distanceLimit(base,cm).effective();};
+    assert(limitAt(1231)<limitAt(1232));
+    assert(limitAt(1232)-limitAt(1231)>limitAt(401)-limitAt(400));
+    assert(limitAt(2001)-limitAt(2000)>limitAt(1601)-limitAt(1600));
+    assert(limitAt(NA-1)==0.f);
     base.change(30);assert(Live::distanceLimit(base,4000).effective()==0);
     base.change(0,true);assert(Live::distanceLimit(base,4000).effective()==-10);
     auto& n=l.states[97];auto& t=n.ticket;
@@ -252,6 +257,11 @@ static void distanceGate(){
     // 4.0 and 4.4 metres have different limits even within one dB.
     ++t.line.token;assert(!drive(440,std::pow(10.f,-38.95f/10.f)));
     assert(drive(400,std::pow(10.f,-38.95f/10.f)));
+    ++t.line.token;
+    const float between=std::pow(10.f,(Live::distanceLimit({},1231).effective()+
+                                       Live::distanceLimit({},1232).effective())/20.f);
+    assert(!drive(1232,between));
+    assert(drive(1231,between)); // same source, same power, one centimetre closer
     ++t.line.token;assert(!drive(2800,.018f));
     assert(drive(2000,.018f));
     level::running=false;
