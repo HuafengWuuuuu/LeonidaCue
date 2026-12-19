@@ -373,6 +373,23 @@ static void worldReplay(Live& live,const char* file){
     std::cerr<<"active rows "<<active<<" inactive rows "<<inactive<<" unique candidates "<<cues.size()<<"\n";
 }
 int main(int argc,char** argv){
+    if(argc==3 && std::string_view(argv[1])=="setup"){
+        Runtime r;r.root=fs::absolute(argv[2]);r.configure();
+        assert(!r.testMode);
+        bool ready=false;
+        auto start=GetTickCount64();
+        do {
+            ready=r.bootstrap.ready(r.root);
+            if(r.bootstrap.status!=1)break;
+            Sleep(10);
+        }while(GetTickCount64()-start<180000);
+        assert(r.bootstrap.status!=1);
+        assert(ready==r.bootstrap.ready(r.root));
+        if(ready)assert(r.live.catalog.open(r.root/L"plugins/LeonidaCue/catalog.bin"));
+        assert(!r.session&&!r.rec&&!r.live.trace.f);
+        std::cout<<"setup status "<<r.bootstrap.status<<" ready "<<ready<<std::endl;
+        return int(r.bootstrap.status);
+    }
 
     Live live;assert(live.catalog.open("build/catalog.bin"));
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}

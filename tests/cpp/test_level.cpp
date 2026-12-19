@@ -108,6 +108,8 @@ static void checkPolicy(){
         return panel.controls(local,f,up,down,home,reset,capture);
     };
     assert(!key(true,true,false,false,false,false,false)&&panel.panel&&!panel.session);
+    assert(!key(true,true,false,false,false,false,true));
+    panel.testMode=true;
     key(true,true,true,false,false,false,false);
     key(true,false,true,false,false,false,false);
     assert(panel.live.thresholds[0].db==-34);
@@ -119,17 +121,11 @@ static void checkPolicy(){
     assert(panel.live.thresholds[0].enabled&&panel.live.thresholds[0].db==-35);
     assert(!key(true,true,false,false,false,false,true)&&!panel.panel);
     assert(panel.live.thresholds[3].db==-40);
-    auto input=[&](P now,int dir,bool reset=false,bool combo=false){
-        panel.controls(true,false,dir==1,dir==-1,false,reset,false,dir==2,dir==-2,now,combo);
+    auto input=[&](P now,int dir,bool reset=false,bool f11=false){
+        panel.controls(true,f11,dir==1,dir==-1,false,reset,false,dir==2,dir==-2,now);
     };
-    PadMenu menu;XINPUT_GAMEPAD pad{};
-    pad.wButtons=XINPUT_GAMEPAD_BACK|XINPUT_GAMEPAD_RIGHT_THUMB;
-    assert(!menu.toggle(true,true,pad,100)&&!menu.toggle(true,true,pad,599));
-    assert(menu.toggle(true,true,pad,600)&&!menu.toggle(true,true,pad,900));
-    menu.editing=true;pad.wButtons=0;menu.toggle(true,true,pad,910);
-    pad.sThumbRY=31000;assert(!menu.move(pad));pad.sThumbRY=0;assert(!menu.move(pad));
-    pad.sThumbRY=31000;assert(menu.move(pad)==2);
-    input(1000,0,false,true);assert(panel.panel&&panel.padMenu.editing);
+    input(950,0); // release F11 before the next key press
+    input(1000,0,false,true);assert(panel.panel);
     input(1050,2);input(1100,2);assert(panel.live.selected==3);
     input(1200,-1);input(1400,-1);assert(panel.live.thresholds[3].db==-41);
     input(1620,-1);assert(panel.live.thresholds[3].db==-42&&panel.live.thresholds[0].db==-35);
@@ -139,8 +135,7 @@ static void checkPolicy(){
         input(1950+100*i,1);assert(panel.live.thresholds[i].db==initialDb[i]+1);
         input(1980+100*i,0,true);assert(panel.live.thresholds[i].db==initialDb[i]);
     }
-    input(2400,0,false,true);assert(!panel.panel&&!panel.padMenu.editing);
-    assert(!menu.toggle(false,true,pad,2500)&&!menu.editing);
+    input(2400,0,false,true);assert(!panel.panel);
     std::cout<<"PASS independent attack, release, gap, cue turnover and F11 settings\n";
 }
 static void checkIntegration(){
@@ -671,7 +666,4 @@ int main(int argc,char** argv){
     continuity();
     checkStationHold();
     checkEnergy();checkPolicy();checkIntegration();checkMusic();
-    PadInput device;XINPUT_GAMEPAD pad{};
-    bool ok=device.sample(1000,pad);assert(device.get);
-    std::cout<<"XInput connected: "<<ok<<", slot: "<<device.slot<<"\n";
 }

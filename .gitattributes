@@ -3,5 +3,3 @@
 *.py text eol=lf
 *.md text eol=lf
 *.luau text eol=lf
-# Internal historical notes are kept in development history, not in release archives.
-docs/history export-ignore

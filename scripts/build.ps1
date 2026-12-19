@@ -2,6 +2,7 @@ param([switch]$TestOnly, [string]$Tools, [string]$Vise, [switch]$PluginOnly)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/paths.ps1"
 if ($PluginOnly -and $TestOnly) { throw 'Choose either PluginOnly or TestOnly' }
+if (!$TestOnly) { & "$PSScriptRoot/helper.ps1" }
 if (!$Tools) { $Tools = $Paths.tools }
 if (!$Vise) { $Vise = $Paths.vise }
 if (!$Vise -or !(Test-Path -LiteralPath "$Vise/vise.h")) { throw 'Specify -Vise <VISE include directory> or set vise in paths.json' }

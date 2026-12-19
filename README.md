@@ -1,44 +1,58 @@
 # Leonida Cue Native
 
-面向 Windows x64 的 GTA VI 简体中文字幕 Mod，当前开发版为 **0.8.28**。适配游戏 1.0.2.1 的离线单机环境，通过 VODKA 的 VISE 接口运行。
+为 GTA VI 离线单机补充简体中文字幕，覆盖路人对话、警务语音、电台节目和逐句歌词。适用于 **Windows x64、游戏 1.0.2.1 和支持 VISE 的 VODKA**。
 
-插件读取游戏中的音频资源标识和播放进度，在本地字幕索引中查找对应的时间段，通过游戏原生字幕系统显示路人对话、警务语音、电台节目和歌词。运行时不需要 Python。未确认资源或不支持的游戏版本可能无法显示字幕。
+## 安装
 
-**字幕需要单独下载。** 打开[上游 v1.2.0 发布页](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.2.0)，下载 [pack.zh-Hans.zip](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.2.0/pack.zh-Hans.zip)，保持原压缩包不变。按构建说明配置游戏及 GameSub 资源路径，再运行 `./scripts/catalog.ps1` 生成本机专用索引。此仓库不提供字幕库或预生成的 catalog.bin。
+1. 退出游戏，把本项目 Releases 中的 `LeonidaCue-0.8.29-win64.zip` 解压到 VODKA 的 `app` 目录，让 `plugins` 和 `scripts` 与现有目录合并。
+2. 从[上游简体中文 v1.2.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.2.0) 下载 [pack.zh-Hans.zip](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.2.0/pack.zh-Hans.zip)。保留原文件名和压缩格式，放进 `app/plugins/LeonidaCue/`。
+3. 按平常的方式启动游戏。首次运行时后台生成本地字幕索引，按 **F11** 可查看进度。完成后自动生效，以后启动会复用缓存。
 
-[构建与安装](docs/BUILD.md) · [0.9 开发计划](docs/PLAN-090.md) · [依赖与参考](docs/DEPENDENCIES.md)
+```text
+app/
+├── plugins/
+│   ├── LeonidaAudioBridge.asi
+│   └── LeonidaCue/
+│       ├── LeonidaCatalog.exe
+│       ├── LeonidaCue.ini
+│       ├── MinHook-LICENSE.txt
+│       └── pack.zh-Hans.zip     ← 单独下载，保持压缩
+└── scripts/
+    └── diagnostic.luau
+```
 
-## 当前行为
+无需安装 FishSub、GameSub 或 Python。请避免同时加载其他提供相同字幕的插件。更新本 Mod 时如需保留个人配置，请保留自己的 INI 文件。
 
-- 依照原始时间轴显示字幕，优先保留游戏原生对白并检查重复内容。
-- 路人按对话组和距离选择，新组最多三条，计入上一组尚未结束的句子后最多六条。
-- 电台节目与音乐分别选择来源。按游戏内接收电平、距离和连续播放情况判断，其他音效的响度不会额外抬高门槛。
-- 四类默认阈值可在游戏中调整。警务和电台节目为 −35 dBFS，路人为 −37 dBFS，音乐为 −40 dBFS。
+## 工作原理
 
-## 游戏内操作
+- **建立索引**　工具读取启动器 `launcher-config.json` 中的 `paths.gameDir`，在本机核对游戏文件和字幕包，将游戏音频目录、曲目编号与字幕时间轴关联。字幕包和生成的索引均留在本机。
+- **跟随播放**　插件通过 VISE 获取回调和原生查询结果，结合游戏内部的播放实例、采样位置及混音数据查找当前台词。仅加载资源不会触发字幕。无需录音识别或声音指纹。
+- **原生显示**　插件将字幕提交给游戏原生字幕系统，优先保留游戏对白并检查重复内容。路人按对话组和距离选择，当前最多三条，计入上一组尚未结束的句子后最多六条。电台节目和歌词各自选择一路，可以同时出现。
 
-| 操作 | 功能 |
-| --- | --- |
-| F11 | 开关设置面板 |
-| 逗号 / 句号 | 选择上一项或下一项 |
-| Page Up / Page Down | 调严或调松选中项 |
-| End / Home | 重置选中项或开关过滤 |
-| 手柄 View + 右摇杆按键 | 按住约半秒进入或退出手柄模式，右摇杆上下选择、左右调整 |
-| 面板内 Ctrl+R | 开关详细诊断 |
-| 面板内 Ctrl+T | 手动开关本地游戏音频录制 |
+资源无法唯一对应时可能跳过。没有可靠说话人信息时使用“调度”“路人”等通用称呼。游戏内电平用于过滤过弱的音源，不能保证每句字幕都能在复杂环境声中听清。
 
-普通游玩无需开启详细诊断或录音。运行记录位于游戏 app 目录下的 leonida-diagnostics 和 leonida-recordings。提交问题前请检查内容，避免公开个人记录。
+## 设置
 
-## 项目布局
+按 **F11** 打开或关闭面板。用 **← / →** 或 **逗号 / 句号** 选择类别，**Page Up / Page Down** 调整阈值，**End** 重置当前项，**Home** 开关过滤。默认阈值为警务和电台 −35 dBFS、路人 −37 dBFS、音乐 −40 dBFS。
 
-| 路径 | 内容 |
-| --- | --- |
-| [src](src) | ASI 入口、播放状态、音量、分组和字幕显示 |
-| [runtime](runtime) | 游戏内 Luau 面板 |
-| [scripts](scripts) | 配置、编译、索引生成、安装与测试脚本 |
-| [tools](tools) | Python 资源映射、离线分析与回放工具 |
-| [tests](tests) | C++ 及 Python 回归测试 |
-| [third_party](third_party) | MinHook 源码与原许可 |
-| [docs](docs) | 当前构建说明、依赖及开发计划 |
+`plugins/LeonidaCue/LeonidaCue.ini` 默认使用普通模式。修改后重启游戏。
 
-游戏、启动器和 SDK 需自行准备。构建输出及本地配置放在项目旁边的同名 .local 目录中。
+```ini
+[LeonidaCue]
+TestMode=0
+```
+
+- **0**　只运行字幕及设置功能，不录音、不写游戏状态或字幕跟踪日志。诊断快捷键无效。
+- **1**　启用本地字幕跟踪日志。打开 F11 面板后，**Ctrl+R** 手动开关详细采集，**Ctrl+T** 手动开关游戏进程录音。数据分别保存在 `app/leonida-diagnostics/` 和 `app/leonida-recordings/`。关闭测试模式不会删除已有文件。
+
+## 排查
+
+若 F11 提示缺少字幕包或校验失败，请使用上述版本的原始 ZIP。其他版本或重新打包的文件不会覆盖有效缓存。若索引生成失败，请检查游戏版本、启动器游戏目录和插件目录写入权限。更换游戏版本后需要重新确认兼容性。
+
+## 构建与来源
+
+使用 Visual Studio 2022 的 x64 Developer PowerShell，安装 C++ 工具、Windows SDK 和 .NET Framework 4.8，指定含 `vise.h` 的 VISE SDK 目录。运行 `./build.ps1 -Vise '路径\include'`，成品在 `build/app/`。
+
+- VODKA 的 VISE C ABI 和 Luau 提供插件回调与面板。随附的 [MinHook](https://github.com/TsudaKageyu/minhook) 用于观察音频处理，见[原许可](third_party/minhook/LICENSE.txt)。本地索引工具使用 Windows 自带的 SQLite 和 .NET Framework。
+- [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 提供译文和时间轴，使用请遵循[上游许可](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)。本仓库和发行包均不附带字幕库、游戏资源或预生成索引。
+- 字幕提交和所有权检查沿用早期 Leonida Cue 的设计，游戏版本核对参考了 VIper 的字幕签名。

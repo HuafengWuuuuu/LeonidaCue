@@ -151,6 +151,16 @@ static void simulatedHost(fs::path root){
  api.invoke_native=[](void* p,P,vise_native_ctx_v1* c)->vise_status_t{
   ++((Sim*)p)->calls;c->return_count=2;return VISE_OK;};
  host=&api;Runtime r;r.root=root;P t=10000;
+ r.configure();assert(!r.testMode);
+ r.audio(true,true,true);r.process(t,true);r.begin(t);
+ assert(!r.rec&&!r.session&&!r.probe&&!r.panel&&!simulation.calls&&simulation.status.empty());
+ auto config=root/"plugins/LeonidaCue/LeonidaCue.ini";
+ fs::create_directories(config.parent_path());
+ for(auto value:{"true","11","0","1"}){
+  std::ofstream(config)<<"[LeonidaCue]\nTestMode="<<value<<"\n";
+  r.configure();assert(r.testMode==(std::string_view(value)=="1"));
+ }
+ fs::remove(config);
  r.process(t,true);assert(!r.session&&!simulation.calls&&simulation.status.find("unsupported")!=std::string::npos);
  simulation.supported=true;
  assert(!r.controls(true,true,false,false,false,false,false)&&r.panel&&!r.session);
@@ -173,7 +183,7 @@ static void simulatedHost(fs::path root){
  host=nullptr;std::cout<<"PASS repeated ASI sessions, unsupported build, F11 status events\n";
 }
 static void testRecording(const fs::path& root){
- Runtime r;r.audio(true,true,true);assert(!r.rec&&r.panel);
+ Runtime r;r.testMode=true;r.audio(true,true,true);assert(!r.rec&&r.panel);
  r.audio(true,true,true);assert(!r.rec);r.audio(false,true,true);
  r.audio(true,false,true);assert(!r.rec);r.audio(false,true,true);
  r.audio(true,true,false);assert(!r.rec);

@@ -32,7 +32,7 @@ def test():
     fmt = next(line for line in bridge.splitlines() if 'sprintf_s(buf,R"(' in line and '"threshold"' in line)
     payload = json.loads(re.sub(r'%[0-9.l]*[udfxs]', '0', fmt.split('R"(')[1].split(')"')[0]))
     def show(**fields):
-        return vm.globals().show(vm.table_from({**payload, **fields}))
+        return vm.globals().show(vm.table_from({**payload, "testMode":1, **fields}))
     assert show(panel=0) == ""
     assert "REC 42s" in show(panel=0,audio=2,audioTime=42)
     assert "Audio saved" in show(panel=1,audio=4)
@@ -48,7 +48,11 @@ def test():
     text=" ".join(text.split())
     for part in ("ON","NPC -35 --","Police -35 silent","Radio -35 -44","> Music -40 -24","continuous distance curve x1.35","receiver only","Queue"):
         assert part in text, text
-    assert "Stick R" in show(panel=1,edit=1,pad=1)
+    normal=show(panel=1,testMode=0)
+    assert "PgUp" in normal and "Ctrl+" not in normal and "AUDIO" not in normal
+    assert show(panel=0,testMode=0,audio=2)==""
+    assert "Preparing" in show(panel=1,catalog=1)
+    assert "pack.zh-Hans.zip" in show(panel=1,catalog=3)
     assert "Queue" not in show(panel=1,state="ready")
     print("PASS panel fields, keyboard labels, bypass, missing levels, diagnostics, hide")
 

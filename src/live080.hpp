@@ -948,12 +948,12 @@ struct Live {
 #endif
         trace.event("spatial_us",{},(npc?1:0)|(radio?2:0),us()-start);
     }
-    void tick(const fs::path& root,P image,P now){
+    void tick(const fs::path& root,P image,P now,bool diagnostics=false){
         if(disabled||now-lastScan<20)return;
         P began=us();lastScan=trace.now=now;
         if(!initialized){
             initialized=true;base=image;
-            trace.open(root/L"leonida-diagnostics",now);
+            if(diagnostics)trace.open(root/L"leonida-diagnostics",now);
             if(!catalog.open(root/L"plugins/LeonidaCue/catalog.bin")){
                 disabled=true;trace.event("catalog_error");return;
             }

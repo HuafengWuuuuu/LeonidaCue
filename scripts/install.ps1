@@ -31,10 +31,13 @@ foreach($old in 'plugins\fishsub-audio.asi','scripts\fishsub_audio.luau'){
     if(Test-Path -LiteralPath "$app\$old"){throw "Another subtitle module is active: $old"}
 }
 $files=[ordered]@{
-    "$BuildDir\catalog.bin"='plugins\LeonidaCue\catalog.bin'
+    "$BuildDir\LeonidaCatalog.exe"='plugins\LeonidaCue\LeonidaCatalog.exe'
     "$ProjectRoot\third_party\minhook\LICENSE.txt"='plugins\LeonidaCue\MinHook-LICENSE.txt'
     "$ProjectRoot\runtime\diagnostic.luau"='scripts\diagnostic.luau'
     "$BuildDir\LeonidaAudioBridge.asi"='plugins\LeonidaAudioBridge.asi'
+}
+if (!(Test-Path -LiteralPath "$app\plugins\LeonidaCue\LeonidaCue.ini")) {
+    $files["$ProjectRoot\runtime\LeonidaCue.ini"]='plugins\LeonidaCue\LeonidaCue.ini'
 }
 foreach($src in $files.Keys){
     $null=Get-FileHash -LiteralPath $src

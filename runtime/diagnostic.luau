@@ -1,6 +1,6 @@
 local last = nil
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.28" then last = e end
+    if e.version == "0.8.29" then last = e end
 end)
 local function db(n)
     if not n or n < -120 then return "--" end
@@ -23,11 +23,18 @@ vise.ui.on_hud(function()
         message = message .. string.format("   %.1f MiB", (s.audioFrames or 0) / 262144)
     end
     if s.panel ~= 1 then
-        if recording then vise.ui.window("Leonida Cue | Audio", function() vise.ui.text(message) end) end
+        if s.testMode == 1 and recording then vise.ui.window("Leonida Cue | Audio", function() vise.ui.text(message) end) end
         return
     end
-    vise.ui.window("Leonida Cue Native 0.8.28 | F11", function()
-        vise.ui.text(message)
+    vise.ui.window("Leonida Cue Native 0.8.29 | F11", function()
+        if s.catalog == 1 then vise.ui.text("Preparing local subtitles...")
+        elseif s.catalog == 2 then vise.ui.text("Using local cache (pack missing)")
+        elseif s.catalog == 3 then vise.ui.text("Missing plugins/LeonidaCue/pack.zh-Hans.zip")
+        elseif s.catalog == 4 then vise.ui.text("Pack rejected. Using local cache")
+        elseif s.catalog == 5 then vise.ui.text("Requires original v1.2.0 pack.zh-Hans.zip")
+        elseif s.catalog == 11 then vise.ui.text("Cannot start LeonidaCatalog.exe")
+        elseif s.catalog ~= 0 then vise.ui.text("Check game version, gameDir and permissions") end
+        if s.testMode == 1 then vise.ui.text(message) end
         local mode = "ON"
         if s.enabled ~= 1 then mode = "OFF" end
         if s.meter ~= 1 then mode = "BYPASS  " .. s.hook end
@@ -50,14 +57,10 @@ vise.ui.on_hud(function()
         line(3, "Music", s.musicDb, s.music)
         vise.ui.text("  NPC / Radio / Music: continuous distance curve x1.35")
         vise.ui.text("  Radio + Music = receiver only")
-        if s.edit == 1 then
-            vise.ui.text("Stick R   Up/Down Select   Left/Right Adjust")
-            vise.ui.text("Hold View + R-click to close   |   F11 Close")
-        else
-            vise.ui.text(", / . Select   PgUp / PgDn Adjust   F11 Close")
-            if s.pad == 1 then vise.ui.text("Pad mode   Hold View + R-click") end
-        end
-        vise.ui.text("Home Filter   End Reset row   Ctrl+R Data only")
+        vise.ui.text(", / . Select   PgUp / PgDn Adjust   F11 Close")
+        vise.ui.text("Home Filter   End Reset row")
+        if s.testMode ~= 1 then return end
+        vise.ui.text("Test mode   Ctrl+R Data only")
         if s.audioDrops > 0 then vise.ui.text("Timing events lost " .. s.audioDrops) end
         if s.faults > 0 then vise.ui.text("Meter faults " .. s.faults) end
         if s.state == "capturing" or s.state == "saving" then
