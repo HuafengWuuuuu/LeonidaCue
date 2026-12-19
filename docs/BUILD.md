@@ -1,23 +1,26 @@
 # Windows 构建、安装和验证
 
-目标为 Windows x64、GTA VI 1.0.2.1、VODKA 或 LARP，以及 VISE x64 SDK。此项目使用与游戏版本有关的内存结构，其他版本需要重新验证。以下命令在源码根目录的 PowerShell 7 中执行。
+玩家可以直接用安装器，见 [README](../README.md)。开发者需要 Python 3.11 或更高版本、Visual Studio 2022 的 MSVC C++20 工具、Windows SDK、.NET Framework 4.8 和含 `vise.h` 的 VISE x64 SDK。请在 **x64 Native Tools Command Prompt for VS 2022** 中从源码根目录执行命令。
 
-安装和游戏内操作见 [README](../README.md)。本页介绍开发仓库的构建和测试。运行 `./scripts/export.ps1` 可导出独立源码，目标目录必须尚未存在。
+## 独立源码包
 
-## 1. 配置本机路径
+如果源码包根目录有 `build.py`，只需一条命令。请把示例目录替换为实际的 SDK 路径。
 
-项目目录名可以自选。若源码位于 LeonidaCue，所有本机文件应放在同级的 LeonidaCue.local。示例命令仅在没有本机配置时复制模板。
-
-```powershell
-$localRoot = (Get-Location).Path + '.local'
-New-Item -ItemType Directory -Path $localRoot -Force | Out-Null
-if (!(Test-Path -LiteralPath "$localRoot/paths.json")) {
-    Copy-Item -LiteralPath paths.example.json -Destination "$localRoot/paths.json"
-}
-notepad "$localRoot/paths.json"
+```cmd
+python build.py --vise "D:\VISE\include"
 ```
 
-填写绝对路径。JSON 中的 Windows 路径可用正斜杠。
+生成的安装器位于 `build/LeonidaInstaller.exe`，可手动部署的目录位于 `build/app/`。下文的测试和导出命令适用于完整 Git 仓库。
+
+## 开发仓库
+
+只编译插件、索引工具和安装器时，无需游戏数据和字幕包。
+
+```cmd
+python scripts/build.py --plugin-only --vise "D:\VISE\include"
+```
+
+构建输出位于仓库旁的 `<仓库名>.local/build/`。如仓库名为 `LeonidaCue`，可将 `paths.example.json` 复制为同级目录中的 `LeonidaCue.local/paths.json`。保留已有配置，按需填写绝对路径。配置 `vise` 后即可省略 `--vise`。
 
 | 键 | 目录要求 |
 | --- | --- |
@@ -26,55 +29,38 @@ notepad "$localRoot/paths.json"
 | vise | 包含 vise.h 的 SDK 头文件目录 |
 | pack | 测试用 `pack.zh-Hans.zip` 的完整路径。留空时使用已安装的字幕包 |
 
-## 2. 编译
+## 本地测试
 
-使用带 MSVC C++20 工具集和 Windows SDK 的 x64 Developer PowerShell。编译产物位于同级 .local/build 下。
+回归测试针对 Windows x64、游戏 1.0.2.1、VODKA 或 LARP 以及 VISE。测试依赖本机游戏和上游字幕包。安装器测试在临时目录里模拟升级和回滚。
 
-```powershell
-./scripts/build.ps1 -PluginOnly
-```
-
-去掉 -PluginOnly 会同时编译 C++ 测试程序。只生成插件时也可以选择 CMake，需另行安装 CMake 3.20 以上版本。
-
-```powershell
-$cfg = Get-Content "$localRoot/paths.json" -Raw | ConvertFrom-Json
-cmake -S . -B "$localRoot/cmake" -A x64 "-DVISE_DIR=$($cfg.vise)"
-cmake --build "$localRoot/cmake" --config Release
-New-Item -ItemType Directory -Force "$localRoot/build" | Out-Null
-Copy-Item "$localRoot/cmake/Release/LeonidaAudioBridge.asi" "$localRoot/build/"
-./scripts/helper.ps1
-```
-
-## 3. 检查和安装
-
-退出游戏，确认没有其他字幕模块同时工作。先用只读参数查看目标位置。
-
-```powershell
-./scripts/install.ps1 -VerifyOnly
-./scripts/install.ps1
-```
-
-安装脚本校验哈希，跳过内容相同的文件。管理以下五个文件，已有 INI 会保留，不打包启动器和游戏。
-
-- plugins/LeonidaAudioBridge.asi
-- plugins/LeonidaCue/LeonidaCatalog.exe
-- plugins/LeonidaCue/LeonidaCue.ini
-- plugins/LeonidaCue/MinHook-LICENSE.txt
-- plugins/LeonidaCue/LICENSE.txt
-- plugins/LeonidaCue/THIRD_PARTY_NOTICES.md
-- scripts/diagnostic.luau
-
-按 [README](../README.md) 放好字幕包。首次启动时，`LeonidaCatalog.exe` 会在插件目录生成本地索引。停用时退出游戏并移出 ASI 和面板脚本即可。
-
-## 4. 开发测试
-
-测试需要本机游戏和上游字幕包。运行 `scripts/catalog.ps1` 会在开发目录中调用与插件相同的 `LeonidaCatalog.exe`，校验索引后将结果放在 `.local/build/` 下，供回放和回归测试读取。
-
-```powershell
+```cmd
 python -m pip install -r requirements-dev.txt
-./scripts/build.ps1
-./scripts/catalog.ps1
-./scripts/test.ps1
+python scripts/build.py
+python scripts/catalog.py
+python scripts/test.py --installer
 ```
 
-本地有回放数据时，可运行 `./scripts/test.ps1 -Replay`。源码包不包含测试数据、字幕包或索引。
+- `--replay` 额外读取本机构建目录里的 `replay.txt`。
+- 历史数据对照需要本机配置 `gameSub` 对应目录下的 `music/tracks.sqlite` 和 `radio/tracks.sqlite`。缺少这两个文件时，可加 `--allow-missing-tracks` 显式跳过依赖它们的对照。数据库损坏或断言失败仍会报错。
+
+## 安装检查与回滚
+
+退出游戏后，先列出启动器，再指定目标目录进行只读检查。示例中的路径需要替换为实际运行目录。
+
+```cmd
+python scripts/install.py --list
+python scripts/install.py --target "D:\Games\VODKA\app" --verify-only
+```
+
+确认目标无误后去掉 `--verify-only` 即可安装，改为 `--rollback` 可回退。省略 `--target` 时优先使用配置中的 `app`。可用 `--pack` 指定本地原始字幕包。安装器保留已有设置，并在写入前校验目标和安装文件。
+
+## 导出源码
+
+运行 `python scripts/export.py --staging` 创建独立的临时源码目录。正式导出时使用 `python scripts/export.py --version X.Y.Z` 指定版本，目标为 `<仓库名>.local/release/LeonidaCue-X.Y.Z`。已有目录不会被覆盖。导出内容不含测试数据、游戏文件、字幕包或索引。
+
+只需用 CMake 编译 ASI 时，可安装 CMake 3.20 或更高版本并执行以下命令。
+
+```cmd
+cmake -S . -B build/cmake -A x64 "-DVISE_DIR=D:\VISE\include"
+cmake --build build/cmake --config Release
+```

@@ -11,11 +11,14 @@
 
 ## 本地构建
 
-需要 Windows x64、Visual Studio 2022 C++ 工具、Windows SDK、.NET Framework 4.8，以及 VISE SDK。
+按[构建指南](docs/BUILD.md)准备 Python、MSVC、VISE SDK 和本机测试资源。把路径配置放在仓库旁的 `LeonidaCue.local/paths.json`，确保个人配置留在仓库外。
 
-1. 复制 `paths.example.json` 为 `paths.json`，填写本机 VISE 和测试路径。
-2. 在 x64 Visual Studio Developer PowerShell 中运行 `./scripts/build.ps1`。
-3. 运行 `./scripts/test.ps1 -Installer`，执行完整的本地测试。
+```cmd
+python -m pip install -r requirements-dev.txt
+python scripts/build.py
+python scripts/catalog.py
+python scripts/test.py --installer
+```
 
 游戏资源和字幕包只用于本地验证，不要放入 Git 提交或 Pull Request 附件。
 
@@ -27,12 +30,7 @@
 - 修改运行时行为时，同时补充或更新离线单元测试。
 - 保持公开文档面向玩家和贡献者，避免写入本机专用路径。
 
-提交前至少运行：
-
-```powershell
-git diff --check
-./scripts/test.ps1 -Installer
-```
+提交前运行 `git diff --check` 和相关测试。请在 Pull Request 中说明未能运行的检查。
 
 ## 反馈方式
 

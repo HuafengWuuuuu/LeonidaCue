@@ -6,7 +6,7 @@
 
 - [ ] 已运行 `git diff --check`
 - [ ] 已运行相关单元测试
-- [ ] 已运行 `./scripts/test.ps1 -Installer`（涉及安装器时）
+- [ ] 已运行 `python scripts/test.py --installer`（涉及安装器时）
 - [ ] 已在说明中记录未覆盖的测试
 
 ## 仓库内容检查

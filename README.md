@@ -56,7 +56,7 @@ app/
 
 ## 构建与来源
 
-使用 Visual Studio 2022 的 x64 Developer PowerShell，安装 C++ 工具、Windows SDK 和 .NET Framework 4.8，指定含 `vise.h` 的 VISE SDK 目录。在源码根目录运行 `./scripts/build.ps1 -Vise '路径\include'`，成品在同级 `.local/build/`。
+玩家安装和运行 Mod 无需 Python。开发者使用 Python 3.11 或更高版本，在 Visual Studio 的 x64 开发者命令提示符中运行 `python scripts/build.py --plugin-only --vise "路径\include"`。独立导出的源码包使用 `python build.py --vise "路径\include"`。详见[构建与测试指南](docs/BUILD.md)。
 
 - VODKA 和 LARP 的 VISE C ABI 与 Luau 提供插件回调和面板。随附的 [MinHook](https://github.com/TsudaKageyu/minhook) 用于观察音频处理，见[原许可](third_party/minhook/LICENSE.txt)。本地索引工具使用 Windows 自带的 SQLite 和 .NET Framework。
 - [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 提供译文和时间轴，使用请遵循[上游许可](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)。本仓库和发行包均不附带字幕库、游戏资源或预生成索引。

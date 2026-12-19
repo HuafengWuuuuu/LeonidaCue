@@ -1,5 +1,6 @@
 """Original radio voice selection fragments and independent static identity checks."""
 import unittest
+from track_fixtures import require_track_tables
 
 from native_radio_voice import collect,lookup,station_voices,initial_stations
 from native_station_graph import table,raw
@@ -9,6 +10,7 @@ from audio_machine import AudioMachine,Game
 class RadioVoiceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        require_track_tables()
         cls.image=Game()
         cls.summary,cls.records=collect()
 

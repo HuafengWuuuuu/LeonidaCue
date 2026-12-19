@@ -9,7 +9,7 @@
 ## 数据与工具
 
 - [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 的简体中文翻译包提供译文和时间轴。生成的数据库和索引留在本机。第三方素材的使用与分发遵循各自的授权。
-- Python 用于开发测试和离线分析。Capstone 用于检查程序指令，Unicorn 用于合成对象测试，Lupa 用于面板检查，版本见[开发依赖](../requirements-dev.txt)。
+- Python 3.11 及以上版本的标准库用于开发构建、源码导出和安装器测试。以下依赖仅用于离线分析和测试。Capstone 用于检查程序指令，Unicorn 用于合成对象测试，Lupa 用于面板检查，版本见[开发依赖](../requirements-dev.txt)。
 
 
 完整授权边界和归属说明见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。

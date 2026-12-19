@@ -149,7 +149,7 @@ internal static partial class Setup {
 
                 foreach(var pair in Payload(selected,pack)){
                     string dest=selected.At(Files[pair.Key]);
-                    Console.WriteLine((File.Exists(dest)?Hash(dest)==(pair.Key==5?Catalog.PackHash:Digest(pair.Value))?"Same ":"Update ":"New ")+Files[pair.Key]);
+                    Console.WriteLine((File.Exists(dest)?Hash(dest)==(pair.Key==PackIndex?Catalog.PackHash:Digest(pair.Value))?"Same ":"Update ":"New ")+Files[pair.Key]);
                 }
             }
             Console.WriteLine("OK "+action);

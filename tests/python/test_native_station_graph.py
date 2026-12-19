@@ -1,5 +1,6 @@
 """Static radio membership and original station lookup branches."""
 import unittest
+from track_fixtures import require_track_tables
 
 from native_station_graph import build,station_label
 from audio_machine import Game, AudioMachine
@@ -8,6 +9,7 @@ from audio_machine import Game, AudioMachine
 class MembershipTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        require_track_tables()
         cls.graph=build()
         cls.g=Game()
 

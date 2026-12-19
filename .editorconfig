@@ -8,7 +8,10 @@ indent_style = space
 indent_size = 4
 trim_trailing_whitespace = true
 
-[*.{md,yml,yaml,json,ps1,py,luau,cmake,txt}]
+[*.{md,yml,yaml,py,luau}]
+end_of_line = lf
+
+[*.{md,yml,yaml,json,luau,cmake,txt}]
 indent_size = 2
 
 [*.{cpp,h,c}]

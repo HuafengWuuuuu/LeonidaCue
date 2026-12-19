@@ -13,6 +13,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -20,21 +22,22 @@ jobs:
           python-version: '3.11'
 
       - name: Check whitespace
-        shell: pwsh
-        run: git diff --check HEAD^ HEAD
+        shell: bash
+        run: git show --check --format= --diff-merges=first-parent HEAD
 
       - name: Check Python syntax
-        shell: pwsh
-        run: python -m compileall -q tools tests/python
+        shell: bash
+        run: python -m compileall -q scripts tools tests
+
+      - name: Check source export
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess
+          import sys
+          output = subprocess.check_output([sys.executable, "scripts/export.py", "--staging"], text=True).strip()
+          subprocess.run([sys.executable, Path(output) / "build.py", "--help"], check=True)
 
       - name: Reject private or game data
-        shell: pwsh
-        run: |
-          $forbidden = git ls-files | Where-Object {
-            $_ -match '(^|/)(paths\.json|pack\.zh-.*\.zip|.*\.(rpf|lcad|wav|pcm|dmp|sqlite|db))$' -or
-            $_ -match '(^|/)(logs|recordings|leonida-diagnostics)/'
-          }
-          if ($forbidden) {
-            $forbidden | ForEach-Object { Write-Error "Forbidden repository file: $_" }
-            exit 1
-          }
+        shell: bash
+        run: python tools/repo_check.py

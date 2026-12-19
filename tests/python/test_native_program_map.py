@@ -1,11 +1,13 @@
 """Regression checks for the previously unmapped radio stem records."""
 import unittest
+from track_fixtures import require_track_tables
 from native_program_map import resolve, select, Wave
 
 
 class RadioProgramTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        require_track_tables()
         cls.report,cls.rows=resolve()
 
     def test_legacy_and_extra(self):

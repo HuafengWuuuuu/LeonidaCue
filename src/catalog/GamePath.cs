@@ -64,7 +64,7 @@ internal sealed partial class Catalog {
                 yield return VodkaPath(Path.Combine(roaming,"app.skuza.vodka"));
             yield break;
         }
-        // LarpCity launch.ps1 reads the first line one level above bin.
+        // LarpCity reads the first line one level above bin.
         var runner=new DirectoryInfo(app);
         var folder=runner.Name.Equals("bin",StringComparison.OrdinalIgnoreCase) ? runner.Parent : runner;
         string file=Path.Combine(folder.FullName,"game-dir.txt");

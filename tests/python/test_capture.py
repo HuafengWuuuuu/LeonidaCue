@@ -36,7 +36,15 @@ def check_session(path,root):
     assert db.execute("select count(*) from events where kind='marker'").fetchone()==(1,)
     db.close()
     assert len((path/'markers.jsonl').read_text().splitlines())==1
-    if lc.DB.exists():assert json.loads(cli('analyze'))['catalog']
+    if lc.DB.exists():
+        import unittest
+        from track_fixtures import require_track_tables
+        try:
+            require_track_tables()
+        except unittest.SkipTest as error:
+            print("SKIP capture archive comparison:", error)
+        else:
+            assert json.loads(cli('analyze'))['catalog']
     data=path/'capture.lcad'
     raw=data.read_bytes()
     data.write_bytes(raw[:-12])
