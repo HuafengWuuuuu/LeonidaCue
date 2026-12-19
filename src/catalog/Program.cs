@@ -10,7 +10,6 @@ using System.Runtime.InteropServices;
 
 internal sealed partial class Catalog {
     const string PackHash = "057d58271c8ad6238023e16859e32006e4b16476bc80e8ffaa6e5576deb315f6";
-    const string LegacyHash = "b46730b613ad2a92c2bc921b1c83d3dc963b79b68bbd2b42bba6085d494990e2";
     const string Profile = "1.0.2.1-v1.2.0-3";
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false,true);
     static string root;
@@ -24,9 +23,8 @@ internal sealed partial class Catalog {
     static string GameDir() {
         string cfg=Path.GetFullPath(Path.Combine(root,@"..\..\launcher-config.json"));
         var settings=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(cfg));
-        object paths;
-        if(settings.TryGetValue("paths",out paths))settings=(Dictionary<string,object>)paths;
-        string dir=settings["gameDir"] as string;
+        var paths=(Dictionary<string,object>)settings["paths"];
+        string dir=paths["gameDir"] as string;
         Check(!String.IsNullOrEmpty(dir) && Path.IsPathRooted(dir) && dir.Length>2 && dir[1]==':' && (dir[2]=='\\' || dir[2]=='/'),"Invalid gameDir");
         return dir;
     }
@@ -46,11 +44,10 @@ internal sealed partial class Catalog {
     static int Prepare() {
         string zip=Path.Combine(root,"pack.zh-Hans.zip"),dest=Path.Combine(root,"catalog.bin");
         string stamp=Path.Combine(root,"catalog.version");
-        bool valid=false,legacy=false;
+        bool valid=false;
         if(File.Exists(dest)) {
             var hash=Digest(dest);
-            legacy=hash==LegacyHash;
-            valid=legacy || (File.Exists(stamp) && File.ReadAllText(stamp)==Profile+" "+PackHash+" "+hash);
+            valid=File.Exists(stamp) && File.ReadAllText(stamp)==Profile+" "+PackHash+" "+hash;
         }
         if(!File.Exists(zip))return valid?2:3;
         try {

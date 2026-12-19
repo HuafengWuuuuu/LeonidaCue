@@ -12,13 +12,9 @@ function Assert-LeonidaStopped {
 Assert-LeonidaStopped
 function Get-EnvironmentHashes {
     foreach($name in 'vodka.exe','vodka-launcher.exe','launcher-config.json','bindings.ini','vise.ini'){
-        (Get-FileHash -LiteralPath (Join-Path $app $name)).Hash
-    }
-    # The developer launcher works independently of both legacy wrapper names.
-    foreach($name in '..\启动修复版.cmd','..\启动修复版.cmd.disabled'){
-        $path=Join-Path $app $name
-        if(Test-Path -LiteralPath $path -PathType Leaf){
-            "$name $((Get-FileHash -LiteralPath $path).Hash)"
+        $file=Join-Path $app $name
+        if(Test-Path -LiteralPath $file -PathType Leaf){
+            "$name $((Get-FileHash -LiteralPath $file).Hash)"
         }
     }
 }
@@ -26,9 +22,6 @@ $before=Get-EnvironmentHashes
 foreach($dir in 'plugins','scripts'){
     $folder=Get-Item -LiteralPath "$app\$dir"
     if($folder.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected link'}
-}
-foreach($old in 'plugins\fishsub-audio.asi','scripts\fishsub_audio.luau'){
-    if(Test-Path -LiteralPath "$app\$old"){throw "Another subtitle module is active: $old"}
 }
 $files=[ordered]@{
     "$BuildDir\LeonidaCatalog.exe"='plugins\LeonidaCue\LeonidaCatalog.exe'
@@ -59,7 +52,7 @@ foreach($src in $files.Keys){
     if((Test-Path -LiteralPath $target) -and ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected linked file'}
     if((Test-Path -LiteralPath $target -PathType Leaf) -and
        (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $src).Hash){continue}
-    $stage=$target+'.lc080-tmp'
+    $stage=$target+'.leonidacue-tmp'
     if(Test-Path -LiteralPath $stage){throw "Already staged: $stage"}
     Copy-Item -LiteralPath $src -Destination $stage
     $hash=(Get-FileHash -LiteralPath $src).Hash
@@ -69,5 +62,5 @@ foreach($src in $files.Keys){
     if((Get-FileHash -LiteralPath $target).Hash -ne $hash){throw 'Hash mismatch'}
     Write-Output "$hash $target"
 }
-if(Compare-Object $before (Get-EnvironmentHashes)){throw 'Launcher or configuration changed during installation'}
-Write-Output 'PASS launcher, core, startup script and settings hashes unchanged'
+if(Compare-Object $before (Get-EnvironmentHashes)){throw 'Launcher or settings changed during installation'}
+Write-Output 'PASS launcher and settings hashes unchanged'

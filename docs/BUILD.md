@@ -26,11 +26,10 @@ notepad "$localRoot/paths.json"
 | vise | 包含 vise.h 的 SDK 头文件目录 |
 | gameSub | 仅用于旧索引对照。包含 npc、radio、music 和 police/2026.12.8-communications 的 GameSub 资源目录 |
 | translations | 存放上游原始 pack.zh-Hans.zip 的目录 |
-| tools | 使用 VS x64 开发者终端时留空，便携工具链布局见编译脚本 |
 
 ## 2. 编译
 
-使用带 MSVC C++20 工具集和 Windows SDK 的 x64 Developer PowerShell。已验证的本机工具链为 MSVC 14.44 和 Windows SDK 10.0.26100.0。编译产物位于同级 .local/build 下。
+使用带 MSVC C++20 工具集和 Windows SDK 的 x64 Developer PowerShell。编译产物位于同级 .local/build 下。
 
 ```powershell
 ./scripts/build.ps1 -PluginOnly
@@ -63,7 +62,7 @@ Copy-Item "$localRoot/cmake/Release/LeonidaAudioBridge.asi" "$localRoot/build/"
 ./scripts/catalog.ps1
 ```
 
-也可以直接指定文件，例如 `./scripts/catalog.ps1 -Pack "D:/Translations/pack.zh-Hans.zip"`。请勿提交压缩包、解压出的数据库、索引或测试录音。
+也可以直接指定文件，例如 `./scripts/catalog.ps1 -Pack "./pack.zh-Hans.zip"`。请勿提交压缩包、解压出的数据库、索引或测试录音。
 
 首次运行创建 .local/leonida.sqlite。后续会复用该数据库、更新电台映射并重新生成 .local/build/catalog.bin。更换游戏或 GameSub 资源时请使用新工作目录重建，防止混入旧映射。适配新上游版本时需先验证结构和校验值。旧版开发者如仍使用六个工作包，可显式使用 -LegacyKits。
 
