@@ -1,0 +1,40 @@
+name: Repository checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Check whitespace
+        shell: pwsh
+        run: git diff --check HEAD^ HEAD
+
+      - name: Check Python syntax
+        shell: pwsh
+        run: python -m compileall -q tools tests/python
+
+      - name: Reject private or game data
+        shell: pwsh
+        run: |
+          $forbidden = git ls-files | Where-Object {
+            $_ -match '(^|/)(paths\.json|pack\.zh-.*\.zip|.*\.(rpf|lcad|wav|pcm|dmp|sqlite|db))$' -or
+            $_ -match '(^|/)(logs|recordings|leonida-diagnostics)/'
+          }
+          if ($forbidden) {
+            $forbidden | ForEach-Object { Write-Error "Forbidden repository file: $_" }
+            exit 1
+          }

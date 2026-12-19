@@ -4,7 +4,7 @@
 
 ## 安装
 
-1. 退出游戏，把本项目 Releases 中的 `LeonidaCue-0.8.29-win64.zip` 解压到 VODKA 的 `app` 目录，让 `plugins` 和 `scripts` 与现有目录合并。
+1. 退出游戏，把本项目 Releases 中最新的 Windows x64 安装包解压到 VODKA 的 `app` 目录，让 `plugins` 和 `scripts` 与现有目录合并。
 2. 从[上游简体中文 v1.2.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.2.0) 下载 [pack.zh-Hans.zip](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/download/v1.2.0/pack.zh-Hans.zip)。保留原文件名和压缩格式，放进 `app/plugins/LeonidaCue/`。
 3. 按平常的方式启动游戏。首次运行时后台生成本地字幕索引，按 **F11** 可查看准备状态。完成后自动生效，以后启动会复用缓存。
 
@@ -42,6 +42,10 @@ app/
 ## 开源协议
 
 本项目源代码和文档使用 [MIT License](LICENSE) 发布。第三方依赖、字幕译文、游戏文件和启动器不包含在本项目许可内，详见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+
+## 参与项目
+
+欢迎通过 GitHub 提交可复现的问题、文档改进和代码贡献。提交前请阅读[贡献指南](CONTRIBUTING.md)、[行为准则](CODE_OF_CONDUCT.md)和[安全问题报告说明](SECURITY.md)。Issue 和 Pull Request 页面提供了对应模板。
 
 ## 构建与来源
 
