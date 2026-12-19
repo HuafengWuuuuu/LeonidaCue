@@ -64,7 +64,7 @@ inline float energy(const float* x,U n,P bus,const float* cur,const float* prev)
     return std::isfinite(value)?value:-1;
 }
 // A downstream peak and its own upstream observation must belong to
-// the same mixer iteration. No speech admission reads these aggregates.
+// the same mixer iteration. These peak pairs remain diagnostic only.
 struct PathPeak {
     float out=-1,in=-1;
     U tick{},bus{};
@@ -73,6 +73,7 @@ struct PathPeak {
         if(x>=0&&y>out){in=x;out=y;tick=t;bus=h;at=stamp;}
     }
 };
+#include "scanner0820.hpp"
 struct Batch {
     float power=-1;
     U count{},unknown{},bus{};
@@ -82,10 +83,23 @@ struct Batch {
     bool viaDynamic{};
     U scannerBus{};
     P peakAt{};
-    PathPeak spatial,room,front;
+    PathPeak spatial,room,front,filtered;
+    U spatialFallback{},spatialWait{},spatialCount{},spatialReaders{};
+    void resolve(const spatialGate::Reading& r,P dsp,float raw,U target,P now,float limit){
+        U why=r.reason;
+        if(!why&&r.source!=dsp)why=spatialGate::SharedDsp;
+        if(!why&&r.room>=limit)why=spatialGate::OtherPath;
+        if(!why&&(!(r.power>=0)||!std::isfinite(r.power)))why=spatialGate::Unsupported;
+        if(why){spatialFallback|=1u<<why;add(raw,target,now);return;}
+        ++spatialCount;
+        if(r.power>filtered.out)spatialReaders=r.readers;
+        filtered.consider(raw,r.power,r.tick,target,now);
+        // A shared return can only reduce, never raise, the independent gate.
+        add(std::min(raw,r.power),target,now);
+    }
     void add(float value,U target,P now){
         if(value<0||!std::isfinite(value)){++unknown;return;}
-        last=now;
+        last=std::max(last,now);
         if(value>power){power=value;bus=target;peakAt=now;}
         ++count;
     }
@@ -93,11 +107,12 @@ struct Batch {
 struct Binding {
     P node{},decoder{},clip{};
     U bankOrd{},family{};
+    bool police{};
     bool receiverOnly()const{return family==2;}
     bool operator==(const Binding&)const=default;
 };
 inline Binding identify(const Frame& f,U kind){
-    return {f.id.node,f.id.decoder,f.id.clip,U(f.id.bank)|(U(f.id.ord)<<16),kind<2?1u:2u};
+    return {f.id.node,f.id.decoder,f.id.clip,U(f.id.bank)|(U(f.id.ord)<<16),kind<2?1u:2u,kind==0};
 }
 // Each RadioDjSc_i feeds Radio_S_i and then Radio_M_i. A type-3
 // selector takes one of these buses into a receiver. Validate the same
@@ -178,6 +193,7 @@ struct Pending {
     int lane;
     float power;
     bool retried{};
+    P dsp{};
 };
 struct alignas(64) Watch {
     std::atomic_flag busy{};
@@ -187,14 +203,17 @@ struct alignas(64) Watch {
     Batch batch{};
     Pending pending[24]{};
     U used{};
-    void direct(P mixer,U tick,U target,int lane,float power,P now){
-        if((power<0&&!id.receiverOnly())||!mixer||lane<0||lane>=8)return;
+    bool direct(P mixer,U tick,U target,int lane,float power,P now,P dsp=0){
+        if((power<0&&!id.receiverOnly())||!mixer||lane<0||lane>=8)return false;
         if(used&&pending[used-1].tick==tick&&pending[used-1].lane==lane&&pending[used-1].mixer==mixer){
-            auto& last=pending[used-1];last.power=std::max(power,last.power);return;
+            auto& last=pending[used-1];
+            if(last.dsp!=dsp)return false;
+            last.power=std::max(power,last.power);return true;
         }
-        if(used<24)pending[used++]={mixer,now,tick,target,lane,power};
+        if(used>=24)return false;
+        pending[used++]={mixer,now,tick,target,lane,power,false,dsp};return true;
     }
-    Batch pull(Binding wanted,P serial,P now){
+    Batch pull(Binding wanted,P serial,P now,int policeDb=initial){
         Batch result;
         if(busy.test_and_set(std::memory_order_acquire)){result.progress=1;return result;}
         U waiting=0;
@@ -202,10 +221,22 @@ struct alignas(64) Watch {
             if(batch.last<=now+20&&batch.last+100>=now)result=batch;
             result.progress=batch.progress;
             result.target=batch.target;
+            const float limit=id.police&&used?std::pow(10.f,policeDb/10.f):0;
             for(U i=0;i<used;++i){
-                const auto p=pending[i];
+                auto p=pending[i];
                 if(p.at>now+20||p.at+100<now)continue;
                 if(id.family==1){
+                    if(p.dsp){
+                        spatialGate::Reading r;
+                        if(!spatialGate::meter.read(p.mixer,p.tick,r)){
+                            if(now<p.at+25){
+                                ++result.spatialWait;pending[waiting++]=p;continue;
+                            }
+                            r.reason=spatialGate::Timeout;
+                        }
+                        result.resolve(r,p.dsp,p.power,p.target,p.at,limit);
+                        p.dsp=0; // later diagnostic retries must not re-admit this sample
+                    }
                     float down=scanner[p.lane][p.tick%32].get(p.tick,p.mixer);
                     // The scanner callback can arrive just after polling.
                     // Retry the diagnostic pair only, never the voice gate.
@@ -263,10 +294,25 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
     U stride=at<U>(pool,12);
     if(index>=at<U>(pool,8)||stride<0x244||stride>65536)return;
     P node=at<P>(pool,0)+P(index)*stride;
-    if(at<P>(node,0)!=image+0x65f4d30||at<B>(node,0x36)!=3||
-       at<U>(node,0x240)!=1||(at<B>(node,0x38)&2)||
+    if(at<P>(node,0)!=image+0x65f4d30||at<B>(node,0x36)!=3)return;
+    if(at<U>(node,0x240)!=1||(at<B>(node,0x38)&2)||
        at<U>(input,0x5f4)>=65535||at<U>(input,0x5f4)!=at<H>(node,8)||
-       !at<P>(node,0x40)||at<H>(node,0x48)!=0x3c00)return;
+       !at<P>(node,0x40)||at<H>(node,0x48)!=0x3c00){
+        // Never use a partial sum if another receiver of ScannerPos has
+        // a composite selector or an unsupported scale.
+        if(!spatialGate::meter.active.load(std::memory_order_relaxed))return;
+        P m=at<P>(image,0xa924088);
+        if(!m)return;
+        P table=at<P>(m,0x18);
+        U count=at<U>(m,0x14),slots=at<U>(node,0x240),t=at<U>(m,0x1548);
+        bool unclear=!table||count>4096||slots>32;
+        for(U j=0;!unclear&&j<slots;j++){
+            U src=at<H>(node,0x4a+16*j);
+            if(src<count&&at<U>(table+P(src)*0x820,0x810)==hash("scannerpos"))unclear=true;
+        }
+        if(unclear)spatialGate::meter.update(m,t,[](auto& b){b.reject(spatialGate::Unsupported);});
+        return;
+    }
     P mixer=at<P>(image,0xa924088);
     if(!mixer)return;
     U tick=at<U>(mixer,0x1548),count=at<U>(mixer,0x14),src=at<H>(node,0x4a);
@@ -285,8 +331,29 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
                at<U>(bus,0x810)==target&&at<U>(up,0x810)==origin;
     };
     int lane=speech?speechLane(origin):radioLane(origin,true);
+    float measured=-1;
+    if(spatialGate::meter.active.load(std::memory_order_relaxed)==mixer&&
+       (origin==hash("scannerpos")||speech)){
+        const bool mono=at<P>(node,0x40)==1;
+        const bool single=spatialGate::sole(up)&&!at<U>(up,0x7c8);
+        const bool fromPos=origin==hash("scannerpos");
+        const U reason=fromPos?spatialGate::checkPos(image,table,count,up):0;
+        const float e=measured=samples?energy(samples,n,bus,cur,prev):-1;
+        const bool valid=mono&&stable()&&e>=0;
+        spatialGate::meter.update(mixer,tick,[&](spatialGate::Block& b){
+            if(!valid){b.reject(spatialGate::Unsupported);return;}
+            if(speech){
+                if(target==hash("scannerfe")){if(e>0)b.reject(spatialGate::Front);}
+                else if(lane>=0&&n==1)b.link(up,bus,single);
+                else b.reject(spatialGate::SharedPos);
+            }else if(reason)b.reject(reason);
+            else if(toMix)b.receive(up,bus,samples,n,cur,prev);
+            else if(room)b.r.room=std::max(b.r.room,e);
+            else if(e>0)b.reject(spatialGate::OtherPath);
+        });
+    }
     if(room||bed){
-        float power=(!samples||at<B>(bus,0x802))?0:energy(samples,n,bus,cur,prev);
+        float power=(!samples||at<B>(bus,0x802))?0:measured>=0?measured:energy(samples,n,bus,cur,prev);
         if(stable()&&power>=0)(room?scannerReverb:scannerBed)[tick%32].publish(tick,mixer,power);
         return;
     }
@@ -310,7 +377,7 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
         lane=relays[slot].resolve(mixer,tick,up);relayed=true;
     }
     if(lane<0&&!spatial)return;
-    float power=(!samples||at<B>(bus,0x802))?0:energy(samples,n,bus,cur,prev);
+    float power=(!samples||at<B>(bus,0x802))?0:measured>=0?measured:energy(samples,n,bus,cur,prev);
     if(!stable())return;
     if(spatial){
         scannerPosOutput[tick%32].publish(tick,mixer,power);
@@ -361,22 +428,36 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
        at<U>(id.node,0x68)==id.bankOrd&&at<H>(input,0x5f8)==index)
     {
         int lane=speechLane(target);
-        w.batch.add(value,target,now);
+
         if(lane>=0&&value>=0){
             w.batch.progress=6;w.batch.target=target;
             P mixer=at<P>(image,0xa924088);
-            if(mixer)w.direct(mixer,at<U>(mixer,0x1548),target,lane,value,now);
+            if(mixer){
+                U tick=at<U>(mixer,0x1548),slot=at<U>(bus,0x7d4);
+                bool observePos=id.police&&value>0&&n==1&&slot<at<U>(mixer,0x14)&&
+                    slot<4096&&at<P>(mixer,0x18)+P(slot)*0x820==bus&&
+                    at<U>(bus,0x7dc)==1&&spatialGate::meter.begin(mixer,tick);
+                if(w.direct(mixer,tick,target,lane,value,now,observePos?bus:0)&&observePos)return;
+                if(id.police&&value>0)w.batch.spatialFallback|=1u<<(at<U>(bus,0x7dc)>1?
+                    spatialGate::SharedDsp:spatialGate::Missing);
+            }
         }
+        w.batch.add(value,target,now);
     }
 }
 inline void meter(P input,U n,const float* samples,P bus,const float* current,const float* previous){
     Watch* volatile acquired=nullptr;
     __try{
+        if(spatialGate::meter.active.load(std::memory_order_acquire)){
+            P m=at<P>(image,0xa924088);
+            if(m)spatialGate::meter.advance(m,at<U>(m,0x1548));
+        }
         U index=at<H>(input,0x5f8);
         if(index>=2048)return;
         U target=at<U>(bus,0x810);
         bool auxiliary=target==hash("spatial_reverb")||target==hash("bed channels");
-        if(auxiliary||target==hash("sfx mix")||target==hash("scannerpos")||target==hash("scannerfe")||dynSlot(target)>=0){
+        if(auxiliary||target==hash("sfx mix")||target==hash("scannerpos")||target==hash("scannerfe")||
+           dynSlot(target)>=0||spatialGate::meter.active.load(std::memory_order_relaxed)){
             receiver(index,input,n,samples,bus,current,previous);
             if(auxiliary||target==hash("sfx mix"))return;
         }
@@ -446,7 +527,7 @@ struct Decision {
         if(!batch.count||batch.power<0||!std::isfinite(batch.power)||
            (batch.unknown&&batch.power<std::pow(10.f,s.db/10.f))){
             if(!requireSend)low=0;
-            if(!requireSend&&!known&&now-began>=100)visible=true;
+            if(!requireSend&&!known&&!batch.spatialWait&&now-began>=100)visible=true;
             return visible;
         }
         if(now-last>120)low=0;

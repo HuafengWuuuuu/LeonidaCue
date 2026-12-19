@@ -40,7 +40,7 @@ struct Live {
             broadcastAt=now;
         }
         U rejection{};
-        U gapStage=NA;
+        U gapStage=NA,scannerSeen{};
         level::Decision volume;
         // Admission belongs to one continuous broadcast. Display tickets,
         // native handles and deadlines always belong to individual cues.
@@ -236,7 +236,7 @@ struct Live {
                 s.polled=trace.now;
                 auto& threshold=thresholds[c.kind];
                 P binding=c.kind>=2?s.binding(trace.now,meterSerial,threshold):c.token;
-                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),binding,trace.now);
+                auto b=level::watches[index].pull(level::identify(s.prev,c.kind),binding,trace.now,threshold.db);
                 auto& d=s.volume;
                 bool newLine=s.lineToken!=c.token,was=d.visible,known=d.known;
                 bool allowed=c.kind>=2?s.accept(c.token,trace.now,b,threshold,leaders[c.kind-2]==index)
@@ -252,6 +252,7 @@ struct Live {
                         trace.tap->push(downstream,c,v.tick,bits(v.out),v.at);
                     };
                     path(b.spatial,"pos_lane","pos_mix");
+                    path(b.filtered,"pos_raw","pos_sum");
                     path(b.room,"room_lane","room_send");
                     path(b.front,"fe_lane","fe_bed");
                     if(b.scannerOut>=0)trace.tap->push("police_mix",c,b.bus,bits(b.scannerOut));
@@ -265,13 +266,23 @@ struct Live {
                 if(c.kind>=2&&!b.count&&(newLine||s.gapStage!=b.progress||trace.now-s.logged>=500))
                     trace.event("meter_gap",c,b.progress,b.target);
                 s.gapStage=b.count?NA:b.progress;
-                if(newLine||was!=allowed||known!=d.known||trace.now-s.logged>=500){
+                if(newLine)s.scannerSeen=0;
+                U routes=b.spatialFallback|(b.spatialCount?1u:0u);
+                bool firstRoute=c.kind==0&&(routes&~s.scannerSeen);
+                s.scannerSeen|=routes;
+                if(newLine||firstRoute||was!=allowed||known!=d.known||trace.now-s.logged>=500){
                     trace.event(!threshold.enabled?"level_off":!b.count?"level_unknown":
                         allowed?"level_pass":"level_low",c,b.bus,b.count?bits(b.power):NA);
                     if(c.kind>=2&&b.count)
                         trace.event(c.kind==3?"music_receiver":"radio_receiver",c,b.bus,bits(b.power));
                     if(c.kind>=2&&b.viaDynamic)
                         trace.event("dyn_receiver",c,b.bus,bits(b.power));
+                    if(c.kind==0&&b.spatialCount){
+                        trace.event("pos_direct",c,b.filtered.tick,bits(b.filtered.out));
+                        trace.event("pos_input",c,b.spatialReaders,bits(b.filtered.in));
+                    }
+                    if(c.kind==0&&b.spatialFallback)
+                        trace.event("pos_fallback",c,b.spatialFallback,b.spatialCount);
                     if(c.kind==0&&b.scannerPos>=0)
                         trace.event("scanner_pos_mix",c,b.spatial.bus,bits(b.scannerPos));
                     if(c.kind==0&&b.scannerOut>=0)

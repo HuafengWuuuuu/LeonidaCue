@@ -327,6 +327,58 @@ static void checkIntegration(){
     auto peak=police.pull(who,12,now+20);
     assert(!peak.count&&peak.scannerOut==.1f&&peak.spatial.tick==35&&
            peak.spatial.out==.006f&&peak.spatial.in==.01f&&peak.front.out<0);
+    // 0.8.20. A complete game-like chain through the actual callback and UI poll.
+    assert(VirtualAlloc((void*)(image+0x9ac81c0),32,MEM_COMMIT,PAGE_READWRITE));
+    Block<0x820> graph[5]{};
+    P dsp=P(graph),pos=P(graph+1),sfx=P(graph+2),feBus=P(graph+3),wet=P(graph+4);
+    put(m,0x14,5u);put(m,0x18,dsp);
+    for(U j=0;j<5;++j){
+        P b=P(graph+j);
+        put(b,0x7d4,j);put(b,0x7d0,j==2?16u:1u);
+        put(b,0x7f8,1u);put(b,0x7dc,1u);put(b,0x670,P(1));
+    }
+    put(dsp,0x810,hash("spchdsp_1"));put(pos,0x810,hash("scannerpos"));
+    put(sfx,0x810,hash("sfx mix"));put(wet,0x810,hash("spatial_reverb"));
+    put(feBus,0x810,hash("scannerfe"));put(feBus,0x802,B(1));put(feBus,0x7dc,0u);
+    put(pos,0x7c8,1u);put(image+0x9ac81c0,0x18,H(3));put(image+0x9ac81c0,0x1a,B(1));
+    auto& ps=live.states[0];
+    U t=200;
+    float opposite[256];std::fill_n(opposite,256,-.5f);
+    auto verify=[&](float gain,int mode,bool quiet,int expected){
+        ++ps.ticket.line.token;
+        sample(); // arm new binding
+        put(m,0x1548,t);put(in,0x5f8,H(0));
+        put(dsp,0x802,B(0));put(pos,0x802,B(0));put(feBus,0x80a,B(mode==3?0:1));
+        put(dsp,0x7dc,1u);put(pos,0x7dc,mode==4?2u:1u);
+        g[0]=.1f;meter(in,1,x,dsp,g,g);
+        if(mode==7){put(bus,0x810,hash("speech"));meter(in,1,x,bus,g,g);}
+        if(mode==2)put(dsp,0x7dc,2u);
+        put(dsp,0x802,B(1));put(in,0x5f8,H(4));put(ret,0x4a,H(0));
+        meter(in,1,x,pos,g,g);
+        put(pos,0x802,B(1));put(ret,0x4a,H(1));
+        g[0]=gain;
+        if(mode!=5)meter(in,16,x,sfx,g,g);
+        if(mode==1||mode==6){
+            sample();assert(ps.ticket.quiet); // no partial decision
+            meter(in,16,mode==6?opposite:x,sfx,g,g);
+        }
+        if(mode==9){
+            put(ret,0x48,H(0x3800));meter(in,16,x,sfx,g,g);put(ret,0x48,H(0x3c00));
+        }
+        if(mode==10){
+            put(ret,0x240,2u);meter(in,16,x,sfx,g,g);put(ret,0x240,1u);
+        }
+        if(mode==8){g[0]=.05f;meter(in,1,x,wet,g,g);}
+        put(m,0x1548,++t);put(in,0x5f8,H(65535));meter(in,1,x,bus,g,g);
+        sample();
+        assert(ps.ticket.quiet==quiet&&live.levels[0]==expected);
+    };
+    verify(.001f,0,true,-66);verify(.1f,0,false,-26);
+    verify(.012f,1,false,-38);verify(.1f,6,true,-120);
+    for(int mode:{2,3,4,5,7,8,9,10})verify(.001f,mode,false,-26);
+    live.thresholds[0].change(-30);verify(.001f,0,false,-66);
+    live.thresholds[0].change(0,false,true);
+    std::cout<<"PASS spatial scanner return gate, FE, multi-input, ramp boundary, room, missing and other sends\n";
     assert(!faults.load());VirtualFree((void*)image,0,MEM_RELEASE);
     running=false;sample();for(auto t:options)assert(!t->quiet);
     assert(MH_DisableHook((void*)&fakeSend)==MH_OK);
@@ -499,7 +551,44 @@ static void continuity(){
     }
     std::cout<<"PASS radio and lyrics cross-cue continuity, release and boundaries\n";
 }
+static void scannerMath(){
+    spatialGate::Sum v;
+    float x[256]{},a[2]{1,0},b[2]{0,1};
+    x[0]=1;
+    assert(v.send(x,1,a,b)&&v.power()==1.f/(256*256*256));
+    v.clear();assert(v.power()==0);
+    std::fill_n(x,256,.5f);
+    assert(v.send(x,2,a,a)&&v.send(x,2,b,b)&&v.power()==.25f);
+    assert(!v.send(nullptr,2,a,b)&&!v.send(x,17,a,b));
+    spatialGate::Meter agg;
+    assert(agg.begin(7,1));agg.update(7,1,[&](auto& block){
+        block.link(20,30,true);
+        block.receive(30,40,x,2,a,a);
+    });
+    spatialGate::Reading r;
+    assert(!agg.read(7,1,r));
+    agg.advance(7,2);
+    assert(!agg.read(8,1,r)&&!agg.read(7,33,r)&&agg.read(7,1,r)&&!r.reason&&r.power==.25f);
+    Batch cap;cap.resolve(r,20,.00001f,1,2,.0001f);
+    assert(cap.power==.00001f&&cap.spatialCount==1);
+    Watch w;Binding id{1,2,3,4,1,true};w.pull(id,100,100);
+    assert(w.direct(9,19,hash("spchdsp_0"),0,.25f,100,20));
+    assert(w.pull(id,100,105).spatialWait==1);
+    auto fallback=w.pull(id,100,125);
+    assert(fallback.power==.25f&&fallback.spatialFallback==(1u<<spatialGate::Timeout));
+    assert(!w.pull(id,100,126).count);
+    w.direct(9,20,hash("spchdsp_0"),0,.25f,127,20);
+    assert(!w.pull(id,101,129).count&&!w.pull(id,101,160).count);
+    level::Decision hold;level::Settings settings;Batch low; r.power=1e-9f;
+    low.resolve(r,20,.1f,1,0,.0001f);
+    assert(hold.allow(7,10,{.1f,1},settings));
+    for(U t=60;t<1060;t+=50)assert(hold.allow(7,t,low,settings));
+    assert(!hold.allow(7,1060,low,settings));
+    settings.enabled=false;
+    assert(hold.allow(8,1061,low,settings));
+}
 int main(){
+    scannerMath();
     continuity();
     checkStationHold();
     checkEnergy();checkPolicy();checkIntegration();checkMusic();
