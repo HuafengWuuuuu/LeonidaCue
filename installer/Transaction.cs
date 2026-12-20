@@ -116,8 +116,9 @@ internal static partial class Setup {
             journal.Items==null||journal.Items.Count==0||journal.Items.Select(e=>e.Index).Distinct().Count()!=journal.Items.Count)
             throw new IOException("回滚记录与所选目录不符。");
         foreach(var item in journal.Items){
+            bool legacyCleanup=!journal.Removal&&item.Index==0&&item.After==null;
             if(item.Index<0||item.Index>=Files.Length||
-               (journal.Removal?(item.After!=null||String.IsNullOrEmpty(item.Before)):String.IsNullOrEmpty(item.After)))
+               (!legacyCleanup&&(journal.Removal?(item.After!=null||String.IsNullOrEmpty(item.Before)):String.IsNullOrEmpty(item.After))))
                 throw new IOException("回滚项目无效。");
             string current=Snapshot(runner.At(Files[item.Index]));
             if(current!=item.After && current!=item.Before)throw new IOException("文件已被外部修改，保留现状 "+Files[item.Index]);
@@ -194,6 +195,12 @@ internal static partial class Setup {
                         string next=Digest(pair.Value);
                         if(old!=next)journal.Items.Add(new Entry{Index=i,Before=old,After=next});
                     }
+                    // Remove the helper from older installations. New
+                    // releases use only the prebuilt catalog and never call
+                    // this executable. Keep the cleanup rollback-safe.
+                    string legacy=runner.At(Files[0]);
+                    string oldLegacy=Snapshot(legacy);
+                    if(oldLegacy!=null)journal.Items.Add(new Entry{Index=0,Before=oldLegacy,After=null});
                 }
                 if(journal.Items.Count==0)return;
                 progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");
@@ -232,7 +239,7 @@ internal static partial class Setup {
                 File.Copy(dest,stem+".bak");
                 if(Hash(stem+".bak")!=item.Before)throw new IOException("备份校验失败 "+dest);
             }
-            if(journal.Removal)continue;
+            if(journal.Removal||item.After==null)continue;
             File.WriteAllBytes(stem+".new",data[item.Index]);
             if(Hash(stem+".new")!=item.After)throw new IOException("暂存校验失败 "+dest);
         }
@@ -243,7 +250,7 @@ internal static partial class Setup {
             foreach(var item in journal.Items){
                 string dest=runner.At(Files[item.Index]);
                 if(Snapshot(dest)!=item.Before)throw new IOException("安装期间文件发生变化 "+dest);
-                if(journal.Removal)File.Delete(dest);
+                if(journal.Removal||item.After==null)File.Delete(dest);
                 else Replace(Path.Combine(folder,item.Index+".new"),dest);
                 if(Snapshot(dest)!=item.After)throw new IOException("写入校验失败 "+dest);
             }

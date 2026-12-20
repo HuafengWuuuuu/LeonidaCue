@@ -75,6 +75,11 @@ def main() -> None:
         check(stamp.read_text(encoding="utf-8").split()[-1] == digest(catalog),
               "catalog checksum is recorded", output)
 
+        legacy = mod / "LeonidaCatalog.exe"
+        legacy.write_bytes(b"legacy helper")
+        output = invoke(0, "--install")
+        check(not legacy.exists(), "install removes legacy catalog helper", output)
+
         settings = mod / "LeonidaCue.ini"
         settings.write_text("[LeonidaCue]\nTestMode=1\nUserKey=保留\n", encoding="utf-8")
         before = digest(settings)
