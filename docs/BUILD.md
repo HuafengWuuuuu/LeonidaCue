@@ -14,7 +14,7 @@ python build.py --vise "D:\VISE\include"
 
 ## 开发仓库
 
-只编译插件和安装器时，不需要游戏目录或字幕包。构建使用已经准备好的版本绑定映射表和歌名表，普通构建不会读取游戏目录，也不会重新生成映射表。
+插件和安装器构建使用已经准备好的版本绑定映射表和歌名表。游戏目录和字幕资源仅用于维护者生成新的版本映射表。
 
 ```cmd
 python scripts/build.py --plugin-only --vise "D:\VISE\include"
@@ -39,26 +39,26 @@ python scripts/build.py
 python scripts/test.py --installer
 ```
 
-只有维护者需要从本机游戏资源重新生成映射表时，才显式运行以下命令。该步骤需要原始字幕包和游戏目录，生成结果不会由正常构建自动覆盖。
+维护者可以使用本机游戏资源生成新的版本映射表。该步骤需要原始字幕包和游戏目录。
 
 ```cmd
 python scripts/catalog.py
 ```
 
-歌名表使用固定版本的上游公开曲目元数据生成。安装器和手动包都使用同一份 `song-titles.tsv`，不再在玩家安装时分别下载或转换。
+歌名表使用固定版本的上游公开曲目元数据生成。安装器和手动包共用同一份 `song-titles.tsv`。
 
 ```cmd
 python scripts/song_titles.py
 ```
 
-发布构建完成后，手动包必须直接从同一份 `build/app` 生成，不能另行拼装文件。
+发布构建完成后，使用以下命令从 `build/app` 生成手动包。
 
 ```cmd
 python scripts/package_manual.py --output "E:\LeonidaCue.local\release\LeonidaCue-manual.zip"
 ```
 
 - `--replay` 额外读取本机构建目录里的 `replay.txt`。
-- 历史数据对照需要本机配置 `gameSub` 对应目录下的 `music/tracks.sqlite` 和 `radio/tracks.sqlite`。缺少这两个文件时，可加 `--allow-missing-tracks` 显式跳过依赖它们的对照。数据库损坏或断言失败仍会报错。
+- 数据对照使用 `gameSub` 目录下的 `music/tracks.sqlite` 和 `radio/tracks.sqlite`。运行环境未配置数据库时，使用 `--allow-missing-tracks` 完成其余回归检查；数据库损坏或断言失败会报告具体原因。
 
 ## 安装检查、卸载与回滚
 
@@ -73,7 +73,7 @@ python scripts/install.py --target "D:\Games\VODKA\app" --verify-only
 
 ## 导出源码
 
-运行 `python scripts/export.py --staging` 创建独立的临时源码目录。正式导出时使用 `python scripts/export.py --version X.Y.Z` 指定版本，目标为 `<仓库名>.local/release/LeonidaCue-X.Y.Z`。已有目录不会被覆盖。导出内容不含测试数据、游戏文件、字幕包或映射表，发布构建时由维护者从受控构建目录提供预构建映射表。
+运行 `python scripts/export.py --staging` 创建独立的临时源码目录。正式导出时使用 `python scripts/export.py --version X.Y.Z` 指定版本，目标为 `<仓库名>.local/release/LeonidaCue-X.Y.Z`。发布构建使用受控构建目录中的预构建映射表和歌名表。
 
 只需用 CMake 编译 ASI 时，可安装 CMake 3.20 或更高版本并执行以下命令。
 
