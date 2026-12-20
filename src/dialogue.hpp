@@ -66,7 +66,7 @@ class NativeDialogue {
 
     struct NotificationRow {
         cue::Choice line;
-        uint64_t key{},until{},missingSince{};
+        uint64_t key{},until{},missingSince{},clockProof{};
         bool operator==(const NotificationRow& other)const{
             return key==other.key&&line.kind==other.line.kind&&line.text==other.line.text;
         }
@@ -331,7 +331,7 @@ public:
         bool resume{},quiet{},secondary{},farther{},deferred{};
         uint64_t party{},actor{};
         char letter{};
-        bool named{},scannerRoute{},noticeGap{};
+        bool named{},scannerRoute{},noticeGap{},noticeAdvancing{};
         void applyRoute(Choice& copy)const{
             constexpr std::string_view generic="~警务语音:~s~";
             if(copy.kind||!scannerRoute||!copy.text.starts_with("~HC_0x"))return;
@@ -407,12 +407,13 @@ private:
         for(auto& old:notifications_){
             const auto& c=old.line;
             if(old.until<=trace.now||!display.notification(c.kind)||originals.contains(c.plain))continue;
-            auto match=std::find_if(rows.begin(),rows.end(),[&](const auto& row){
-                const auto& n=row.line;
-                if(n.token==c.token)return true;
+            auto sameBroadcast=[&](const Choice& n,uint64_t until){
                 return c.kind>=2&&c.station&&c.station==n.station&&c.track==n.track&&
                     c.kind==n.kind&&c.id==n.id&&c.cue==n.cue&&c.end==n.end&&
-                    std::max(row.until,old.until)-std::min(row.until,old.until)<=40;
+                    std::max(until,old.until)-std::min(until,old.until)<=40;
+            };
+            auto match=std::find_if(rows.begin(),rows.end(),[&](const auto& row){
+                return row.line.token==c.token||sameBroadcast(row.line,row.until);
             });
             if(match!=rows.end()){
                 if(old.missingSince||match->line.token!=c.token)
@@ -425,12 +426,29 @@ private:
             // A missing meter read or a temporary leader with no admitted line
             // must not cancel and replay a toast. Never delay a replacement.
             if(c.kind<2||std::any_of(rows.begin(),rows.end(),[&](auto& r){return r.line.kind==c.kind;}))continue;
-            if(std::any_of(options.begin(),options.end(),[&](auto p){
-                return p->line.token==c.token&&(p->done||p->line.position>=p->line.end||
-                    (p->quiet&&!p->noticeGap));
-            }))continue;
+            // A weak but advancing signal or a decoder rebind can still prove
+            // continuity. This never admits a new line or extends its deadline.
+            bool stop=false;
+            for(auto p:options){
+                const auto& n=p->line;
+                if(p->done||n.position>=n.end){
+                    if(n.token==c.token)stop=true;
+                    continue;
+                }
+                if(!p->quiet)continue;
+                const auto until=trace.now+(n.end-n.position);
+                const bool aligned=sameBroadcast(n,until);
+                if(n.token!=c.token&&!aligned)continue;
+                if(p->noticeAdvancing&&aligned&&n.position>c.position){
+                    old.clockProof=trace.now;
+                    old.until=std::min(old.until,until);
+                }else if(!p->noticeGap)stop=true;
+            }
+            if(stop)continue;
             if(!old.missingSince)old.missingSince=trace.now;
-            if(trace.now-old.missingSince<150)rows.push_back(old);
+            const auto gap=trace.now-old.missingSince;
+            if(gap<150||(gap<400&&old.clockProof&&trace.now-old.clockProof<=200))
+                rows.push_back(old);
         }
         publishNotifications(std::move(rows),trace);
     }

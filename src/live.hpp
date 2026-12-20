@@ -287,7 +287,7 @@ struct Live {
         std::fill_n(levels,4,-121);
         measured=suppressed=unknown=0;
         for(auto t:options){
-            t->quiet=false;t->noticeGap=false;
+            t->quiet=false;t->noticeGap=false;t->noticeAdvancing=false;
             if(t->done||!level::running||t->line.kind>3)continue;
             for(auto& [index,s]:states){
                 if(&s.ticket!=t||index>=2048)continue;
@@ -295,6 +295,7 @@ struct Live {
                 s.polled=trace.now;
                 U cm=player.a?gateCm(index,s,c.kind):NA;
                 auto threshold=distanceLimit(thresholds[c.kind],cm);
+                const bool settingChanged=s.run&&s.revision!=threshold.revision;
                 P binding=c.kind>=2?s.binding(trace.now,meterSerial,threshold):c.token;
                 auto b=level::watches[index].pull(level::identify(s.prev,c.kind),binding,trace.now,threshold.db);
                 auto& d=s.volume;
@@ -331,6 +332,8 @@ struct Live {
                 }
                 t->quiet=!allowed;
                 t->noticeGap=!b.count;
+                t->noticeAdvancing=c.kind>=2&&!allowed&&!settingChanged&&s.advanced==trace.now&&
+                    (b.count?(b.power>0&&std::isfinite(b.power)):b.progress==2);
                 recordMeter(s,c.kind,b);
                 if(c.kind==1)s.meterPed(trace.now,b);
                 if(!allowed)++suppressed;

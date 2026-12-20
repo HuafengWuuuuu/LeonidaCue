@@ -99,6 +99,43 @@ struct FakeUI {
             notices.clearPed(clock);
             assert(packets.size()==7&&!notices.presenting(62));
             std::cout<<"PASS native toast meter loss, decoder rollover, station vote, replacement and reset\n";
+            packets.clear();
+            auto broadcast=[&](P time,U token,U cue,U pos,U end,bool weak=false,bool rebind=false){
+                if(token!=radio.line.token)radio={line};
+                auto& c=radio.line;
+                c.kind=2;c.station=0x48548c26;c.track=0x07a2e422;
+                c.token=token;c.cue=cue;c.position=pos;c.end=end;
+                radio.noticeGap=rebind;radio.quiet=radio.noticeAdvancing=weak||rebind;
+                clock.now=123456789+time;opts={&radio};notices.tick(opts,clock);
+            };
+            auto absent=[&](P time){
+                clock.now=123456789+time;opts.clear();notices.tick(opts,clock);
+            };
+            broadcast(172954,110,1211644,194874,201100);
+            absent(175026);
+            broadcast(175101,111,1211644,196997,201100,false,true);
+            absent(175255);
+            broadcast(175335,112,1211644,197226,201100,false,true);
+            broadcast(175431,112,1211644,197328,201100);
+            assert(packets.size()==1&&notices.presenting(112)&&radio.deadline==123456789+179180);
+            absent(179180);assert(packets.size()==2);
+            broadcast(252975,171,1211664,274629,278060);
+            broadcast(253248,171,1211664,274906,278060,true);
+            broadcast(253382,171,1211664,275040,278060,true);
+            broadcast(253452,171,1211664,275109,278060);
+            assert(packets.size()==3&&notices.presenting(171)&&radio.deadline<=123456789+256406);
+            // The grace period is bounded even under steady low signal.
+            broadcast(253500,171,1211664,275157,278060,true);
+            broadcast(253800,171,1211664,275457,278060,true);
+            assert(packets.size()==3);
+            broadcast(253900,171,1211664,275557,278060,true);
+            assert(packets.size()==4&&!notices.presenting(171));
+            broadcast(254000,171,1211664,275657,278060,true);
+            assert(packets.size()==4); // no new admission from weak audio
+            broadcast(254050,171,1211664,275707,278060);
+            radio.quiet=true;clock.now+=50;notices.tick(opts,clock);
+            assert(packets.size()==6&&!notices.presenting(171)); // measured mute
+            std::cout<<"PASS advancing radio clock during double rebind, brief dip and sustained mute\n";
         }
         {
             NativeDialogue split(nullptr);split.base_=P(mem);
