@@ -67,6 +67,38 @@ struct FakeUI {
             clock.now+=2662;notices.tick(opts,clock);
             assert(packets.size()==4&&packets.back()=="{\"items\":[]}"&&!notices.presenting(150));
             std::cout<<"PASS native notification timeline, overlap, deadline and cancellation\n";
+            // Observed on VODKA: meter loss, then a new decoder ticket for
+            // the final 171 ms of the very same lyric.
+            packets.clear();
+            auto sample=[&](P time,U token,U station,U cue,U pos,U end,bool gap=false){
+                if(token!=song.line.token)song={line};
+                auto& s=song.line;
+                s.token=token;s.station=station;s.kind=3;s.cue=cue;s.position=pos;s.end=end;
+                song.quiet=song.noticeGap=gap;
+                opts={&song};clock.now=123456789+time;notices.tick(opts,clock);
+            };
+            sample(59868,16,1,10,10360,12835);
+            sample(60132,16,1,10,10621,12835,true);
+            sample(60185,16,1,10,10675,12835);
+            opts.clear();clock.now=123456789+62065;notices.tick(opts,clock);
+            sample(62120,17,1,10,12611,12835,true);
+            sample(62174,17,1,10,12664,12835);
+            assert(packets.size()==1&&notices.presenting(17)&&song.deadline==123456789+62343);
+            sample(62343,17,1,10,12833,12835);
+            assert(packets.size()==2&&!notices.presenting(17));
+            sample(149440,60,2,11,72061,75100);
+            sample(149793,60,2,11,72418,75100,true);
+            sample(149910,60,2,11,72536,75100);
+            assert(packets.size()==3&&notices.presenting(60));
+            sample(150000,61,3,11,72626,75100);
+            assert(packets.size()==4&&packets.back().find("\"token\":61")!=std::string::npos);
+            sample(150050,61,3,11,72676,75100,true);
+            sample(150200,61,3,11,72826,75100,true);
+            assert(packets.size()==5&&!notices.presenting(61));
+            sample(150250,62,3,11,72876,75100);
+            notices.clearPed(clock);
+            assert(packets.size()==7&&!notices.presenting(62));
+            std::cout<<"PASS native toast meter loss, decoder rollover, station vote, replacement and reset\n";
         }
         {
             NativeDialogue split(nullptr);split.base_=P(mem);
@@ -175,7 +207,7 @@ struct FakeUI {
             // Two trios share a single native record. Only the current winner
             // can start a sentence. No new sentence displaces a confirmed one.
             for(uint64_t second:{0ULL,19ULL}){
-                keep.own_.reset();keep.clearPed();
+                keep.own_.reset();keep.clearPed(log);
                 NativeDialogue::Ticket crowd[10]{};
                 for(U i=0;i<10;i++){
                     auto& q=crowd[i];auto& c=q.line;
@@ -215,7 +247,7 @@ struct FakeUI {
             std::cout<<"PASS two NPC trios, overflow, expiry, ungrouped transition and text budget\n";
             // 0.8.17 recording, token 298. Already visible by +58 ms.
             // Detach at +228, return at +340 with the old ticket marked done.
-            keep.own_.reset();keep.clearPed();
+            keep.own_.reset();keep.clearPed(log);
             NativeDialogue::Ticket actual{line};actual.party=79;
             actual.line.token=298;actual.line.position=4669;actual.line.end=8080;
             opts={&actual};began=log.now;keep.tick(opts,log);render(123);
@@ -270,7 +302,7 @@ struct FakeUI {
         log.now+=30;put(m+0x114,1u);put(m+0x120,124u);
         ui.tick(v,log);assert(ui.own_&&!ui.own_->retiring&&!a.done);
         // A reset discards held speech. Genuine story dialogue blocks new speech.
-        ui.clearPed();
+        ui.clearPed(log);
         put(m+0x114,0u);put(m+0x5c,0u);id=500;put(mem+ui.next_id_rva,501u);
         v={&song};log.now+=50;ui.tick(v,log);
         assert(ui.own_&&ui.own_->text==song.line.text&&!song.done);

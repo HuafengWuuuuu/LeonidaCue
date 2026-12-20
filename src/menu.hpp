@@ -79,7 +79,7 @@ struct Painter {
     Gdiplus::FontFamily face{panelFace()};
     std::vector<Hit>& hits;
     static constexpr unsigned white=0xfffafafa,muted=0xffd3d3d5,accent=0xfff7f7f7,
-        ink=0xff131315,tile=0x50aaaaaa,focused=0xfff4f4f4,base=0xb808080b;
+        ink=0xff131315,tile=0x50aaaaaa,focused=0xfff4f4f4,base=0x9908080b;
     void rect(float x,float y,float w,float h,unsigned c,float r=2){
         if(w<=0||h<=0)return;
         Gdiplus::SolidBrush brush{Color(c)};
@@ -120,7 +120,7 @@ struct Painter {
         int h=height(m.page);
         rect(0,0,panelWidth,float(h),base,6);
         if(m.page==Page::Recording){text(16,0,568,54,m.note,white);return;}
-        rect(0,0,panelWidth,52,0x92000000,5);
+        rect(0,0,panelWidth,52,0x70000000,5);
         const bool editing=m.page==Page::Editor;
         text(14,8,240,36,editing?L"字幕布局":m.page==Page::Tools?L"测试工具":L"字幕设置",white,23,0,true);
         text(343,10,180,32,L"LEONIDA CUE",muted,13,2,true);

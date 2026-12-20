@@ -65,17 +65,15 @@ class NativeDialogue {
     uint64_t outgoingUntil{};
 
     struct NotificationRow {
-        uint64_t token{};
-        unsigned kind{};
-        std::string text;
-        uint32_t remainingMs{};
+        cue::Choice line;
+        uint64_t key{},until{},missingSince{};
         bool operator==(const NotificationRow& other)const{
-            return token==other.token&&kind==other.kind&&text==other.text;
+            return key==other.key&&line.kind==other.line.kind&&line.text==other.line.text;
         }
     };
     std::vector<NotificationRow> notifications_;
     bool notifying(uint64_t token)const{
-        return std::any_of(notifications_.begin(),notifications_.end(),[&](const auto& n){return n.token==token;});
+        return std::any_of(notifications_.begin(),notifications_.end(),[&](const auto& n){return n.line.token==token;});
     }
 
     static std::string json(const std::string& value){
@@ -93,21 +91,30 @@ class NativeDialogue {
         }
         return out;
     }
-    void publishNotifications(const std::vector<NotificationRow>& rows){
-        if(rows==notifications_)return;
+    void publishNotifications(std::vector<NotificationRow> rows,cue::Trace& trace){
+        // Update timing and source identity even when the game keeps the same toast.
+        if(rows==notifications_){notifications_=std::move(rows);return;}
         if(!host_||!host_->emit_event)return;
         std::string payload="{\"items\":[";
         for(size_t i=0;i<rows.size();++i){
             if(i)payload+=',';
-            payload+="{\"token\":"+std::to_string(rows[i].token)+
-                ",\"kind\":"+std::to_string(rows[i].kind)+
-                ",\"remainingMs\":"+std::to_string(rows[i].remainingMs)+
-                ",\"text\":\""+json(rows[i].text)+"\"}";
+            const auto& row=rows[i];
+            payload+="{\"token\":"+std::to_string(row.key)+
+                ",\"kind\":"+std::to_string(row.line.kind)+
+                ",\"remainingMs\":"+std::to_string(row.until-trace.now)+
+                ",\"text\":\""+json(row.line.text)+"\"}";
         }
         payload+="]}";
         static constexpr std::string_view event="leonida.caption.notification";
-        if(host_->emit_event(host_->ctx,{event.data(),event.size()},{payload.data(),payload.size()},0)==VISE_OK)
-            notifications_=rows;
+        if(host_->emit_event(host_->ctx,{event.data(),event.size()},{payload.data(),payload.size()},0)!=VISE_OK){
+            trace.event("notice_error");
+            return;
+        }
+        for(const auto& row:rows)if(std::find(notifications_.begin(),notifications_.end(),row)==notifications_.end())
+            trace.event("notice_submit",row.line,0,row.until-trace.now);
+        for(const auto& old:notifications_)if(std::find(rows.begin(),rows.end(),old)==rows.end())
+            trace.event("notice_remove",old.line,0,old.until>trace.now?old.until-trace.now:0);
+        notifications_=std::move(rows);
     }
 
     void log(std::string_view message) const {
@@ -324,7 +331,7 @@ public:
         bool resume{},quiet{},secondary{},farther{},deferred{};
         uint64_t party{},actor{};
         char letter{};
-        bool named{},scannerRoute{};
+        bool named{},scannerRoute{},noticeGap{};
         void applyRoute(Choice& copy)const{
             constexpr std::string_view generic="~警务语音:~s~";
             if(copy.kind||!scannerRoute||!copy.text.starts_with("~HC_0x"))return;
@@ -393,12 +400,46 @@ private:
     }
     std::vector<Ticket> customPed;
     uintptr_t customManager{};
+    void syncNotifications(std::vector<NotificationRow> rows,const std::vector<Ticket*>& options,
+                           const voice::Lines& originals,cue::Trace& trace){
+        // A new decoder ticket can still represent the same broadcast sentence.
+        // Match its resource, station and predicted end, never its text alone.
+        for(auto& old:notifications_){
+            const auto& c=old.line;
+            if(old.until<=trace.now||!display.notification(c.kind)||originals.contains(c.plain))continue;
+            auto match=std::find_if(rows.begin(),rows.end(),[&](const auto& row){
+                const auto& n=row.line;
+                if(n.token==c.token)return true;
+                return c.kind>=2&&c.station&&c.station==n.station&&c.track==n.track&&
+                    c.kind==n.kind&&c.id==n.id&&c.cue==n.cue&&c.end==n.end&&
+                    std::max(row.until,old.until)-std::min(row.until,old.until)<=40;
+            });
+            if(match!=rows.end()){
+                if(old.missingSince||match->line.token!=c.token)
+                    trace.event("notice_resume",match->line,0,old.key);
+                match->key=old.key;
+                match->until=std::min(old.until,match->until);
+                for(auto p:options)if(p->line.token==match->line.token)p->deadline=match->until;
+                continue;
+            }
+            // A missing meter read or a temporary leader with no admitted line
+            // must not cancel and replay a toast. Never delay a replacement.
+            if(c.kind<2||std::any_of(rows.begin(),rows.end(),[&](auto& r){return r.line.kind==c.kind;}))continue;
+            if(std::any_of(options.begin(),options.end(),[&](auto p){
+                return p->line.token==c.token&&(p->done||p->line.position>=p->line.end||
+                    (p->quiet&&!p->noticeGap));
+            }))continue;
+            if(!old.missingSince)old.missingSince=trace.now;
+            if(trace.now-old.missingSince<150)rows.push_back(old);
+        }
+        publishNotifications(std::move(rows),trace);
+    }
 public:
     CaptionDisplay display;
-    void clearPed(){
+    void clearPed(cue::Trace& trace){
         sentPed.clear();heldPed.clear();customPed.clear();heldManager=0;
         display.clear();
-        publishNotifications({});
+        publishNotifications({},trace);
     }
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool confirmed(uint64_t token) const {return (contains(token)&&own_->seen&&!own_->retiring)||
@@ -411,8 +452,8 @@ public:
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}
         if(first)trace.event("manager_bound");
-        if(!own_&&options.empty()&&heldPed.empty()&&customPed.empty()){
-            display.publish({},trace.now);publishNotifications({});return;
+        if(!own_&&options.empty()&&heldPed.empty()&&customPed.empty()&&notifications_.empty()){
+            display.publish({},trace.now);return;
         }
         if(trace.now>outgoingUntil)outgoingManager=0;
         Snapshot s;
@@ -421,8 +462,8 @@ public:
             return;
         }
         if(labelManager!=s.manager){labels={};labelManager=s.manager;}
-        if(heldManager&&heldManager!=s.manager)clearPed();
-        if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();clearPed();}
+        if(heldManager&&heldManager!=s.manager)clearPed(trace);
+        if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();clearPed(trace);}
         if(customManager==s.manager)confirmPed(trace.now,customPed,s.manager,true);
         customPed.clear();
         std::erase_if(heldPed,[&](auto& p){return p.deadline<=trace.now;});
@@ -432,7 +473,7 @@ public:
                 record(trace,"visible");own_->seen=true;
                 if(!own_->retiring)confirmPed(trace.now,sentPed,s.manager);
             }
-            if(check==TextCheck::different){record(trace,"text_mismatch");own_.reset();clearPed();return;}
+            if(check==TextCheck::different){record(trace,"text_mismatch");own_.reset();clearPed(trace);return;}
         }
         // Native requests can be cancelled or rejected without ever entering
         // a display vector. A queued ID must not retire an active line.
@@ -441,7 +482,7 @@ public:
         const bool native=s.story_visible;
         const bool queuedOther=s.pending>unsigned(s.own_pending_record!=0);
         voice::Lines originals;
-        if(native&&(!heldPed.empty()||std::any_of(options.begin(),options.end(),[](auto p){
+        if(native&&(!heldPed.empty()||!notifications_.empty()||std::any_of(options.begin(),options.end(),[](auto p){
             return !p->done&&p->line.kind>=2;
         }))){
             std::unordered_set<uint32_t> ours;
@@ -551,9 +592,7 @@ public:
             if(notification){
                 // Cue offsets use the audio clock. Only the ticket deadline
                 // shares the monotonic clock used by trace.now.
-                const auto ms=uint32_t(end-trace.now);
-                noticeRows.push_back({c.token,c.kind,nextLines.back().text,ms});
-                if(!notifying(c.token))trace.event("notice_submit",c,0,ms);
+                noticeRows.push_back({nextLines.back(),c.token,end});
                 continue;
             }
             duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-trace.now));
@@ -561,7 +600,7 @@ public:
         // Split only after the common priority, timing, party and duplicate checks.
         customManager=s.manager;
         display.publish(std::move(overlay),trace.now);
-        publishNotifications(noticeRows);
+        syncNotifications(std::move(noticeRows),options,originals,trace);
         std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
         std::erase_if(nextLines,[&](auto& c){return display.notification(c.kind);});
         if(!customPed.empty())nextPed.clear();
