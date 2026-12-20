@@ -84,6 +84,11 @@ local function update_native_notifications(packet)
             local seconds = ms and ms / 1000 or tonumber(item.seconds)
             local id = show_notice(item.text, seconds)
             if id then native_notices[key] = { id = id, text = item.text } end
+            -- A returned game handle proves acceptance only, never screen visibility.
+            if packet.receipt == true and type(vise.events.emit) == "function" then
+                pcall(vise.events.emit, "leonida.caption.receipt",
+                    string.format("%.0f:%d:%.0f", item.token, item.kind or 0, id or 0))
+            end
         end
     end
 end
@@ -91,7 +96,7 @@ end
 vise.events.on("leonida.caption.notification", update_native_notifications)
 
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.31" then last = e end
+    if e.version == "0.8.32-test.1" then last = e end
 end)
 vise.ui.on_hud(function()
     local s = last

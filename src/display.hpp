@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include <chrono>
+#include <unordered_set>
 
 class CaptionDisplay {
 public:
@@ -16,12 +17,14 @@ public:
         std::string text;
         size_t prefix{};
         uint32_t rgb=0xffffff;
+        std::string plain;
         bool operator==(const Row&)const=default;
     };
     Layout anchors=caption::defaults; // script thread only
     bool showSpeaker=true;             // script thread only
     static Row format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
         Row row{c.token,until,c.kind,c.text};
+        row.plain=c.plain;
         if(!includeSpeaker&&c.kind!=3){
             row.text=bodyText(c);
             row.prefix=0;
@@ -53,6 +56,20 @@ public:
         return format(c,until,letter,showSpeaker);
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
+    static caption::Line example(unsigned kind,bool includeSpeaker){
+        static const caption::Line samples[]{
+            {0,L"调度中心: 附近有巡逻车吗？",5,0xffd16a},
+            {0,L"路人 A: 晚上一起去海边吗？",5,0x71ddff},
+            {0,L"电台: 接下来请欣赏",3,0x82f1e7},
+            {0,L"♪ 沿着海岸一路向南 ♪"}};
+        auto line=samples[kind];
+        if(!includeSpeaker&&line.prefix){
+            line.text.erase(0,line.prefix+1);
+            line.prefix=0;
+            line.rgb=0xffffff;
+        }
+        return line;
+    }
     static uint64_t clockMs(){
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -68,6 +85,7 @@ public:
     bool custom(unsigned kind)const{return kind<4&&anchors[kind].custom&&(available()&(1u<<kind));}
     bool notification(unsigned kind)const{return kind<4&&anchors[kind].notification;}
     bool native(unsigned kind)const{return kind<4&&!anchors[kind].custom&&!anchors[kind].notification;}
+    bool hasRows()const{return !current.empty();}
     bool presenting(uint64_t token)const{
         return std::any_of(current.begin(),current.end(),[&](auto& r){return r.token==token;});
     }
@@ -151,14 +169,16 @@ public:
         }
         if(lost)trace.event("hud_overflow",{},0,lost);
     }
-    void publish(std::vector<Row> rows,uint64_t now){
+    void publish(std::vector<Row> rows,uint64_t now,const std::unordered_set<std::string>* originals=nullptr){
         std::erase_if(rows,[&](const Row& row){return row.until<=now;});
         // A delayed or temporarily incomplete script snapshot must not make a
-        // sentence disappear before its own deadline. Active rows stay until
-        // their own deadlines and an explicit reset uses clear().
+        // sentence disappear before its own deadline. An exact original
+        // subtitle, a mode switch or a replacement is an explicit change.
         for(const auto& old:current){
-            if(old.until<=now||std::any_of(rows.begin(),rows.end(),[&](const Row& row){
-                return row.token==old.token;
+            if(originals&&!old.plain.empty()&&originals->contains(old.plain))continue;
+            if(old.until<=now||!custom(old.kind)||std::any_of(rows.begin(),rows.end(),[&](const Row& row){
+                // A new winner replaces only its own broadcast lane.
+                return row.token==old.token||(old.kind>=2&&row.kind==old.kind);
             }))continue;
             rows.push_back(old);
         }
@@ -274,12 +294,7 @@ private:
         unsigned faults=0;
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
-            static const caption::Line sample[]{
-                {0,L"调度中心: 附近有巡逻车吗？",5,0xffd16a},
-                {0,L"路人 A: 晚上一起去海边吗？",5,0x71ddff},
-                {0,L"电台: 接下来请欣赏",3,0x82f1e7},
-                {0,L"♪ 沿着海岸一路向南 ♪"}};
-            for(int i=0;i<4;++i)lines[i].push_back(sample[i]);
+            for(int i=0;i<4;++i)lines[i].push_back(example(i,model.showSpeaker));
         }else for(auto& row:rows){
             int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
             if(n<=0)continue;

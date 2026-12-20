@@ -6,6 +6,24 @@ using namespace lc;
 struct FakeUI {
     // Only fake creation/removal. Inspect the same native queue, ID table and text as production.
     static void check(cue::Choice line){
+        {
+            struct Tap:cue::EventTap{
+                std::vector<std::string> events;
+                void push(const char* what,const cue::Choice& c,U handle,P,P)override{
+                    assert(c.token==31&&c.kind==2&&handle==(events.empty()?123:0));
+                    events.emplace_back(what);
+                }
+            } tap;
+            Runtime r;r.live.trace.tap=&tap;
+            auto send=[&](std::string_view message){Runtime::receipt(&r,{},sv(message));};
+            send("\"31:2:123\"");assert(tap.events.empty());
+            r.testMode=true;
+            for(auto bad:{"","null","31:2:99","\"0:2:123\"","\"31:5:123\"","\"31:2:123x\"","\"31:2:4294967296\""})send(bad);
+            assert(tap.events.empty());
+            send("\"31:2:123\"");send("\"31:2:0\"");
+            assert((tap.events==std::vector<std::string>{"notice_accepted","notice_rejected"}));
+            std::cout<<"PASS test-only notice receipt, refusal and invalid data\n";
+        }
         auto mem=(B*)VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE);
         assert(mem);
         NativeDialogue ui(nullptr);ui.base_=P(mem);
@@ -136,6 +154,30 @@ struct FakeUI {
             radio.quiet=true;clock.now+=50;notices.tick(opts,clock);
             assert(packets.size()==6&&!notices.presenting(171)); // measured mute
             std::cout<<"PASS advancing radio clock during double rebind, brief dip and sustained mute\n";
+            // Real late start at 59.392 s. A fresh ticket for the next
+            // sentence must remain eligible, including very short originals.
+            packets.clear();
+            radio={line};radio.line.token=31;radio.line.start=9640;
+            broadcast(300000,31,1217928,10367,10520);
+            assert(radio.done&&packets.empty()&&!radio.deadline);
+            radio={line};radio.line.token=33;radio.line.start=10520;
+            broadcast(300172,33,1217929,10532,14280);
+            assert(packets.size()==1&&notices.presenting(33));
+            broadcast(303800,33,1217929,14160,14280);
+            assert(!radio.done&&packets.size()==1);
+            notices.clearPed(clock);packets.clear();
+            NativeDialogue::Ticket shortLine{line};
+            auto& brief=shortLine.line;
+            brief.start=700;brief.position=725;brief.end=850;
+            brief.kind=1;brief.token=910;
+            notices.display.anchors[1].notification=true;
+            opts={&shortLine};notices.tick(opts,clock);
+            assert(notices.presenting(910)&&packets.size()==1);
+            absent(303850);
+            assert(notices.presenting(910)&&packets.size()==1);
+            absent(303925);
+            assert(!notices.presenting(910)&&packets.size()==2);
+            std::cout<<"PASS late notification gate, existing sentence and detached short NPC notice\n";
         }
         {
             NativeDialogue split(nullptr);split.base_=P(mem);
@@ -183,7 +225,21 @@ struct FakeUI {
             NativeDialogue restored(nullptr);restored.base_=P(mem);
             quiet.quiet=false;quiet.line.position=quiet.line.end-130;
             choices={&quiet};restored.tick(choices,log);
-            assert(restored.own_&&quiet.deadline==log.now+130);
+            assert(!restored.own_&&quiet.done&&!quiet.deadline);
+            for(auto mode:{0,1}){
+                NativeDialogue ui(nullptr);ui.base_=P(mem);
+                ui.display.anchors[1].custom=mode==1;
+                auto check=[&](U token,U start,U pos,U end,bool skip){
+                    NativeDialogue::Ticket test{line};auto& c=test.line;
+                    c.start=start;c.position=pos;c.end=end;c.token=token;
+                    choices={&test};ui.tick(choices,log);
+                    assert(test.done==skip&&ui.presenting(token)!=skip);
+                };
+                check(71,1000,2801,3000,true);
+                check(72,1000,2800,3000,false);
+                check(73,2000,2070,2200,false);
+            }
+            std::cout<<"PASS native and custom admission boundaries and original short cues\n";
         }
         {
             NativeDialogue cap(nullptr);cap.base_=P(mem);

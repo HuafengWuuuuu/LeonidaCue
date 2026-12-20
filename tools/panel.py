@@ -51,6 +51,22 @@ def test():
     assert(#removed == 1 and removed[1] == 2 and #times == 2)
     notices({items={}})
     assert(#removed == 2 and removed[2] == 1)
+    local receipts = {}
+    vise.events.emit = function(name, value)
+        assert(name == "leonida.caption.receipt")
+        table.insert(receipts, value)
+    end
+    song.kind = 3
+    notices({items={song}})
+    notices({items={}})
+    assert(#receipts == 0)
+    notices({receipt=true,items={song}})
+    notices({receipt=true,items={song}})
+    assert(#receipts == 1 and receipts[1] == "1:3:4")
+    vise.gameui.hud = function() return false, "busy" end
+    radio.kind = 2
+    notices({receipt=true,items={radio}})
+    assert(#receipts == 2 and receipts[2] == "2:2:0")
     ''')
     print("PASS notification fractional duration, independent cancellation and no restart")
     bridge = (lc.PROJECT / 'src/bridge.cpp').read_text(encoding="utf-8-sig")

@@ -67,6 +67,11 @@ class NativeDialogue {
     struct NotificationRow {
         cue::Choice line;
         uint64_t key{},until{},missingSince{},clockProof{};
+        bool sameBroadcast(const cue::Choice& n,uint64_t end)const{
+            return line.kind>=2&&line.station&&line.station==n.station&&line.track==n.track&&
+                line.kind==n.kind&&line.id==n.id&&line.cue==n.cue&&line.end==n.end&&
+                std::max(end,until)-std::min(end,until)<=40;
+        }
         bool operator==(const NotificationRow& other)const{
             return key==other.key&&line.kind==other.line.kind&&line.text==other.line.text;
         }
@@ -95,7 +100,7 @@ class NativeDialogue {
         // Update timing and source identity even when the game keeps the same toast.
         if(rows==notifications_){notifications_=std::move(rows);return;}
         if(!host_||!host_->emit_event)return;
-        std::string payload="{\"items\":[";
+        std::string payload=trace.f||trace.tap?"{\"receipt\":true,\"items\":[":"{\"items\":[";
         for(size_t i=0;i<rows.size();++i){
             if(i)payload+=',';
             const auto& row=rows[i];
@@ -111,9 +116,9 @@ class NativeDialogue {
             return;
         }
         for(const auto& row:rows)if(std::find(notifications_.begin(),notifications_.end(),row)==notifications_.end())
-            trace.event("notice_submit",row.line,0,row.until-trace.now);
+            trace.event("notice_submit",row.line,uint32_t(row.key),row.until-trace.now);
         for(const auto& old:notifications_)if(std::find(rows.begin(),rows.end(),old)==rows.end())
-            trace.event("notice_remove",old.line,0,old.until>trace.now?old.until-trace.now:0);
+            trace.event("notice_remove",old.line,uint32_t(old.key),old.until>trace.now?old.until-trace.now:0);
         notifications_=std::move(rows);
     }
 
@@ -407,13 +412,8 @@ private:
         for(auto& old:notifications_){
             const auto& c=old.line;
             if(old.until<=trace.now||!display.notification(c.kind)||originals.contains(c.plain))continue;
-            auto sameBroadcast=[&](const Choice& n,uint64_t until){
-                return c.kind>=2&&c.station&&c.station==n.station&&c.track==n.track&&
-                    c.kind==n.kind&&c.id==n.id&&c.cue==n.cue&&c.end==n.end&&
-                    std::max(until,old.until)-std::min(until,old.until)<=40;
-            };
             auto match=std::find_if(rows.begin(),rows.end(),[&](const auto& row){
-                return row.line.token==c.token||sameBroadcast(row.line,row.until);
+                return row.line.token==c.token||old.sameBroadcast(row.line,row.until);
             });
             if(match!=rows.end()){
                 if(old.missingSince||match->line.token!=c.token)
@@ -437,7 +437,7 @@ private:
                 }
                 if(!p->quiet)continue;
                 const auto until=trace.now+(n.end-n.position);
-                const bool aligned=sameBroadcast(n,until);
+                const bool aligned=old.sameBroadcast(n,until);
                 if(n.token!=c.token&&!aligned)continue;
                 if(p->noticeAdvancing&&aligned&&n.position>c.position){
                     old.clockProof=trace.now;
@@ -470,7 +470,7 @@ public:
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}
         if(first)trace.event("manager_bound");
-        if(!own_&&options.empty()&&heldPed.empty()&&customPed.empty()&&notifications_.empty()){
+        if(!own_&&options.empty()&&heldPed.empty()&&customPed.empty()&&notifications_.empty()&&!display.hasRows()){
             display.publish({},trace.now);return;
         }
         if(trace.now>outgoingUntil)outgoingManager=0;
@@ -500,7 +500,7 @@ public:
         const bool native=s.story_visible;
         const bool queuedOther=s.pending>unsigned(s.own_pending_record!=0);
         voice::Lines originals;
-        if(native&&(!heldPed.empty()||!notifications_.empty()||std::any_of(options.begin(),options.end(),[](auto p){
+        if(native&&(display.hasRows()||!heldPed.empty()||!notifications_.empty()||std::any_of(options.begin(),options.end(),[](auto p){
             return !p->done&&p->line.kind>=2;
         }))){
             std::unordered_set<uint32_t> ours;
@@ -566,8 +566,21 @@ public:
                 p->waiting=true;continue;
             }
             if(c.position>=c.end||(p->deadline&&trace.now>=p->deadline)){p->done=true;continue;}
-            if(!presenting(c.token)&&c.end-c.position<30){
-                p->done=true;trace.event("too_late",c);continue;
+            auto end=trace.now+(c.end-c.position);
+            if(p->deadline)end=std::min(end,p->deadline);
+            // Only gate a new sentence. A decoder can hand off the last few
+            // frames to a new ticket while the original toast is still alive.
+            const auto remaining=end-trace.now;
+            constexpr uint32_t minTailMs=200;
+            if(!keep&&!presenting(c.token)&&remaining<minTailMs&&
+               (remaining<30||(c.end>c.start&&c.end-c.start>2*minTailMs))){
+                const bool continuation=display.notification(c.kind)&&std::any_of(
+                    notifications_.begin(),notifications_.end(),[&](const auto& old){
+                        return old.until>trace.now&&old.sameBroadcast(c,end);
+                    });
+                if(!continuation){
+                    p->done=true;trace.event("too_late",c,0,remaining);continue;
+                }
             }
             if(!keep&&std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){
                 return x.cue==c.cue&&x.id==c.id&&(std::max(x.position,c.position)-std::min(x.position,c.position))<100;
@@ -584,8 +597,6 @@ public:
             }
             bool custom=customKind(c.kind);
             bool notification=display.notification(c.kind);
-            auto end=trace.now+c.end-c.position;
-            if(p->deadline)end=std::min(end,p->deadline);
             auto line=c;
             labels.label(*p,line,trace.now,end);
             p->applyRoute(line);
@@ -617,8 +628,15 @@ public:
         }
         // Split only after the common priority, timing, party and duplicate checks.
         customManager=s.manager;
-        display.publish(std::move(overlay),trace.now);
+        display.publish(std::move(overlay),trace.now,&originals);
         syncNotifications(std::move(noticeRows),options,originals,trace);
+        if(display.notification(1)){
+            // Reserve the NPC slots for successfully dispatched toasts, even
+            // if their source vanishes. Dispatch alone does not prove visibility.
+            std::erase_if(nextPed,[&](const auto& p){return !notifying(p.line.token);});
+            confirmPed(trace.now,nextPed,s.manager);
+            nextPed.clear();
+        }
         std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
         std::erase_if(nextLines,[&](auto& c){return display.notification(c.kind);});
         if(!customPed.empty())nextPed.clear();

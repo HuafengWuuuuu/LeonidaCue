@@ -336,6 +336,29 @@ int main(){
     press(Threshold,3);assert(r.live.thresholds[3].db==-45);
     press(Reset);assert(r.live.thresholds[3].db==Live::defaults[3].db);
     press(Speaker);assert(!d.showSpeaker);
+    for(unsigned i=0;i<4;++i){
+        auto withLabel=CaptionDisplay::example(i,true);
+        auto hidden=CaptionDisplay::example(i,false);
+        if(i==3)assert(withLabel==hidden&&hidden.text.starts_with(L"♪")&&hidden.text.ends_with(L"♪"));
+        else assert(withLabel.prefix&&hidden.prefix==0&&hidden.text==withLabel.text.substr(withLabel.prefix+1));
+    }
+    {
+        CaptionDisplay lanes;
+        lanes.anchors[2].custom=lanes.anchors[3].custom=true;
+        lanes.publish({{11,3000,2,"news"},{12,5000,3,"old song"}},100);
+        lanes.publish({},190);
+        assert(lanes.presenting(11)&&lanes.presenting(12));
+        lanes.publish({{13,4500,3,"new song"}},200);
+        assert(lanes.presenting(11)&&lanes.presenting(13)&&!lanes.presenting(12));
+        cue::Choice a;a.token=14;a.kind=2;a.plain="新闻";a.text="电台: 新闻";
+        lanes.publish({lanes.formatCurrent(a,5000)},300);
+        voice::Lines originals{"新闻"};
+        lanes.publish({},400,&originals);
+        assert(!lanes.presenting(14)&&lanes.presenting(13));
+        lanes.anchors[3].custom=false;
+        lanes.publish({},500);
+        assert(!lanes.hasRows());
+    }
     press(Speaker);assert(d.showSpeaker);
     press(Layout);press(Select,1);press(Mode,1);
     assert(d.anchors[1].notification&&!d.anchors[1].custom);
