@@ -22,9 +22,9 @@ def build_installer(output: Path, app: Path | None = None) -> None:
     # install time. Keep only the license texts in the installer resources.
     for family in ("LXGWWenKaiGBLite", "ChillRoundGothic"):
         files.append(root / "third_party/fonts" / (family + "-OFL.txt"))
-    # Release installers carry the already-built, version-bound mapping. The
+    # The installer and manual package consume the same release inputs. The
     # installer never reads the game directory or rebuilds this data.
-    files.extend([root / "build/catalog.bin", root / "build/catalog.version"])
+    files.extend([output / "catalog.bin", output / "catalog.version", output / "song-titles.tsv"])
     files = [require_file(path) for path in files]
     resources: list[str] = []
     for index, path in enumerate(files):

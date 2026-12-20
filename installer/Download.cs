@@ -13,61 +13,20 @@ internal static partial class Setup {
     // when the corresponding Mod-private file is missing.
     internal const string WenKaiUrl="https://github.com/lxgw/LxgwWenKaiGB-Lite/releases/download/v1.530/LXGWWenKaiGBLite-Regular.ttf";
     internal const string ChillUrl="https://raw.githubusercontent.com/Warren2060/ChillRoundGothic/v3.750/ttf/ChillRoundGothic_Regular.ttf";
-    // Keep metadata optional and local to the installation. The pinned
-    // revision identifies the supported upstream song-title metadata.
-    const string TitlesUrl="https://raw.githubusercontent.com/liusihang/GTAVI-LocalizationPlus-Translations/d671aac3bab43d956263611add5200e161d666d8/catalog/music/resource.json";
-    const string TitlesHash="90fd77dfb034298e80750c9add182b80d29e3dab353168a18fb6d8214bae592b";
-    internal static byte[] SongTitles(byte[] raw){
-        if(Digest(raw)!="137f88507ba91d3563dea79c6917096987697e91ac80def18a6963cadeb8cbd4")
-            throw new InvalidDataException("曲目表校验失败");
-        var root=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Utf8.GetString(raw));
-        var tracks=(Dictionary<string,object>)root["tracks"];
-        var output=new System.Text.StringBuilder();
-        foreach(var row in tracks.OrderBy(t=>t.Key,StringComparer.Ordinal)){
-            if(!System.Text.RegularExpressions.Regex.IsMatch(row.Key,"^[0-9a-f]{8}$"))continue;
-            var title=(string)((Dictionary<string,object>)row.Value)["title"];
-            int artist=title.IndexOf(" — ",StringComparison.Ordinal);
-            if(artist<=0)continue;
-            output.Append(row.Key).Append('\t').Append(title.Substring(0,artist).Trim()).Append('\n');
-        }
-        var bytes=Utf8.GetBytes(output.ToString());
-        if(Digest(bytes)!=TitlesHash)throw new InvalidDataException("歌名索引校验失败");
-        return bytes;
-    }
-    static byte[] PrepareTitles(Runner runner,Action<string> progress){
-        if(Snapshot(runner.At(Files[TitlesIndex]))==TitlesHash)return null;
-        progress("正在获取上游曲目表…");
-        try{
-            ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-            var req=(HttpWebRequest)WebRequest.Create(TitlesUrl);
-            req.Timeout=10000;req.ReadWriteTimeout=10000;req.UserAgent="LeonidaCue-Installer";
-            using(var response=req.GetResponse())using(var input=response.GetResponseStream()){
-                var data=new byte[113680];
-                int at=0,n;
-                while(at<data.Length&&(n=input.Read(data,at,data.Length-at))>0)at+=n;
-                if(at!=data.Length||input.ReadByte()!=-1)throw new IOException("曲目表大小不符");
-                return SongTitles(data);
-            }
-        }catch(Exception ex){
-            progress("跳过歌名，歌词仍可用。"+ex.GetBaseException().Message);return null;
-        }
-    }
     internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null){
         runner.Stopped();
         if(progress==null)progress=Console.WriteLine;
         string fontWork=null;
         try{
-            byte[] titles=null;
             if(!rollback){
                 runner.CheckHost();CheckState(runner);
-                titles=PrepareTitles(runner,progress);
                 var selected=new List<string>();
                 if(fonts!=null)selected.AddRange(fonts);
                 fontWork=Path.Combine(Path.GetTempPath(),"LeonidaCue-fonts-"+Guid.NewGuid().ToString("N"));
                 selected.AddRange(DownloadMissingFonts(runner,fontWork,progress));
                 fonts=selected.Count==0?null:selected.ToArray();
             }
-            Commit(runner,rollback,false,progress,fonts,titles);
+            Commit(runner,rollback,false,progress,fonts);
         }finally{
             try{if(fontWork!=null&&Directory.Exists(fontWork))Directory.Delete(fontWork,true);}catch(IOException){}catch(UnauthorizedAccessException){}
         }

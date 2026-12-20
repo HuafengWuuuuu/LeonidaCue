@@ -68,10 +68,14 @@ def main() -> None:
         mod = target / "plugins/LeonidaCue"
         catalog = mod / "catalog.bin"
         stamp = mod / "catalog.version"
+        titles = mod / "song-titles.tsv"
         asi = target / "plugins/LeonidaAudioBridge.asi"
         script = target / "scripts/diagnostic.luau"
-        check(catalog.is_file() and stamp.is_file() and asi.is_file() and script.is_file(),
-              "install embeds prebuilt catalog", output)
+        check(catalog.is_file() and stamp.is_file() and titles.is_file() and
+              asi.is_file() and script.is_file(),
+              "install embeds catalog and song titles", output)
+        check(digest(titles) == digest(args.build_dir / "song-titles.tsv"),
+              "installer and staged song titles are identical", output)
         check(stamp.read_text(encoding="utf-8").split()[-1] == digest(catalog),
               "catalog checksum is recorded", output)
 

@@ -31,7 +31,7 @@ def main() -> None:
                  "third_party/VISE-LICENSE.txt", "third_party/Luau-LICENSE.txt"):
         (output / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(PROJECT_ROOT / name, output / name)
-    for name in ("build.py", "common.py", "helper.py", "installer.py"):
+    for name in ("build.py", "common.py", "helper.py", "installer.py", "song_titles.py", "package_manual.py"):
         shutil.copy2(PROJECT_ROOT / "scripts" / name, output / "scripts" / name)
     shutil.copy2(PROJECT_ROOT / "scripts/release_build.py", output / "build.py")
     for source in (PROJECT_ROOT / "installer").glob("*.cs"):

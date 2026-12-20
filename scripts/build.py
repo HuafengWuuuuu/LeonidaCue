@@ -24,6 +24,12 @@ def main() -> None:
         raise RuntimeError("Specify --vise <VISE include directory> or set vise in paths.json")
     cl = find_executable("cl.exe")
     output.mkdir(parents=True, exist_ok=True)
+    if args.release:
+        for name in ("catalog.bin", "catalog.version", "song-titles.tsv"):
+            source=BUILD_DIR/name
+            if not source.is_file():
+                raise RuntimeError(f"缺少发布输入 {source}")
+            shutil.copy2(source,output/name)
     if not args.test_only:
         if not (output / "catalog.bin").is_file() or not (output / "catalog.version").is_file():
             raise RuntimeError("缺少预构建映射表 build/catalog.bin 或 build/catalog.version")
@@ -72,6 +78,7 @@ def main() -> None:
             legacy.unlink()
         shutil.copy2(output / "catalog.bin", plugin)
         shutil.copy2(output / "catalog.version", plugin)
+        shutil.copy2(output / "song-titles.tsv", plugin)
         shutil.copy2(PROJECT_ROOT / "runtime/LeonidaCue.ini", plugin)
         shutil.copy2(PROJECT_ROOT / "runtime/diagnostic.luau", app / "scripts")
         shutil.copy2(PROJECT_ROOT / "third_party/minhook/LICENSE.txt", plugin / "MinHook-LICENSE.txt")

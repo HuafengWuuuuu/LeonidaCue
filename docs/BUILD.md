@@ -14,7 +14,7 @@ python build.py --vise "D:\VISE\include"
 
 ## 开发仓库
 
-只编译插件和安装器时，不需要游戏目录或字幕包。构建使用已经准备好的版本绑定映射表，普通构建不会读取游戏目录，也不会重新生成映射表。
+只编译插件和安装器时，不需要游戏目录或字幕包。构建使用已经准备好的版本绑定映射表和歌名表，普通构建不会读取游戏目录，也不会重新生成映射表。
 
 ```cmd
 python scripts/build.py --plugin-only --vise "D:\VISE\include"
@@ -27,6 +27,7 @@ python scripts/build.py --plugin-only --vise "D:\VISE\include"
 | app | 含 `vise_core.dll`、VISE 配置和 Luau 插件的运行目录 |
 | vise | 包含 vise.h 的 SDK 头文件目录 |
 | catalog | 可选的本地构建目录。发布构建需要其中的 `catalog.bin` 和 `catalog.version` |
+| song-titles.tsv | 由 `scripts/song_titles.py` 生成的公开歌名表，安装器和手动包共用 |
 
 ## 本地测试
 
@@ -42,6 +43,18 @@ python scripts/test.py --installer
 
 ```cmd
 python scripts/catalog.py
+```
+
+歌名表使用固定版本的上游公开曲目元数据生成。安装器和手动包都使用同一份 `song-titles.tsv`，不再在玩家安装时分别下载或转换。
+
+```cmd
+python scripts/song_titles.py
+```
+
+发布构建完成后，手动包必须直接从同一份 `build/app` 生成，不能另行拼装文件。
+
+```cmd
+python scripts/package_manual.py --output "E:\LeonidaCue.local\release\LeonidaCue-manual.zip"
 ```
 
 - `--replay` 额外读取本机构建目录里的 `replay.txt`。

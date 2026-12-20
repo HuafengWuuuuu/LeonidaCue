@@ -50,7 +50,7 @@ internal static partial class Setup {
     }
     static Dictionary<int,byte[]> Payload(Runner runner){
         var data=new Dictionary<int,byte[]>();
-        var resources=new Dictionary<int,int>{{0,1},{1,2},{2,3},{3,4},{4,5},{5,6},{6,12},{7,14},{8,9},{9,10}};
+        var resources=new Dictionary<int,int>{{0,1},{1,2},{2,3},{3,4},{4,5},{5,6},{6,12},{7,14},{8,9},{9,10},{10,26}};
         foreach(var resource in resources){
             // Existing settings, comments and encoding are left byte-for-byte intact.
             if(resource.Value==4 && File.Exists(runner.At(Files[resource.Value])))continue;
@@ -150,7 +150,7 @@ internal static partial class Setup {
         return String.Join("|",files.Select(n=>File.Exists(runner.At(n))?Hash(runner.At(n)):"-")
             .Concat(entries.Select(path=>Path.GetFileName(path)+"="+Hash(path))));
     }
-    static void Commit(Runner runner,bool rollback,bool remove,Action<string> progress,string[] fonts=null,byte[] titles=null){
+    static void Commit(Runner runner,bool rollback,bool remove,Action<string> progress,string[] fonts=null){
         runner.Stopped();
         string dir=runner.At(Store);
         Safe(dir);
@@ -173,7 +173,6 @@ internal static partial class Setup {
             string id=Guid.NewGuid().ToString("N"),work=Path.Combine(dir,"work-"+id);
             var journal=new Journal{Target=runner.Root,Parent=previous,Removal=remove,Items=new List<Entry>()};
             var data=remove?new Dictionary<int,byte[]>():Payload(runner);
-            if(!remove&&titles!=null)data[TitlesIndex]=titles;
             if(!remove&&fonts!=null)ImportFonts(runner,data,fonts);
             try{
                 string script=runner.At(Files[2]);
