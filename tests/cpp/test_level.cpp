@@ -430,7 +430,7 @@ static void checkMusic(){
     }
     x.range.distance=100;
     auto select=[&](U expected){
-        live.contests[0]={}; // unrelated distance cases, no shared history
+        live.focus[0]={}; // unrelated distance cases, no shared history
         x.ticket.quiet=y.ticket.quiet=false;
         live.chooseBroadcast(opts);
         assert(live.leaders[0]==expected&&live.leaders[1]==0);
@@ -494,6 +494,54 @@ static void checkMusic(){
     assert(!w.pull(song,34,1642).count);
     std::cout<<"PASS radio and music receiver only, delayed pairing, isolation and expiry\n";
 }
+static void checkBroadcastFocus(U kind){
+    Live live;
+    cue::Entry first{},other{};
+    first.kind=other.kind=kind;first.first=101;other.first=202;
+    if(kind==3){first.track=101;other.track=202;}
+    auto& a=live.states[1];auto& b=live.states[2];
+    a.station=11;b.station=22;a.match=&first;b.match=&other;
+    auto step=[&](P now,bool lyric,U expected,U distance=300,float power=.01f){
+        live.trace.now=now;
+        std::vector<Live::Ticket*> rows;
+        for(auto* s:{&a,&b}){
+            bool text=s==&b||lyric;
+            s->monitor=s->advanced=s->broadcastAt=now;
+            s->broadcastPower=s==&a?power:.03f;
+            s->rangeStation=s->station;s->rangeControl=s->control;
+            s->rangeAt=distance==NA?0:now;
+            s->range={s==&a?distance:600,1,0,1};
+            auto limit=Live::distanceLimit(live.thresholds[kind],s->range.distance);
+            auto token=text?(s==&b?2ull:now<6000?1ull:3ull):0ull;
+            s->run=s==&a?10:20;
+            s->ticket.quiet=!s->accept(token,now,{s->broadcastPower,1},limit,live.leaders[kind-2]==(s==&a?1:2));
+            s->lineToken=token;
+            if(!text)continue;
+            s->polled=now;s->ticket.line.kind=kind;s->ticket.line.token=token;
+            rows.push_back(&s->ticket);
+        }
+        live.chooseBroadcast(rows);
+        if(live.leaders[kind-2]!=expected)
+            std::cerr<<"kind "<<kind<<" t="<<now<<" owner="<<live.leaders[kind-2]<<" expected "<<expected<<'\n';
+        assert(live.leaders[kind-2]==expected);
+        assert(b.ticket.quiet==(expected==1));
+        if(lyric)assert(a.ticket.quiet==(expected==2));
+        if(!lyric&&expected==1)assert(rows.size()==1&&rows.front()->quiet);
+    };
+    // Near A has lyrics at 1-3 and 6-7 seconds. Louder B must not fill
+    // the break, even when both ranges are temporarily unavailable.
+    for(P now=1000;now<7000;now+=50)
+        step(now,now<3000||now>=6000,1,now>=2000&&now<6500?NA:300);
+    // A falls below threshold during the break, without a priority change.
+    for(P now=7000;now<8000;now+=50)step(now,false,1,300,.000001f);
+    step(8000,false,2,300,.000001f);
+    // A valid slot with a different song cannot inherit the previous lock.
+    if(kind==3)other.track=303;else other.first=303;
+    step(8050,true,1);
+    // A moves away. A brief pass is ignored, a sustained approach wins.
+    for(P now=8100;now<=8500;now+=50)step(now,false,now==8500?2:1,1200);
+    std::cout<<"PASS broadcast "<<kind<<" across cues, interlude, lost distance, distance release and slot reuse\n";
+}
 static void checkStationHold(){
     Live live;
     cue::Entry radio{};radio.kind=2;
@@ -514,19 +562,21 @@ static void checkStationHold(){
     step(1000,false,1);
     for(P now=1050;now<=1500;now+=50)step(now,now%100!=0,1);
     for(P now=1550;now<1950;now+=50)step(now,true,1);
-    step(1950,true,2);
-    step(2000,false,2);
+    step(1950,true,1); // a louder station alone cannot take over
+    step(2000,true,2,true);
     b.station=33;step(2050,false,1);
     step(2100,true,2,true);
     for(auto p:{&a,&b}){
         p->rangeAt=2150;p->rangeStation=p->station;p->rangeControl=p->control;
         p->range={p==&a?100u:300u,1,0,1};
     }
-    step(2150,true,1);
-    a.range.distance=500;a.range.nativeAt=2000;
-    step(2200,true,1); // stale observation must not bypass the hold
-    a.range.nativeAt=2199;
-    step(2250,true,2);
+    step(2150,true,2); // a small change alone does not cause oscillation
+    b.range.distance=1200;
+    for(P now=2200;now<=3000;now+=50){
+        a.rangeAt=b.rangeAt=now;
+        a.range.nativeAt=now==2550?2000:now; // stale range interrupts the vote
+        step(now,true,now==3000?1:2);
+    }
     std::cout<<"PASS station oscillation, sustained challenge, identity reuse, immediate mute and distance\n";
 }
 static void continuity(){
@@ -646,6 +696,6 @@ int main(int argc,char** argv){
         assert(!s.accept(2,1600,{.001f,1},farLimit,true));
     }
     continuity();
-    checkStationHold();
+    checkStationHold();checkBroadcastFocus(2);checkBroadcastFocus(3);
     checkEnergy();checkPolicy();checkIntegration();checkMusic();
 }

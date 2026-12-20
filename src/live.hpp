@@ -123,23 +123,27 @@ struct Live {
     // Keep both groups independent. A gap in the leading song does not
     // authorize lyrics from a background station. No new UI ticket here.
     std::array<U,2> leaders{NA,NA};
-    // Debounce only a change of station. Never hold an expired ticket.
-    struct Contest {
-        U station{},pending{};
-        P since{},last{};
-        bool hold(U current,U challenger,P now,bool closer){
-            if(!current||current!=station||!challenger||current==challenger||closer){
-                pending=0;return false;
-            }
-            if(pending!=challenger||now-last>150){
-                since=now;pending=challenger;
-            }
-            last=now;
-            if(now-since<400)return true;
-            pending=0;return false;
+    // Decoder indices can rotate or be reused. Songs have a native track;
+    // a radio clip is identified by its catalog timeline, not just a station.
+    struct Content {
+        U station{},track{},first{};
+        bool operator==(const Content&)const=default;
+        static Content of(const Source& s){
+            if(!s.station||!s.match)return {};
+            auto& e=*s.match;
+            return {s.station,e.track,e.kind==3&&e.track?0:e.first};
         }
     };
-    Contest contests[2]{};
+    struct Focus {
+        Content current{},pending{};
+        P last{},since{},poll{};
+        bool challenge(Content next,P now){
+            if(next!=pending||now-poll>150){pending=next;since=now;}
+            poll=now;
+            return now-since>=400;
+        }
+    };
+    std::array<Focus,2> focus{};
     // Centimetres. The F11 setting is a near-field base. A change of range
     // must not reset the broadcast binding, user revision or release timer.
     static level::Settings distanceLimit(level::Settings base,U cm){
@@ -203,30 +207,60 @@ struct Live {
         }
         std::array<U,2> best=loud;
         for(U k=0;k<2;k++)if(complete[k]&&count[k]>1)best[k]=nearby[k];
-        bool held[2]{};
+        bool held[2]{},reserved[2]{},changed[2]{};
         for(U k=0;k<2;++k){
-            auto& vote=contests[k];
-            auto prior=states.find(leaders[k]);
-            U incumbent=0;
-            if(prior!=states.end()&&competing(prior->second)&&prior->second.match->kind==k+2)
-                incumbent=prior->second.station;
-            U next=best[k]==NA?0:states.at(best[k]).station;
-            bool closer=incumbent&&complete[k]&&nearest[k]<prior->second.range.distance;
-            if(vote.hold(incumbent,next,trace.now,closer)){
-                held[k]=true;
-                if(vote.since==trace.now){
-                    cue::Choice id;id.kind=k+2;id.station=next;
-                    trace.event("station_wait",id,best[k],incumbent);
-                }
-                best[k]=leaders[k];
+            auto& f=focus[k];
+            U owner=NA;
+            if(f.current.station)for(auto& [j,s]:states){
+                if(!s.match||s.match->kind!=k+2||Content::of(s)!=f.current||!competing(s))continue;
+                if(j==leaders[k]){owner=j;break;}
+                if(stronger(j,owner,k))owner=j;
             }
-            vote.station=best[k]==NA?0:states.at(best[k]).station;
+            if(owner!=NA){
+                f.last=trace.now;
+                if(owner==best[k]){f.pending={};continue;}
+                // A real change of proximity can displace a continuing
+                // programme. Use the existing distance curve and 3 dB onset
+                // margin; never switch just because the other meter peaked.
+                const auto& old=states.at(owner);
+                const auto& next=states.at(best[k]);
+                auto penalty=[](U cm){return distanceLimit(level::Settings{},cm).distanceDb;};
+                bool closer=complete[k]&&penalty(old.range.distance)-penalty(nearest[k])>=3.f;
+                if(!closer)f.pending={};
+                if(!closer||!f.challenge(Content::of(next),trace.now)){
+                    held[k]=true;best[k]=owner;
+                    continue;
+                }
+                trace.event("closer_content",next.ticket.line,best[k],owner);
+            }else if(auto it=states.find(leaders[k]);it!=states.end()&&f.current.station){
+                const auto& s=it->second;
+                f.pending={};
+                // Protect a short read gap, or a weak advancing line still
+                // under notification grace. This cannot issue a new ticket.
+                if(s.match&&s.match->kind==k+2&&Content::of(s)==f.current&&
+                   s.advanced&&trace.now-s.advanced<=145){
+                    const bool weak=s.polled==trace.now&&s.ticket.noticeAdvancing&&
+                        !s.ticket.noticeGap&&s.ticket.deadline>trace.now;
+                    const bool missing=!s.broadcastAt||trace.now-s.broadcastAt>120||
+                        (s.polled==trace.now&&s.ticket.noticeGap);
+                    if((weak&&trace.now-f.last<400)||(missing&&trace.now-f.last<150)){
+                        reserved[k]=held[k]=true;best[k]=leaders[k];
+                        continue;
+                    }
+                }
+            }
+            f={};
+            if(best[k]!=NA){
+                f.current=Content::of(states.at(best[k]));
+                changed[k]=f.current.station!=0;
+                f.last=trace.now;
+            }
         }
         // Keep the historical range_lead metric as a loudness-only baseline.
         for(auto& [j,s]:states){
             if(!s.match||s.match->kind<2||s.match->kind>3)continue;
             U k=s.match->kind-2;
-            s.deferred=held[k]&&loud[k]==j;
+            s.deferred=held[k]&&best[k]!=j;
             s.farther=complete[k]&&count[k]>1&&competing(s)&&s.range.distance>nearest[k];
             if(!s.rangeAt||s.rangeAt!=trace.now||!trace.f)continue;
             auto c=s.ticket.line;
@@ -236,7 +270,7 @@ struct Live {
             P detail=(P(r.total)<<16)|(P(r.missing)<<8)|r.positive;
             trace.event(loud[k]==j?"range_lead":"range_other",c,j,(detail<<32)|r.distance);
             if(count[k]>1&&competing(s))trace.event("range_reason",c,j,r.reason);
-            if(best[k]==j&&complete[k]&&count[k]>1)
+            if(best[k]==j&&best[k]==nearby[k]&&complete[k]&&count[k]>1)
                 trace.event("distance_pick",c,j,loud[k]);
         }
         Ticket* winner[2]{};
@@ -244,8 +278,8 @@ struct Live {
             if(best[k]!=NA){
                 auto& s=states.at(best[k]);
                 winner[k]=&s.ticket;
-                levels[k+2]=s.broadcastAt==trace.now?db(s.displayPower):-121;
-                if(best[k]!=leaders[k]){
+                if(!reserved[k])levels[k+2]=s.broadcastAt==trace.now?db(s.displayPower):-121;
+                if(best[k]!=leaders[k]||changed[k]){
                     cue::Choice id;id.kind=k+2;id.track=s.match->track;id.station=s.station;
                     trace.event(k?"music_lead":"radio_lead",id,best[k],bits(s.broadcastPower));
                 }
@@ -262,7 +296,7 @@ struct Live {
                 t->noticeGap=true;
                 t->quiet=true;++suppressed;
                 if(!t->secondary||t->farther!=farther||t->deferred!=deferred)
-                    trace.event(deferred?"station_pending":farther?"not_nearest":"not_loudest",t->line);
+                    trace.event(deferred?"content_held":farther?"not_nearest":"not_loudest",t->line);
                 t->deferred=deferred;
                 t->farther=farther;
                 t->secondary=true;
@@ -745,7 +779,7 @@ struct Live {
         }
     }
     P nextRange{},nextGroupId{};
-    struct Roster {std::array<U,3> ids{};P id{};};
+    struct Roster {std::array<U,3> ids{};P id{};U distance=NA;P at{};};
     std::array<Roster,16> roster{};
     // Same handle lookup used by the game's speech-context native (1.0.2.1).
     // Run only on the script tick. No new hook and no guessed voice/position join.
@@ -807,6 +841,8 @@ struct Live {
     }
     struct PedVote {
         P current{},challenge{},since{},last{},group{};
+        P turnUntil{};
+        U slot=NA;
         std::array<P,3> overlap{};
         // No wait for a new sentence. Only a *still eligible* incumbent can
         // require another speaker to demonstrate a sustained advantage.
@@ -852,8 +888,11 @@ struct Live {
         std::vector<Member> members;
         std::vector<Unit> units;
         U prior=NA;
+        bool below=false;
         for(auto& [j,s]:states){
             auto& t=s.ticket;
+            if(t.line.kind==1&&t.quiet&&!t.done&&s.groupId==pedVote.group&&grouped(s)&&
+               std::find(options.begin(),options.end(),&t)!=options.end())below=true;
             if(!selectable(t,trace.now)||std::find(options.begin(),options.end(),&t)==options.end()){
                 s.distant=false;continue;
             }
@@ -877,14 +916,23 @@ struct Live {
             if(t.line.token==pedVote.current){prior=index;u.current=true;}
             members.push_back({&s,j,index});
         }
-        if(units.empty()){pedVote={};return;}
-        // A second member can already be mid-sentence when the first leaves.
-        // Never transfer protection on roster identity alone across a new turn.
+        // Preserve a verified conversation through a short turn-taking pause.
+        // Only a fresh roster can block a new line. Never synthesize speech
+        // or renew the reservation from the roster itself.
+        const Roster* turn=pedVote.slot<roster.size()?&roster[pedVote.slot]:nullptr;
+        if(!turn||turn->id!=pedVote.group||trace.now>=pedVote.turnUntil||
+           turn->distance==NA||!turn->at||trace.now-turn->at>250)turn=nullptr;
         if(prior==NA&&pedVote.group)for(auto& m:members){
             if(units[m.index].group!=pedVote.group)continue;
             P token=m.s->ticket.line.token;
-            if(std::find(pedVote.overlap.begin(),pedVote.overlap.end(),token)==pedVote.overlap.end())continue;
+            if(!turn&&std::find(pedVote.overlap.begin(),pedVote.overlap.end(),token)==pedVote.overlap.end())continue;
             prior=m.index;units[prior].current=true;pedVote.current=token;break;
+        }
+        if(prior==NA&&below)pedVote.turnUntil=0;
+        if(units.empty()){
+            if(trace.now>=pedVote.turnUntil)pedVote={};
+            else pedVote.current=pedVote.challenge=0;
+            return;
         }
         auto louder=[&](U i,U other){
             if(other==NA)return true;
@@ -907,6 +955,18 @@ struct Live {
         U best=nearest;
         if(unknown!=NA&&(best==NA||(units[best].measured&&units[unknown].measured&&
                 louder(unknown,best))))best=unknown;
+        if(prior==NA&&turn&&!below){
+            if(nearest==NA||units[nearest].cm+50>turn->distance){
+                for(auto& m:members){
+                    auto& s=*m.s;
+                    if(!s.distant)trace.event("turn_wait",s.ticket.line,m.j,pedVote.group);
+                    s.ticket.quiet=s.distant=true;++suppressed;
+                }
+                pedVote.current=pedVote.challenge=0;
+                return;
+            }
+            best=nearest;
+        }
         if(prior!=NA&&prior!=best){
             auto& next=units[best];auto& old=units[prior];
             if(next.cm!=NA&&old.cm!=NA&&next.cm!=old.cm){
@@ -963,12 +1023,18 @@ struct Live {
                 picks[slot]=next;
             }
         }
+        if(pedVote.group!=units[best].group)pedVote.turnUntil=0;
         pedVote.group=units[best].group;
         pedVote.overlap={};
         U n=0;
         for(auto& m:members){
             auto& s=*m.s;
             bool skip=std::find(picks.begin(),picks.end(),m.index)==picks.end();
+            if(!skip&&pedVote.group&&s.ticket.deadline>trace.now&&s.pedToken==s.ticket.line.token&&
+               s.pedAt&&trace.now-s.pedAt<=120&&s.volume.visible){
+                pedVote.slot=s.groupSlot;
+                pedVote.turnUntil=trace.now+level::releaseMs;
+            }
             if(!skip&&n<pedVote.overlap.size())pedVote.overlap[n++]=s.ticket.line.token;
             if(skip){
                 if(!s.distant)trace.event("party_wait",s.ticket.line,m.j,
@@ -1015,6 +1081,7 @@ struct Live {
                 if(!snap.ready||!snap.groups[i].state){roster[i]={};continue;}
                 std::sort(ids.begin(),ids.end());
                 if(!roster[i].id||ids!=roster[i].ids)roster[i]={ids,++nextGroupId};
+                roster[i].distance=snap.nearest[i];roster[i].at=trace.now;
             }
             trace.event("npc_scan",{},(snap.issues<<8)|snap.seen,
                         (P(snap.incomplete)<<32)|(P(snap.pairs)<<16)|snap.speakers);
@@ -1103,6 +1170,7 @@ struct Live {
             if(now-it->second.last>600){pedpos::watch(it->first,0);it=states.erase(it);}else ++it;
         if(!subject.a){
             ui->clearPed(trace);
+            focus={};leaders={NA,NA};
             for(auto& [j,s]:states)s.run=0;
         }
         applyLevels(options,subject);

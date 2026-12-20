@@ -336,7 +336,7 @@ public:
         bool resume{},quiet{},secondary{},farther{},deferred{};
         uint64_t party{},actor{};
         char letter{};
-        bool named{},scannerRoute{},noticeGap{},noticeAdvancing{};
+        bool named{},scannerRoute{},noticeGap{},noticeAdvancing{},noticeSent{};
         void applyRoute(Choice& copy)const{
             constexpr std::string_view generic="~警务语音:~s~";
             if(copy.kind||!scannerRoute||!copy.text.starts_with("~HC_0x"))return;
@@ -439,9 +439,13 @@ private:
                 const auto until=trace.now+(n.end-n.position);
                 const bool aligned=old.sameBroadcast(n,until);
                 if(n.token!=c.token&&!aligned)continue;
-                if(p->noticeAdvancing&&aligned&&n.position>c.position){
+                // A continuing ticket has already passed the playback reset
+                // checks. Its game clock may advance slower than wall time.
+                // The 40 ms alignment test still applies to decoder changes.
+                if(p->noticeAdvancing&&(n.token==c.token||aligned)&&n.position>c.position){
                     old.clockProof=trace.now;
                     old.until=std::min(old.until,until);
+                    old.line.position=n.position;
                 }else if(!p->noticeGap)stop=true;
             }
             if(stop)continue;
@@ -572,6 +576,12 @@ public:
             // frames to a new ticket while the original toast is still alive.
             const auto remaining=end-trace.now;
             constexpr uint32_t minTailMs=200;
+            // A cancelled broadcast returning for only its tail should not
+            // pop a second toast. Original short lines still get a first show.
+            if(c.kind>=2&&p->noticeSent&&display.notification(c.kind)&&
+               !notifying(c.token)&&remaining<400){
+                p->done=true;trace.event("notice_tail",c,0,remaining);continue;
+            }
             if(!keep&&!presenting(c.token)&&remaining<minTailMs&&
                (remaining<30||(c.end>c.start&&c.end-c.start>2*minTailMs))){
                 const bool continuation=display.notification(c.kind)&&std::any_of(
@@ -630,6 +640,7 @@ public:
         customManager=s.manager;
         display.publish(std::move(overlay),trace.now,&originals);
         syncNotifications(std::move(noticeRows),options,originals,trace);
+        for(auto p:options)if(p->line.kind>=2&&notifying(p->line.token))p->noticeSent=true;
         if(display.notification(1)){
             // Reserve the NPC slots for successfully dispatched toasts, even
             // if their source vanishes. Dispatch alone does not prove visibility.

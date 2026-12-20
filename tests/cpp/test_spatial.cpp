@@ -40,6 +40,46 @@ static void checkNearest(){
     live.chooseParty({});
     assert(!live.pedVote.current);
 }
+static void checkConversationGap(){
+    auto scenario=[](U distance,bool recycled,bool below,P gap,bool stay){
+        Live live;
+        auto& a=live.states[1];auto& b=live.states[2];auto& reply=live.states[3];
+        live.roster[1].id=51;live.roster[2].id=53;
+        auto speech=[&](Live::Source& s,U token,U slot,U cm){
+            auto& c=s.ticket.line;
+            c.kind=1;c.token=s.pedToken=token;c.end=5000;
+            s.pedPower=.01;s.pedAt=live.trace.now;s.volume.visible=true;
+            live.noteGroup(s,{"npc_unique",slot,100+token,cm,cm});
+            auto& r=live.roster[slot];r.at=live.trace.now;r.distance=cm;
+        };
+        live.trace.now=1000;
+        speech(a,1,1,400);a.ticket.deadline=1100;
+        live.chooseParty({&a.ticket});
+        live.trace.now=1110;live.chooseParty({});
+        live.trace.now=1000+gap;
+        live.roster[1].at=live.trace.now;
+        if(recycled)live.roster[1].id=60;
+        speech(b,2,2,distance);
+        std::vector<Live::Ticket*> options{&b.ticket};
+        if(below){
+            speech(reply,3,1,400);reply.ticket.quiet=true;
+            options.push_back(&reply.ticket);
+        }
+        live.chooseParty(options);
+        assert(b.ticket.quiet==stay);
+        if(stay){
+            live.trace.now+=50;b.ticket.quiet=false;
+            speech(reply,3,1,400);live.chooseParty({&b.ticket,&reply.ticket});
+            assert(live.pedVote.current==3&&b.ticket.quiet&&!reply.ticket.quiet);
+        }
+    };
+    scenario(430,false,false,700,true);
+    scenario(320,false,false,700,false);
+    scenario(430,true,false,700,false);
+    scenario(430,false,true,700,false);
+    scenario(430,false,false,1050,false);
+    std::cout<<"PASS verified NPC turn gap, closer challenger, roster reuse, threshold and expiry\n";
+}
 static void checkSoloRows(){
     Live live;live.trace.now=3000;
     live.roster[1].id=91;live.roster[2].id=92;
@@ -280,7 +320,7 @@ static void distanceGate(){
 }
 int main(){
     distanceGate();
-    checkSoloRows();checkNearest();checkTurnTaking();
+    checkSoloRows();checkNearest();checkTurnTaking();checkConversationGap();
     // Fake image only. Exercise the exact read-only code used in production.
     P b=P(VirtualAlloc(nullptr,0xac00000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     assert(b);

@@ -117,6 +117,29 @@ struct FakeUI {
             notices.clearPed(clock);
             assert(packets.size()==7&&!notices.presenting(62));
             std::cout<<"PASS native toast meter loss, decoder rollover, station vote, replacement and reset\n";
+            // At 247.604s the audio clock had fallen behind wall time by
+            // 163 ms. A weak but advancing poll and recovery 377 ms later
+            // must not issue another toast, or move its original deadline.
+            packets.clear();
+            sample(246375,172,7,1261221,99486,101482);
+            sample(247550,172,7,1261221,100510,101482);
+            auto weakLyric=[&](P time,U pos){
+                song.line.position=pos;song.quiet=song.noticeAdvancing=true;
+                clock.now=123456789+time;notices.tick(opts,clock);
+            };
+            weakLyric(247604,100553);
+            weakLyric(247760,100700);
+            weakLyric(247920,100825);
+            sample(247981,172,7,1261221,100899,101482);
+            assert(packets.size()==1&&notices.presenting(172)&&song.deadline==123456789+248371);
+            sample(248380,172,7,1261221,101219,101482);
+            assert(packets.size()==2&&!notices.presenting(172));
+            sample(249000,173,7,1261222,101500,102500);
+            song.quiet=true;song.noticeAdvancing=false;clock.now+=450;notices.tick(opts,clock);
+            assert(packets.size()==4&&!notices.presenting(173));
+            sample(249650,173,7,1261222,102150,102500);
+            assert(song.done&&packets.size()==4);
+            std::cout<<"PASS one lyric toast through weak signal with game-clock drift\n";
             packets.clear();
             auto broadcast=[&](P time,U token,U cue,U pos,U end,bool weak=false,bool rebind=false){
                 if(token!=radio.line.token)radio={line};

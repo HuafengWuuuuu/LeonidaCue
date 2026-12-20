@@ -186,7 +186,7 @@ struct Recorder final:cue::EventTap {
         result=U(collect(out,dir));stopping=true;
         drain(out);out.checkpoint();savedFrames=out.frames;
         std::ofstream info(dir/"session.json");
-        info<<"{\"mod\":\"0.8.32-test.1\",\"rate\":48000,\"frames\":"<<out.frames
+        info<<"{\"mod\":\"0.8.32-test.2\",\"rate\":48000,\"frames\":"<<out.frames
             <<",\"valid_frames\":"<<out.valid<<",\"signal\":"<<out.signal<<",\"dropped\":"<<dropped.load()
             <<",\"error\":"<<result.load()<<"}\n";
         info.close();if(!info)result=ERROR_WRITE_FAULT;
