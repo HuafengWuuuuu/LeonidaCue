@@ -35,22 +35,23 @@ local function show_notice(text, seconds)
     if not vise.gameui then return nil end
     local g = vise.gameui
     local body = plain_notification(text)
-    local duration = math.max(1, tonumber(seconds) or 1)
+    -- VISE takes fractional seconds. Zero requests the game's default time.
+    if not seconds or seconds <= 0 then return nil end
+    local duration = math.min(60, seconds)
     local id
-    if type(g.notice) == "function" then
-        local ok, value = pcall(g.notice, "toast", "", body, nil, duration)
-        if ok and type(value) == "number" and value > 0 then id = value end
-        if not id then
-            ok, value = pcall(g.notice, "toast", "", body, {seconds = duration})
-            if ok and type(value) == "number" and value > 0 then id = value end
-        end
-    elseif type(g.notice) == "table" and type(g.notice.show) == "function" then
-        local ok, value = pcall(g.notice.show, "toast", "", body, {seconds = duration})
-        if ok and type(value) == "number" and value > 0 then id = value end
-    elseif type(g.hud) == "function" then
+    if type(g.hud) == "function" then
         local ok, value = pcall(g.hud, 11, "", body, nil, duration)
         if ok and type(value) == "number" and value > 0 then id = value end
-    elseif type(g.hud) == "table" and type(g.hud.show) == "function" then
+    end
+    if not id and type(g.notice) == "function" then
+        local ok, value = pcall(g.notice, "toast", "", body, nil, duration)
+        if ok and type(value) == "number" and value > 0 then id = value end
+    end
+    if not id and type(g.notice) == "table" and type(g.notice.show) == "function" then
+        local ok, value = pcall(g.notice.show, "toast", "", body, {seconds = duration})
+        if ok and type(value) == "number" and value > 0 then id = value end
+    end
+    if not id and type(g.hud) == "table" and type(g.hud.show) == "function" then
         local ok, value = pcall(g.hud.show, "toast", "", body, {seconds = duration})
         if ok and type(value) == "number" and value > 0 then id = value end
     end
@@ -62,29 +63,27 @@ local function show_notice(text, seconds)
 end
 
 local function update_native_notifications(packet)
-    if type(packet) ~= "table" then return end
+    if type(packet) ~= "table" or type(packet.items) ~= "table" then return end
     local active = {}
-    if type(packet.items) == "table" then
-        for _, item in packet.items do
-            if type(item) == "table" and item.token ~= nil then
-                local key = tostring(item.token)
-                active[key] = true
-                local text = tostring(item.text or "")
-                local old = native_notices[key]
-                if not old or old.text ~= text then
-                    if old then cancel_notice(old.id) end
-                    native_notices[key] = {
-                        id = show_notice(text, item.seconds),
-                        text = text,
-                    }
-                end
-            end
+    for _, item in ipairs(packet.items) do
+        if type(item) == "table" and item.token ~= nil then
+            active[tostring(item.token)] = item
         end
     end
-    for key, entry in native_notices do
-        if not active[key] then
+    -- Retire outgoing toasts before adding replacements to the game's queue.
+    for key, entry in pairs(native_notices) do
+        if not active[key] or active[key].text ~= entry.text then
             cancel_notice(entry.id)
             native_notices[key] = nil
+        end
+    end
+    for _, item in ipairs(packet.items) do
+        local key = type(item) == "table" and tostring(item.token)
+        if key and active[key] and not native_notices[key] then
+            local ms = tonumber(item.remainingMs)
+            local seconds = ms and ms / 1000 or tonumber(item.seconds)
+            local id = show_notice(item.text, seconds)
+            if id then native_notices[key] = { id = id, text = item.text } end
         end
     end
 end

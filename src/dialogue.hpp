@@ -68,12 +68,15 @@ class NativeDialogue {
         uint64_t token{};
         unsigned kind{};
         std::string text;
-        uint32_t seconds{};
+        uint32_t remainingMs{};
         bool operator==(const NotificationRow& other)const{
             return token==other.token&&kind==other.kind&&text==other.text;
         }
     };
     std::vector<NotificationRow> notifications_;
+    bool notifying(uint64_t token)const{
+        return std::any_of(notifications_.begin(),notifications_.end(),[&](const auto& n){return n.token==token;});
+    }
 
     static std::string json(const std::string& value){
         std::string out;
@@ -92,19 +95,19 @@ class NativeDialogue {
     }
     void publishNotifications(const std::vector<NotificationRow>& rows){
         if(rows==notifications_)return;
-        notifications_=rows;
         if(!host_||!host_->emit_event)return;
         std::string payload="{\"items\":[";
         for(size_t i=0;i<rows.size();++i){
             if(i)payload+=',';
             payload+="{\"token\":"+std::to_string(rows[i].token)+
                 ",\"kind\":"+std::to_string(rows[i].kind)+
-                ",\"seconds\":"+std::to_string(rows[i].seconds)+
+                ",\"remainingMs\":"+std::to_string(rows[i].remainingMs)+
                 ",\"text\":\""+json(rows[i].text)+"\"}";
         }
         payload+="]}";
         static constexpr std::string_view event="leonida.caption.notification";
-        host_->emit_event(host_->ctx,{event.data(),event.size()},{payload.data(),payload.size()},0);
+        if(host_->emit_event(host_->ctx,{event.data(),event.size()},{payload.data(),payload.size()},0)==VISE_OK)
+            notifications_=rows;
     }
 
     void log(std::string_view message) const {
@@ -400,7 +403,7 @@ public:
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool confirmed(uint64_t token) const {return (contains(token)&&own_->seen&&!own_->retiring)||
         (display.presenting(token)&&display.visible(token));}
-    bool presenting(uint64_t token) const {return (contains(token)&&!own_->retiring)||display.presenting(token);}
+    bool presenting(uint64_t token) const {return (contains(token)&&!own_->retiring)||display.presenting(token)||notifying(token);}
     // A single native row can carry independent timed lines. Keep order stable
     // across scans; rebuild only on membership change, never on clock updates.
     void tick(std::vector<Ticket*>& options,cue::Trace& trace){
@@ -478,6 +481,7 @@ public:
             return kind<display.anchors.size()&&(hudLanes&(1u<<kind))&&display.anchors[kind].custom;
         };
         std::vector<Choice> nextLines;
+        std::vector<NotificationRow> noticeRows;
         uint32_t duration=0;
         std::vector<Ticket> nextPed;
         std::optional<uint64_t> admitting; // zero is the ungrouped pool
@@ -528,7 +532,7 @@ public:
             p->applyRoute(line);
             if(!display.showSpeaker&&line.kind!=3)
                 line.text=CaptionDisplay::bodyText(line);
-            size_t combined=custom?bytes:bytes+line.text.size()+(bytes?3:0);
+            size_t combined=(custom||notification)?bytes:bytes+line.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
                 p->waiting=true;continue;
@@ -544,18 +548,19 @@ public:
                 if(c.kind==1)customPed.push_back(*p);
                 continue;
             }
-            if(notification)continue;
+            if(notification){
+                // Cue offsets use the audio clock. Only the ticket deadline
+                // shares the monotonic clock used by trace.now.
+                const auto ms=uint32_t(end-trace.now);
+                noticeRows.push_back({c.token,c.kind,nextLines.back().text,ms});
+                if(!notifying(c.token))trace.event("notice_submit",c,0,ms);
+                continue;
+            }
             duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-trace.now));
         }
         // Split only after the common priority, timing, party and duplicate checks.
         customManager=s.manager;
         display.publish(std::move(overlay),trace.now);
-        std::vector<NotificationRow> noticeRows;
-        for(const auto& line:nextLines)if(display.notification(line.kind)){
-            auto remaining=line.end>trace.now?uint64_t(line.end)-trace.now:1u;
-            noticeRows.push_back({line.token,line.kind,line.text,
-                uint32_t(std::max<uint64_t>(1,(remaining+999u)/1000u))});
-        }
         publishNotifications(noticeRows);
         std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
         std::erase_if(nextLines,[&](auto& c){return display.notification(c.kind);});

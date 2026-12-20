@@ -38,6 +38,37 @@ struct FakeUI {
         assert(ui.own_->retiring&&ui.own_->last_removal);
         put(m+12,0u);put(m+0x5c,0u);ui.tick(v,log);assert(!ui.own_);
         {
+            std::vector<std::string> packets;
+            vise_host_api_v1 api{};
+            api.ctx=&packets;
+            api.emit_event=[](void* ctx,vise_str_view_t name,vise_str_view_t payload,U){
+                assert(std::string_view(name.data,name.len)=="leonida.caption.notification");
+                static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
+                return VISE_OK;
+            };
+            NativeDialogue notices(&api);notices.base_=P(mem);
+            notices.display.anchors[2].notification=notices.display.anchors[3].notification=true;
+            cue::Trace clock;clock.now=123456789;
+            NativeDialogue::Ticket song{line},radio{line};
+            song.line.kind=3;song.line.token=150;song.line.position=69443;song.line.end=72580;
+            radio.line.kind=2;radio.line.token=126;radio.line.position=202;radio.line.end=2280;
+            std::vector<NativeDialogue::Ticket*> opts{&song};
+            notices.tick(opts,clock);
+            assert(!notices.own_&&notices.presenting(150)&&packets.size()==1);
+            assert(packets.back().find("\"remainingMs\":3137")!=std::string::npos);
+            clock.now+=100;notices.tick(opts,clock);
+            assert(packets.size()==1); // same line, no countdown resubmission
+            radio.deadline=clock.now+375;
+            opts.push_back(&radio);notices.tick(opts,clock);
+            assert(packets.size()==2&&packets.back().find("\"remainingMs\":375")!=std::string::npos);
+            assert(packets.back().find("\"remainingMs\":3037")!=std::string::npos);
+            clock.now+=375;notices.tick(opts,clock);
+            assert(packets.size()==3&&!notices.presenting(126)&&notices.presenting(150));
+            clock.now+=2662;notices.tick(opts,clock);
+            assert(packets.size()==4&&packets.back()=="{\"items\":[]}"&&!notices.presenting(150));
+            std::cout<<"PASS native notification timeline, overlap, deadline and cancellation\n";
+        }
+        {
             NativeDialogue split(nullptr);split.base_=P(mem);
             split.display.anchors[1].custom=true;
             split.display.anchors[3].custom=true;

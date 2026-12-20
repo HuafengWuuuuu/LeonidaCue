@@ -13,7 +13,10 @@ def test():
     vm = LuaRuntime()
     vm.execute('''
     vise = {
-        events = {on = function(event, callback) receive = callback end},
+        events = {on = function(event, callback)
+            if event == "leonida.caption.notification" then notices = callback
+            elseif event == "leonida.bridge.status" then receive = callback end
+        end},
         ui = {
             on_hud = function(callback) draw = callback end,
             window = function(title, callback) callback() end,
@@ -28,6 +31,28 @@ def test():
     end
     ''')
     vm.execute((lc.PROJECT / 'runtime/diagnostic.luau').read_text(encoding="utf-8-sig"))
+    vm.execute('''
+    local times, removed = {}, {}
+    vise.gameui = {
+        hud = function(kind, title, body, picture, seconds)
+            assert(kind == 11 and picture == nil)
+            table.insert(times, seconds)
+            return #times
+        end,
+        cancel = function(id) table.insert(removed, id) end
+    }
+    local song = { token = 1, text = "歌词", remainingMs = 3137 }
+    local radio = { token = 2, text = "广播", remainingMs = 375 }
+    notices({items={song}})
+    song.remainingMs = 3037
+    notices({items={radio,song}})
+    assert(#times == 2 and times[1] == 3.137 and times[2] == 0.375)
+    notices({items={song}})
+    assert(#removed == 1 and removed[1] == 2 and #times == 2)
+    notices({items={}})
+    assert(#removed == 2 and removed[2] == 1)
+    ''')
+    print("PASS notification fractional duration, independent cancellation and no restart")
     bridge = (lc.PROJECT / 'src/bridge.cpp').read_text(encoding="utf-8-sig")
     fmt = next(line for line in bridge.splitlines() if 'sprintf_s(buf,R"(' in line and '"threshold"' in line)
     payload = json.loads(re.sub(r'%[0-9.l]*[udfxs]', '0', fmt.split('R"(')[1].split(')"')[0]))

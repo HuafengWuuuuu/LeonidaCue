@@ -310,6 +310,21 @@ int main(){
     auto refresh=[&]{
         assert(d.setPanel(r.panelModel("ready")));drawFrame();return d.geometry(r.mouse.pos);
     };
+    for(bool testing:{true,false}){
+        r.testMode=testing;
+        auto f=refresh();
+        float width=0,right=f.panel.x;
+        int n=0;
+        for(auto& hit:f.controls){
+            if(hit.action!=Speaker&&hit.action!=Reset&&hit.action!=Diagnostics&&hit.action!=Layout)continue;
+            auto b=hit.area;
+            if(!n)width=b.w;
+            assert(b.w==width&&b.x>right&&b.x+b.w<f.panel.x+f.panel.w);
+            assert(f.hit(b.x+b.w/2,b.y+b.h/2,0).action==hit.action);
+            right=b.x+b.w;++n;
+        }
+        assert(n==(testing?4:3));
+    }
     auto press=[&](menu::Action action,int index=0,float fraction=.5f){
         auto frame=refresh();
         auto it=std::find_if(frame.controls.begin(),frame.controls.end(),[&](auto h){return h.action==action&&h.index==index;});
