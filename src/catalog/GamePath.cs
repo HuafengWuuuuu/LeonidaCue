@@ -60,9 +60,12 @@ internal sealed partial class Catalog {
         string json=Path.Combine(app,"launcher-config.json");
         var runner=new DirectoryInfo(app);
         bool bin=runner.Parent!=null&&runner.Name.Equals("bin",StringComparison.OrdinalIgnoreCase);
-        if(larp&&bin){
+        // LMB keeps its config in the launcher root and may rename the runtime
+        // executable, so I offer lmb.toml independently of larp.exe.
+        if(bin){
+            if(!vodka)yield return LmbTomlPath(runner.Parent.FullName);
             string file=Path.Combine(runner.Parent.FullName,"game-dir.txt");
-            if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
+            if(larp && File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
         }
         // Bundles may keep their game path next to the selected launcher
         // while loading VISE several directories below it. Prefer local data.
@@ -73,6 +76,7 @@ internal sealed partial class Catalog {
             if(!dir.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase)&&
                !dir.FullName.StartsWith(limit.FullName.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))break;
             yield return VodkaPath(dir.FullName);
+            yield return LmbTomlPath(dir.FullName);
             string file=Path.Combine(dir.FullName,"game-dir.txt");
             if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
             yield return dir.FullName;

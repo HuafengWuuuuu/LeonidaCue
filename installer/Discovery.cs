@@ -26,7 +26,9 @@ internal sealed partial class Runner {
         // VISE has been removed. CheckHost still rejects incomplete installs.
         if(!core&&!vodka&&!larp&&!Directory.Exists(Path.Combine(dir,".leonida-install"))&&
            !(exact&&File.Exists(Path.Combine(dir,Setup.Files[3]))))return null;
-        return new Runner(dir,vodka?"VODKA":larp?"LARP":"VISE",scope,exe);
+        string parent=Path.GetDirectoryName(dir);
+        string kind=vodka?"VODKA":(File.Exists(Path.Combine(parent??dir,"lmb.toml"))?"LMB":larp?"LARP":"VISE");
+        return new Runner(dir,kind,scope,exe);
     }
     // Validate the architecture without loading any code from the selected directory.
     static bool IsModule(string path){

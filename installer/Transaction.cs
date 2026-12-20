@@ -133,7 +133,7 @@ internal static partial class Setup {
     }
     static string HostState(Runner runner){
         var files=new[]{"vodka.exe","larp.exe","vodka-launcher.exe","launcher-config.json","vise.ini","vise_core.dll",
-            "xinput1_4.dll","plugins/vise-luau.asi","bindings.ini","../game-dir.txt","../options.ini"};
+            "xinput1_4.dll","plugins/vise-luau.asi","bindings.ini","../game-dir.txt","../options.ini","../lmb.toml"};
         // Include the launcher's own entry files in the read-only integrity check.
         var entries=Directory.EnumerateFiles(runner.Root,"launch.*").OrderBy(p=>p,StringComparer.OrdinalIgnoreCase);
         return String.Join("|",files.Select(n=>File.Exists(runner.At(n))?Hash(runner.At(n)):"-")

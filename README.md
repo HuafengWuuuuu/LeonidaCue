@@ -64,10 +64,13 @@ Mod 通过游戏原生接口和内部播放数据，找到正在播放的音频�
 |---|---|
 | VODKA | `vodka.exe` 所在目录 |
 | LARP | `larp.exe` 所在的 `bin` 目录 |
+| LMB（larp-more-better） | 启动器根目录；VISE 位于其 `bin` 子目录 |
 
 安装完成后，启动器目录下应当包含 `vise_core.dll`、`plugins` 和 `profiles` 等文件及文件夹。
 
 > VISE 完整安装包已包含所需的 Luau 插件，无需单独安装。
+>
+> LMB 0.7 及以上的游戏目录保存在启动器根目录的 `lmb.toml` 中，安装器会读取其中的 `[meta] game_dir`；旧版 LMB 的 `game-dir.txt` 仍然兼容。
 
 ### 第二步　安装 Leonida Cue Native
 

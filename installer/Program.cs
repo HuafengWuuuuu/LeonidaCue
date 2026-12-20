@@ -51,13 +51,24 @@ internal sealed partial class Runner {
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"vodka","larp","vodka-launcher","larp-launcher","LeonidaCatalog","game_scarlett_master"};
         if(SelectedExe!=null)names.Add(Path.GetFileNameWithoutExtension(SelectedExe));
         foreach(string exe in Directory.EnumerateFiles(Root,"*.exe"))names.Add(Path.GetFileNameWithoutExtension(exe));
+        // LMB keeps its launcher above the VISE bin directory, so I include
+        // that root when lmb.toml identifies this installation.
+        string launcherRoot=null;
+        if(Kind=="LMB"){
+            var parent=Directory.GetParent(Root);
+            if(parent!=null){
+                launcherRoot=parent.FullName;
+                foreach(string exe in Directory.EnumerateFiles(launcherRoot,"*.exe"))names.Add(Path.GetFileNameWithoutExtension(exe));
+            }
+        }
         int self=Process.GetCurrentProcess().Id;
         foreach(string name in names){
             foreach(var proc in Process.GetProcessesByName(name))using(proc){
                 if(proc.Id==self)continue;
                 string path;
                 try{path=proc.MainModule.FileName;}catch(InvalidOperationException){continue;}
-                if(String.Equals(path,SelectedExe,StringComparison.OrdinalIgnoreCase)||path.StartsWith(Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase) || name=="game_scarlett_master")
+                if(String.Equals(path,SelectedExe,StringComparison.OrdinalIgnoreCase)||path.StartsWith(Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase) ||
+                   (launcherRoot!=null && path.StartsWith(launcherRoot.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)) || name=="game_scarlett_master")
                     throw new IOException("请先退出游戏和所选启动器。 "+name);
             }
         }
