@@ -374,6 +374,9 @@ int main(){
         d.showTitle=false;assert(d.songText(song)==song.text);
         d.showTitle=true;d.titles.announced=202;
         assert(d.songText(song)==song.text);
+        d.titles.announced=(uint64_t(0x12345678)<<32)|101u;
+        d.anchors[3].notification=true;
+        assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
     }
     auto togglePanel=[&](){r.controls(true,true);r.controls(true,false);};
     r.live.selected=0;
