@@ -30,9 +30,10 @@ public:
         titles.update(now,showTitle&&enabled(3),station,track);
     }
     std::string songText(const cue::Choice& c)const{
-        // The title tracker stores a station+track composite key.  A cue
-        // carries only the track ID, so compare the low 32-bit track portion.
-        if(c.kind!=3||!showTitle||!enabled(3)||uint32_t(titles.announced)!=c.track)return c.text;
+        // The cue already represents the currently admitted song.  Look up
+        // its native track ID directly instead of requiring a separate
+        // announcement timer, which can be reset by a brief receiver gap.
+        if(c.kind!=3||!showTitle||!enabled(3))return c.text;
         auto it=titles.names.find(c.track);
         if(it==titles.names.end())return c.text;
         int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,it->second.data(),int(it->second.size()),nullptr,0,nullptr,nullptr);
