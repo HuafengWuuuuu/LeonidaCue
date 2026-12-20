@@ -1,5 +1,6 @@
 #pragma once
 #include "dialogue.hpp"
+#include "brief.hpp"
 #include "level.hpp"
 #include "ped_position.hpp"
 namespace lc {
@@ -7,6 +8,7 @@ struct Live {
     using Ticket=NativeDialogue::Ticket;
     cue::Catalog catalog;
     cue::Trace trace;
+    BriefProbe brief;
     std::unique_ptr<NativeDialogue> ui;
     struct Radio {
         U station{},track{},control=NA,ms=NA,duration{};
@@ -104,6 +106,30 @@ struct Live {
         {level::initial}, {-37}, {level::initial}, {-40}
     }};
     std::array<level::Settings,4> thresholds=defaults;
+    std::filesystem::path levelsPath;
+    void configureLevels(const std::filesystem::path& file){
+        levelsPath=file;thresholds=defaults;
+        static const wchar_t* db[]={L"PoliceDb",L"NpcDb",L"RadioDb",L"MusicDb"};
+        static const wchar_t* enabled[]={L"PoliceEnabled",L"NpcEnabled",L"RadioEnabled",L"MusicEnabled"};
+        for(unsigned i=0;i<4;++i){
+            int value=GetPrivateProfileIntW(L"Levels",db[i],thresholds[i].db,file.c_str());
+            if(value>=-90&&value<=0)thresholds[i].db=value;
+            int on=GetPrivateProfileIntW(L"Levels",enabled[i],thresholds[i].enabled?1:0,file.c_str());
+            thresholds[i].enabled=on!=0;
+            ++thresholds[i].revision;
+        }
+    }
+    bool saveLevels()const{
+        if(levelsPath.empty())return true;
+        static const wchar_t* db[]={L"PoliceDb",L"NpcDb",L"RadioDb",L"MusicDb"};
+        static const wchar_t* enabled[]={L"PoliceEnabled",L"NpcEnabled",L"RadioEnabled",L"MusicEnabled"};
+        std::wstring text=L"[Levels]\r\n";
+        for(unsigned i=0;i<4;++i){
+            text+=db[i];text+=L"="+std::to_wstring(thresholds[i].db)+L"\r\n";
+            text+=enabled[i];text+=thresholds[i].enabled?L"=1\r\n":L"=0\r\n";
+        }
+        return CaptionDisplay::writeConfig(levelsPath,text);
+    }
     U selected{};
     static int db(float power){
         return int(std::round(10*std::log10(std::max(1e-12f,power))));
@@ -302,6 +328,24 @@ struct Live {
                 t->secondary=true;
             }else t->secondary=false;
         }
+    }
+    void updateTitle(bool playing){
+        auto& d=ui->display;
+        // Missing audio evidence during pause or a clock discontinuity must
+        // never grant a new title, even if a station is still tuned.
+        if(playing&&d.enabled(3)&&d.showTitle){
+            auto it=states.find(leaders[1]);
+            if(it!=states.end()){
+                auto& s=it->second;
+                if(s.match&&s.match->kind==3&&s.match->track&&s.station&&
+                   s.monitor==trace.now&&s.broadcastAt==trace.now&&s.displayPower>0&&
+                   std::isfinite(s.displayPower)&&competing(s)){
+                    d.observeMusic(trace.now,s.station,s.match->track);
+                    return;
+                }
+            }
+        }
+        d.observeMusic(trace.now,0,0);
     }
     bool positionAttempted{};
     U hookStatus=99,measured{},suppressed{},unknown{};
@@ -1156,7 +1200,10 @@ struct Live {
             }
 #endif
         }
-        if(diagnostics)ui->display.drainHud(trace);
+        if(diagnostics){
+            ui->display.drainHud(trace);
+            if(trace.f)brief.poll(base,now,[](P p,auto& v){return read(p,v);},trace);
+        }
         Handle subject{};
         std::vector<Ticket*> options;
         if(one(0x6f9a64f38e2b40a7ull)==0&&one(0xe140157f368c1995ull)!=1){
@@ -1174,6 +1221,7 @@ struct Live {
             for(auto& [j,s]:states)s.run=0;
         }
         applyLevels(options,subject);
+        updateTitle(subject.a!=0);
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){

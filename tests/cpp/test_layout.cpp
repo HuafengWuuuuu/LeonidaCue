@@ -105,7 +105,7 @@ int main(){
             assert(bitmap.render(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a));
             BITMAP info{};
             assert(GetObjectW(bitmap.image,sizeof info,&info));
-            assert(info.bmWidth==2*w&&info.bmHeight==2*h);
+            assert(info.bmWidth==Bitmap::samples(px)*w&&info.bmHeight==Bitmap::samples(px)*h);
             assert(pixels.size()==size_t(w)*h*4&&w<=1024&&h<=1024);
             int soft=0,outline=0,body=0,head=0;
             for(size_t p=0;p<pixels.size();p+=4){
@@ -259,9 +259,11 @@ int main(){
                 {102,L"路人 B: 你们准备去哪里？",5,0xffacde},{103,L"路人 C: 好。",5,0x94efb2}};
             assert(layer.paint(api,hud,a,lines,false,b));
             auto old=layer.seats;
+            auto first=layer.rasters.front(),third=layer.rasters.back();
             lines.erase(lines.begin()+1);
             std::reverse(lines.begin(),lines.end());
             assert(layer.paint(api,hud,a,lines,false,b));
+            assert(layer.rasters.front()==third&&layer.rasters.back()==first);
             assert(layer.seats[0].top==old[2].top&&layer.seats[0].left==old[2].left);
             assert(layer.seats[1].top==old[0].top&&layer.seats[1].left==old[0].left);
             lines.push_back({104,L"路人 D: 出发！"});
@@ -290,15 +292,89 @@ int main(){
         assert(CaptionDisplay::readable(copy)=="调度中心: 收到。");
         assert(CaptionDisplay::format(copy,100).rgb==0xffd16a);
     }
+    {
+        std::vector<Box> placed;
+        for(int h:{60,270,60,60}){
+            Box b{300,540.f-h/2,900,float(h)};
+            int shift=avoidOverlap(b,1080,placed,0);
+            assert(avoidOverlap(b,1080,{},shift)==shift);
+            b.y+=shift;
+            assert(b.y>=0&&b.y+b.h<=1080);
+            for(auto old:placed)assert(old.y+old.h<=b.y||b.y+b.h<=old.y);
+            placed.push_back(b);
+        }
+    }
     Runtime r;
     r.root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
     auto dir=r.root/L"plugins/LeonidaCue";
     assert(fs::create_directories(dir));
+    auto resources=fs::path(__FILE__).parent_path().parent_path().parent_path()/L"third_party/fonts";
+    wchar_t configured[4096]{};
+    auto size=GetEnvironmentVariableW(L"LEONIDA_TEST_FONTS",configured,4096);
+    if(size&&size<4096)resources=configured;
+    fs::create_directories(dir/L"fonts");
+    const wchar_t* fontFiles[]={L"MiSans.ttf",L"MicrosoftYaHeiUI.ttf",L"SimSun.ttf",
+        L"LXGWWenKaiGBLite-Regular.ttf",L"ChillRoundGothic-Regular.ttf",
+        L"Custom1.ttf",L"Custom2.ttf",L"Custom3.ttf",L"Custom4.ttf",
+        L"Custom5.ttf",L"Custom6.ttf",L"Custom7.ttf",L"Custom8.ttf"};
+    for(auto name:fontFiles)if(fs::is_regular_file(resources/name))
+        fs::copy_file(resources/name,dir/L"fonts"/name);
+    std::ofstream(dir/L"song-titles.tsv",std::ios::binary)<<"00000065\t歌曲一\n000000ca\tTrack B\n";
     r.configure();
     auto& d=r.live.ui->display;
+    {
+        std::vector<uint8_t> prior,pixels;
+        for(int slot=0;slot<13;++slot){
+            if(slot>=5&&!fs::is_regular_file(resources/fontFiles[slot]))continue;
+            Typeface style;d.fonts.select(style,slot);
+            assert(style.slot==slot);
+            Bitmap bitmap;int w,h;
+            assert(bitmap.render(L"路人：欢迎来到海边！",32,940,1,w,h,pixels,0,0xffffff,style));
+            if(slot>=3&&!d.fonts.faces[slot].file.empty()){
+                wchar_t actual[LF_FACESIZE]{};
+                assert(GetTextFaceW(bitmap.dc,LF_FACESIZE,actual));
+                assert(!_wcsicmp(actual,style.family.data()));
+            }
+            if(slot&&!d.fonts.faces[slot].file.empty()&&!d.fonts.faces[slot-1].file.empty())assert(pixels!=prior);
+            prior=pixels;
+            if(slot>=5)continue;
+            int prev=0;
+            for(int weight:{400,500,600,700,800}){
+                style.weight=weight;
+                assert(Bitmap{}.render(L"街边的对话",32,940,1,w,h,pixels,0,0xffffff,style));
+                int ink=0;
+                for(size_t j=0;j<pixels.size();j+=4)ink+=pixels[j]*pixels[j+3]/255;
+                assert(ink>prev);prev=ink;
+            }
+        }
+        Typeface style;style.outline=0;style.ink=2;style.weight=400;
+        int w,h;
+        assert(Bitmap{}.render(L"路人：你好",32,940,1,w,h,pixels,3,0x00ffff,style));
+        bool cyan=false,gold=false;
+        for(size_t i=0;i<pixels.size();i+=4)if(pixels[i+3]>200){
+            cyan|=pixels[i]==0&&pixels[i+1]==255&&pixels[i+2]==255;
+            gold|=pixels[i]==255&&pixels[i+1]==212&&pixels[i+2]==105;
+        }
+        assert(cyan&&gold);
+        std::cout<<"PASS five font choices, private face selection, separate body and label colors\n";
+    }
     assert(!d.connect(&host,{}));
     assert(d.connect(&host,api)&&!d.ready());
     drawFrame();assert(d.ready()&&!draws);
+    {
+        assert(d.showTitle&&d.titles.names.at(101)==L"歌曲一");
+        cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
+        d.titles.announced=101;
+        d.anchors[3].custom=true;
+        assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
+        d.anchors[3].custom=false;d.anchors[3].notification=true;
+        assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
+        d.anchors[3].notification=false;
+        assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
+        d.showTitle=false;assert(d.songText(song)==song.text);
+        d.showTitle=true;d.titles.announced=202;
+        assert(d.songText(song)==song.text);
+    }
     auto togglePanel=[&](){r.controls(true,true);r.controls(true,false);};
     r.live.selected=0;
     togglePanel();
@@ -333,8 +409,36 @@ int main(){
         float x=box.x+fraction*box.w,y=box.y+box.h/2;
         r.pointer(frame,x,y,true);r.pointer(frame,x,y,false);
     };
+    assert(weightStep(100)==400&&weightStep(445)==400&&weightStep(647)==600&&weightStep(900)==800);
+    press(Filter);
     press(Threshold,3);assert(r.live.thresholds[3].db==-45);
     press(Reset);assert(r.live.thresholds[3].db==Live::defaults[3].db);
+    for(auto& value:r.live.thresholds)assert(!value.enabled);
+    press(Threshold,1,0.6f);
+    Live check;check.configureLevels(dir/L"Levels.ini");
+    assert(check.thresholds[1].db==-36);
+    for(auto& value:check.thresholds)assert(!value.enabled);
+    press(Filter);
+    press(Category,1);press(Label,2);
+    press(SongTitle,3);assert(!d.showTitle);
+    CaptionDisplay settings;settings.configure(dir/L"Display.ini");assert(!settings.showTitle);
+    press(SongTitle,3);assert(d.showTitle);
+    assert(!settings.enabled(1)&&settings.enabled(0)&&!settings.speaker(2)&&settings.speaker(1)&&settings.speaker(3));
+    settings.fonts.clear();
+    press(Category,1);press(Label,2);
+    auto lockFile=[&](const wchar_t* file){
+        HANDLE h=CreateFileW((dir/file).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        assert(h!=INVALID_HANDLE_VALUE);return h;
+    };
+    auto locked=lockFile(L"Display.ini");
+    press(SongTitle,3);assert(d.showTitle&&r.layout.message==3);
+    press(Speaker);assert(d.showSpeaker&&r.layout.message==3);
+    press(Label,1);assert(d.speaker(1)&&r.layout.message==3);
+    press(Category,2);assert(d.enabled(2)&&r.layout.message==3);
+    CloseHandle(locked);
+    locked=lockFile(L"Levels.ini");
+    press(Threshold,1);assert(r.live.thresholds[1].db==-36&&r.layout.message==4);
+    CloseHandle(locked);
     press(Speaker);assert(!d.showSpeaker);
     for(unsigned i=0;i<4;++i){
         auto withLabel=CaptionDisplay::example(i,true);
@@ -379,6 +483,17 @@ int main(){
     press(Redo);press(Redo);assert(style==enlarged);
     press(Select,0);press(Undo);assert(r.live.selected==2&&style.scale==125);
     press(Redo);assert(style==enlarged);
+    press(FaceStep,1);press(FaceStep,1);press(Weight,0,.75f);press(Outline,0,.75f);press(InkColor,5);
+    assert(style.type.slot==2&&style.type.weight==700&&style.type.ink==5&&style.type.outline==4.5f);
+    auto before=d.anchors;
+    press(ApplyType);
+    for(int i=0;i<4;++i){
+        assert(d.anchors[i].type==style.type&&d.anchors[i].custom==before[i].custom);
+        assert(d.anchors[i].scale==before[i].scale&&d.anchors[i].x==before[i].x);
+    }
+    press(Undo);assert(d.anchors==before);
+    press(Redo);assert(d.anchors[1].type.slot==2);
+    press(FaceStep,1);assert(style.type.slot==3&&d.anchors[1].type.slot==2);
     press(Save);
     CaptionDisplay reload;reload.configure(dir/L"Display.ini");
     assert(!r.layout.active&&reload.anchors==d.anchors&&reload.anchors[2].scale>125);
@@ -386,7 +501,10 @@ int main(){
     press(Undo);assert(style.custom);
     press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);
-    press(Layout);press(Reset);togglePanel();
+    press(Layout);press(Reset);locked=lockFile(L"Display.ini");
+    togglePanel();assert(r.layout.active&&r.panel&&r.layout.message==3);
+    CloseHandle(locked);togglePanel();
+    reload.configure(dir/L"Display.ini");
     assert(!r.layout.active&&!r.panel&&reload.anchors==d.anchors);
     togglePanel();
     r.testMode=true;r.audioError=12;
@@ -435,6 +553,8 @@ int main(){
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
     d.drainHud(hudTrace);assert(journal.events.size()==6&&journal.events.back()=="hud_hide");
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);
-    fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(r.root);
+    d.fonts.clear();reload.fonts.clear();
+    for(auto name:fontFiles)fs::remove(dir/L"fonts"/name);
+    fs::remove(dir/L"song-titles.tsv");fs::remove(dir/L"fonts");fs::remove(dir/L"Levels.ini");fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(r.root);
     std::cout<<"PASS in-game HUD, mouse drag, resize, sliders, controls, Chinese alpha, reuse, save/cancel and fallback\n";
 }

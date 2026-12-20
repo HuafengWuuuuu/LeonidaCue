@@ -73,3 +73,6 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Optional offline font fixtures
+/third_party/fonts/*.ttf

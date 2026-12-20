@@ -9,14 +9,24 @@ using System.Web.Script.Serialization;
 
 internal static partial class Setup {
     // Only these paths may be changed. Backup manifests never provide filesystem paths.
-    internal const int PackIndex=7;
-    internal static readonly string[] Files={
+    internal static readonly string[] Files=new string[]{
         "plugins/LeonidaCue/LeonidaCatalog.exe","plugins/LeonidaCue/MinHook-LICENSE.txt",
         "scripts/diagnostic.luau","plugins/LeonidaAudioBridge.asi","plugins/LeonidaCue/LeonidaCue.ini",
         "plugins/LeonidaCue/LICENSE.txt","plugins/LeonidaCue/THIRD_PARTY_NOTICES.md",
         "plugins/LeonidaCue/pack.zh-Hans.zip","plugins/LeonidaCue/Display.ini",
-        "plugins/LeonidaCue/catalog.bin","plugins/LeonidaCue/catalog.version"
-    };
+        "plugins/LeonidaCue/catalog.bin","plugins/LeonidaCue/catalog.version",
+        "plugins/LeonidaCue/fonts/LXGWWenKaiGBLite-Regular.ttf","plugins/LeonidaCue/fonts/LXGWWenKaiGBLite-OFL.txt",
+        "plugins/LeonidaCue/fonts/ChillRoundGothic-Regular.ttf","plugins/LeonidaCue/fonts/ChillRoundGothic-OFL.txt"
+    }.Concat(Enumerable.Range(1,8).Select(n=>"plugins/LeonidaCue/fonts/Custom"+n+".ttf"))
+     .Concat(new[]{"plugins/LeonidaCue/fonts/MiSans.ttf",
+                  "plugins/LeonidaCue/fonts/MicrosoftYaHeiUI.ttf",
+                  "plugins/LeonidaCue/fonts/SimSun.ttf",
+                  "plugins/LeonidaCue/song-titles.tsv"}).ToArray();
+    internal const int MiSansFontIndex=23;
+    internal const int YaHeiFontIndex=24;
+    internal const int SimSunFontIndex=25;
+    const int TitlesIndex=26;
+    const int UserFonts=15;
     const string Store=".leonida-install";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
     internal static string Hash(string path){
@@ -38,19 +48,19 @@ internal static partial class Setup {
         if(Directory.Exists(path))throw new IOException("文件路径被目录占用 "+path);
         return File.Exists(path)?Hash(path):null;
     }
-    static Dictionary<int,byte[]> Payload(Runner runner,string pack){
+    static Dictionary<int,byte[]> Payload(Runner runner){
         var data=new Dictionary<int,byte[]>();
-        for(int i=0;i<=6;i++){
+        var resources=new Dictionary<int,int>{{0,1},{1,2},{2,3},{3,4},{4,5},{5,6},{6,12},{7,14},{8,9},{9,10}};
+        foreach(var resource in resources){
             // Existing settings, comments and encoding are left byte-for-byte intact.
-            if(i==4 && File.Exists(runner.At(Files[i])))continue;
-            using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("file"+i))
+            if(resource.Value==4 && File.Exists(runner.At(Files[resource.Value])))continue;
+            using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("file"+resource.Key))
             using(var m=new MemoryStream()){
-                if(s==null||s.Length==0)throw new IOException("安装文件不完整 "+Files[i]);
-                s.CopyTo(m);data[i]=m.ToArray();
+                if(s==null||s.Length==0)throw new IOException("安装文件不完整 "+Files[resource.Value]);
+                s.CopyTo(m);
+                data[resource.Value]=m.ToArray();
             }
         }
-        if(pack!=null && Snapshot(runner.At(Files[PackIndex]))!=Catalog.PackHash)data[PackIndex]=null;
-
         return data;
     }
     public class Entry {
@@ -132,14 +142,14 @@ internal static partial class Setup {
         Point(dir,"pending","");
     }
     static string HostState(Runner runner){
-        var files=new[]{"vodka.exe","larp.exe","vodka-launcher.exe","launcher-config.json","vise.ini","vise_core.dll",
+        var files=new[]{"launcher-config.json","vise.ini","vise_core.dll",
             "xinput1_4.dll","plugins/vise-luau.asi","bindings.ini","../game-dir.txt","../options.ini"};
         // Include the launcher's own entry files in the read-only integrity check.
         var entries=Directory.EnumerateFiles(runner.Root,"launch.*").OrderBy(p=>p,StringComparer.OrdinalIgnoreCase);
         return String.Join("|",files.Select(n=>File.Exists(runner.At(n))?Hash(runner.At(n)):"-")
             .Concat(entries.Select(path=>Path.GetFileName(path)+"="+Hash(path))));
     }
-    static void Commit(Runner runner,string pack,bool rollback,bool remove,string game,Action<string> progress){
+    static void Commit(Runner runner,bool rollback,bool remove,Action<string> progress,string[] fonts=null,byte[] titles=null){
         runner.Stopped();
         string dir=runner.At(Store);
         Safe(dir);
@@ -161,34 +171,33 @@ internal static partial class Setup {
             CheckState(runner);
             string id=Guid.NewGuid().ToString("N"),work=Path.Combine(dir,"work-"+id);
             var journal=new Journal{Target=runner.Root,Parent=previous,Removal=remove,Items=new List<Entry>()};
-            var data=remove?new Dictionary<int,byte[]>():Payload(runner,pack);
+            var data=remove?new Dictionary<int,byte[]>():Payload(runner);
+            if(!remove&&titles!=null)data[TitlesIndex]=titles;
+            if(!remove&&fonts!=null)ImportFonts(runner,data,fonts);
             try{
                 string script=runner.At(Files[2]);
                 if(File.Exists(script)&&!File.ReadAllText(script).Contains("leonida.bridge.status"))
                     throw new IOException("diagnostic.luau 属于其他程序，已保留原文件。请先确认文件归属。");
                 if(remove){
                     // Disable the ASI first. Keep both user INIs and unrelated files.
-                    foreach(int i in new[]{3,2,0,1,5,6,7,9,10}){
+                    foreach(int i in new[]{3,2,0,1,5,6,7,9,10,11,12,13,14,TitlesIndex}){
                         string old=Snapshot(runner.At(Files[i]));
                         if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old});
                     }
                 }else{
-                    if(!runner.Indexed()){
-                        progress("正在准备字幕映射表…");
-                        Directory.CreateDirectory(work);
-                        Catalog.Generate(pack??runner.At(Files[PackIndex]),game,work,progress);
-                        data[9]=data[10]=null;
-                    }else progress("已校验现有字幕映射表，直接复用。");
+                    if(data.ContainsKey(9)&&data.ContainsKey(10))progress("正在校验预构建字幕映射表…");
+                    else if(!runner.Indexed())throw new IOException("安装包缺少预构建映射表。");
+                    else progress("已校验现有字幕映射表，直接复用。");
                     foreach(var pair in data.OrderBy(p=>p.Key==3?Files.Length:p.Key)){
                         int i=pair.Key;
                         string old=Snapshot(runner.At(Files[i]));
-                        string next=i==PackIndex?Catalog.PackHash:i>=9?Hash(Path.Combine(work,Path.GetFileName(Files[i]))):Digest(pair.Value);
+                        string next=Digest(pair.Value);
                         if(old!=next)journal.Items.Add(new Entry{Index=i,Before=old,After=next});
                     }
                 }
                 if(journal.Items.Count==0)return;
                 progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");
-                try{Apply(runner,dir,id,work,pack,data,journal);}
+                try{Apply(runner,dir,id,work,data,journal);}
                 catch{
                     // Only discard staging for a transaction that was never
                     // committed or has already been completely recovered.
@@ -212,7 +221,7 @@ internal static partial class Setup {
             }
         }
     }
-    static void Apply(Runner runner,string dir,string id,string work,string pack,Dictionary<int,byte[]> data,Journal journal){
+    static void Apply(Runner runner,string dir,string id,string work,Dictionary<int,byte[]> data,Journal journal){
         string host=HostState(runner),folder=Path.Combine(dir,id);
         Directory.CreateDirectory(folder);
         // Stage and validate every replacement and backup before touching the first live file.
@@ -224,11 +233,7 @@ internal static partial class Setup {
                 if(Hash(stem+".bak")!=item.Before)throw new IOException("备份校验失败 "+dest);
             }
             if(journal.Removal)continue;
-            if(item.Index>=9)File.Move(Path.Combine(work,Path.GetFileName(dest)),stem+".new");
-            else if(item.Index==PackIndex){
-                using(var src=new FileStream(pack,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-                using(var dst=new FileStream(stem+".new",FileMode.CreateNew,FileAccess.Write))src.CopyTo(dst);
-            }else File.WriteAllBytes(stem+".new",data[item.Index]);
+            File.WriteAllBytes(stem+".new",data[item.Index]);
             if(Hash(stem+".new")!=item.After)throw new IOException("暂存校验失败 "+dest);
         }
         File.WriteAllText(Path.Combine(folder,"manifest.json"),new JavaScriptSerializer().Serialize(journal),Utf8);

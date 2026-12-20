@@ -14,7 +14,7 @@ python build.py --vise "D:\VISE\include"
 
 ## 开发仓库
 
-只编译插件、索引工具和安装器时，无需游戏数据和字幕包。
+只编译插件和安装器时，不需要游戏目录或字幕包。构建使用已经准备好的版本绑定映射表。
 
 ```cmd
 python scripts/build.py --plugin-only --vise "D:\VISE\include"
@@ -24,14 +24,13 @@ python scripts/build.py --plugin-only --vise "D:\VISE\include"
 
 | 键 | 目录要求 |
 | --- | --- |
-| game | 包含 game_scarlett_master.exe、audio.rpf 和 data.rpf 的游戏目录 |
-| app | 含 vodka.exe 或 larp.exe 且已安装 VISE 与 Luau 的运行目录 |
+| app | 含 `vise_core.dll`、VISE 配置和 Luau 插件的运行目录 |
 | vise | 包含 vise.h 的 SDK 头文件目录 |
-| pack | 测试用 `pack.zh-Hans.zip` 的完整路径。留空时使用已安装的字幕包 |
+| catalog | 可选的本地构建目录。发布构建需要其中的 `catalog.bin` 和 `catalog.version` |
 
 ## 本地测试
 
-回归测试针对 Windows x64、游戏 1.0.2.1、VODKA 或 LARP 以及 VISE。测试依赖本机游戏和上游字幕包。安装器测试在临时目录里模拟升级和回滚。
+回归测试针对 Windows x64、VISE 前置和预构建映射表。安装器测试在临时目录里模拟 DLL-first 发现、安装、卸载和回滚。
 
 ```cmd
 python -m pip install -r requirements-dev.txt
@@ -52,11 +51,11 @@ python scripts/install.py --list
 python scripts/install.py --target "D:\Games\VODKA\app" --verify-only
 ```
 
-确认目标无误后去掉 `--verify-only` 即可安装并生成映射表。改为 `--uninstall` 可卸载并保留设置，`--rollback` 可回退上一次操作。省略 `--target` 时优先使用配置中的 `app`。可用 `--pack` 指定本地原始字幕包。安装器保留已有设置，并在写入前校验目标和安装文件。
+确认目标无误后去掉 `--verify-only` 即可安装。改为 `--uninstall` 可卸载并保留设置，`--rollback` 可回退上一次操作。省略 `--target` 时优先使用配置中的 `app`。安装器只需要 VISE 目录或其中的 `vise_core.dll`，并在写入前校验目标和安装文件。
 
 ## 导出源码
 
-运行 `python scripts/export.py --staging` 创建独立的临时源码目录。正式导出时使用 `python scripts/export.py --version X.Y.Z` 指定版本，目标为 `<仓库名>.local/release/LeonidaCue-X.Y.Z`。已有目录不会被覆盖。导出内容不含测试数据、游戏文件、字幕包或索引。
+运行 `python scripts/export.py --staging` 创建独立的临时源码目录。正式导出时使用 `python scripts/export.py --version X.Y.Z` 指定版本，目标为 `<仓库名>.local/release/LeonidaCue-X.Y.Z`。已有目录不会被覆盖。导出内容不含测试数据、游戏文件、字幕包或映射表，发布构建时由维护者从受控构建目录提供预构建映射表。
 
 只需用 CMake 编译 ASI 时，可安装 CMake 3.20 或更高版本并执行以下命令。
 

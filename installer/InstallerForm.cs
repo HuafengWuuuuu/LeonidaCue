@@ -58,12 +58,13 @@ internal sealed class InstallerForm:Form {
     }
     readonly string last=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LeonidaCue","runner.txt");
     readonly Label status,packInfo,gameInfo,indexInfo,badge;
-    readonly Button go,undo,remove,zip;
+    readonly Button go,undo,remove;
     readonly ProgressBar progress;
     readonly ToolTip hints=new ToolTip();
     Runner Target;
     bool busy;
-    string pack;
+    string[] fonts;
+    readonly Button importFonts;
 
     internal InstallerForm(){
         Text="Leonida Cue Native  ·  安装管理";
@@ -81,10 +82,10 @@ internal sealed class InstallerForm:Form {
         badge.BackColor=Color.FromArgb(28,55,61);
 
         var top=Card(88,132);
-        Caption(top,"启动器",18,10,150,30,Ink,11,true);
-        Caption(top,"拖入启动程序、快捷方式、目录或 vise_core.dll",190,10,485,30,Muted,9).TextAlign=ContentAlignment.MiddleRight;
+        Caption(top,"VISE 安装位置",18,10,150,30,Ink,11,true);
+        Caption(top,"拖入 vise_core.dll 或包含它的 VISE 目录",190,10,485,30,Muted,9).TextAlign=ContentAlignment.MiddleRight;
         choices.Renderer=new MenuStyle();
-        select=ButtonAt(top,"请选择启动器",20,44,450,ShowChoices);
+        select=ButtonAt(top,"请选择 VISE 目录",20,44,450,ShowChoices);
         select.TextAlign=ContentAlignment.MiddleLeft;
         select.Padding=new Padding(8,0,32,0);select.AutoEllipsis=true;select.UseMnemonic=false;
         select.Paint+=delegate(object s,PaintEventArgs e){
@@ -95,18 +96,20 @@ internal sealed class InstallerForm:Form {
         ButtonAt(top,"选择目录",580,44,96,ChooseFolder);
         gameInfo=Caption(top,"正在查找 VISE 安装目录…",20,88,651,30,Muted,9);
         var resources=Card(232,116);
-        Caption(resources,"中文字幕包",19,12,125,38,Ink,10,true);
-        packInfo=Caption(resources,"自动下载或复用本地字幕包",151,12,395,38,Muted,10);
-        zip=ButtonAt(resources,"离线 ZIP",566,12,110,ChooseZip);
+        Caption(resources,"字幕资源",19,12,125,38,Ink,10,true);
+        packInfo=Caption(resources,"随安装包提供，无需下载字幕资源",151,12,525,38,Muted,10);
         Put(resources,new Panel{BackColor=Line},20,58,656,1);
         Caption(resources,"音频映射表",19,65,125,38,Ink,10,true);
-        indexInfo=Caption(resources,"安装时自动生成，已有有效映射时直接复用",151,65,524,38,Muted,10);
-        status=Caption(this,"正在查找启动器…",28,355,693,58,Muted,10);
+        indexInfo=Caption(resources,"预构建映射表随安装包提供",151,65,400,38,Muted,10);
+        Caption(resources,"固定字体随安装准备",566,65,110,38,Muted,8).TextAlign=ContentAlignment.MiddleCenter;
+        status=Caption(this,"正在查找 VISE…",28,355,693,58,Muted,10);
         progress=new ProgressBar{Style=ProgressBarStyle.Marquee,MarqueeAnimationSpeed=30,Visible=false};
         Put(this,progress,27,418,696,5);
         remove=ButtonAt(this,"卸载",26,443,90,()=>Run(3));
         remove.ForeColor=Red;
         undo=ButtonAt(this,"回滚",126,443,90,()=>Run(1));
+        importFonts=ButtonAt(this,"导入字体",226,443,145,ChooseFonts);
+        hints.SetToolTip(importFonts,"选择本地中文 TTF/TTC 字体，点击安装或更新后生效。五款固定字体不占自定义名额，最多再保留 8 款自定义字体。");
         ButtonAt(this,"重新检查",423,443,110,()=>Run(0));
         go=ButtonAt(this,"安装或更新",543,443,181,()=>Run(2));
         go.FlatAppearance.BorderSize=0;go.BackColor=Pink;go.ForeColor=Base;
@@ -147,8 +150,8 @@ internal sealed class InstallerForm:Form {
                 pick=runners.Count==1?0:runners.FindIndex(r=>Same(r.Root,saved.FirstOrDefault()));
                 if(pick<0){
                     badge.Text="待选择";
-                    gameInfo.Text=items.Count>0?"找到多套启动器，请选择平时使用的一套。":"未找到启动器，请选择启动程序或目录。";
-                    Note("安装前请关闭游戏和启动器，并确认已安装 VISE 及 Luau 插件。");
+                    gameInfo.Text=items.Count>0?"找到多个 VISE 目录，请选择要安装的一套。":"未找到 VISE，请选择包含 vise_core.dll 的目录。";
+                    Note("安装前请关闭游戏，并确认 VISE 与 Luau 插件已经安装。");
                 }
             }catch(Exception e){Note(e.Message,true);}
             finally{Busy(false);}
@@ -190,17 +193,22 @@ internal sealed class InstallerForm:Form {
             remove.Enabled=Target!=null&&(Target.Installed||File.Exists(Target.At(Setup.Files[0])));
         }
     }
-    void ChooseZip(){
-        if(pack!=null){pack=null;zip.Text="离线 ZIP";packInfo.Text="自动获取";if(Target!=null)Run(0);return;}
-        using(var picker=new OpenFileDialog{Filter="简体中文字幕包 |*.zip"})
-            if(picker.ShowDialog(this)==DialogResult.OK){pack=picker.FileName;zip.Text="自动获取";packInfo.Text=Path.GetFileName(pack);if(Target!=null)Run(0);}
+    void ChooseFonts(){
+        if(fonts!=null){fonts=null;importFonts.Text="导入字体";Note("已取消本次字体导入。");return;}
+        using(var picker=new OpenFileDialog{Title="选择中文字体（最多 13 款，每款不超过 24 MiB）",Filter="TrueType 字体|*.ttf;*.ttc",Multiselect=true}){
+            if(picker.ShowDialog(this)!=DialogResult.OK)return;
+            if(picker.FileNames.Length>13){Note("一次最多选择 13 款字体，其中固定字体不占 8 款自定义名额。");return;}
+            fonts=picker.FileNames;
+            importFonts.Text="取消导入 ("+fonts.Length+")";
+            Note("已选择 "+fonts.Length+" 款字体，点击安装或更新后生效。只复制到本机 Mod 目录。");
+        }
     }
     void ChooseExe(){
-        using(var picker=new OpenFileDialog{Title="选择启动程序或 VISE 核心文件",Filter="启动程序、快捷方式或 VISE|*.exe;*.lnk;vise_core.dll"})
+        using(var picker=new OpenFileDialog{Title="选择 vise_core.dll",Filter="VISE 核心文件|vise_core.dll"})
             if(picker.ShowDialog(this)==DialogResult.OK)SelectPath(picker.FileName);
     }
     void ChooseFolder(){
-        using(var picker=new FolderBrowserDialog{Description="选择启动器目录或包含 vise_core.dll 的目录",ShowNewFolderButton=false}){
+        using(var picker=new FolderBrowserDialog{Description="选择 VISE 目录或包含 vise_core.dll 的目录",ShowNewFolderButton=false}){
             if(Target!=null)picker.SelectedPath=Target.Root;
             if(picker.ShowDialog(this)==DialogResult.OK)SelectPath(picker.SelectedPath);
         }
@@ -219,7 +227,7 @@ internal sealed class InstallerForm:Form {
     }
     void Choose(Runner runner){
         Target=runner;
-        select.Text=runner==null?"请选择启动器":runner.ToString();
+        select.Text=runner==null?"请选择 VISE 目录":runner.ToString();
         hints.SetToolTip(select,runner==null?"":runner.Root);
         if(runner!=null)Run(0);
     }
@@ -248,12 +256,12 @@ internal sealed class InstallerForm:Form {
         try{
             if(File.Exists(path)&&Same(Path.GetExtension(path),".lnk"))path=LinkTarget(path);
             if(String.IsNullOrWhiteSpace(path)||(!File.Exists(path)&&!Directory.Exists(path)))
-                throw new IOException("路径无效，请选择本机启动程序或文件夹。");
+                throw new IOException("路径无效，请选择包含 vise_core.dll 的文件或文件夹。");
             entries=await Task.Run(()=>Runner.Discover(path).ToList());
             if(entries.Count==0)throw new IOException("未找到 VISE，请选择含 vise_core.dll 的目录或直接拖入该文件。");
             foreach(var r in entries)Add(r);
         }catch(Exception e){
-            badge.Text="待选择";gameInfo.Text="请重新选择启动程序。";indexInfo.Text="待检查";
+            badge.Text="待选择";gameInfo.Text="请重新选择 VISE 目录。";indexInfo.Text="待检查";
             Note(e.GetBaseException().Message,true);return;
         }finally{Busy(false);}
         if(entries.Count>1){
@@ -270,9 +278,9 @@ internal sealed class InstallerForm:Form {
     async void Run(int op){
         if(busy)return;
         var runner=Target;
-        if(runner==null){Note("请先选择启动器。");return;}
+        if(runner==null){Note("请先选择 VISE 目录。");return;}
         string prompt=op==1?"恢复上一次操作前的文件？":
-            op==3?"卸载插件、字幕包和映射表？\n个人设置、录音和其他 Mod 均保留。可通过回滚恢复。":null;
+            op==3?"卸载插件、字幕资源和映射表？\n个人设置、录音和其他 Mod 均保留。可通过回滚恢复。":null;
         if(prompt!=null&&MessageBox.Show(this,prompt+"\n\n"+runner.Root,Text,
             MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
         Busy(true);
@@ -283,46 +291,43 @@ internal sealed class InstallerForm:Form {
             hints.SetToolTip(select,runner.Root);
             Action<string> report=msg=>BeginInvoke(new Action(()=>Note(msg)));
             if(op==0){
-                gameInfo.Text="正在检查 VISE 和游戏文件…";
-                packInfo.Text=pack==null?"检查本地字幕资源…":Path.GetFileName(pack);
+                gameInfo.Text="正在检查 VISE 组件…";
+                packInfo.Text="检查随安装包提供的字幕资源…";
                 indexInfo.Text="正在校验本地映射表…";
                 Note("正在检查安装条件…");
             }else{
                 Note(op==1?"正在恢复文件…":op==3?"正在检查卸载条件…":"正在检查安装文件…");
                 await Task.Run(delegate{
                     if(op==3)Setup.Uninstall(runner,report);
-                    else Setup.Change(runner,pack,op==1,report);
+                    else Setup.Change(runner,op==1,report,fonts);
                 });
                 Remember(runner);
+                fonts=null;importFonts.Text="导入字体";
                 select.Text=runner.ToString();
                 badge.Text=runner.Installed?"已安装":"未安装";
                 go.Text=runner.Installed?"更新或修复":"安装";
-                if(op!=2){pack=null;zip.Text="离线 ZIP";}
                 if(op==3){
                     packInfo.Text="已移除";indexInfo.Text="已移除";
                     Note("卸载完成。保留个人设置和回滚备份，可随时重新安装。");
                     ready=true;return;
                 }
             }
-            var game=await Task.Run(()=>runner.CheckHost());
-            gameInfo.Text="VISE 已就绪    ·    "+game;hints.SetToolTip(gameInfo,game);
-            bool download=false,indexed=false;
+            await Task.Run(()=>runner.CheckHost());
+            gameInfo.Text="VISE 已就绪    ·    "+runner.Root;hints.SetToolTip(gameInfo,runner.Root);
+            bool indexed=false;
             await Task.Run(delegate{
                 Setup.CheckState(runner);
                 indexed=runner.Indexed();
-                download=runner.NeedsDownload(pack);
             });
-            packInfo.Text=pack!=null?Path.GetFileName(pack):download?"安装时从 GitHub 下载，约 127 MiB":
-                File.Exists(runner.At(Setup.Files[7]))?"简体中文 v1.2.0   ·   本地可用":"使用现有映射表，无需下载";
-            hints.SetToolTip(packInfo,pack??packInfo.Text);
-            indexInfo.Text=indexed?"已校验，可直接使用":"安装时自动生成，无需进入游戏等待";
+            packInfo.Text="字幕资源已随发布包准备";
+            indexInfo.Text=indexed?"已校验，可直接使用":"安装时写入预构建映射表";
             if(op==2&&!indexed)throw new IOException("映射表未通过校验，请回滚后重试。");
             ready=true;
             Note(op==1?"已恢复上一次操作前的文件。":op==2?"安装完成，字幕已就绪。进入游戏后按 F11 打开设置。":
-                 "检查通过。请确认已退出游戏和启动器。");
+                 "检查通过。请确认已退出游戏。");
         }catch(Exception e){
             badge.Text="请检查";
-            if(op==0){gameInfo.Text="检查未完成";packInfo.Text=pack==null?"自动获取":Path.GetFileName(pack);indexInfo.Text="待检查";}
+            if(op==0){gameInfo.Text="检查未完成";packInfo.Text="等待安装包资源";indexInfo.Text="待检查";}
             Note(e.GetBaseException().Message,true);
         }finally{
             Busy(false);go.Enabled=ready;

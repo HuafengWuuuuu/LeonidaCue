@@ -80,10 +80,21 @@ struct FakeUI {
             opts.push_back(&radio);notices.tick(opts,clock);
             assert(packets.size()==2&&packets.back().find("\"remainingMs\":375")!=std::string::npos);
             assert(packets.back().find("\"remainingMs\":3037")!=std::string::npos);
+            auto until=song.deadline;
+            notices.display.anchors[3].mode(2);
+            auto emit=api.emit_event;api.emit_event=nullptr;
+            notices.tick(opts,clock);
+            assert(notices.notifying(150)&&!notices.display.presenting(150));
+            api.emit_event=emit;notices.tick(opts,clock);
+            assert(!notices.notifying(150)&&notices.display.presenting(150)&&notices.notifying(126));
+            assert(!notices.own_&&song.deadline==until&&packets.size()==3);
+            notices.display.anchors[3].mode(1);notices.tick(opts,clock);
+            assert(!notices.display.presenting(150)&&notices.notifying(150)&&notices.notifying(126));
+            assert(song.deadline==until&&packets.size()==4);
             clock.now+=375;notices.tick(opts,clock);
-            assert(packets.size()==3&&!notices.presenting(126)&&notices.presenting(150));
+            assert(packets.size()==5&&!notices.presenting(126)&&notices.presenting(150));
             clock.now+=2662;notices.tick(opts,clock);
-            assert(packets.size()==4&&packets.back()=="{\"items\":[]}"&&!notices.presenting(150));
+            assert(packets.size()==6&&packets.back()=="{\"items\":[]}"&&!notices.presenting(150));
             std::cout<<"PASS native notification timeline, overlap, deadline and cancellation\n";
             // Observed on VODKA: meter loss, then a new decoder ticket for
             // the final 171 ms of the very same lyric.

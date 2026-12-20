@@ -398,7 +398,7 @@ private:
     void confirmPed(uint64_t now,const std::vector<Ticket>& rows,uintptr_t manager,bool overlay=false){
         for(auto& p:rows){
             if(overlay&&!display.visible(p.line.token))continue;
-            if(!p.deadline||now>=p.deadline||holding(p.line.token)||heldPed.size()>=pedLimit)continue;
+            if(!display.enabled(1)||!p.deadline||now>=p.deadline||holding(p.line.token)||heldPed.size()>=pedLimit)continue;
             heldPed.push_back(p);
             heldManager=manager;
         }
@@ -457,6 +457,7 @@ private:
         publishNotifications(std::move(rows),trace);
     }
 public:
+    bool storyObserved_{};
     CaptionDisplay display;
     void clearPed(cue::Trace& trace){
         sentPed.clear();heldPed.clear();customPed.clear();heldManager=0;
@@ -488,7 +489,7 @@ public:
         if(own_&&s.manager!=own_->manager){record(trace,"reset");own_.reset();clearPed(trace);}
         if(customManager==s.manager)confirmPed(trace.now,customPed,s.manager,true);
         customPed.clear();
-        std::erase_if(heldPed,[&](auto& p){return p.deadline<=trace.now;});
+        std::erase_if(heldPed,[&](auto& p){return !display.enabled(1)||p.deadline<=trace.now;});
         if(own_&&!own_->seen&&s.own_visible&&s.own_active_record){
             auto check=record_text(s.own_active_record,own_->text);
             if(check==TextCheck::match){
@@ -502,6 +503,10 @@ public:
         if(trace.tap&&own_&&own_->seen&&s.own_visible&&s.own_active_record)
             for(auto& c:submitted)trace.tap->push("screen",c,own_->id,0);
         const bool native=s.story_visible;
+        if(trace.f&&native!=storyObserved_){
+            storyObserved_=native;
+            trace.event("brief_story_visible",{},0,native);
+        }
         const bool queuedOther=s.pending>unsigned(s.own_pending_record!=0);
         voice::Lines originals;
         if(native&&(display.hasRows()||!heldPed.empty()||!notifications_.empty()||std::any_of(options.begin(),options.end(),[](auto p){
@@ -527,7 +532,7 @@ public:
                 for(auto q:options)if(q->line.token==p.line.token)q->done=true;
             }else p.line.position=p.line.end-uint32_t(p.deadline-trace.now);
         }
-        std::erase_if(heldPed,[&](auto& p){return p.deadline<=trace.now;});
+        std::erase_if(heldPed,[&](auto& p){return !display.enabled(1)||p.deadline<=trace.now;});
         std::vector<Ticket*> render;
         for(auto& p:heldPed)render.push_back(&p);
         for(auto p:options)if(!holding(p->line.token))render.push_back(p);
@@ -551,7 +556,7 @@ public:
         for(auto p:render){
             const auto& c=p->line;
             bool keep=holding(c.token);
-            if(p->done)continue;
+            if(p->done||!display.enabled(c.kind))continue;
             if(p->resume&&native)continue;
             p->resume=false;
             if(native&&!keep){
@@ -610,8 +615,10 @@ public:
             auto line=c;
             labels.label(*p,line,trace.now,end);
             p->applyRoute(line);
-            if(!display.showSpeaker&&line.kind!=3)
+            if(!display.speaker(line.kind))
                 line.text=CaptionDisplay::bodyText(line);
+            if(line.kind==3)
+                line.text=display.songText(line);
             size_t combined=(custom||notification)?bytes:bytes+line.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
@@ -638,8 +645,11 @@ public:
         }
         // Split only after the common priority, timing, party and duplicate checks.
         customManager=s.manager;
-        display.publish(std::move(overlay),trace.now,&originals);
+        // Retire only the affected notifications. A failed event keeps the
+        // previous snapshot active: defer that token until the next retry.
         syncNotifications(std::move(noticeRows),options,originals,trace);
+        std::erase_if(overlay,[&](const auto& row){return notifying(row.token);});
+        display.publish(std::move(overlay),trace.now,&originals);
         for(auto p:options)if(p->line.kind>=2&&notifying(p->line.token))p->noticeSent=true;
         if(display.notification(1)){
             // Reserve the NPC slots for successfully dispatched toasts, even
@@ -649,7 +659,7 @@ public:
             nextPed.clear();
         }
         std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
-        std::erase_if(nextLines,[&](auto& c){return display.notification(c.kind);});
+        std::erase_if(nextLines,[&](auto& c){return display.notification(c.kind)||notifying(c.token);});
         if(!customPed.empty())nextPed.clear();
         // Keep police, pedestrians, programmes and lyrics in their usual order.
         std::stable_sort(nextLines.begin(),nextLines.end(),[](auto& a,auto& b){return a.kind<b.kind;});

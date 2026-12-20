@@ -1,6 +1,8 @@
 #pragma once
 #include "cue.hpp"
 #include "hud.hpp"
+#include "fonts.hpp"
+#include "song_titles.hpp"
 #include "menu.hpp"
 #include <atomic>
 #include <mutex>
@@ -21,7 +23,26 @@ public:
         bool operator==(const Row&)const=default;
     };
     Layout anchors=caption::defaults; // script thread only
-    bool showSpeaker=true;             // script thread only
+    caption::Fonts fonts;
+    bool showSpeaker=true,showTitle=true;
+    caption::SongTitles titles;
+    void observeMusic(uint64_t now,uint32_t station,uint32_t track){
+        titles.update(now,showTitle&&enabled(3),station,track);
+    }
+    std::string songText(const cue::Choice& c)const{
+        if(c.kind!=3||!showTitle||!enabled(3)||titles.announced!=c.track)return c.text;
+        auto it=titles.names.find(c.track);
+        if(it==titles.names.end())return c.text;
+        int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,it->second.data(),int(it->second.size()),nullptr,0,nullptr,nullptr);
+        if(n<=0)return c.text;
+        std::string title(n,'\0');
+        if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,it->second.data(),int(it->second.size()),title.data(),n,nullptr,nullptr))return c.text;
+        return (anchors[3].custom||anchors[3].notification)?title+"\n"+c.text:title+": "+c.text;
+    }
+    std::array<bool,4> categories{true,true,true,true};
+    std::array<bool,3> labels{true,true,true};
+    bool enabled(unsigned kind)const{return kind<categories.size()&&categories[kind];}
+    bool speaker(unsigned kind)const{return kind==3||(kind<labels.size()&&showSpeaker&&labels[kind]);}
     static Row format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
         Row row{c.token,until,c.kind,c.text};
         row.plain=c.plain;
@@ -53,7 +74,7 @@ public:
         return marker==std::string::npos?c.text:c.text.substr(marker+3);
     }
     Row formatCurrent(const cue::Choice& c,uint64_t until,char letter=0)const{
-        return format(c,until,letter,showSpeaker);
+        return format(c,until,letter,speaker(c.kind));
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
     static caption::Line example(unsigned kind,bool includeSpeaker){
@@ -82,9 +103,9 @@ public:
         return !failed&&lastBeat&&lastBeat+1000>=clockMs();
     }
     unsigned available()const{return ready()?15u&~failedLanes.load():0u;}
-    bool custom(unsigned kind)const{return kind<4&&anchors[kind].custom&&(available()&(1u<<kind));}
-    bool notification(unsigned kind)const{return kind<4&&anchors[kind].notification;}
-    bool native(unsigned kind)const{return kind<4&&!anchors[kind].custom&&!anchors[kind].notification;}
+    bool custom(unsigned kind)const{return enabled(kind)&&anchors[kind].custom&&(available()&(1u<<kind));}
+    bool notification(unsigned kind)const{return enabled(kind)&&!anchors[kind].custom&&anchors[kind].notification;}
+    bool native(unsigned kind)const{return enabled(kind)&&!anchors[kind].custom&&!anchors[kind].notification;}
     bool hasRows()const{return !current.empty();}
     bool presenting(uint64_t token)const{
         return std::any_of(current.begin(),current.end(),[&](auto& r){return r.token==token;});
@@ -95,6 +116,9 @@ public:
     }
     void configure(const std::filesystem::path& file){
         path=file;anchors=caption::defaults;
+        fonts.load(file.parent_path()/L"fonts");
+        titles.load(file.parent_path()/L"song-titles.tsv");
+        showTitle=GetPrivateProfileIntW(L"Display",L"MusicTitle",1,file.c_str())!=0;
         for(int i=0;i<4;i++){
             wchar_t value[20]{};
             std::wstring name(names[i]);
@@ -106,8 +130,24 @@ public:
                 int n=GetPrivateProfileIntW(L"Display",(name+suffix).c_str(),dest,file.c_str());
                 if(n>=lo&&n<=hi)dest=n;
             };
+            categories[i]=GetPrivateProfileIntW(L"Display",(name+L"Visible").c_str(),1,file.c_str())!=0;
+            if(i<3)labels[i]=GetPrivateProfileIntW(L"Display",(name+L"Speaker").c_str(),1,file.c_str())!=0;
             read(L"X",a.x,1,99);read(L"Y",a.y,1,99);read(L"Scale",a.scale,50,200);
             read(L"Align",a.align,0,2);read(L"Backdrop",a.backdrop,0,100);
+            read(L"Font",a.type.slot,0,int(fonts.faces.size())-1);
+            fonts.select(a.type,a.type.slot);
+            read(L"Weight",a.type.weight,100,900);
+            a.type.weight=caption::weightStep(a.type.weight);
+            read(L"Ink",a.type.ink,0,int(caption::palette.size())-1);
+            // New files store tenths explicitly.  Older files used the four
+            // integer presets under Outline, so retain those values exactly.
+            int outlineTenths=GetPrivateProfileIntW(L"Display",(name+L"OutlineTenths").c_str(),-1,file.c_str());
+            if(outlineTenths>=0&&outlineTenths<=60)a.type.outline=outlineTenths/10.f;
+            else {
+                int legacy=GetPrivateProfileIntW(L"Display",(name+L"Outline").c_str(),-1,file.c_str());
+                if(legacy>=0&&legacy<=3)a.type.outline=float(legacy);
+                else if(legacy>3&&legacy<=60)a.type.outline=legacy/10.f;
+            }
         }
         showSpeaker=GetPrivateProfileIntW(L"Display",L"ShowSpeaker",1,file.c_str())!=0;
         preview(-1);
@@ -120,10 +160,19 @@ public:
             std::wstring name(names[i]);
             text+=name+(a.custom?L"=Custom\r\n":a.notification?L"=NativeNotification\r\n":L"=NativeSubtitle\r\n");
             auto put=[&](const wchar_t* key,int value){text+=name+key+L"="+std::to_wstring(value)+L"\r\n";};
+            put(L"Visible",categories[i]);
+            if(i<3)put(L"Speaker",labels[i]);
             put(L"X",a.x);put(L"Y",a.y);put(L"Scale",a.scale);put(L"Align",a.align);put(L"Backdrop",a.backdrop);
+            put(L"Font",a.type.slot);put(L"Weight",a.type.weight);
+            put(L"Ink",a.type.ink);put(L"Outline",std::lround(a.type.outline*10.f));
+            put(L"OutlineTenths",std::lround(a.type.outline*10.f));
         }
+        text+=showTitle?L"MusicTitle=1\r\n":L"MusicTitle=0\r\n";
         text+=L"ShowSpeaker=";
         text+=showSpeaker?L"1\r\n":L"0\r\n";
+        return writeConfig(path,text);
+    }
+    static bool writeConfig(const std::filesystem::path& path,const std::wstring& text){
         std::string data;
         for(auto ch:text)data.push_back(static_cast<char>(ch)); // ASCII keys and numbers only
         auto temp=path.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
@@ -195,7 +244,7 @@ public:
     void clear(){
         current.clear();
         std::lock_guard guard(lock);
-        pending.clear();
+        pending.clear();titles={};
     }
     bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
         if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||
@@ -255,6 +304,7 @@ private:
     caption::CanvasApi canvas{};
     std::mutex renderLock;
     std::array<caption::Layer,4> layers;
+
     menu::Surface panelLayer;
     menu::Model panelModel;
     menu::Frame frame;
@@ -294,7 +344,7 @@ private:
         unsigned faults=0;
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
-            for(int i=0;i<4;++i)lines[i].push_back(example(i,model.showSpeaker));
+            for(int i=0;i<4;++i)lines[i].push_back(example(i,i==3||(model.showSpeaker&&model.labels[i])));
         }else for(auto& row:rows){
             int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
             if(n<=0)continue;
@@ -305,12 +355,13 @@ private:
             lines[row.kind].push_back(std::move(line));
         }
         // Draw the selected lane last, without manufacturing any playback tickets.
+        std::vector<caption::Box> occupied;
         for(int pass=0;pass<5;pass++){
             int i=pass==4?focus:pass;
             if(i<0||(pass<4&&i==focus)||!style[i].custom)continue;
             if(lines[i].empty()){misses[i]=0;continue;}
             caption::Box box;
-            if(!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box)){
+            if(!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,focus<0?&occupied:nullptr)){
                 // A lost texture must not disable the settings panel or other lanes.
                 faults|=1u<<i;
                 if(++misses[i]>=3)failedLanes.fetch_or(1u<<i);
@@ -318,6 +369,7 @@ private:
             }
             misses[i]=0;
             if(focus<0)for(auto& line:lines[i])shown.push_back(line.token);
+            if(focus<0)occupied.push_back(box);
             geometry.captions[i]=box;
             if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w})for(float y:{box.y,box.y+box.h})
                 draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);

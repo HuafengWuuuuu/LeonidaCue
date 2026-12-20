@@ -13,7 +13,7 @@ from common import BUILD_DIR, LOCAL_ROOT, PROJECT_ROOT
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", default="0.8.31")
+    parser.add_argument("--version", default="0.8.50")
     parser.add_argument("--staging", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
@@ -39,6 +39,7 @@ def main() -> None:
     for source in (PROJECT_ROOT / "runtime/LeonidaCue.ini", PROJECT_ROOT / "runtime/diagnostic.luau"):
         shutil.copy2(source, output / "runtime" / source.name)
     shutil.copytree(PROJECT_ROOT / "third_party/minhook", output / "third_party/minhook")
+    shutil.copytree(PROJECT_ROOT / "third_party/fonts", output / "third_party/fonts", ignore=shutil.ignore_patterns("*.ttf", "*.ttc"))
     for name in ("Program.cs", "Audio.cs", "Broadcast.cs", "GamePath.cs"):
         shutil.copy2(PROJECT_ROOT / "src/catalog" / name, output / "src/catalog" / name)
     queue = deque(["bridge.cpp"])

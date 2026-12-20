@@ -17,7 +17,6 @@ def main() -> None:
     modes.add_argument("--rollback", dest="action", action="store_const", const="--rollback")
     modes.add_argument("--uninstall", dest="action", action="store_const", const="--uninstall")
     parser.set_defaults(action="--install")
-    parser.add_argument("--pack")
     args = parser.parse_args()
     target = args.target
     if not target and args.action != "--list":
@@ -25,8 +24,6 @@ def main() -> None:
     command = [str(BUILD_DIR / "LeonidaInstaller.exe"), args.action]
     if target:
         command += ["--target", target]
-    if args.pack:
-        command += ["--pack", args.pack]
     result = subprocess.run(command)
     if result.returncode:
         raise RuntimeError("Installer operation failed")

@@ -17,16 +17,12 @@ internal sealed partial class Runner {
     }
     static Runner Probe(string dir,string scope,string exe,bool exact){
         bool core=File.Exists(Path.Combine(dir,Required[0]));
-        bool vodka=File.Exists(Path.Combine(dir,"vodka.exe")),larp=File.Exists(Path.Combine(dir,"larp.exe"));
-        if(vodka&&larp){
-            if(exact)throw new IOException("同一目录包含两个运行程序，请检查目录。 "+dir);
-            return null;
-        }
-        // Keep known installations accessible for repair or rollback even if
-        // VISE has been removed. CheckHost still rejects incomplete installs.
-        if(!core&&!vodka&&!larp&&!Directory.Exists(Path.Combine(dir,".leonida-install"))&&
+        // The install target is the VISE root, independent of the launcher
+        // used to start the game. Keep known installations accessible for
+        // repair or rollback even if VISE was temporarily removed.
+        if(!core&&!Directory.Exists(Path.Combine(dir,".leonida-install"))&&
            !(exact&&File.Exists(Path.Combine(dir,Setup.Files[3]))))return null;
-        return new Runner(dir,vodka?"VODKA":larp?"LARP":"VISE",scope,exe);
+        return new Runner(dir,"VISE",scope,exe);
     }
     // Validate the architecture without loading any code from the selected directory.
     static bool IsModule(string path){
@@ -56,7 +52,7 @@ internal sealed partial class Runner {
         bool file=File.Exists(path);
         bool dll=file&&String.Equals(Path.GetFileName(path),Required[0],StringComparison.OrdinalIgnoreCase);
         if(file&&!dll&&!String.Equals(Path.GetExtension(path),".exe",StringComparison.OrdinalIgnoreCase))
-            throw new IOException("请选择启动程序、目录或 vise_core.dll。");
+            throw new IOException("请选择 vise_core.dll 或包含它的目录。");
         var root=new DirectoryInfo(file?Path.GetDirectoryName(path):path);
         if(!root.Exists)return new Runner[0];
         Setup.Safe(path);
@@ -106,7 +102,7 @@ internal sealed partial class Runner {
             Environment.GetEnvironmentVariable("LEONIDA_CUE_TARGET"),Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs")};
         foreach(var drive in DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed&&d.IsReady)){
-            foreach(string name in new[]{"Game","Games","VODKA","Larp","LarpCity","游戏"})
+            foreach(string name in new[]{"Game","Games","游戏"})
                 bases.Add(Path.Combine(drive.RootDirectory.FullName,name));
         }
         foreach(var path in bases.Distinct(StringComparer.OrdinalIgnoreCase)){

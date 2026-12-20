@@ -10,7 +10,8 @@ struct PanelMotion {
     ULONGLONG refreshed{};
     int64_t dx{},dy{};
     unsigned packets{};
-    bool initialized{},relative{},clicked{};
+    bool initialized{},relative{},clicked{},lowInitialized{};
+    POINT lowPoint{};
     void start(HWND window,HWND target,ULONGLONG now){
         *this={};game=window;sink=target;refreshed=now;
     }
@@ -24,6 +25,14 @@ struct PanelMotion {
         if(mouse.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)clicked=true;
         ++packets;
         return true;
+    }
+    bool acceptLow(HWND foreground,ULONGLONG now,WPARAM message,const MSLLHOOKSTRUCT& packet){
+        if(!game||game!=foreground||message==WM_MOUSEMOVE&&lowInitialized&&
+           packet.pt.x==lowPoint.x&&packet.pt.y==lowPoint.y)return false;
+        if(!lowInitialized){lowPoint=packet.pt;lowInitialized=true;refreshed=now;return true;}
+        dx+=packet.pt.x-lowPoint.x;dy+=packet.pt.y-lowPoint.y;lowPoint=packet.pt;
+        if(message==WM_LBUTTONDOWN)clicked=true;
+        refreshed=now;return true;
     }
     void frame(menu::Pointer& pos,POINT point,LONG width,LONG height,bool visible){
         if(!initialized){
@@ -46,7 +55,10 @@ struct PanelMotion {
 struct PanelMouseRoute {
     inline static std::mutex guard;
     inline static PanelMotion motion;
+    inline static PanelMouseRoute* current{};
+    inline static bool suppressRaw{};
     HHOOK filter{};
+    HHOOK lowFilter{};
     HWND window{},receiver{};
     ULONGLONG nextCheck{};
     static LRESULT CALLBACK message(int code,WPARAM removed,LPARAM param){
@@ -63,7 +75,9 @@ struct PanelMouseRoute {
                     bool handled;
                     {
                         std::lock_guard lock(guard);
-                        handled=motion.accept(msg.hwnd,foreground,GetTickCount64(),raw);
+                        if(suppressRaw&&motion.game==foreground){
+                            handled=msg.hwnd==motion.sink||msg.hwnd==motion.game;
+                        }else handled=motion.accept(msg.hwnd,foreground,GetTickCount64(),raw);
                     }
                     if(handled){
                         // Foreground WM_INPUT needs default cleanup even when
@@ -76,6 +90,28 @@ struct PanelMouseRoute {
             }
         }
         return CallNextHookEx(nullptr,code,removed,param);
+    }
+    static LRESULT CALLBACK lowMessage(int code,WPARAM message,LPARAM param){
+        if(code==HC_ACTION&&param&&current&&message>=WM_MOUSEFIRST&&message<=WM_MOUSELAST){
+            auto& packet=*reinterpret_cast<MSLLHOOKSTRUCT*>(param);
+            HWND foreground=GetForegroundWindow();
+            std::lock_guard lock(guard);
+            if(current->lowFilter&&motion.game==foreground){
+                motion.acceptLow(foreground,GetTickCount64(),message,packet);
+                // A panel owns the pointer while it is visible. Returning a
+                // nonzero value prevents legacy mouse messages from reaching
+                // the camera or mapped controls in the game.
+                return 1;
+            }
+        }
+        return CallNextHookEx(nullptr,code,message,param);
+    }
+    static HMODULE selfModule(){
+        HMODULE module{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&lowMessage),&module);
+        return module;
     }
     static HWND registeredMouse(HWND game){
         RAWINPUTDEVICE devices[64]{};
@@ -92,7 +128,10 @@ struct PanelMouseRoute {
     void stop(){
         {std::lock_guard lock(guard);motion={};}
         if(filter)UnhookWindowsHookEx(filter);
+        if(lowFilter)UnhookWindowsHookEx(lowFilter);
         filter=nullptr;receiver=window=nullptr;nextCheck=0;
+        lowFilter=nullptr;suppressRaw=false;
+        if(current==this)current=nullptr;
     }
     void refresh(HWND game,ULONGLONG now){
         if(window==game&&now<nextCheck)return;
@@ -109,6 +148,9 @@ struct PanelMouseRoute {
                     receiver=target;
                     std::lock_guard lock(guard);
                     motion.start(game,target,now);
+                    current=this;
+                    lowFilter=SetWindowsHookExW(WH_MOUSE_LL,lowMessage,selfModule(),0);
+                    suppressRaw=lowFilter!=nullptr;
                 }
             }
         }
@@ -126,6 +168,7 @@ struct PanelMouseRoute {
     }
     void report(cue::Trace& trace){
         unsigned flags=filter?(receiver==window?1:2):0,count{};
+        if(lowFilter)flags|=8;
         {
             std::lock_guard lock(guard);
             if(motion.relative)flags|=4;
@@ -193,22 +236,22 @@ inline const wchar_t* catalogMessage(U code){
     switch(code){
     case 0:return L"";
     case 1:return L"正在准备本地字幕…";
-    case 2:return L"未找到字幕包，已使用本地缓存";
-    case 3:return L"缺少字幕包 pack.zh-Hans.zip";
-    case 4:return L"字幕包校验失败，已使用本地缓存";
-    case 5:return L"需要原版 v1.2.0 简体中文字幕包";
-    case 6:return L"未找到游戏目录，请配置 GameDir";
-    case 7:return L"请检查 LeonidaCue.ini 中的 GameDir";
-    case 8:return L"请检查游戏文件及版本 1.0.2.1";
-    case 11:return L"无法启动 LeonidaCatalog.exe";
-    default:return L"请检查游戏版本、目录和文件权限";
+    case 2:return L"未找到预构建映射表，已保留当前功能";
+    case 3:return L"缺少预构建字幕映射表";
+    case 4:return L"预构建映射表校验失败，已保留当前功能";
+    case 5:return L"需要匹配当前游戏版本的字幕映射表";
+    case 6:return L"未找到匹配的字幕映射表";
+    case 7:return L"请检查字幕映射表与当前游戏版本是否匹配";
+    case 8:return L"请检查 VISE 配置与字幕映射表版本";
+    case 11:return L"无法读取预构建字幕映射表";
+    default:return L"请检查 VISE、映射表和文件权限";
     }
 }
 struct LayoutEditor {
     bool active{};
     U message{};
     CaptionDisplay::Layout original{};
-    struct Step {U kind;caption::Anchor value;};
+    struct Step {U kind;caption::Anchor value;std::optional<CaptionDisplay::Layout> all;};
     std::vector<Step> undo,redo;
     bool changed{};
     void remember(U kind,const caption::Anchor& from,const caption::Anchor& to){
@@ -216,12 +259,24 @@ struct LayoutEditor {
         if(undo.size()==64)undo.erase(undo.begin());
         undo.push_back({kind,from});redo.clear();changed=true;
     }
+    void applyType(CaptionDisplay::Layout& anchors,U selected){
+        auto before=anchors;
+        for(auto& a:anchors)a.type=before[selected].type;
+        if(before==anchors)return;
+        if(undo.size()==64)undo.erase(undo.begin());
+        undo.push_back({selected,{},before});redo.clear();changed=true;
+    }
     void restore(bool backwards,CaptionDisplay::Layout& anchors,U& selected){
         auto& source=backwards?undo:redo;
         auto& dest=backwards?redo:undo;
         if(source.empty())return;
         auto step=source.back();source.pop_back();
         selected=step.kind;
+        if(step.all){
+            dest.push_back({selected,{},anchors});
+            anchors=*step.all;
+            return;
+        }
         dest.push_back({selected,anchors[selected]});
         anchors[selected]=step.value;
     }

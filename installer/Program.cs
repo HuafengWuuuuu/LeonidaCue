@@ -9,14 +9,15 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
 
-// Compile with the same path resolver and resource profile as the catalog helper.
+// The catalog helper still uses the game directory during development. The
+// installer consumes the prebuilt catalog embedded in the release package.
 internal sealed partial class Catalog {
     internal static void Generate(string pack,string game,string work,Action<string> progress){
         string file=Path.Combine(work,"catalog.bin");
         // Automatic downloads keep the validated temporary ZIP open with
         // DeleteOnClose until all staging and file checks have finished.
         using(var input=new FileStream(pack,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-            if(Digest(input)!=PackHash)throw new IOException("字幕包校验失败。");
+            if(Digest(input)!=PackHash)throw new IOException("字幕资源校验失败。");
             input.Position=0;
             using(var zip=new ZipArchive(input,ZipArchiveMode.Read))
                 new Catalog().Build(zip,Path.Combine(game,"audio.rpf"),work,file,progress);
@@ -48,7 +49,7 @@ internal sealed partial class Runner {
             File.ReadAllText(stamp)==Catalog.Profile+" "+Catalog.PackHash+" "+Setup.Hash(cache);
     }
     internal void Stopped(){
-        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"vodka","larp","vodka-launcher","larp-launcher","LeonidaCatalog","game_scarlett_master"};
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"LeonidaCatalog","game_scarlett_master"};
         if(SelectedExe!=null)names.Add(Path.GetFileNameWithoutExtension(SelectedExe));
         foreach(string exe in Directory.EnumerateFiles(Root,"*.exe"))names.Add(Path.GetFileNameWithoutExtension(exe));
         int self=Process.GetCurrentProcess().Id;
@@ -62,7 +63,7 @@ internal sealed partial class Runner {
             }
         }
     }
-    internal string CheckHost(){
+    internal void CheckHost(){
         Setup.Safe(Root);
         foreach(string rel in Setup.Files)Setup.Safe(At(rel));
         foreach(string rel in Required){
@@ -81,26 +82,14 @@ internal sealed partial class Runner {
         if(native==null||!native.TryGetValue("build",out build)||(build as string)!="1.0.2.1"||
            !native.TryGetValue("natives",out entries)||!(entries is System.Collections.IList)||((System.Collections.IList)entries).Count==0)
             throw new IOException("VISE 原生接口表与游戏版本不匹配。");
-        string game=Catalog.Resolve(Root,Scope);
-        if(new FileInfo(Path.Combine(game,"audio.rpf")).Length!=Catalog.AudioSize ||
-            Setup.Hash(Path.Combine(game,Catalog.TitleName))!=Catalog.GameHash)
-            throw new IOException("游戏文件与 1.0.2.1 不匹配。");
-        return game;
     }
-    internal bool NeedsDownload(string pack){
-        if(pack!=null){
-            if(!File.Exists(pack)||Setup.Hash(pack)!=Catalog.PackHash)throw new IOException("所选 ZIP 校验失败，请选择原始 v1.2.0 简体中文包。");
-            return false;
-        }
-        string zip=At(Setup.Files[Setup.PackIndex]);
-        if(File.Exists(zip))return Setup.Hash(zip)!=Catalog.PackHash;
+    internal bool NeedsCatalog(){
         return !Indexed();
     }
-    internal string Check(string pack){
-        string game=CheckHost();
+    internal string Check(){
+        CheckHost();
         Setup.CheckState(this);
-        game+=NeedsDownload(pack)?"  安装时将从 GitHub 下载中文字幕包（约 127 MiB）。":"  可使用本地字幕资源。";
-        return game;
+        return Indexed()?Root+"  ·  已有可用映射表。":Root+"  ·  安装包将写入预构建映射表。";
     }
 }
 
@@ -120,33 +109,38 @@ internal static partial class Setup {
                 Application.Run(new InstallerForm());
                 return 0;
             }
-            string target=null,pack=null,action=null;
+            string target=null,action=null;
+            var fonts=new List<string>();
             for(int i=0;i<args.Length;i++){
                 string opt=args[i];
                 if(opt=="--target" && i+1<args.Length)target=args[++i];
-                else if(opt=="--pack" && i+1<args.Length)pack=Path.GetFullPath(args[++i]);
+                else if(opt=="--font" && i+1<args.Length)fonts.Add(Path.GetFullPath(args[++i]));
                 else if(action==null && new[]{"--list","--verify","--install","--rollback","--uninstall"}.Contains(opt))action=opt;
                 else if(opt=="--help"){
-                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|exe|vise_core.dll] [--pack zip]");
+                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|vise_core.dll] [--font file.ttf ...]");
                     return 0;
                 }else throw new ArgumentException("参数错误 "+opt);
             }
+            if(fonts.Count>13||(fonts.Count!=0&&action!="--install"&&action!="--verify"))
+                throw new ArgumentException("只可在安装或校验时指定最多 13 款字体，固定五款不占自定义名额。");
             var choices=Runner.Discover(target).ToList();
             foreach(var item in choices)Console.WriteLine(item);
             if(action=="--list")return choices.Count==0?1:0;
             if(choices.Count==0)throw new IOException("未找到 VISE，请选择包含 vise_core.dll 的目录。");
             if(choices.Count!=1 || action==null)throw new IOException("请指定唯一的 VISE 目录及操作，详见 --help。");
             var selected=choices[0];
-            if(action=="--rollback")Change(selected,null,true);
+            if(action=="--rollback")Change(selected,true);
             else if(action=="--uninstall")Uninstall(selected);
-            else if(action=="--install")Change(selected,pack,false);
+            else if(action=="--install")Change(selected,false,null,fonts.ToArray());
             else{
-                Console.WriteLine(selected.Check(pack));
-                Console.WriteLine(selected.Indexed()?"Catalog ready":"Catalog will be generated during installation");
+                Console.WriteLine(selected.Check());
+                Console.WriteLine(selected.Indexed()?"Catalog ready":"Catalog will be installed from the release package");
 
-                foreach(var pair in Payload(selected,pack)){
+                var payload=Payload(selected);
+                ImportFonts(selected,payload,fonts.ToArray());
+                foreach(var pair in payload){
                     string dest=selected.At(Files[pair.Key]);
-                    Console.WriteLine((File.Exists(dest)?Hash(dest)==(pair.Key==PackIndex?Catalog.PackHash:Digest(pair.Value))?"Same ":"Update ":"New ")+Files[pair.Key]);
+                    Console.WriteLine((File.Exists(dest)?Hash(dest)==Digest(pair.Value)?"Same ":"Update ":"New ")+Files[pair.Key]);
                 }
             }
             Console.WriteLine("OK "+action);

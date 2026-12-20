@@ -494,6 +494,63 @@ static void checkMusic(){
     assert(!w.pull(song,34,1642).count);
     std::cout<<"PASS radio and music receiver only, delayed pairing, isolation and expiry\n";
 }
+static void checkBriefProbe(){
+    using B=lc::BriefProbe;
+    B probe;cue::Trace trace;
+    B::Stats snapshot{{0,98,3},5};
+    assert(snapshot.valid());
+    auto reader=[&](uint64_t p,auto& out){
+        const unsigned char a[]={0x48,0x8b,0x0d,0x17,0x31,0x29,0x08};
+        const unsigned char b[]={0x48,0x8b,0x0d,0xbf,0xfe,0x92,0x05};
+        uint64_t ptr=0x20000; const void* source=nullptr;
+        switch(p){
+            case 0x1b91caa:source=a;break;
+            case 0x44f4f02:source=b;break;
+            case 0x9e24dc8:source=&ptr;break;
+            case 0x20000+0x710:source=&snapshot.ring;break;
+            case 0x20000+0xdc+0xc:source=&snapshot.kind;break;
+            default:return false;
+        }
+        memcpy(&out,source,sizeof out);return true;
+    };
+    probe.poll(0,100,reader,trace);assert(probe.seen&&probe.prev==snapshot);
+    snapshot.ring.write=100;probe.poll(0,200,reader,trace);assert(probe.missing);
+    snapshot.ring.write=0;snapshot.ring.count=101;probe.poll(0,300,reader,trace);assert(probe.missing);
+    snapshot.ring.count=2;probe.poll(0,400,reader,trace);assert(!probe.missing);
+    B unknown;unknown.poll(1,100,reader,trace);assert(!unknown.supported&&!unknown.seen);
+    std::cout<<"PASS history ring snapshot, invalid count, index and profile guards\\n";
+}
+
+static void checkSongTitle(){
+    Live live;
+    live.ui=std::make_unique<NativeDialogue>(nullptr);
+    auto& d=live.ui->display;
+    auto& titles=d.titles;
+    titles.names={{101,L"First"},{202,L"Second"}};
+    cue::Entry song{};song.kind=3;song.track=101;
+    auto& a=live.states[1];a.station=11;a.match=&song;
+    auto step=[&](P now,float power=.01f){
+        live.trace.now=now;a.monitor=a.advanced=a.broadcastAt=now;
+        a.broadcastPower=a.displayPower=power;
+        live.updateTitle(true);
+    };
+    step(100);assert(!titles.candidate);
+    live.leaders[1]=1;
+    step(300,1e-12f);assert(!titles.candidate);
+    step(400);assert(!titles.until);
+    step(600);assert(titles.until==4100);
+    step(700,0);step(800);assert(titles.until==4100);
+    step(4200);step(4400);assert(!titles.until);
+    song.track=202;step(4500);step(4700);
+    assert(titles.until==8200&&uint32_t(titles.announced)==202);
+    song.track=303;step(4800);step(5000);assert(!titles.until);
+    d.categories[3]=false;song.track=101;step(5100);step(5300);
+    assert(!titles.candidate&&!titles.until);
+    d.categories[3]=true;d.showTitle=false;step(5500);step(5700);
+    assert(!titles.candidate&&!titles.until);
+    std::cout<<"PASS song title admission, gaps, expiry, switch and opt-out\n";
+}
+
 static void checkBroadcastFocus(U kind){
     Live live;
     cue::Entry first{},other{};
@@ -695,7 +752,7 @@ int main(int argc,char** argv){
         }
         assert(!s.accept(2,1600,{.001f,1},farLimit,true));
     }
-    continuity();
+    checkBriefProbe();checkSongTitle();continuity();
     checkStationHold();checkBroadcastFocus(2);checkBroadcastFocus(3);
     checkEnergy();checkPolicy();checkIntegration();checkMusic();
 }

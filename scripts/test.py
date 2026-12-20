@@ -7,7 +7,6 @@ import subprocess
 import sys
 
 from common import BUILD_DIR, LOCAL_ROOT, PROJECT_ROOT, configured_path, load_config, sha256
-from catalog import resolve_game
 
 
 def run(command: list[str], *, env: dict | None = None) -> None:
@@ -44,9 +43,8 @@ def main() -> None:
         runner = configured_path(config, "app")
         if not runner:
             raise RuntimeError("Set app in paths.json to test the installer")
-        pack = configured_path(config, "pack") or BUILD_DIR / "catalog-test/app/plugins/LeonidaCue/pack.zh-Hans.zip"
         run([sys.executable, str(PROJECT_ROOT / "tests/installer.py"), "--runner", str(runner),
-             "--game", str(resolve_game(config)), "--pack", str(pack), "--build-dir", str(BUILD_DIR)])
+             "--build-dir", str(BUILD_DIR)])
     if args.replay:
         replay = BUILD_DIR / "replay.txt"
         if not replay.is_file():

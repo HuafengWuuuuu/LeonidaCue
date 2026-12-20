@@ -2,4 +2,7 @@
 *.yml text eol=lf
 *.py text eol=lf
 *.md text eol=lf
+third_party/fonts/*.txt -whitespace
 *.luau text eol=lf
+*.ttf binary
+third_party/fonts/*-OFL.txt -text

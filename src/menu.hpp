@@ -8,16 +8,19 @@
 namespace menu {
 using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
-    Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner,Speaker};
+    Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner,Speaker,
+    FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle};
 enum class Page {Hidden,Levels,Editor,Tools,Recording};
 struct Model {
     Page page{};
     int selected{};
     bool enabled{},testing{},capturing{},recording{},mouse{},canUndo{},canRedo{};
-    bool showSpeaker{true};
+    bool showSpeaker{true},showTitle{true};
     std::array<int,4> threshold{},level{};
+    std::array<bool,4> categories{};
+    std::array<bool,3> labels{};
     caption::Anchor style;
-    std::wstring note,diagnostics;
+    std::wstring note,diagnostics,fontLabel;
     bool operator==(const Model&)const=default;
 };
 struct Hit {
@@ -59,7 +62,7 @@ inline constexpr float panelWidth=600.f;
 inline int height(Page p){
     switch(p){
         case Page::Levels:return 458;
-        case Page::Editor:return 346;
+        case Page::Editor:return 560;
         case Page::Recording:return 54;
         default:return 460;
     }
@@ -109,10 +112,11 @@ struct Painter {
     void slide(float x,float y,float w,float t,Action a,int i=0,bool invert=false){
         float pos=x+std::clamp(t,0.f,1.f)*w;
         auto c=invert?ink:white;
-        for(int j=0;j<30;++j){
-            float unit=w/30;
-            rect(x+j*unit,y-3,unit-1,6,x+(j+.5f)*unit<pos?c:invert?0xffc3c3c3:0xff626266,0);
-        }
+        auto baseColor=invert?0xffc3c3c3:0xff626266;
+        rect(x,y-2,w,4,baseColor,0);
+        if(pos>x)rect(x,y-2,pos-x,4,c,0);
+        if(a==Action::Weight)for(int j=0;j<=4;++j)
+            rect(x+w*j/4-2,y-5,4,10,c,0);
         rect(pos-2,y-7,4,14,c,0);
         hits.push_back({{x,y-13,w,26},a,i});
     }
@@ -142,14 +146,38 @@ struct Painter {
             text(16,228,86,34,L"背景强度",muted);
             slide(105,245,393,a.backdrop/100.f,Action::Backdrop);
             text(510,228,74,34,std::format(L"{}%",a.backdrop),white,16,2);
-            text(16,260,568,30,m.note.empty()?(a.custom?L"拖动字幕调整位置，拖动选框四角缩放":L"选择自定义或调整样式，即可预览字幕"):m.note,muted,14);
-            if(m.canUndo)button(16,296,64,L"撤销",Action::Undo);
-            else text(16,296,64,34,L"撤销",muted,15,1);
-            if(m.canRedo)button(86,296,64,L"重做",Action::Redo);
-            else text(86,296,64,34,L"重做",muted,15,1);
-            button(156,296,94,L"重置本类",Action::Reset);
-            button(398,296,68,L"取消",Action::Cancel);
-            button(472,296,112,L"保存布局",Action::Save,0,true);
+            rect(16,267,568,1,0x60ffffff);
+            if(a.custom){
+                text(16,276,80,34,L"字体",muted);
+                button(96,276,46,L"＜",Action::FaceStep,-1);
+                text(146,276,232,34,m.fontLabel,white,16,1);
+                button(382,276,46,L"＞",Action::FaceStep,1);
+                button(436,276,148,L"样式应用到全部",Action::ApplyType);
+                text(16,316,80,34,L"字重",muted);
+                slide(105,333,393,(a.type.weight-400)/400.f,Action::Weight);
+                text(510,316,74,34,std::format(L"{}",a.type.weight),white,16,2);
+                text(16,356,80,34,L"描边",muted);
+                slide(105,373,393,a.type.outline/6.f,Action::Outline);
+                text(510,356,74,34,std::format(L"{:.1f}",a.type.outline),white,16,2);
+                text(16,396,80,34,L"正文颜色",muted);
+                for(int i=0;i<int(caption::palette.size());++i){
+                    float x=96+i*62.f;
+                    rect(x,396,54,34,0xff000000|caption::palette[i]);
+                    if(i==a.type.ink)text(x,396,54,34,L"✓",ink,18,1,true);
+                    hits.push_back({{x,396,54,34},Action::InkColor,i});
+                }
+            }else{
+                text(16,310,568,38,L"当前使用游戏原生字体",white,18,1,true);
+                text(16,350,568,32,L"选择「自定义」后，可单独设置本类字幕的字体、字重、颜色和描边。",muted,15,1);
+            }
+            text(16,432,568,30,m.note.empty()?(a.custom?L"拖动字幕调整位置，拖动选框四角缩放":L"原生显示方式保留游戏内样式"):m.note,muted,14);
+            if(m.canUndo)button(16,500,64,L"撤销",Action::Undo);
+            else text(16,500,64,34,L"撤销",muted,15,1);
+            if(m.canRedo)button(86,500,64,L"重做",Action::Redo);
+            else text(86,500,64,34,L"重做",muted,15,1);
+            button(156,500,94,L"重置本类",Action::Reset);
+            button(398,500,68,L"取消",Action::Cancel);
+            button(472,500,112,L"保存布局",Action::Save,0,true);
         }else if(m.page==Page::Levels){
             text(16,61,233,34,L"响度过滤",white,17,0,true);
             button(497,61,87,m.enabled?L"已开启":L"已关闭",Action::Filter,0,m.enabled);
@@ -158,12 +186,15 @@ struct Painter {
                 int n=m.level[i];
                 bool sel=i==m.selected;
                 auto fg=sel?ink:white;
-                if(sel)rect(0,y,panelWidth,62,focused,0);
+                if(sel)rect(0,y,388,62,focused,0);
                 else rect(16,y,568,1,0x55ffffff);
                 text(16,y,70,62,labels[i],fg,18,0,true);
-                text(91,y+3,180,26,std::format(L"阈值  {} dBFS",m.threshold[i]),fg,15);
-                text(376,y+3,208,26,n<-120?L"暂无信号":n==-120?L"静音":std::format(L"实时  {} dBFS",n),sel?ink:muted,14,2);
-                slide(96,y+43,484,(m.threshold[i]+90)/90.f,Action::Threshold,i,sel);
+                text(91,y+3,147,26,std::format(L"阈值  {} dBFS",m.threshold[i]),fg,15);
+                text(235,y+3,146,26,n<-120?L"暂无信号":n==-120?L"静音":std::format(L"实时  {} dBFS",n),sel?ink:muted,14,2);
+                slide(96,y+43,282,(m.threshold[i]+90)/90.f,Action::Threshold,i,sel);
+                if(i<3)button(396,y+14,90,m.labels[i]?L"说话人 开":L"说话人 关",Action::Label,i,m.labels[i]);
+                else button(396,y+14,90,m.showTitle?L"歌名 开":L"歌名 关",Action::SongTitle,3,m.showTitle);
+                button(494,y+14,90,m.categories[i]?L"字幕 开":L"字幕 关",Action::Category,i,m.categories[i]);
                 hits.push_back({{0,y,panelWidth,62},Action::Select,i});
             }
             rect(16,358,568,1,0x55ffffff);
@@ -176,7 +207,7 @@ struct Painter {
             };
             action(0,L"重置本类",Action::Reset);
             if(m.testing)action(1,L"测试工具",Action::Diagnostics);
-            action(count-2,m.showSpeaker?L"说话人 开":L"说话人 关",Action::Speaker,m.showSpeaker);
+            action(count-2,m.showSpeaker?L"全局说话人 开":L"全局说话人 关",Action::Speaker,m.showSpeaker);
             action(count-1,L"编辑字幕布局",Action::Layout,true);
         }else{
             text(16,55,568,46,m.note,white,15);

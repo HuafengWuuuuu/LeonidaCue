@@ -27,6 +27,8 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     if not args.test_only:
         build_catalog(output)
+        if not (output / "catalog.bin").is_file() or not (output / "catalog.version").is_file():
+            raise RuntimeError("缺少预构建映射表 build/catalog.bin 或 build/catalog.version")
     options = ["/nologo", "/EHsc", "/std:c++20", "/utf-8", "/O2", "/MT", "/W3",
                "/Isrc", "/Ithird_party/minhook/include", f"/I{vise}"]
     objects: list[Path] = []
@@ -60,12 +62,19 @@ def main() -> None:
         plugin.mkdir(parents=True, exist_ok=True)
         (app / "scripts").mkdir(exist_ok=True)
         shutil.copy2(output / "LeonidaAudioBridge.asi", plugin.parent)
-        shutil.copy2(output / "LeonidaCatalog.exe", plugin)
+        # Remove the legacy runtime catalog helper from a reused staging
+        # directory. Release packages carry only the prebuilt catalog files.
+        legacy = plugin / "LeonidaCatalog.exe"
+        if legacy.exists():
+            legacy.unlink()
+        shutil.copy2(output / "catalog.bin", plugin)
+        shutil.copy2(output / "catalog.version", plugin)
         shutil.copy2(PROJECT_ROOT / "runtime/LeonidaCue.ini", plugin)
         shutil.copy2(PROJECT_ROOT / "runtime/diagnostic.luau", app / "scripts")
         shutil.copy2(PROJECT_ROOT / "third_party/minhook/LICENSE.txt", plugin / "MinHook-LICENSE.txt")
         shutil.copy2(PROJECT_ROOT / "LICENSE", plugin / "LICENSE.txt")
         shutil.copy2(PROJECT_ROOT / "THIRD_PARTY_NOTICES.md", plugin)
+        shutil.copytree(PROJECT_ROOT / "third_party/fonts", plugin / "fonts", dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.ttf", "*.ttc"))
     print(f"Build output: {output}")
 
 

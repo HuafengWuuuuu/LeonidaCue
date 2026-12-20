@@ -12,14 +12,19 @@ def build_installer(output: Path, app: Path | None = None) -> None:
     root = PROJECT_ROOT
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    catalog = (app / "plugins/LeonidaCue/LeonidaCatalog.exe"
-               if app else output / "LeonidaCatalog.exe")
     bridge = (app / "plugins/LeonidaAudioBridge.asi"
               if app else output / "LeonidaAudioBridge.asi")
-    files = [catalog, root / "third_party/minhook/LICENSE.txt",
+    files = [root / "third_party/minhook/LICENSE.txt",
              root / "runtime/diagnostic.luau", bridge,
              root / "runtime/LeonidaCue.ini", root / "LICENSE",
              root / "THIRD_PARTY_NOTICES.md"]
+    # The font binaries are fetched from their official upstream releases at
+    # install time. Keep only the license texts in the installer resources.
+    for family in ("LXGWWenKaiGBLite", "ChillRoundGothic"):
+        files.append(root / "third_party/fonts" / (family + "-OFL.txt"))
+    # Release installers carry the already-built, version-bound mapping. The
+    # installer never reads the game directory or rebuilds this data.
+    files.extend([root / "build/catalog.bin", root / "build/catalog.version"])
     files = [require_file(path) for path in files]
     resources: list[str] = []
     for index, path in enumerate(files):
