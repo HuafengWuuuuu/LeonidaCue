@@ -39,6 +39,7 @@ class NativeDialogue {
         int64_t last_removal{};
         bool retiring{};
         bool seen{};
+        uint64_t missing_since_us{};
         std::string text;
     };
 
@@ -349,6 +350,7 @@ public:
     CaptionDisplay display;
     void clearPed(){
         sentPed.clear();heldPed.clear();customPed.clear();heldManager=0;
+        display.clear();
     }
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool confirmed(uint64_t token) const {return (contains(token)&&own_->seen&&!own_->retiring)||
@@ -514,8 +516,16 @@ public:
                 std::equal(nextLines.begin(),nextLines.end(),submitted.begin(),
                     [](auto& a,auto& b){return a.token==b.token;});
             bool present=s.own_active_record||s.own_pending_record;
+            if(present)o.missing_since_us=0;
             if(present&&!o.retiring&&now<o.end_us&&
                (same||(!heldPed.empty()&&duration&&duration<30)))return;
+            if(!present&&same&&!o.retiring&&o.seen&&now<o.end_us){
+                if(!o.missing_since_us)o.missing_since_us=uint64_t(now);
+                // A confirmed line remains valid through a native-table gap.
+                // Held pedestrian copies also prove that its original deadline
+                // is still active, so do not retire or re-add it here.
+                if(!heldPed.empty()||uint64_t(now)-o.missing_since_us<150000)return;
+            }
             if(present){
                 if(!o.retiring){
                     for(const auto& old:submitted){
@@ -534,8 +544,13 @@ public:
                 outgoing=o.id;outgoingManager=o.manager;outgoingUntil=trace.now+250;
                 record(trace,"replaced");
             }else{
-                record(trace,o.seen?"retired":"not_confirmed");
                 if(same&&!o.retiring&&heldPed.empty()){
+                    if(!o.missing_since_us)o.missing_since_us=uint64_t(now);
+                    // The native manager can expose a consistent snapshot in
+                    // which our record is absent for one tick while the queue
+                    // is being rebuilt. Keep the existing sentence through
+                    // that short gap instead of removing and re-adding it.
+                    if(o.seen&&uint64_t(now)-o.missing_since_us<150000)return;
                     if(native&&std::all_of(nextLines.begin(),nextLines.end(),[](auto& c){return c.kind>=2;})){
                         // If the game evicts a background row, do not fight it.
                         // Retry on the current position after the story ends.
@@ -543,8 +558,10 @@ public:
                         own_.reset();return;
                     }
                     for(auto p:options)if(contains(p->line.token))p->done=true;
+                    record(trace,o.seen?"retired":"not_confirmed");
                     own_.reset();return;
                 }
+                record(trace,o.seen?"retired":"not_confirmed");
             }
             own_.reset();
         }
@@ -562,7 +579,7 @@ public:
         }
 #endif
         submitted=std::move(nextLines);sentPed=std::move(nextPed);
-        own_.emplace(Owner{manager,id,now+1000LL*duration,0,false,false,text});
+        own_.emplace(Owner{manager,id,now+1000LL*duration,0,false,false,0,text});
         for(auto& c:submitted)trace.event("submitted",c,id,c.end-c.position);
         if(submitted.size()>1)trace.event("multiline",{},id,submitted.size());
     }

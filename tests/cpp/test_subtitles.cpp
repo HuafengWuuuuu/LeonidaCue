@@ -27,6 +27,13 @@ struct FakeUI {
         U h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;
         table[0]=h&127;put(table+16,id);put(table+48,P(line.text.data()));put(table+56,H(line.text.size()));
         ui.tick(v,log);assert(ui.own_->seen);
+        // A consistent native snapshot can briefly omit the owned record while
+        // the game's subtitle table is rebuilt. The existing line must survive
+        // that gap instead of being removed and re-added.
+        put(m+0x5c,0u);log.now+=20;ui.tick(v,log);
+        assert(ui.own_&&!ui.own_->retiring&&ui.own_->seen);
+        put(m+0x5c,1u);put(table+48,P(line.text.data()));put(table+56,H(line.text.size()));
+        log.now+=20;ui.tick(v,log);assert(ui.own_&&!ui.own_->retiring);
         log.now+=line.end-line.position;v.clear();ui.tick(v,log);
         assert(ui.own_->retiring&&ui.own_->last_removal);
         put(m+12,0u);put(m+0x5c,0u);ui.tick(v,log);assert(!ui.own_);
@@ -50,7 +57,9 @@ struct FakeUI {
             assert(split.own_&&split.own_->text=="广播"&&split.own_->end_us==int64_t(start+900)*1000);
             assert(split.submitted.size()==1&&!split.display.presenting(803));
             log.now+=40;opts.clear();split.tick(opts,log);
-            assert(split.confirmed(801)&&!split.presenting(802));
+            // A missing intermediate option does not hide an active custom
+            // line. It expires on its original timeline instead.
+            assert(split.confirmed(801)&&split.presenting(802));
             log.now=start+400;split.tick(opts,log);assert(!split.presenting(801));
             NativeDialogue only(nullptr);only.base_=P(mem);only.display.anchors[3].custom=true;
             song.deadline=0;opts={&song};only.tick(opts,log);

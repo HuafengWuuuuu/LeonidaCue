@@ -130,8 +130,17 @@ public:
         if(lost)trace.event("hud_overflow",{},0,lost);
     }
     void publish(std::vector<Row> rows,uint64_t now){
-        if(rows.empty()&&current.empty())return;
         std::erase_if(rows,[&](const Row& row){return row.until<=now;});
+        // A delayed or temporarily incomplete script snapshot must not make a
+        // sentence disappear before its own deadline. Active rows stay until
+        // their own deadlines and an explicit reset uses clear().
+        for(const auto& old:current){
+            if(old.until<=now||std::any_of(rows.begin(),rows.end(),[&](const Row& row){
+                return row.token==old.token;
+            }))continue;
+            rows.push_back(old);
+        }
+        if(rows==current)return;
         current=std::move(rows);
         std::lock_guard guard(lock);
         pending=current;positions=anchors;
@@ -140,6 +149,11 @@ public:
             painted.clear();for(auto& row:current)painted.push_back(row.token);
         }
 #endif
+    }
+    void clear(){
+        current.clear();
+        std::lock_guard guard(lock);
+        pending.clear();
     }
     bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
         if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||

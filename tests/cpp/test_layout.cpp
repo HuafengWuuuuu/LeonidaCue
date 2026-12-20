@@ -360,6 +360,8 @@ int main(){
     auto now=d.clockMs();
     d.publish({{91,now+3000,0,"字幕第一句"},{92,now,1,"过期"},{93,now+3000,2,"原生"}},now);
     drawFrame();assert(d.visible(91)&&!d.visible(92)&&!d.visible(93));
+    // An empty intermediate snapshot does not clear an active sentence.
+    d.publish({},now+100);drawFrame();assert(d.visible(91));
     // A delayed script callback used to discard a still-current line at 300 ms.
     d.publish({{91,now+3000,0,"字幕第一句"}},now-350);
     count=uploads;drawFrame();assert(d.visible(91)&&uploads==count);
@@ -383,7 +385,7 @@ int main(){
     failLeft=false;d.preview(0);drawFrame();assert(d.custom(0)&&!d.visible(91));
     d.preview(-1);drawFrame();drawFrame();d.drainHud(hudTrace);
     assert(journal.events.size()==5&&journal.events.back()=="hud_show");
-    d.publish({},now+100);drawFrame();assert(!d.visible(91)&&!d.visible(94));
+    d.clear();drawFrame();assert(!d.visible(91)&&!d.visible(94));
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
     d.drainHud(hudTrace);assert(journal.events.size()==6&&journal.events.back()=="hud_hide");
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);
