@@ -527,28 +527,17 @@ static void checkSongTitle(){
     auto& d=live.ui->display;
     auto& titles=d.titles;
     titles.names={{101,L"First"},{202,L"Second"}};
-    cue::Entry song{};song.kind=3;song.track=101;
-    auto& a=live.states[1];a.station=11;a.match=&song;
-    auto step=[&](P now,float power=.01f){
-        live.trace.now=now;a.monitor=a.advanced=a.broadcastAt=now;
-        a.broadcastPower=a.displayPower=power;
-        live.updateTitle(true);
-    };
-    step(100);assert(!titles.candidate);
-    live.leaders[1]=1;
-    step(300,1e-12f);assert(!titles.candidate);
-    step(400);assert(!titles.until);
-    step(600);assert(titles.until==4100);
-    step(700,0);step(800);assert(titles.until==4100);
-    step(4200);step(4400);assert(!titles.until);
-    song.track=202;step(4500);step(4700);
-    assert(titles.until==8200&&uint32_t(titles.announced)==202);
-    song.track=303;step(4800);step(5000);assert(!titles.until);
-    d.categories[3]=false;song.track=101;step(5100);step(5300);
-    assert(!titles.candidate&&!titles.until);
-    d.categories[3]=true;d.showTitle=false;step(5500);step(5700);
-    assert(!titles.candidate&&!titles.until);
-    std::cout<<"PASS song title admission, gaps, expiry, switch and opt-out\n";
+    cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
+    d.anchors[3].custom=true;
+    assert(d.songText(song)=="First\n♪ lyric ♪");
+    d.anchors[3].custom=false;d.anchors[3].notification=true;
+    assert(d.songText(song)=="First\n♪ lyric ♪");
+    d.anchors[3].notification=false;
+    assert(d.songText(song)=="First: ♪ lyric ♪");
+    d.showTitle=false;assert(d.songText(song)==song.text);
+    d.showTitle=true;song.track=303;
+    assert(d.songText(song)==song.text);
+    std::cout<<"PASS song title direct track lookup and opt-out\n";
 }
 
 static void checkBroadcastFocus(U kind){

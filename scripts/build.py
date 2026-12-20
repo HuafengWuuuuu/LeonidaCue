@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 from common import BUILD_DIR, PROJECT_ROOT, configured_path, find_executable, load_config, run_checked
-from helper import build_catalog
 from installer import build_installer
 
 
@@ -26,9 +25,13 @@ def main() -> None:
     cl = find_executable("cl.exe")
     output.mkdir(parents=True, exist_ok=True)
     if not args.test_only:
-        build_catalog(output)
         if not (output / "catalog.bin").is_file() or not (output / "catalog.version").is_file():
             raise RuntimeError("缺少预构建映射表 build/catalog.bin 或 build/catalog.version")
+        # Catalog generation is an explicit developer tool in scripts/catalog.py.
+        # Never carry its executable into a normal build directory.
+        legacy = output / "LeonidaCatalog.exe"
+        if legacy.exists():
+            legacy.unlink()
     options = ["/nologo", "/EHsc", "/std:c++20", "/utf-8", "/O2", "/MT", "/W3",
                "/Isrc", "/Ithird_party/minhook/include", f"/I{vise}"]
     objects: list[Path] = []

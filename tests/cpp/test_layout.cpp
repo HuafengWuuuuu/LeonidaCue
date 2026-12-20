@@ -364,7 +364,6 @@ int main(){
     {
         assert(d.showTitle&&d.titles.names.at(101)==L"歌曲一");
         cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
-        d.titles.announced=101;
         d.anchors[3].custom=true;
         assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
         d.anchors[3].custom=false;d.anchors[3].notification=true;
@@ -372,13 +371,11 @@ int main(){
         d.anchors[3].notification=false;
         assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
         d.showTitle=false;assert(d.songText(song)==song.text);
-        d.showTitle=true;d.titles.announced=202; song.track=303;
+        d.showTitle=true; song.track=303;
         assert(d.songText(song)==song.text);
         song.track=101;
-        d.titles.announced=(uint64_t(0x12345678)<<32)|101u;
         d.anchors[3].notification=true;
         assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
-        d.titles.announced=0;
         assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
     }
     auto togglePanel=[&](){r.controls(true,true);r.controls(true,false);};

@@ -38,7 +38,7 @@ def build_installer(output: Path, app: Path | None = None) -> None:
         "/target:exe", "/main:Setup", "/r:System.IO.Compression.dll",
         "/r:System.Web.Extensions.dll", "/r:System.Windows.Forms.dll",
         "/r:System.Drawing.dll", f"/out:{output / 'LeonidaInstaller.exe'}",
-        *resources, *sorted((root / "src/catalog").glob("*.cs")), *source,
+        *resources, *source,
     ])
 
 

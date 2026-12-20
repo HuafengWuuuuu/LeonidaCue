@@ -80,6 +80,11 @@ def main() -> None:
         output = invoke(0, "--install")
         check(not legacy.exists(), "install removes legacy catalog helper", output)
 
+        old_pack = mod / "pack.zh-Hans.zip"
+        old_pack.write_bytes(b"legacy subtitle pack")
+        output = invoke(0, "--install")
+        check(not old_pack.exists(), "install removes legacy subtitle pack", output)
+
         settings = mod / "LeonidaCue.ini"
         settings.write_text("[LeonidaCue]\nTestMode=1\nUserKey=保留\n", encoding="utf-8")
         before = digest(settings)

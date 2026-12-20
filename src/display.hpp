@@ -26,9 +26,6 @@ public:
     caption::Fonts fonts;
     bool showSpeaker=true,showTitle=true;
     caption::SongTitles titles;
-    void observeMusic(uint64_t now,uint32_t station,uint32_t track){
-        titles.update(now,showTitle&&enabled(3),station,track);
-    }
     std::string songText(const cue::Choice& c)const{
         // The cue already represents the currently admitted song.  Look up
         // its native track ID directly instead of requiring a separate

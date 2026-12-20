@@ -116,7 +116,7 @@ internal static partial class Setup {
             journal.Items==null||journal.Items.Count==0||journal.Items.Select(e=>e.Index).Distinct().Count()!=journal.Items.Count)
             throw new IOException("回滚记录与所选目录不符。");
         foreach(var item in journal.Items){
-            bool legacyCleanup=!journal.Removal&&item.Index==0&&item.After==null;
+            bool legacyCleanup=!journal.Removal&&(item.Index==0||item.Index==7)&&item.After==null;
             if(item.Index<0||item.Index>=Files.Length||
                (!legacyCleanup&&(journal.Removal?(item.After!=null||String.IsNullOrEmpty(item.Before)):String.IsNullOrEmpty(item.After))))
                 throw new IOException("回滚项目无效。");
@@ -201,6 +201,11 @@ internal static partial class Setup {
                     string legacy=runner.At(Files[0]);
                     string oldLegacy=Snapshot(legacy);
                     if(oldLegacy!=null)journal.Items.Add(new Entry{Index=0,Before=oldLegacy,After=null});
+                    // The original subtitle pack is no longer read at runtime.
+                    // Remove it from upgraded installs while keeping the
+                    // transaction and rollback journal complete.
+                    string oldPack=Snapshot(runner.At(Files[7]));
+                    if(oldPack!=null)journal.Items.Add(new Entry{Index=7,Before=oldPack,After=null});
                 }
                 if(journal.Items.Count==0)return;
                 progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");

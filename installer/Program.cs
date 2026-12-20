@@ -1,36 +1,13 @@
 using System;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Collections.Generic;
 using System.Windows.Forms;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Web.Script.Serialization;
 
-// The catalog helper still uses the game directory during development. The
-// installer consumes the prebuilt catalog embedded in the release package.
 internal sealed partial class Catalog {
-    internal static void Generate(string pack,string game,string work,Action<string> progress){
-        string file=Path.Combine(work,"catalog.bin");
-        // Automatic downloads keep the validated temporary ZIP open with
-        // DeleteOnClose until all staging and file checks have finished.
-        using(var input=new FileStream(pack,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-            if(Digest(input)!=PackHash)throw new IOException("字幕资源校验失败。");
-            input.Position=0;
-            using(var zip=new ZipArchive(input,ZipArchiveMode.Read))
-                new Catalog().Build(zip,Path.Combine(game,"audio.rpf"),work,file,progress);
-        }
-        File.WriteAllText(Path.Combine(work,"catalog.version"),Profile+" "+PackHash+" "+Digest(file),Utf8);
-    }
-    internal static string Resolve(string runner,string scope) {
-        root=Path.Combine(runner,"plugins","LeonidaCue");
-        string game;
-        int code=LocateGame(null,out game,scope);
-        if(code!=0)throw new IOException(code==7?"请检查 LeonidaCue.ini 中的 GameDir。":"未找到游戏，请先在启动器中配置游戏目录。");
-        return game;
-    }
 }
 
 internal sealed partial class Runner {

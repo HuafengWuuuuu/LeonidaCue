@@ -14,7 +14,7 @@ python build.py --vise "D:\VISE\include"
 
 ## 开发仓库
 
-只编译插件和安装器时，不需要游戏目录或字幕包。构建使用已经准备好的版本绑定映射表。
+只编译插件和安装器时，不需要游戏目录或字幕包。构建使用已经准备好的版本绑定映射表，普通构建不会读取游戏目录，也不会重新生成映射表。
 
 ```cmd
 python scripts/build.py --plugin-only --vise "D:\VISE\include"
@@ -35,8 +35,13 @@ python scripts/build.py --plugin-only --vise "D:\VISE\include"
 ```cmd
 python -m pip install -r requirements-dev.txt
 python scripts/build.py
-python scripts/catalog.py
 python scripts/test.py --installer
+```
+
+只有维护者需要从本机游戏资源重新生成映射表时，才显式运行以下命令。该步骤需要原始字幕包和游戏目录，生成结果不会由正常构建自动覆盖。
+
+```cmd
+python scripts/catalog.py
 ```
 
 - `--replay` 额外读取本机构建目录里的 `replay.txt`。

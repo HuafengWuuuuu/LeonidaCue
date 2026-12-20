@@ -329,24 +329,6 @@ struct Live {
             }else t->secondary=false;
         }
     }
-    void updateTitle(bool playing){
-        auto& d=ui->display;
-        // Missing audio evidence during pause or a clock discontinuity must
-        // never grant a new title, even if a station is still tuned.
-        if(playing&&d.enabled(3)&&d.showTitle){
-            auto it=states.find(leaders[1]);
-            if(it!=states.end()){
-                auto& s=it->second;
-                if(s.match&&s.match->kind==3&&s.match->track&&s.station&&
-                   s.monitor==trace.now&&s.broadcastAt==trace.now&&s.displayPower>0&&
-                   std::isfinite(s.displayPower)&&competing(s)){
-                    d.observeMusic(trace.now,s.station,s.match->track);
-                    return;
-                }
-            }
-        }
-        d.observeMusic(trace.now,0,0);
-    }
     bool positionAttempted{};
     U hookStatus=99,measured{},suppressed{},unknown{};
     int levels[4]{-121,-121,-121,-121};
@@ -1221,7 +1203,6 @@ struct Live {
             for(auto& [j,s]:states)s.run=0;
         }
         applyLevels(options,subject);
-        updateTitle(subject.a!=0);
         ui->tick(options,trace);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){
