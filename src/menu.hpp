@@ -8,12 +8,13 @@
 namespace menu {
 using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
-    Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner};
+    Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner,Speaker};
 enum class Page {Hidden,Levels,Editor,Tools,Recording};
 struct Model {
     Page page{};
     int selected{};
     bool enabled{},testing{},capturing{},recording{},mouse{},canUndo{},canRedo{};
+    bool showSpeaker{true};
     std::array<int,4> threshold{},level{};
     caption::Anchor style;
     std::wstring note,diagnostics;
@@ -128,9 +129,10 @@ struct Painter {
         if(editing){
             for(int i=0;i<4;++i)button(16+i*114.f,64,106,labels[i],Action::Select,i,i==m.selected);
             auto a=m.style;
-            button(16,111,100,L"游戏原生",Action::Mode,0,!a.custom);
-            button(122,111,100,L"自定义",Action::Mode,1,a.custom);
-            text(232,111,232,34,std::format(L"横向 {}%   纵向 {}%",a.x,a.y),muted,15,2);
+            button(16,111,100,L"原生字幕",Action::Mode,0,!a.custom&&!a.notification);
+            button(122,111,100,L"原生通知",Action::Mode,1,a.notification);
+            button(228,111,100,L"自定义",Action::Mode,2,a.custom);
+            text(338,111,126,34,std::format(L"{}% × {}%",a.x,a.y),muted,15,2);
             text(16,154,72,34,L"对齐",muted);
             for(int i=0;i<3;++i)button(96+124.f*i,154,118,i==0?L"左对齐":i==1?L"居中":L"右对齐",Action::Align,i,a.align==i);
             text(16,194,72,34,L"字号",muted);
@@ -167,6 +169,7 @@ struct Painter {
             text(16,360,450,29,m.note.empty()?L"向右拖动提高阈值，过滤更多较轻的声音":m.note,muted,14);
             button(16,402,109,L"重置本类",Action::Reset);
             if(m.testing)button(133,402,100,L"测试工具",Action::Diagnostics);
+            button(242,402,58,m.showSpeaker?L"说话人开":L"说话人关",Action::Speaker,0,m.showSpeaker);
             button(305,402,159,L"编辑字幕布局",Action::Layout,0,true);
         }else{
             text(16,55,448,46,m.note,white,15);

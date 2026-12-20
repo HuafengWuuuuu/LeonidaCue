@@ -321,11 +321,18 @@ struct Runtime {
     case Save:editMode(false,true);break;
     case Cancel:editMode(false);break;
     case Undo:case Redo:layout.restore(action==Undo,d.anchors,live.selected);break;
-    case Mode:a.custom=i!=0;break;
+    case Mode:
+     a.custom=i==2;
+     a.notification=i==1;
+     break;
     case Align:a.custom=true;a.align=i;break;
     case Reset:
-     if(layout.active){bool custom=a.custom;a=caption::defaults[live.selected];a.custom=custom;}
+     if(layout.active){bool custom=a.custom,notification=a.notification;a=caption::defaults[live.selected];a.custom=custom;a.notification=notification;}
      else setLimit(live.thresholds[live.selected].db,false,true);
+     break;
+    case Speaker:
+     d.showSpeaker=!d.showSpeaker;
+     if(!d.save())layout.message=3;
      break;
     case Filter:setLimit(0,true);break;
     case Diagnostics:mouse.tools=testMode;break;
@@ -405,6 +412,7 @@ struct Runtime {
   menu::Model m;
   if(!panel&&!(testMode&&rec))return m;
   m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns;
+  m.showSpeaker=live.ui->display.showSpeaker;
   m.enabled=live.thresholds[0].enabled;
   m.style=live.ui->display.anchors[live.selected];
   m.canUndo=!layout.undo.empty();m.canRedo=!layout.redo.empty();

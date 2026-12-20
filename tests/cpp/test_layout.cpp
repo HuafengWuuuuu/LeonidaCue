@@ -143,6 +143,9 @@ int main(){
         auto styled=CaptionDisplay::format(t.line,5600,'A');
         assert(styled.text=="路人: 你好"&&styled.prefix==strlen("路人:"));
         assert(styled.rgb!=CaptionDisplay::format(t.line,5600,'B').rgb);
+        CaptionDisplay hidden;hidden.showSpeaker=false;
+        auto without=hidden.formatCurrent(t.line,5600,'A');
+        assert(without.text=="你好"&&!without.prefix&&without.rgb==0xffffff);
         t.line.kind=3;t.line.text="♪ 晚安 ♪";
         assert(!CaptionDisplay::format(t.line,1000).prefix);
         assert(labels.assign(999,18000,18900)=='A');
@@ -317,7 +320,12 @@ int main(){
     };
     press(Threshold,3);assert(r.live.thresholds[3].db==-45);
     press(Reset);assert(r.live.thresholds[3].db==Live::defaults[3].db);
-    press(Layout);press(Select,2);press(Mode,1);press(Align,2);press(Scale);press(Backdrop,0,.25f);
+    press(Speaker);assert(!d.showSpeaker);
+    press(Speaker);assert(d.showSpeaker);
+    press(Layout);press(Select,1);press(Mode,1);
+    assert(d.anchors[1].notification&&!d.anchors[1].custom);
+    press(Cancel);
+    press(Layout);press(Select,2);press(Mode,2);press(Align,2);press(Scale);press(Backdrop,0,.25f);
     auto& style=d.anchors[2];
     assert(style.custom&&style.align==2&&style.scale==125&&style.backdrop==25);
     auto board=refresh();auto b=board.captions[2];assert(b.w>0);
@@ -336,7 +344,7 @@ int main(){
     press(Save);
     CaptionDisplay reload;reload.configure(dir/L"Display.ini");
     assert(!r.layout.active&&reload.anchors==d.anchors&&reload.anchors[2].scale>125);
-    press(Layout);press(Mode,0);assert(!style.custom);
+    press(Layout);press(Mode,0);assert(!style.custom&&!style.notification);
     press(Undo);assert(style.custom);
     press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);

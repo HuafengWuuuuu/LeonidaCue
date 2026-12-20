@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 #include "vise.h"
 
 // Game build 1.0.2.1, verified against the four VIper subtitle signatures.
@@ -62,6 +63,49 @@ class NativeDialogue {
     uint32_t outgoing{};
     uintptr_t outgoingManager{};
     uint64_t outgoingUntil{};
+
+    struct NotificationRow {
+        uint64_t token{};
+        unsigned kind{};
+        std::string text;
+        uint32_t seconds{};
+        bool operator==(const NotificationRow& other)const{
+            return token==other.token&&kind==other.kind&&text==other.text;
+        }
+    };
+    std::vector<NotificationRow> notifications_;
+
+    static std::string json(const std::string& value){
+        std::string out;
+        out.reserve(value.size()+8);
+        for(unsigned char ch:value){
+            switch(ch){
+                case '"':out+="\\\"";break;
+                case '\\':out+="\\\\";break;
+                case '\n':out+="\\n";break;
+                case '\r':out+="\\r";break;
+                case '\t':out+="\\t";break;
+                default:if(ch<0x20)out+=' ';else out+=char(ch);
+            }
+        }
+        return out;
+    }
+    void publishNotifications(const std::vector<NotificationRow>& rows){
+        if(rows==notifications_)return;
+        notifications_=rows;
+        if(!host_||!host_->emit_event)return;
+        std::string payload="{\"items\":[";
+        for(size_t i=0;i<rows.size();++i){
+            if(i)payload+=',';
+            payload+="{\"token\":"+std::to_string(rows[i].token)+
+                ",\"kind\":"+std::to_string(rows[i].kind)+
+                ",\"seconds\":"+std::to_string(rows[i].seconds)+
+                ",\"text\":\""+json(rows[i].text)+"\"}";
+        }
+        payload+="]}";
+        static constexpr std::string_view event="leonida.caption.notification";
+        host_->emit_event(host_->ctx,{event.data(),event.size()},{payload.data(),payload.size()},0);
+    }
 
     void log(std::string_view message) const {
         host_->log(host_->ctx, VISE_LOG_INFO, {message.data(), message.size()});
@@ -351,6 +395,7 @@ public:
     void clearPed(){
         sentPed.clear();heldPed.clear();customPed.clear();heldManager=0;
         display.clear();
+        publishNotifications({});
     }
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host){}
     bool confirmed(uint64_t token) const {return (contains(token)&&own_->seen&&!own_->retiring)||
@@ -363,7 +408,9 @@ public:
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}
         if(first)trace.event("manager_bound");
-        if(!own_&&options.empty()&&heldPed.empty()&&customPed.empty()){display.publish({},trace.now);return;}
+        if(!own_&&options.empty()&&heldPed.empty()&&customPed.empty()){
+            display.publish({},trace.now);publishNotifications({});return;
+        }
         if(trace.now>outgoingUntil)outgoingManager=0;
         Snapshot s;
         if(!inspect(s)){
@@ -473,11 +520,14 @@ public:
                 }
             }
             bool custom=customKind(c.kind);
+            bool notification=display.notification(c.kind);
             auto end=trace.now+c.end-c.position;
             if(p->deadline)end=std::min(end,p->deadline);
             auto line=c;
             labels.label(*p,line,trace.now,end);
             p->applyRoute(line);
+            if(!display.showSpeaker&&line.kind!=3)
+                line.text=CaptionDisplay::bodyText(line);
             size_t combined=custom?bytes:bytes+line.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
@@ -490,16 +540,25 @@ public:
             if(c.kind==1)nextPed.push_back(*p);
             if(custom){
                 if(!display.presenting(c.token))trace.event("hud_submit",nextLines.back(),uint32_t(p->letter),end-trace.now);
-                overlay.push_back(CaptionDisplay::format(nextLines.back(),p->deadline,p->letter));
+                overlay.push_back(display.formatCurrent(nextLines.back(),p->deadline,p->letter));
                 if(c.kind==1)customPed.push_back(*p);
                 continue;
             }
+            if(notification)continue;
             duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-trace.now));
         }
         // Split only after the common priority, timing, party and duplicate checks.
         customManager=s.manager;
         display.publish(std::move(overlay),trace.now);
+        std::vector<NotificationRow> noticeRows;
+        for(const auto& line:nextLines)if(display.notification(line.kind)){
+            auto remaining=line.end>trace.now?uint64_t(line.end)-trace.now:1u;
+            noticeRows.push_back({line.token,line.kind,line.text,
+                uint32_t(std::max<uint64_t>(1,(remaining+999u)/1000u))});
+        }
+        publishNotifications(noticeRows);
         std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
+        std::erase_if(nextLines,[&](auto& c){return display.notification(c.kind);});
         if(!customPed.empty())nextPed.clear();
         // Keep police, pedestrians, programmes and lyrics in their usual order.
         std::stable_sort(nextLines.begin(),nextLines.end(),[](auto& a,auto& b){return a.kind<b.kind;});
