@@ -321,11 +321,18 @@ struct Runtime {
     case Save:editMode(false,true);break;
     case Cancel:editMode(false);break;
     case Undo:case Redo:layout.restore(action==Undo,d.anchors,live.selected);break;
-    case Mode:a.custom=i!=0;break;
+    case Mode:
+     a.custom=i==2;
+     a.notification=i==1;
+     break;
     case Align:a.custom=true;a.align=i;break;
     case Reset:
-     if(layout.active){bool custom=a.custom;a=caption::defaults[live.selected];a.custom=custom;}
+     if(layout.active){bool custom=a.custom,notification=a.notification;a=caption::defaults[live.selected];a.custom=custom;a.notification=notification;}
      else setLimit(live.thresholds[live.selected].db,false,true);
+     break;
+    case Speaker:
+     d.showSpeaker=!d.showSpeaker;
+     if(!d.save())layout.message=3;
      break;
     case Filter:setLimit(0,true);break;
     case Diagnostics:mouse.tools=testMode;break;
@@ -405,6 +412,7 @@ struct Runtime {
   menu::Model m;
   if(!panel&&!(testMode&&rec))return m;
   m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns;
+  m.showSpeaker=live.ui->display.showSpeaker;
   m.enabled=live.thresholds[0].enabled;
   m.style=live.ui->display.anchors[live.selected];
   m.canUndo=!layout.undo.empty();m.canRedo=!layout.redo.empty();
@@ -461,7 +469,7 @@ struct Runtime {
   auto row=live.ui?live.ui->display.anchors[live.selected]:caption::defaults[live.selected];
   const bool chinese=live.ui&&live.ui->display.setPanel(panelModel(state));
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.30","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u})",
+  sprintf_s(buf,R"({"version":"0.8.31","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
@@ -555,7 +563,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
  if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
- *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.30"),sv("Leonida")};
+ *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.31"),sv("Leonida")};
  rt->live.ui->display.connect(api);
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
  if(result!=VISE_OK){rt->live.ui->display.disconnect(api);delete rt;rt=nullptr;}return result;

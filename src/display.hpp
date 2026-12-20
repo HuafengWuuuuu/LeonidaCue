@@ -19,8 +19,15 @@ public:
         bool operator==(const Row&)const=default;
     };
     Layout anchors=caption::defaults; // script thread only
-    static Row format(const cue::Choice& c,uint64_t until,char letter=0){
+    bool showSpeaker=true;             // script thread only
+    static Row format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
         Row row{c.token,until,c.kind,c.text};
+        if(!includeSpeaker&&c.kind!=3){
+            row.text=bodyText(c);
+            row.prefix=0;
+            row.rgb=0xffffff;
+            return row;
+        }
         if(c.kind==3||!c.text.starts_with("~HC_0x"))return row;
         auto marker=c.text.find('~',1),reset=c.text.find("~s~");
         if(marker==std::string::npos||reset==std::string::npos||reset<=marker+1)return row;
@@ -36,6 +43,15 @@ public:
         else row.rgb=0xff8985;
         return row;
     }
+    static std::string bodyText(const cue::Choice& c){
+        if(c.kind==3)return c.text;
+        if(!c.plain.empty())return c.plain;
+        auto marker=c.text.find("~s~");
+        return marker==std::string::npos?c.text:c.text.substr(marker+3);
+    }
+    Row formatCurrent(const cue::Choice& c,uint64_t until,char letter=0)const{
+        return format(c,until,letter,showSpeaker);
+    }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
     static uint64_t clockMs(){
         return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -50,6 +66,8 @@ public:
     }
     unsigned available()const{return ready()?15u&~failedLanes.load():0u;}
     bool custom(unsigned kind)const{return kind<4&&anchors[kind].custom&&(available()&(1u<<kind));}
+    bool notification(unsigned kind)const{return kind<4&&anchors[kind].notification;}
+    bool native(unsigned kind)const{return kind<4&&!anchors[kind].custom&&!anchors[kind].notification;}
     bool presenting(uint64_t token)const{
         return std::any_of(current.begin(),current.end(),[&](auto& r){return r.token==token;});
     }
@@ -65,6 +83,7 @@ public:
             GetPrivateProfileStringW(L"Display",name.c_str(),L"Native",value,20,file.c_str());
             auto& a=anchors[i];
             a.custom=!_wcsicmp(value,L"Custom");
+            a.notification=!_wcsicmp(value,L"Notification")||!_wcsicmp(value,L"NativeNotification");
             auto read=[&](const wchar_t* suffix,int& dest,int lo,int hi){
                 int n=GetPrivateProfileIntW(L"Display",(name+suffix).c_str(),dest,file.c_str());
                 if(n>=lo&&n<=hi)dest=n;
@@ -72,6 +91,7 @@ public:
             read(L"X",a.x,1,99);read(L"Y",a.y,1,99);read(L"Scale",a.scale,50,200);
             read(L"Align",a.align,0,2);read(L"Backdrop",a.backdrop,0,100);
         }
+        showSpeaker=GetPrivateProfileIntW(L"Display",L"ShowSpeaker",1,file.c_str())!=0;
         preview(-1);
     }
     bool save()const{
@@ -80,10 +100,12 @@ public:
         for(int i=0;i<4;i++){
             auto& a=anchors[i];
             std::wstring name(names[i]);
-            text+=name+(a.custom?L"=Custom\r\n":L"=Native\r\n");
+            text+=name+(a.custom?L"=Custom\r\n":a.notification?L"=NativeNotification\r\n":L"=NativeSubtitle\r\n");
             auto put=[&](const wchar_t* key,int value){text+=name+key+L"="+std::to_wstring(value)+L"\r\n";};
             put(L"X",a.x);put(L"Y",a.y);put(L"Scale",a.scale);put(L"Align",a.align);put(L"Backdrop",a.backdrop);
         }
+        text+=L"ShowSpeaker=";
+        text+=showSpeaker?L"1\r\n":L"0\r\n";
         std::string data;
         for(auto ch:text)data.push_back(static_cast<char>(ch)); // ASCII keys and numbers only
         auto temp=path.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
@@ -130,8 +152,17 @@ public:
         if(lost)trace.event("hud_overflow",{},0,lost);
     }
     void publish(std::vector<Row> rows,uint64_t now){
-        if(rows.empty()&&current.empty())return;
         std::erase_if(rows,[&](const Row& row){return row.until<=now;});
+        // A delayed or temporarily incomplete script snapshot must not make a
+        // sentence disappear before its own deadline. Active rows stay until
+        // their own deadlines and an explicit reset uses clear().
+        for(const auto& old:current){
+            if(old.until<=now||std::any_of(rows.begin(),rows.end(),[&](const Row& row){
+                return row.token==old.token;
+            }))continue;
+            rows.push_back(old);
+        }
+        if(rows==current)return;
         current=std::move(rows);
         std::lock_guard guard(lock);
         pending=current;positions=anchors;
@@ -140,6 +171,11 @@ public:
             painted.clear();for(auto& row:current)painted.push_back(row.token);
         }
 #endif
+    }
+    void clear(){
+        current.clear();
+        std::lock_guard guard(lock);
+        pending.clear();
     }
     bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
         if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||

@@ -14,6 +14,9 @@ namespace caption {
 struct Anchor {
     bool custom{};
     int x=50,y=50,scale=100,align=VISE_TEXT_ALIGN_CENTER,backdrop=0;
+    // A notification uses the game's own HUD notice surface. Keep this
+    // separate from custom so old Display.ini files remain compatible.
+    bool notification{};
     bool operator==(const Anchor&)const=default;
 };
 using Layout=std::array<Anchor,4>;

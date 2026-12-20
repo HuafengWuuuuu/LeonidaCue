@@ -259,6 +259,7 @@ struct Live {
             auto& lead=winner[t->line.kind-2];
             if(!lead)lead=t; // Meter bypass still limits each group to one.
             if(t!=lead){
+                t->noticeGap=true;
                 t->quiet=true;++suppressed;
                 if(!t->secondary||t->farther!=farther||t->deferred!=deferred)
                     trace.event(deferred?"station_pending":farther?"not_nearest":"not_loudest",t->line);
@@ -286,7 +287,7 @@ struct Live {
         std::fill_n(levels,4,-121);
         measured=suppressed=unknown=0;
         for(auto t:options){
-            t->quiet=false;
+            t->quiet=false;t->noticeGap=false;t->noticeAdvancing=false;
             if(t->done||!level::running||t->line.kind>3)continue;
             for(auto& [index,s]:states){
                 if(&s.ticket!=t||index>=2048)continue;
@@ -294,6 +295,7 @@ struct Live {
                 s.polled=trace.now;
                 U cm=player.a?gateCm(index,s,c.kind):NA;
                 auto threshold=distanceLimit(thresholds[c.kind],cm);
+                const bool settingChanged=s.run&&s.revision!=threshold.revision;
                 P binding=c.kind>=2?s.binding(trace.now,meterSerial,threshold):c.token;
                 auto b=level::watches[index].pull(level::identify(s.prev,c.kind),binding,trace.now,threshold.db);
                 auto& d=s.volume;
@@ -329,6 +331,9 @@ struct Live {
                     if(b.scannerOut>=0)trace.tap->push("police_mix",c,b.bus,bits(b.scannerOut));
                 }
                 t->quiet=!allowed;
+                t->noticeGap=!b.count;
+                t->noticeAdvancing=c.kind>=2&&!allowed&&!settingChanged&&s.advanced==trace.now&&
+                    (b.count?(b.power>0&&std::isfinite(b.power)):b.progress==2);
                 recordMeter(s,c.kind,b);
                 if(c.kind==1)s.meterPed(trace.now,b);
                 if(!allowed)++suppressed;
@@ -1097,7 +1102,7 @@ struct Live {
         for(auto it=states.begin();it!=states.end();)
             if(now-it->second.last>600){pedpos::watch(it->first,0);it=states.erase(it);}else ++it;
         if(!subject.a){
-            ui->clearPed();
+            ui->clearPed(trace);
             for(auto& [j,s]:states)s.run=0;
         }
         applyLevels(options,subject);
