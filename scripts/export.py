@@ -26,7 +26,10 @@ def main() -> None:
         directory.mkdir(parents=True, exist_ok=True)
     for name in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", ".gitignore",
                  "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "docs/BUILD.md",
+                 "docs/screenshots/dialogue-and-lyrics.webp", "docs/screenshots/radio-and-lyrics.webp",
+                 "docs/screenshots/native-notifications.webp",
                  "third_party/VISE-LICENSE.txt", "third_party/Luau-LICENSE.txt"):
+        (output / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(PROJECT_ROOT / name, output / name)
     for name in ("build.py", "common.py", "helper.py", "installer.py"):
         shutil.copy2(PROJECT_ROOT / "scripts" / name, output / "scripts" / name)
