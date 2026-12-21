@@ -13,7 +13,7 @@ from common import BUILD_DIR, LOCAL_ROOT, PROJECT_ROOT
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", default="0.8.50")
+    parser.add_argument("--version", default="0.8.55")
     parser.add_argument("--staging", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
