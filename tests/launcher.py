@@ -82,6 +82,10 @@ def main() -> None:
         with (plugin / "catalog.bin").open("ab") as stream:
             stream.write(b"invalid")
         run(4, "changed mapping rejected")
+
+        (plugin / "catalog.bin").write_bytes(b"LC080v1\0" + bytes(8))
+        write(plugin / "catalog.version", "1.0.2.1-test pack " + sha256(plugin / "catalog.bin"))
+        run(10, "invalid catalog structure rejected after digest check")
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 

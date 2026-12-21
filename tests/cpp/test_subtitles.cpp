@@ -603,16 +603,36 @@ int main(int argc,char** argv){
     if((argc==3 && std::string_view(argv[1])=="setup") || (argc==4 && std::string_view(argv[1])=="run")){
         Runtime r;r.root=fs::absolute(argv[argc-1]);r.configure();
         assert(!r.testMode);
+        auto path=r.root/L"plugins/LeonidaCue/Display.ini";
+        auto& display=r.live.ui->display;
+        display.anchors[0].x=123;
+        display.ensureConfigured(path);
+        assert(display.anchors[0].x==123); // keep draft; no second font load
+        CaptionDisplay replacement;
+        replacement.anchors[0].x=123;
+        replacement.ensureConfigured(path);
+        assert(replacement.anchors[0].x!=123);
+        // Shutdown during the first read must cancel and join before the
+        // catalog dies, including when a second session starts immediately.
+        {
+            cue::Catalog interrupted;
+            CatalogSetup early;
+            early.start(r.root,interrupted);
+        }
+        assert(!r.bootstrap.ready());
+        r.bootstrap.start(r.root,r.live.catalog);
+        assert(r.bootstrap.status==1);
+        r.bootstrap.start(r.root,r.live.catalog); // no second worker
         bool ready=false;
         auto start=GetTickCount64();
         do {
-            ready=r.bootstrap.ready(r.root);
+            ready=r.bootstrap.ready();
             if(r.bootstrap.status!=1)break;
             Sleep(10);
         }while(GetTickCount64()-start<180000);
         assert(r.bootstrap.status!=1);
-        assert(ready==r.bootstrap.ready(r.root));
-        if(ready)assert(r.live.catalog.open(r.root/L"plugins/LeonidaCue/catalog.bin"));
+        assert(ready==r.bootstrap.ready());
+        assert(ready==r.live.catalog.loaded());
         assert(!r.session&&!r.rec&&!r.live.trace.f);
         std::cout<<"setup status "<<r.bootstrap.status<<" ready "<<ready<<std::endl;
         return int(r.bootstrap.status);

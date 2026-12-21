@@ -1165,15 +1165,14 @@ struct Live {
         if(!initialized){
             initialized=true;base=image;
             if(diagnostics)trace.open(root/L"leonida-diagnostics",now);
-            if(!catalog.open(root/L"plugins/LeonidaCue/catalog.bin")){
+            if(!catalog.loaded()){
                 disabled=true;trace.event("catalog_error");return;
             }
             if(!ui)
                 ui=std::make_unique<NativeDialogue>(host);
-            // Configure the exact dialogue object used below. Runtime also
-            // prepares the panel-facing instance, but the live processing
-            // path must not rely on that earlier setup surviving unchanged.
-            ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
+            // A replaced UI still needs fonts and titles. The panel's original
+            // UI already has both and may contain unsaved user edits.
+            ui->display.ensureConfigured(root/L"plugins/LeonidaCue/Display.ini");
             trace.event("ready");
             if(diagnostics){
                 cue::Choice titleStatus{};titleStatus.kind=3;

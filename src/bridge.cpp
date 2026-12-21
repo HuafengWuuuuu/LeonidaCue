@@ -250,6 +250,7 @@ struct Runtime {
  U dropped{},errors{},lastMark{},displayError{};
  bool held{},unsupported{},panel{};
  P nextMouseReport{};
+ // Must be destroyed before live, which owns the worker's output catalog.
  CatalogSetup bootstrap;
  bool testMode{};
  vise_handle_t receiptHandle{};
@@ -590,7 +591,7 @@ struct Runtime {
   }
   if(testMode)audio(recordClick,local,valid);
   recordClick=false;
-  if(valid&&bootstrap.ready(root)){
+  if(valid&&bootstrap.ready()){
    try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
    catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
   }
@@ -645,6 +646,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
  *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.50"),sv("Leonida")};
+ rt->bootstrap.start(rt->root,rt->live.catalog);
  rt->live.ui->display.connect(api);
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
  if(result==VISE_OK)rt->listen(api);

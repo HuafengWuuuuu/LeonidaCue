@@ -130,6 +130,9 @@ public:
         std::lock_guard guard(lock);
         return std::find(painted.begin(),painted.end(),token)!=painted.end();
     }
+    void ensureConfigured(const std::filesystem::path& file){
+        if(path!=file)configure(file);
+    }
     void configure(const std::filesystem::path& file){
         path=file;anchors=caption::defaults;
         fonts.load(file.parent_path()/L"fonts");
