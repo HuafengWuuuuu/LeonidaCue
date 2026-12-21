@@ -13,6 +13,9 @@ __declspec(noinline) static void fakeSend(P input,U n,const float* x,P bus,const
     ++calls;got[0]=input;got[1]=n;got[2]=P(x);got[3]=bus;got[4]=P(a);got[5]=P(b);
 }
 static void checkEnergy(){
+    for(auto [name,expected]:{std::pair{"sfx mix",hash("sfx mix")},{"spatial_reverb",hash("spatial_reverb")},
+            {"bed channels",hash("bed channels")},{"scannerpos",hash("scannerpos")},{"scannerfe",hash("scannerfe")}})
+        assert(hashName(name)==expected);
     Block<0x820> target;
     P bus=P(&target);
     put(bus,0x7d0,16u);put(bus,0x7f8,1u);
@@ -151,6 +154,17 @@ static void checkIntegration(){
     P in=P(&input);
     put(in,0x5f4,7u);
     running=true;
+    put(in,0x5f8,H(4));
+    auto& watch=watches[4];
+    watch.until=1;
+    meter(in,1,x,bus,g,g);
+    assert(!watch.until.load());
+    P next=us()/1000+1000;
+    watch.until=next;
+    meter(in,1,x,bus,g,g);
+    assert(watch.until.load()==next);
+    watch.until=0;
+    std::cout<<"PASS retire elapsed watch and retain fresh deadline\n";
     std::vector<Live::Ticket*> options;
     for(U i=0;i<4;i++){
         P node=P(&nodes[i]);
@@ -183,7 +197,7 @@ static void checkIntegration(){
     }
     put(in,0x5f8,H(4));
     for(auto name:{"radio_m_7","radio_s_3"}){
-        put(up,0x810,hash(name));meter(in,1,x,out,g,g);
+        put(up,0x810,hashName(name));meter(in,1,x,out,g,g);
     }
     put(in,0x5f8,H(3));
     sample();
@@ -737,6 +751,7 @@ static void checkAudioLookups(){
     std::cout<<"PASS mixer lookup and source order for all pool sizes\n";
 }
 int main(int argc,char** argv){
+    _set_error_mode(_OUT_TO_STDERR);
     if(argc==2&&std::string_view(argv[1])=="onsets"){
         P serial,ms;
         U bitsPower;

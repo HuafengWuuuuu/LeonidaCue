@@ -19,11 +19,13 @@ struct Settings {
         ++revision;
     }
 };
-constexpr U hash(const char* s){
+constexpr U hashName(const char* s){
     U h=0;
     for(;*s;s++){h=(h+U(*s))*1025;h^=h>>6;}
     h*=9;return (h^(h>>11))*32769;
 }
+// Keep fixed bus names out of the mixer callback, including in non-inlined builds.
+consteval U hash(const char* s){return hashName(s);}
 constexpr U family(U h){
     if(h==hash("speech")||h==hash("scannerpos")||h==hash("scannerfe"))return 1;
     if(h==hash("radio"))return 2;
@@ -174,7 +176,7 @@ constexpr auto dynHashes=[]{
     std::array<U,32> names{};
     for(U i=0;i<32;++i){
         char name[6]={'d','y','n',char('0'+(i<10?i:i/10)),char(i<10?0:'0'+i%10),0};
-        names[i]=hash(name);
+        names[i]=hashName(name);
     }
     return names;
 }();
@@ -509,7 +511,12 @@ inline void meter(P input,U n,const float* samples,P bus,const float* current,co
         P until=w.until.load(std::memory_order_relaxed);
         if(!until)return;
         P now=us()/1000;
-        if(now>until)return;
+        if(now>until){
+            // Stop sampling the clock on every send for a reused slot. A
+            // concurrent pull can renew the deadline, so never clear blindly.
+            w.until.compare_exchange_strong(until,0,std::memory_order_relaxed);
+            return;
+        }
         if(w.busy.test_and_set(std::memory_order_acquire)){++skipped;return;}
         acquired=&w;
         observe(w,index,input,n,samples,bus,current,previous,now);

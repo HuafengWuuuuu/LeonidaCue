@@ -481,11 +481,37 @@ struct Live {
     U scans{},reads{},hits{},progress{},lines{},failures{};
     bool initialized{},disabled{};
     P base{};
-    static bool read(P addr,auto& v){
+    static bool readBytes(P addr,void* out,size_t size){
         SIZE_T n{};
-        return addr>0xffff&&addr<0x800000000000ull-sizeof(v)&&
-            ReadProcessMemory(GetCurrentProcess(),(void*)addr,&v,sizeof(v),&n)&&n==sizeof(v);
+        return addr>0xffff&&addr<0x800000000000ull-size&&
+            ReadProcessMemory(GetCurrentProcess(),(void*)addr,out,size,&n)&&n==size;
     }
+    static bool read(P addr,auto& v){return readBytes(addr,&v,sizeof(v));}
+    // Share the first header read only among adjacent active sources on
+    // one page. All identity, progress and route rechecks still read live.
+    struct NodeWindow {
+        B bytes[4096];
+        U first{},end{};
+        bool get(const Pool& pool,const Block<256>& bits,const Block<2048>& types,
+                 U j,Block<0x200>& node,auto reader){
+            if(j<first||j>=end){
+                P address=pool.base+P(j)*pool.stride;
+                first=j;end=j+1;
+                size_t span=sizeof node;
+                const size_t remaining=sizeof bytes-(address%sizeof bytes);
+                while(end<pool.count&&end-j<4&&span+pool.stride<=remaining&&
+                      (bits.bytes[end/8]&(1u<<(end%8)))&&types.bytes[end]==0){
+                    ++end;span+=pool.stride;
+                }
+                if(end==j+1||!reader(address,bytes,span)){
+                    first=end=j+1;
+                    return reader(address,&node,sizeof node);
+                }
+            }
+            std::memcpy(&node,bytes+(j-first)*pool.stride,sizeof node);
+            return true;
+        }
+    };
     static Handle query(P hash,std::initializer_list<P> args={},U count=1){
         vise_native_ctx_v1 c{sizeof c,U(args.size())};
         std::copy(args.begin(),args.end(),c.args);
@@ -498,8 +524,14 @@ struct Live {
     struct Slot { P object{},address{}; bool duplicate{},queried{}; Radio data{}; };
     std::array<Slot,205> slots{};
     P manager{};
+    bool pendingStations{};
+    // Invalidate even a failed snapshot every scan. No clocks cross a scan boundary.
     void stations(){
-        slots.fill({});manager=0;
+        pendingStations=true;manager=0;
+    }
+    void ensureStations(){
+        if(!pendingStations)return;
+        pendingStations=false;slots.fill({});
         P mgr{},vt{};U count{};
         Block<0x800> table;
         if(!read(base+0xab5cdf8,mgr)||!read(mgr,vt)||vt!=base+0x61da110||
@@ -521,6 +553,7 @@ struct Live {
     }
     Radio resolveStation(U ctrl){
         if(ctrl>=slots.size())return {};
+        ensureStations();
         auto& x=slots[ctrl];
         if(!x.object||x.duplicate)return {};
         if(x.queried)return x.data;
@@ -764,13 +797,13 @@ struct Live {
             for(auto& [index,s]:states)recoverReadMiss(s,options);
             return;
         }
-        Mix mix;bool sampled=false;
+        Mix mix;bool sampled=false;NodeWindow nodes;
         ActiveSources active{bits,pool.count};
         U j;
         while(active.next(j)){
             if(types.bytes[j]!=0)continue;
             P node=pool.base+P(j)*pool.stride;Block<0x200> n;
-            if(!read(node,n)){
+            if(!nodes.get(pool,bits,types,j,n,readBytes)){
                 auto it=states.find(j);
                 if(it!=states.end()&&it->second.prev.id.node==node)recoverReadMiss(it->second,options);
                 continue;
@@ -1150,6 +1183,7 @@ struct Live {
                 if(s.monitor!=trace.now&&std::find(options.begin(),options.end(),&s.ticket)==options.end())continue;
                 spatial::Range r{NA,0,1};
                 if(s.control<slots.size()){
+                    ensureStations();
                     auto& x=slots[s.control];
                     if(!x.duplicate&&x.data.station==s.station&&x.object&&snap.same(x.address,x.object)){
                         r=snap.range(x.object,s.control);
