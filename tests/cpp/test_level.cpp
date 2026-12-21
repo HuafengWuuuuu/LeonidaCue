@@ -13,6 +13,9 @@ __declspec(noinline) static void fakeSend(P input,U n,const float* x,P bus,const
     ++calls;got[0]=input;got[1]=n;got[2]=P(x);got[3]=bus;got[4]=P(a);got[5]=P(b);
 }
 static void checkEnergy(){
+    for(auto [name,expected]:{std::pair{"sfx mix",hash("sfx mix")},{"spatial_reverb",hash("spatial_reverb")},
+            {"bed channels",hash("bed channels")},{"scannerpos",hash("scannerpos")},{"scannerfe",hash("scannerfe")}})
+        assert(hashName(name)==expected);
     Block<0x820> target;
     P bus=P(&target);
     put(bus,0x7d0,16u);put(bus,0x7f8,1u);
@@ -151,6 +154,17 @@ static void checkIntegration(){
     P in=P(&input);
     put(in,0x5f4,7u);
     running=true;
+    put(in,0x5f8,H(4));
+    auto& watch=watches[4];
+    watch.until=1;
+    meter(in,1,x,bus,g,g);
+    assert(!watch.until.load());
+    P next=us()/1000+1000;
+    watch.until=next;
+    meter(in,1,x,bus,g,g);
+    assert(watch.until.load()==next);
+    watch.until=0;
+    std::cout<<"PASS retire elapsed watch and retain fresh deadline\n";
     std::vector<Live::Ticket*> options;
     for(U i=0;i<4;i++){
         P node=P(&nodes[i]);
@@ -183,7 +197,7 @@ static void checkIntegration(){
     }
     put(in,0x5f8,H(4));
     for(auto name:{"radio_m_7","radio_s_3"}){
-        put(up,0x810,hash(name));meter(in,1,x,out,g,g);
+        put(up,0x810,hashName(name));meter(in,1,x,out,g,g);
     }
     put(in,0x5f8,H(3));
     sample();
@@ -714,7 +728,30 @@ static void scannerMath(){
     settings.enabled=false;
     assert(hold.allow(8,1061,low,settings));
 }
+static void checkAudioLookups(){
+    std::mt19937 rng(42);
+    for(auto id:dynHashes){
+        assert(dynSlot(id)>=0);
+        assert(dynSlot(id^1u)==-1); // same bucket, different ID
+    }
+    for(int n=0;n<100000;n++){
+        U id=rng();
+        auto pos=std::find(dynHashes.begin(),dynHashes.end(),id);
+        assert(dynSlot(id)==(pos==dynHashes.end()?-1:int(pos-dynHashes.begin())));
+    }
+    Block<256> flags;
+    for(U count=0;count<=2048;++count){
+        for(auto& b:flags.bytes)b=count%4==0?0:count%4==1?255:B(rng());
+        ActiveSources active{flags,count};
+        U j;
+        for(U i=0;i<count;++i)
+            if(flags.bytes[i/8]&(1u<<(i%8)))assert(active.next(j)&&j==i);
+        assert(!active.next(j));
+    }
+    std::cout<<"PASS mixer lookup and source order for all pool sizes\n";
+}
 int main(int argc,char** argv){
+    _set_error_mode(_OUT_TO_STDERR);
     if(argc==2&&std::string_view(argv[1])=="onsets"){
         P serial,ms;
         U bitsPower;
@@ -728,6 +765,7 @@ int main(int argc,char** argv){
         }
         return std::cin.eof()?0:2;
     }
+    checkAudioLookups();
     scannerMath();
     for(U k:{2u,3u}){
         Live::Source s;cue::Entry program{};program.kind=k;s.match=&program;

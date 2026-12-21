@@ -1,5 +1,8 @@
 #pragma once
 #include <bcrypt.h>
+#include <atomic>
+#include <thread>
+#include <share.h>
 #include <array>
 #include <fstream>
 #include <iomanip>
@@ -13,8 +16,7 @@ namespace lc {
 // from the game process.
 struct CatalogSetup {
     U status{1};
-    static bool digest(const fs::path& path,std::string& out){
-        std::ifstream file(path,std::ios::binary);
+    static bool digest(std::ifstream& file,std::string& out,std::stop_token stop){
         if(!file)return false;
         BCRYPT_ALG_HANDLE algorithm{};BCRYPT_HASH_HANDLE hash{};
         DWORD objectSize=0,result=0,hashSize=0;
@@ -26,10 +28,12 @@ struct CatalogSetup {
         if(ok)ok=BCryptCreateHash(algorithm,&hash,object.data(),objectSize,nullptr,0,0)==0;
         std::vector<char> buffer(1024*1024);
         while(ok&&file){
+            if(stop.stop_requested()){ok=false;break;}
             file.read(buffer.data(),buffer.size());
             auto count=file.gcount();
             if(count>0)ok=BCryptHashData(hash,reinterpret_cast<PUCHAR>(buffer.data()),ULONG(count),0)==0;
         }
+        if(file.bad()||!file.eof())ok=false;
         if(ok)ok=BCryptFinishHash(hash,value.data(),hashSize,0)==0;
         if(hash)BCryptDestroyHash(hash);
         if(algorithm)BCryptCloseAlgorithmProvider(algorithm,0);
@@ -40,24 +44,44 @@ struct CatalogSetup {
         out=text.str();
         return true;
     }
-    bool ready(const fs::path& root){
-        if(status!=1)return status==0;
+    // The script thread only polls. The worker has no access to the HUD or
+    // game API and publishes a fully initialized mapping exactly once.
+    bool ready(){
+        if(status==1)status=result.load(std::memory_order_acquire);
+        return status==0;
+    }
+    void start(const fs::path& root,cue::Catalog& target){
+        if(worker.joinable()||status!=1)return;
+        try{
+            worker=std::jthread([this,root,&target](std::stop_token stop){
+                U code=10;
+                try{code=verify(root,target,stop);}catch(...){}
+                result.store(code,std::memory_order_release);
+            });
+        }catch(...){status=10;}
+    }
+private:
+    static U verify(const fs::path& root,cue::Catalog& target,std::stop_token stop){
         auto dir=root/L"plugins/LeonidaCue";
         auto catalog=dir/L"catalog.bin";
         auto stamp=dir/L"catalog.version";
-        std::ifstream binary(catalog,std::ios::binary);
+        // Deny writes and replacement from the header check through mapping.
+        std::ifstream binary(catalog,std::ios::binary,_SH_DENYWR);
         char magic[8]{};
         binary.read(magic,sizeof magic);
         std::ifstream version(stamp);
         std::string line;
         std::getline(version,line);
-        if(!binary||binary.gcount()!=sizeof magic||memcmp(magic,"LC080v1",8)!=0){status=3;return false;}
+        if(!binary||binary.gcount()!=sizeof magic||memcmp(magic,"LC080v1",8)!=0)return 3;
+        binary.seekg(0);
         std::istringstream fields(line);
         std::string profile,pack,expected,actual;
         if(!(fields>>profile>>pack>>expected)||profile.rfind("1.0.2.1-",0)!=0||
-           !digest(catalog,actual)||expected.size()!=64||_stricmp(expected.c_str(),actual.c_str())!=0){
-            status=4;return false;
-        }
-        status=0;return true;
+           expected.size()!=64||!digest(binary,actual,stop)||_stricmp(expected.c_str(),actual.c_str())!=0)return 4;
+        return !stop.stop_requested()&&target.open(catalog)?0:10;
     }
-};}
+    std::atomic<U> result{1};
+    // Destroyed first so cancellation and join precede result/target teardown.
+    std::jthread worker;
+};
+}

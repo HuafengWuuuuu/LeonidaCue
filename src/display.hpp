@@ -130,6 +130,9 @@ public:
         std::lock_guard guard(lock);
         return std::find(painted.begin(),painted.end(),token)!=painted.end();
     }
+    void ensureConfigured(const std::filesystem::path& file){
+        if(path!=file)configure(file);
+    }
     void configure(const std::filesystem::path& file){
         path=file;anchors=caption::defaults;
         fonts.load(file.parent_path()/L"fonts");
@@ -213,11 +216,19 @@ public:
     void preview(int selected){
         std::lock_guard guard(lock);
         positions=anchors;editing=selected>=0&&selected<4?selected:-1;
-        if(editing>=0)failedLanes.fetch_and(~(1u<<editing));
+        if(editing>=0){
+            hudIdle=false;
+            failedLanes.fetch_and(~(1u<<editing));
+        }
     }
     bool setPanel(menu::Model model){
         std::lock_guard guard(lock);
+        if(model.page!=panelModel.page){
+            ++panelGeneration;
+            panelPainted=false;
+        }
         panelModel=std::move(model);
+        if(panelModel.page!=menu::Page::Hidden)hudIdle=false;
         return registered&&ready()&&panelRetryUntil.load()<=clockMs();
     }
     menu::Frame geometry(menu::Pointer point){
@@ -225,7 +236,8 @@ public:
         pointer=point;
         return frame;
     }
-    bool interactive()const{return registered&&ready()&&panelRetryUntil.load()<=clockMs();}
+    bool interactive()const{return registered&&panelPainted.load()&&ready();}
+    bool connected()const{return registered;}
     // Called by the script thread. The HUD thread only appends bounded
     // transitions, never writes files or calls into the recording subsystem.
     void drainHud(cue::Trace& trace){
@@ -261,6 +273,7 @@ public:
         current=std::move(rows);
         std::lock_guard guard(lock);
         pending=current;positions=anchors;
+        hudIdle=false;
 #ifdef LC_TEST
         if(!registered){
             painted.clear();for(auto& row:current)painted.push_back(row.token);
@@ -276,8 +289,21 @@ public:
         pending.clear();
     }
     bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
+        if(registered)return true;
         if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||
            !host->register_hud||!host->unregister_hud||!api.valid())return false;
+        // VISE 0.9.5 also reports overlay_draw=false when frame generation
+        // compatibility disables the overlay. No HUD can show a warning then.
+        int32_t available=0;
+        if(host->query_capability&&
+           host->query_capability(host->ctx,{"overlay_draw",12},&available)==VISE_OK&&!available){
+            if(!overlayWarned&&host->log){
+                constexpr char reason[]="Leonida Cue: overlay_draw unavailable. Check VISE overlay and frame_gen_compat. Panel input disabled.";
+                host->log(host->ctx,VISE_LOG_WARN,{reason,sizeof(reason)-1});
+                overlayWarned=true;
+            }
+            return false;
+        }
         canvas=api;
         registered=host->register_hud(host->ctx,callback,this,&handle)==VISE_OK;
         return registered;
@@ -328,9 +354,16 @@ private:
     std::atomic<unsigned> failedLanes{};
     std::atomic_bool failed{};
     std::atomic<uint64_t> panelRetryUntil{};
+    // A live HUD heartbeat can come from a caption-only frame. Only a
+    // successful draw of the currently requested page permits capture.
+    uint64_t panelGeneration{};
+    std::atomic_bool panelPainted{};
     std::atomic<uint64_t> drawRetryUntil{};
     std::atomic<uint64_t> beat{};
     bool registered{};
+    bool overlayWarned{};
+    // Writers wake the HUD under lock. Only a fully cleared frame can park it.
+    std::atomic_bool hudIdle{};
     vise_handle_t handle{};
     caption::CanvasApi canvas{};
     std::mutex renderLock;
@@ -347,24 +380,37 @@ private:
             if(!draw||draw->size<offsetof(vise_draw_api_v1,measure_text)+sizeof(void*)||
                 !std::isfinite(draw->viewport_width)||!std::isfinite(draw->viewport_height)||
                 draw->viewport_width<320||draw->viewport_height<200||
-                draw->viewport_width>32768||draw->viewport_height>32768)return;
+               draw->viewport_width>32768||draw->viewport_height>32768){
+                self.panelPainted=false;return;
+            }
             std::lock_guard guard(self.renderLock);
             if(!self.failed)self.render(*draw);
             self.drawRetryUntil=0;
-        }catch(...){self.drawRetryUntil=clockMs()+250;}
+        }catch(...){self.panelPainted=false;self.drawRetryUntil=clockMs()+250;}
     }
     // Never access game objects or retain draw pointers across HUD callbacks.
     void render(const vise_draw_api_v1& draw){
         uint64_t now=clockMs();beat=now;
+        // VISE dispatches this callback even with the overlay hidden. Keep
+        // the heartbeat, but skip the shared model lock and empty frame work.
+        if(hudIdle.load())return;
         std::vector<Row> rows;
         Layout style;int focus;
         menu::Model model;menu::Pointer cursor;
+        uint64_t generation;
+        bool panelOk=false;
         menu::Frame geometry{draw.viewport_width,draw.viewport_height};
         {
             std::lock_guard guard(lock);
+            generation=panelGeneration;
             if(panelRetryUntil.load()<=now)model=panelModel;
             cursor=pointer;
-            if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};updatePainted({},rows,now,false,0);return;}
+            if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){
+                frame={};updatePainted({},rows,now,false,0);
+                // A retrying panel is only temporarily hidden.
+                if(panelModel.page==menu::Page::Hidden)hudIdle=true;
+                return;
+            }
             style=positions;focus=editing;
             // A delayed script callback is not an instruction to hide a cue.
             // Explicit clears and each cue's original deadline remain authoritative.
@@ -408,7 +454,8 @@ private:
         }
         if(model.page!=menu::Page::Hidden){
             try{
-                if(!panelLayer.draw(canvas,model,cursor,geometry))panelRetryUntil=now+250;
+                panelOk=panelLayer.draw(canvas,model,cursor,geometry);
+                if(!panelOk)panelRetryUntil=now+250;
                 if(cursor.x>=0&&cursor.y>=0&&model.mouse){
                     auto x=cursor.x*geometry.vw,y=cursor.y*geometry.vh;
                     auto hit=geometry.hit(x,y,model.selected);
@@ -420,10 +467,13 @@ private:
                         draw.draw_rect(draw.ctx,x-4,y-4,8,8,1,1,1,1,4);
                     }
                 }
-            }catch(...){panelRetryUntil=now+250;}
+            }catch(...){panelOk=false;panelRetryUntil=now+250;}
         }
         std::lock_guard guard(lock);
         updatePainted(std::move(shown),rows,now,focus>=0,faults);
-        frame=std::move(geometry);
+        if(generation==panelGeneration){
+            frame=std::move(geometry);
+            panelPainted=panelOk&&model.page!=menu::Page::Recording;
+        }
     }
 };

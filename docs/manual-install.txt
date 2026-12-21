@@ -1,0 +1,85 @@
+Leonida Cue 0.8.55 · 手动安装说明
+
+前置要求为 VISE 0.7.1 及以上版本，需安装 Luau 插件。
+安装前先退出游戏和启动器。请在资源管理器中打开「查看 → 显示 → 文件扩展名」，
+避免把配置保存为 .ini.txt 或者把字体命名为 Custom1.ttf.ttf。
+
+一、确认安装位置和字幕库
+
+1. 找到实际启动游戏时加载的 vise_core.dll。下文用 <VISE> 表示它所在的文件夹。
+   有多套 VISE 时，请确认当前使用的是哪一套。无需另外指定游戏目录。
+2. 升级前请先看第四节。首次安装时，将解压后的 plugins 和 scripts 合并到 <VISE>
+   下的同名文件夹，保留其他 Mod。不要把整个压缩包文件夹再套在 plugins 下面。
+3. 核对以下文件的位置。手动包已经包含字幕库，无需另找字幕压缩包。
+
+   <VISE>\
+     vise_core.dll
+     plugins\
+       vise-luau.asi                 VISE 的 Luau 前置
+       LeonidaAudioBridge.asi        Leonida Cue 插件
+       LeonidaCue\
+         LeonidaCue.ini              快捷键配置
+         catalog.bin                 字幕文本、时间轴和音频映射
+         catalog.version             对应的版本与校验信息
+         song-titles.tsv             歌名表
+         fonts\
+           NotoSansSC-Regular.otf    默认字体
+     scripts\
+       diagnostic.luau              界面和通知脚本
+
+   catalog.bin 和 catalog.version 必须来自同一个发布包。缺失或校验失败时，退出
+   游戏并同时重新复制这两个文件。旧的 pack.zh-Hans.zip 不能替代它们。
+4. 启动游戏并进入可操作场景。按主键盘上的等号键 = 打开设置面板，再按一次关闭。
+   旧版默认 F11 已改为 =。已经自定义过按键的玩家，请使用自己的快捷键。
+
+二、手动改键
+
+退出游戏，用记事本打开 <VISE>\plugins\LeonidaCue\LeonidaCue.ini。
+找到 [LeonidaCue] 下面的 PanelHotkey 行。旧版配置中没有这一行时，在该节下添加。
+只保留一行 PanelHotkey，保留文件里的其他设置。保存后重新启动游戏。
+
+   [LeonidaCue]
+   PanelHotkey=Equals
+
+只替换等号右侧的值。下列示例任选一种。
+
+   PanelHotkey=Equals       恢复默认等号键，按键时不按 Shift
+   PanelHotkey=F11          使用原来的 F11
+   PanelHotkey=Home         使用 Home
+   PanelHotkey=Ctrl+F11     按住 Ctrl，再按 F11
+   PanelHotkey=Alt+M        按住 Alt，再按 M
+
+示例右侧的中文说明不要写入文件。支持 Ctrl、Alt、Shift 与一个主键组合。
+主键可用 A 至 Z、0 至 9、F1 至 F24、NumPad0 至 NumPad9、Home、End、PageUp、
+PageDown、Insert、Delete、Space、Up、Down、Left、Right。标点键可用 Equals、
+Minus、Comma、Period、Semicolon、Slash、Backtick、LeftBracket、RightBracket、
+Backslash、Quote。符号位置因键盘布局而异，可用安装器直接录入。
+
+按键只在游戏处于前台且修饰键完全匹配时触发。长按只切换一次。Esc 用于退出，
+不能作为面板快捷键。无效配置会回退到 =。如与其他 Mod 冲突，请换一个组合键。
+
+三、手动安装自定义字体
+
+1. 退出游戏，进入 <VISE>\plugins\LeonidaCue\fonts\。保留默认字体及其授权文件。
+2. 复制一份支持中文的 TTF 或 TTC 文件，每份不超过 24 MiB。给副本选择空闲编号，
+   依次可用 Custom1.ttf 至 Custom8.ttf。已存在 Custom1.ttf 时可用 Custom2.ttf。
+   TTC 副本也使用 .ttf 结尾的槽位文件名，改名不会转换格式。不要改动源文件。
+3. 重新进入游戏，打开设置面板，选择「编辑字幕布局」和要调整的字幕类别。
+   切换到「自定义」，用「字体」两侧的箭头切换并预览，点击「保存布局」。
+   原生字幕和原生通知仍使用游戏字体。
+4. 找不到字体时，检查目录、扩展名、编号、大小及字体本身的兼容性。若缺字或
+   显示方框，换用含相应中文字形的字体。要移除字体，先切回默认字体并保存布局，
+   退出游戏后仅移走对应的 Custom 文件。
+
+四、升级、恢复与排查
+
+升级前将旧版 LeonidaAudioBridge.asi、LeonidaCue 文件夹和 diagnostic.luau
+备份到 VISE 目录之外。按第一节合并新版文件，跳过同名的 LeonidaCue.ini，
+保留原有 Display.ini、Levels.ini 和 Custom 字体。不要删除整个 plugins 或 scripts。
+如需恢复，先退出游戏，将备份的插件、脚本和完整配套资源一起还原。
+
+面板打不开但能看到 Mod 字幕时，确认游戏处于前台，松开其他按键，关闭其他菜单，
+再按第二节换键试试。若仍无效，检查 VISE 界面组件和默认字体是否齐全。
+面板和 Mod 字幕都没有时，检查加载的 VISE 位置、Luau 前置、插件和脚本层级，
+再核对游戏版本与字幕库。仍有问题时，反馈游戏与 VISE 版本、使用的按键、
+安装方式以及能否看到路人或电台字幕。请勿附带个人路径和游戏资源。

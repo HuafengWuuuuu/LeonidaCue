@@ -40,33 +40,46 @@ internal sealed partial class Runner {
             }
         }
     }
-    internal void CheckHost(){
+    internal const string Requirement="需要 VISE 0.7.1 及以上版本";
+    bool ComponentReady(string relative){
+        var path=At(relative);
+        Setup.Safe(path);
+        try{
+            if(!File.Exists(path))return false;
+            if(relative==Luau)return IsModule(path);
+            var json=new JavaScriptSerializer();
+            if(new FileInfo(path).Length>json.MaxJsonLength*4L)return false;
+            var data=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(path));
+            object build,value;
+            if(data==null||!data.TryGetValue("build",out build)||(build as string)!="1.0.2.1")return false;
+            if(relative==Profile)
+                return data.TryGetValue("sha256",out value)&&String.Equals(value as string,Catalog.GameHash,StringComparison.OrdinalIgnoreCase);
+            return data.TryGetValue("natives",out value)&&value is System.Collections.IList&&((System.Collections.IList)value).Count>0;
+        }catch(IOException){return false;}
+         catch(UnauthorizedAccessException){return false;}
+         catch(ArgumentException){return false;}
+         catch(InvalidOperationException){return false;}
+         catch(FormatException){return false;}
+         catch(OverflowException){return false;}
+    }
+    internal string CheckHost(){
         Setup.Safe(Root);
         foreach(string rel in Setup.Files)Setup.Safe(At(rel));
-        foreach(string rel in Required){
-            string path=At(rel);Setup.Safe(path);
-            if(!File.Exists(path)||new FileInfo(path).Length==0)throw new IOException("缺少 VISE 组件，请先安装或修复 VISE。 "+rel);
-        }
-        if(!IsModule(At(Required[0]))||!IsModule(At(Required[1])))
-            throw new IOException("VISE 核心或 Luau 插件不是有效的 Windows x64 模块，请检查安装目录。");
-        var json=new JavaScriptSerializer();
-        var profile=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(At(Required[2])));
-        var native=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(At(Required[3])));
-        object build,hash,entries;
-        if(profile==null||!profile.TryGetValue("build",out build)||(build as string)!="1.0.2.1"||
-           !profile.TryGetValue("sha256",out hash)||!String.Equals(hash as string,Catalog.GameHash,StringComparison.OrdinalIgnoreCase))
-            throw new IOException("VISE 游戏配置不匹配。");
-        if(native==null||!native.TryGetValue("build",out build)||(build as string)!="1.0.2.1"||
-           !native.TryGetValue("natives",out entries)||!(entries is System.Collections.IList)||((System.Collections.IList)entries).Count==0)
-            throw new IOException("VISE 原生接口表与游戏版本不匹配。");
+        Setup.Safe(At(Core));
+        if(!File.Exists(At(Core))||!IsModule(At(Core)))
+            throw new IOException("请选择含有效 Windows x64 vise_core.dll 的 VISE 目录。");
+        // A launcher may supply these at startup. Never install or replace them here.
+        var missing=new[]{Luau,Profile,Natives}.Where(rel=>!ComponentReady(rel)).ToArray();
+        return missing.Length==0?"":"请核对 VISE 组件，缺失或不匹配可能影响运行。"+String.Join("、",missing);
     }
     internal bool NeedsCatalog(){
         return !Indexed();
     }
     internal string Check(){
-        CheckHost();
+        string warning=CheckHost();
         Setup.CheckState(this);
-        return Indexed()?Root+"  ·  已有可用映射表。":Root+"  ·  安装包将写入预构建映射表。";
+        return Requirement+Environment.NewLine+(warning==""?"":warning+Environment.NewLine)+
+               Root+(Indexed()?"  ·  已有可用映射表。":"  ·  安装包将写入预构建映射表。");
     }
 }
 
@@ -86,20 +99,25 @@ internal static partial class Setup {
                 Application.Run(new InstallerForm());
                 return 0;
             }
-            string target=null,action=null;
+            string target=null,action=null,hotkey=null;
             var fonts=new List<string>();
             for(int i=0;i<args.Length;i++){
                 string opt=args[i];
                 if(opt=="--target" && i+1<args.Length)target=args[++i];
+                else if(opt=="--hotkey"&&i+1<args.Length&&hotkey==null){
+                    hotkey=PanelHotkey.Parse(args[++i]);
+                    if(hotkey==null)throw new ArgumentException("不支持的面板快捷键。");
+                }
                 else if(opt=="--font" && i+1<args.Length)fonts.Add(Path.GetFullPath(args[++i]));
                 else if(action==null && new[]{"--list","--verify","--install","--rollback","--uninstall"}.Contains(opt))action=opt;
                 else if(opt=="--help"){
-                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|vise_core.dll] [--font file.ttf ...]");
+                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|vise_core.dll] [--font file.ttf ...] [--hotkey Ctrl+F11]");
                     return 0;
                 }else throw new ArgumentException("参数错误 "+opt);
             }
             if(fonts.Count>8||(fonts.Count!=0&&action!="--install"&&action!="--verify"))
                 throw new ArgumentException("只可在安装或校验时指定最多 8 款自定义字体。");
+            if(hotkey!=null&&action!="--install")throw new ArgumentException("仅安装或更新时可指定快捷键。");
             var choices=Runner.Discover(target).ToList();
             foreach(var item in choices)Console.WriteLine(item);
             if(action=="--list")return choices.Count==0?1:0;
@@ -108,9 +126,10 @@ internal static partial class Setup {
             var selected=choices[0];
             if(action=="--rollback")Change(selected,true);
             else if(action=="--uninstall")Uninstall(selected);
-            else if(action=="--install")Change(selected,false,null,fonts.ToArray());
+            else if(action=="--install")Change(selected,false,null,fonts.ToArray(),hotkey);
             else{
                 Console.WriteLine(selected.Check());
+                Console.WriteLine("PanelHotkey="+(PanelHotkey.Read(selected)??"invalid (using Equals)"));
                 Console.WriteLine(selected.Indexed()?"Catalog ready":"Catalog will be installed from the release package");
 
                 var payload=Payload(selected);

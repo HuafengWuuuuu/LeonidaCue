@@ -28,11 +28,16 @@ internal static partial class Setup {
     const int UserFonts=15;
     const string Store=".leonida-install";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
-    internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null){
+    internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null,string hotkey=null){
         runner.Stopped();
         if(progress==null)progress=Console.WriteLine;
-        if(!rollback){runner.CheckHost();CheckState(runner);}
-        Commit(runner,rollback,false,progress,fonts);
+        if(!rollback){
+            progress(Runner.Requirement);
+            string warning=runner.CheckHost();
+            if(warning!="")progress(warning);
+            CheckState(runner);
+        }
+        Commit(runner,rollback,false,progress,fonts,hotkey);
     }
     internal static void Uninstall(Runner runner,Action<string> progress=null){
         Commit(runner,false,true,progress??Console.WriteLine);
@@ -158,7 +163,7 @@ internal static partial class Setup {
         return String.Join("|",files.Select(n=>File.Exists(runner.At(n))?Hash(runner.At(n)):"-")
             .Concat(entries.Select(path=>Path.GetFileName(path)+"="+Hash(path))));
     }
-    static void Commit(Runner runner,bool rollback,bool remove,Action<string> progress,string[] fonts=null){
+    static void Commit(Runner runner,bool rollback,bool remove,Action<string> progress,string[] fonts=null,string hotkey=null){
         runner.Stopped();
         string dir=runner.At(Store);
         Safe(dir);
@@ -180,7 +185,13 @@ internal static partial class Setup {
             CheckState(runner);
             string id=Guid.NewGuid().ToString("N"),work=Path.Combine(dir,"work-"+id);
             var journal=new Journal{Target=runner.Root,Parent=previous,Removal=remove,Items=new List<Entry>()};
+            string iniBefore=remove?null:Snapshot(runner.At(Files[4]));
             var data=remove?new Dictionary<int,byte[]>():Payload(runner);
+            if(!remove&&hotkey!=null){
+                byte[] ini=iniBefore==null?data[4]:File.ReadAllBytes(runner.At(Files[4]));
+                if(iniBefore!=null&&Digest(ini)!=iniBefore)throw new IOException("配置已变化，请重新检查。");
+                data[4]=PanelHotkey.Update(ini,hotkey);
+            }
             if(!remove&&fonts!=null)ImportFonts(runner,data,fonts);
             try{
                 string script=runner.At(Files[2]);
@@ -199,6 +210,7 @@ internal static partial class Setup {
                     foreach(var pair in data.OrderBy(p=>p.Key==3?Files.Length:p.Key)){
                         int i=pair.Key;
                         string old=Snapshot(runner.At(Files[i]));
+                        if(i==4&&old!=iniBefore)throw new IOException("配置已变化，请重新检查。");
                         string next=Digest(pair.Value);
                         if(old!=next)journal.Items.Add(new Entry{Index=i,Before=old,After=next});
                     }

@@ -3,6 +3,14 @@
 #include <string_view>
 #pragma comment(lib,"user32.lib")
 namespace lc {
+// New SDKs append optional host functions. The default SDK check requires
+// the entire build-time table, but we only consume the ABI 1.5 prefix.
+static_assert(VISE_ABI_MAJOR==1 && VISE_ABI_MINOR>=5);
+static constexpr uint16_t requiredMinor=5;
+static bool compatibleHost(const vise_host_api_v1* api){
+ constexpr size_t prefix=offsetof(vise_host_api_v1,return_to_pause_entry)+sizeof(void*);
+ return api&&api->size>=prefix&&api->abi_major==VISE_ABI_MAJOR&&api->abi_minor>=requiredMinor;
+}
 static const vise_host_api_v1* host;
 static vise_handle_t tickToken;
 static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
@@ -10,6 +18,7 @@ struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
 }
 #include "live.hpp"
 #include "panel.hpp"
+#include "hotkey.hpp"
 #include "bootstrap.hpp"
 #include "calibration.hpp"
 namespace lc {
@@ -249,8 +258,10 @@ struct Runtime {
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
  bool held{},unsupported{},panel{};
- P nextMouseReport{};
+ P nextMouseReport{},nextHudAttempt{},panelPendingSince{};
+ // Must be destroyed before live, which owns the worker's output catalog.
  CatalogSetup bootstrap;
+ PanelHotkey hotkey;
  bool testMode{};
  vise_handle_t receiptHandle{};
  bool subscribed{};
@@ -273,17 +284,44 @@ struct Runtime {
   auto ms=us()/1000;
   trace.event(id?"notice_accepted":"notice_rejected",c,id,ms>=trace.start?ms-trace.start:0);
  }
+ // Only record transitions on the window thread. The script thread drains
+ // them in order, then applies panel changes without holding the queue lock.
+ vise_handle_t keyHandle{};
+ bool listening{};
+ struct KeyTransition {ULONGLONG time;unsigned chord;bool down;};
+ std::array<KeyTransition,64> keys{};
+ std::mutex keyMutex;
+ std::atomic<unsigned> keyCount{};
+ static void VISE_CALL keyEvent(void* user,uint32_t key,int32_t down,uint32_t mods){
+  auto& r=*static_cast<Runtime*>(user);
+  if(key!=uint32_t(r.hotkey.key)||(down&&(mods&VISE_KEY_MOD_REPEAT)))return;
+  unsigned chord=(mods&VISE_KEY_MOD_CTRL?1u:0u)|(mods&VISE_KEY_MOD_ALT?2u:0u)|
+                 (mods&VISE_KEY_MOD_SHIFT?4u:0u);
+  if(down&&((GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN))&0x8000))chord=8;
+  std::lock_guard lock(r.keyMutex);
+  auto count=r.keyCount.load();
+  // Discard a flood as a unit instead of replaying stale presses on resume.
+  if(count==r.keys.size())count=0;
+  r.keys[count]={GetTickCount64(),chord,down!=0};
+  r.keyCount.store(count+1);
+ }
  void listen(const vise_host_api_v1* api){
+  if(api->register_key&&api->unregister_key)
+   listening=api->register_key(api->ctx,keyEvent,this,&keyHandle)==VISE_OK;
   if(testMode&&api->subscribe_event&&api->unsubscribe_event)
    subscribed=api->subscribe_event(api->ctx,sv("leonida.caption.receipt"),receipt,this,&receiptHandle)==VISE_OK;
  }
  void unlisten(const vise_host_api_v1* api){
+  if(listening)api->unregister_key(api->ctx,keyHandle);
+  listening=false;
+  {std::lock_guard lock(keyMutex);keyCount=0;}
   if(subscribed)api->unsubscribe_event(api->ctx,receiptHandle);
   subscribed=false;
  }
  void configure(){
   wchar_t setting[16]{};
   auto file=root/L"plugins/LeonidaCue/LeonidaCue.ini";
+  hotkey=PanelHotkey::load(file);
   GetPrivateProfileStringW(L"LeonidaCue",L"TestMode",L"0",setting,16,file.c_str());
   testMode=std::wstring_view(setting)==L"1";
   live.ui=std::make_unique<NativeDialogue>(host);
@@ -291,12 +329,38 @@ struct Runtime {
   live.configureLevels(root/L"plugins/LeonidaCue/Levels.ini");
  }
  LayoutEditor layout;
- void controls(bool local,bool f11){
-  if(!toggle(f11,local))return;
+ void controls(bool local,bool down,unsigned modifiers=0){
+  unsigned presses=0;
+  bool received=false;
+  if(keyCount.load()){
+   std::lock_guard lock(keyMutex);
+   const auto now=GetTickCount64();
+   const unsigned count=keyCount.exchange(0);
+   for(unsigned i=0;local&&i<count;++i){
+    const auto& key=keys[i];
+    if(now-key.time>500)continue;
+    received=true;
+    if(toggle(key.down,true)&&key.chord==hotkey.mods)++presses;
+   }
+  }
+  // A queued transition can be newer than the physical sample. Do not
+  // synthesize a second edge from that sample. Poll when events are absent.
+  if(!received&&toggle(down,local)&&modifiers==hotkey.mods)++presses;
+  for(unsigned i=0;i<presses;++i)togglePanel();
+ }
+ void togglePanel(){
+  if(panel){closePanel();return;}
+  panel=true;notify=0;
+  if(layout.suspended){
+   layout.active=true;layout.suspended=false;
+   live.ui->display.preview(live.selected);
+  }
+ }
+ void closePanel(){
+  panel=false;notify=0;
+  mouse.release();
   flushLevels();
-  if(layout.active){editMode(false);if(layout.active)return;}
-  panel=!panel;notify=0;
-  if(!panel)mouse.release();
+  if(layout.active)finishEdit();
  }
  void begin(P now){
   if(!testMode)return;
@@ -305,20 +369,20 @@ struct Runtime {
  }
  MenuInput mouse;
  bool recordClick{},captureClick{};
- void editMode(bool begin,bool save=false,bool discard=false){
+ void beginEdit(){
   auto& d=live.ui->display;
-  if(begin){layout={};layout.original=d.anchors;layout.active=true;layout.message=0;mouse.tools=false;}
-  else if(layout.active){
-   if(save&&!d.save()){layout.message=3;notify=0;return;}
-   // A focus loss, launcher close or unsupported HUD callback is treated as
-   // an interrupted edit. Preserve the current draft instead of silently
-   // restoring the old layout. The explicit Cancel button is the only path
-   // that discards the draft.
-   if(!save&&!discard&&!d.save()){layout.message=3;notify=0;return;}
-   if(discard)d.anchors=layout.original;
-   layout.active=false;layout.message=save||!discard?1:2;
-  }
-  d.preview(layout.active?int(live.selected):-1);notify=0;
+  layout={};layout.original=d.anchors;layout.active=true;mouse.tools=false;
+  d.preview(live.selected);notify=0;
+ }
+ void finishEdit(bool discard=false){
+  if(!layout.active)return;
+  auto& d=live.ui->display;
+  layout.active=false;d.preview(-1);notify=0;
+  if(discard){d.anchors=layout.original;layout.message=2;return;}
+  if(d.save()){layout.message=1;return;}
+  // Keep the draft and its undo history until the next explicit open.
+  // A failed write must never keep input captured or retry every tick.
+  layout.message=3;layout.suspended=true;panel=false;mouse.release();
  }
  std::optional<decltype(live.thresholds)> levelsBefore;
  void flushLevels(){
@@ -364,10 +428,10 @@ struct Runtime {
    if(action==Select||action==Threshold||action==Text||action==Corner||action==Category||action==Label||action==SongTitle)live.selected=i;
    auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
    switch(action){
-    case Close:editMode(false);panel=layout.active;break;
-    case Layout:editMode(true);break;
-    case Save:editMode(false,true);break;
-    case Cancel:editMode(false,false,true);break;
+    case Close:closePanel();return;
+    case Layout:beginEdit();break;
+    case Save:finishEdit();return;
+    case Cancel:finishEdit(true);break;
     case Undo:case Redo:layout.restore(action==Undo,d.anchors,live.selected);break;
     case Mode:
      a.mode(i);
@@ -449,23 +513,21 @@ struct Runtime {
   bool cancel=esc&&!mouse.escape;mouse.escape=esc;
   if(!live.ui){mouse.release();return;}
   auto& d=live.ui->display;
-  if(!panel||!local||cancel||!d.interactive()){
-   flushLevels();
-   if(!local||!d.interactive()){
-    if(layout.active)editMode(false);
-    if(layout.active)d.preview(-1); // retain the draft for a save retry
-    if(!local)panel=layout.active;
-    mouse.release();return;
-   }
-   if(cancel&&panel){
-    if(layout.active)editMode(false);
-    else if(mouse.tools){mouse.tools=false;notify=0;}
-    else panel=false;
-   }
-   if(!panel||!d.interactive())mouse.release();
+  if(!panel||!local){
+   if(panel||mouse.owns||layout.active||levelsBefore)closePanel();
    return;
   }
-  if(layout.active&&layout.message==3)d.preview(live.selected);
+  if(cancel){
+   if(layout.active)finishEdit();
+   else if(mouse.tools){mouse.tools=false;notify=0;}
+   else closePanel();
+   return;
+  }
+  if(!d.interactive()){
+   mouse.release();flushLevels();
+   if(layout.active&&!d.ready())finishEdit();
+   return;
+  }
   mouse.acquire(host);
   if(!mouse.owns)return;
   auto window=GetForegroundWindow();
@@ -500,6 +562,7 @@ struct Runtime {
   if(panel&&!layout.active&&!mouse.tools)
    for(int i=0;i<4;++i){m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;}
   m.note=catalogMessage(bootstrap.status);
+  if(hotkey.invalid&&m.note.empty())m.note=L"PanelHotkey 无效，已使用默认键 =，请在安装器中重新设置";
   if(m.note.empty()&&!layout.active&&!level::running.load())m.note=L"响度过滤尚未就绪";
   if(!m.mouse&&m.note.empty())m.note=L"鼠标不可用，请关闭其他菜单或检查 VISE";
   if(layout.message==1)m.note=L"已保存所有字幕布局";
@@ -514,8 +577,8 @@ struct Runtime {
   if(rec){
    if(rec->stopping)audio=L"录音正在保存…";
    else if(!rec->ready)audio=L"录音准备中…";
-   else audio=std::format(L"录音 {} 秒　{:.1f} MiB　F11 查看{}",rec->seconds.load(),
-       rec->savedFrames.load()/262144.,rec->signal.load()?L"":L"　等待声音");
+   else audio=std::format(L"录音 {} 秒　{:.1f} MiB　{} 查看{}",rec->seconds.load(),
+       rec->savedFrames.load()/262144.,hotkey.label,rec->signal.load()?L"":L"　等待声音");
   }else if(audioError)audio=std::format(L"录音错误 {}，请重试",audioError);
   else audio=audioSaved?L"录音已保存":L"仅录制本机游戏声音";
   if(!panel){m.page=menu::Page::Recording;m.note=audio;return m;}
@@ -548,9 +611,22 @@ struct Runtime {
   auto p=probe.get();auto s=session.get();
   char buf[2048],vol[32]="n/a";
   auto row=live.ui?live.ui->display.anchors[live.selected]:caption::defaults[live.selected];
-  const bool chinese=live.ui&&live.ui->display.setPanel(panelModel(state));
+  bool chinese=false;
+  if(live.ui){
+   auto& display=live.ui->display;
+   // Retry if the UI bridge wasn't available during plugin initialization.
+   if(panel&&!display.connected()&&now>=nextHudAttempt){
+    nextHudAttempt=now+2000;
+    display.connect(host);
+   }
+   chinese=display.setPanel(panelModel(state));
+   if(panel)chinese=display.interactive();
+  }
+  if(!panel||chinese)panelPendingSince=0;
+  else if(!panelPendingSince)panelPendingSince=now;
+  const bool unavailable=panelPendingSince&&now-panelPendingSince>=600;
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.50","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u})",
+  sprintf_s(buf,R"({"version":"0.8.50","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
@@ -561,7 +637,7 @@ struct Runtime {
    level::faults.load(),level::skipped.load(),
    rec?(rec->stopping?3u:rec->ready?2u:1u):audioSaved?4u:0u,
    rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames,
-   U(layout.active),layout.message,U(row.custom),row.x,row.y,row.scale,row.align,row.backdrop,U(live.ui&&live.ui->display.ready()),U(chinese));
+   U(layout.active),layout.message,U(row.custom),row.x,row.y,row.scale,row.align,row.backdrop,U(live.ui&&live.ui->display.ready()),U(chinese),U(unavailable));
   host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+(layout.active?50:panel?150:250);
  }
  bool toggle(bool down,bool local){
@@ -572,11 +648,11 @@ struct Runtime {
  }
  void tick(){
   auto now=us()/1000;
-  bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
+  bool down=(GetAsyncKeyState(hotkey.key)&0x8000)!=0;
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
   bool old=panel,wasOwned=mouse.owns;
   bool local=pid==GetCurrentProcessId();
-  controls(local,down);
+  controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
   handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
   bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
@@ -590,7 +666,7 @@ struct Runtime {
   }
   if(testMode)audio(recordClick,local,valid);
   recordClick=false;
-  if(valid&&bootstrap.ready(root)){
+  if(valid&&bootstrap.ready()){
    try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
    catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
   }
@@ -640,11 +716,13 @@ static void VISE_CALL sample(void*,double){
 }
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  using namespace lc;
- if(!vise_host_compatible(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
- wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
- if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
+ if(!compatibleHost(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
+ // Match the installer's VISE root even if the game executable lives elsewhere.
+ wchar_t name[32768];auto n=GetModuleFileNameW(GetModuleHandleW(L"vise_core.dll"),name,32768);
+ if(!n||n>=32768)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
- *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.50"),sv("Leonida")};
+ *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv("0.8.50"),sv("Leonida")};
+ rt->bootstrap.start(rt->root,rt->live.catalog);
  rt->live.ui->display.connect(api);
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
  if(result==VISE_OK)rt->listen(api);
@@ -652,10 +730,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
  api->unregister_tick(api->ctx,lc::tickToken);
- lc::rt->flushLevels();
- if(lc::rt->layout.active)lc::rt->editMode(false);
  lc::rt->unlisten(api);
- lc::rt->mouse.release();
+ if(lc::rt->layout.suspended)lc::rt->layout.active=true;
+ lc::rt->closePanel();
  lc::rt->live.ui->display.disconnect(api);
  lc::pedpos::stop();lc::receiver::stop();lc::level::stop();delete lc::rt;lc::rt=nullptr;
 }

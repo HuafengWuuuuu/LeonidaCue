@@ -1,0 +1,49 @@
+"""Exercise the manual ZIP contract without private release inputs."""
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class ManualPackage(unittest.TestCase):
+    def test_manual_contents_and_catalog_pair(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "app"
+            mod = source / "plugins/LeonidaCue"
+            archive = Path(temp) / "manual.zip"
+            for name in ("plugins/LeonidaAudioBridge.asi", "scripts/diagnostic.luau",
+                         "plugins/LeonidaCue/LeonidaCue.ini", "plugins/LeonidaCue/song-titles.tsv",
+                         "plugins/LeonidaCue/fonts/NotoSansSC-Regular.otf",
+                         "plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt"):
+                file = source / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"fixture")
+
+            def package():
+                return subprocess.run([sys.executable, ROOT / "scripts/package_manual.py",
+                                       "--source", source, "--output", archive], capture_output=True)
+
+            self.assertNotEqual(package().returncode, 0)
+            guide = (ROOT / "docs/manual-install.txt").read_bytes()
+            (source / "手动安装说明.txt").write_bytes(guide)
+            self.assertNotEqual(package().returncode, 0)
+            (mod / "catalog.bin").write_bytes(b"fixture")
+            stamp = mod / "catalog.version"
+            stamp.write_text("profile version wrong", encoding="ascii")
+            self.assertNotEqual(package().returncode, 0)
+            self.assertFalse(archive.exists())
+            stamp.write_text("profile version " + hashlib.sha256(b"fixture").hexdigest(), encoding="ascii")
+            result = package()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with zipfile.ZipFile(archive) as z:
+                self.assertEqual(z.read("手动安装说明.txt"), guide)
+                for token in ("PanelHotkey=Equals", "Ctrl+F11", "catalog.version", "Custom8.ttf"):
+                    self.assertIn(token, guide.decode("utf-8"))
+                self.assertEqual(z.read("plugins/LeonidaCue/catalog.bin"), b"fixture")
+                self.assertEqual(z.read("plugins/LeonidaCue/catalog.version"), stamp.read_bytes())

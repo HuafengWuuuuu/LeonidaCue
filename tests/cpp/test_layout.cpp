@@ -25,6 +25,10 @@ int main(){
         menu::Pointer pos;
         auto game=HWND(1),sink=HWND(2);
         PanelMotion motion;
+        motion.start(game,sink,10);
+        MSLLHOOKSTRUCT first{};first.pt={640,380};
+        assert(motion.acceptLow(game,11,WM_LBUTTONDOWN,first));
+        assert(motion.clicked&&!motion.dx&&!motion.dy);
         motion.start(game,game,100);
         RAWINPUT packet{};
         packet.header.dwType=RIM_TYPEMOUSE;
@@ -77,6 +81,16 @@ int main(){
         assert(RegisterRawInputDevices(&device,1,sizeof device));
         route.refresh(game,400);
         assert(route.filter&&route.receiver==sink.load());
+        {
+            std::lock_guard lock(route.guard);
+            assert(route.active(game,400)&&!route.active(sink.load(),400));
+            assert(!route.active(game,901)); // no sample from the panel for >500ms
+        }
+        route.stop();
+        {
+            std::lock_guard lock(route.guard);
+            assert(!route.suppressRaw&&!route.active(game,401)&&!route.active(nullptr,401));
+        }
         route.stop();
         assert(!route.filter&&!route.receiver&&route.registeredMouse(game)==sink.load());
         device.dwFlags=RIDEV_REMOVE;device.hwndTarget=nullptr;
@@ -178,17 +192,54 @@ int main(){
         input.owns=true;
         input.blockGame(&game,true,true,false,false);
         size_t n=calls.size();
+        assert(n==24);
         for(auto code:{0xa987235fu,0xd2047988u,0x07ce1e61u,0xf84fa74fu,0xf4330038u})
             assert(std::count(calls.begin(),calls.end(),code)==1);
         input.blockGame(&game,true,true,true,true);
+        // A second shortcut press while a mouse button is still reported
+        // down must never keep suppressing the camera.
         input.owns=false;
-        input.blockGame(&game,true,true,true,true);assert(input.draining);
-        input.blockGame(&game,true,true,false,true);
-        input.blockGame(&game,true,true,false,false);assert(!input.draining&&calls.size()==5*n);
+        calls.clear();
+        input.blockGame(&game,true,true,true,true,100);assert(input.draining);
+        input.blockGame(&game,true,true,false,true,116);
+        assert(std::count(calls.begin(),calls.end(),0x07ce1e61u)==2);
+        for(auto look:{0xa987235fu,0xd2047988u,0xc0651d40u,0x8ed92e16u,0x08f8bc6du,0xa1eb1353u,
+                       0x9959a6f0u,0x39ccabd5u})
+            assert(std::find(calls.begin(),calls.end(),look)==calls.end());
+        input.blockGame(&game,true,true,false,false,132);assert(!input.draining);
+        assert(std::count(calls.begin(),calls.end(),0x07ce1e61u)==3);
+        auto released=calls.size();
         input.blockGame(&game,true,true,false,false);
         input.blockGame(&game,false,true,true,true);
         input.blockGame(&game,true,false,true,true);
-        assert(!input.draining&&calls.size()==5*n);
+        assert(!input.draining&&calls.size()==released);
+        // Exercise the actual toggle path. A stale down bit cannot extend
+        // the deadline. A later open/close gets an independent guard.
+        Runtime rt;
+        static int captures,menus;
+        rt.mouse.capture=[](int state){assert(!state);++captures;};
+        rt.mouse.menuOpen=[](int state){assert(!state);++menus;};
+        for(int i=1;i<=3;++i){
+            rt.controls(true,true);rt.controls(true,false);assert(rt.panel);
+            rt.mouse.owns=true;
+            rt.mouse.blockGame(&game,true,true,false,true,1000);
+            rt.controls(true,true);rt.controls(true,false);
+            rt.mouse.release(); // duplicate release from handleMouse
+            assert(!rt.panel&&!rt.mouse.owns&&captures==i&&menus==i);
+            calls.clear();
+            rt.mouse.blockGame(&game,true,true,true,true,1010);
+            rt.mouse.blockGame(&game,true,true,false,true,1259);
+            assert(rt.mouse.draining&&calls.size()==2*(n-8));
+            assert(std::find(calls.begin(),calls.end(),0xa987235fu)==calls.end());
+            calls.clear();
+            rt.mouse.blockGame(&game,true,true,false,true,1260);
+            rt.mouse.blockGame(&game,true,true,false,true,1400);
+            assert(!rt.mouse.draining&&calls.empty());
+        }
+        rt.mouse.blockGame(&game,true,true,true,true,2000);
+        rt.mouse.blockGame(&game,false,true,false,true,2001);
+        assert(!rt.mouse.draining&&!rt.mouse.drainUntil);
+        std::cout<<"PASS keyboard close restores look immediately, bounds held clicks and releases VISE once\n";
         input.owns=true;game.invoke_native=[](void*,uint64_t,vise_native_ctx_v1*){return VISE_ERR_UNAVAILABLE;};
         input.blockGame(&game,true,true,false,false);assert(input.blockFailed);
         std::cout<<"PASS gameplay input suppression, close while held, release, focus loss, unsupported build\n";
@@ -358,8 +409,22 @@ int main(){
         std::cout<<"PASS bundled Noto font, private face selection, separate body and label colors\n";
     }
     assert(!d.connect(&host,{}));
-    assert(d.connect(&host,api)&&!d.ready());
-    drawFrame();assert(d.ready()&&!draws);
+    static int notices;
+    host.log=[](void*,vise_log_level_t level,vise_str_view_t text){
+        assert(level==VISE_LOG_WARN&&std::string_view(text.data,text.len).find("overlay_draw")!=std::string_view::npos);
+        ++notices;
+    };
+    host.query_capability=[](void*,vise_str_view_t name,int32_t* out){
+        assert(std::string_view(name.data,name.len)=="overlay_draw");
+        *out=0;return VISE_OK;
+    };
+    assert(!d.connect(&host,api)&&!hudCallback);
+    assert(!d.connect(&host,api)&&!hudCallback&&notices==1);
+    host.query_capability=[](void*,vise_str_view_t,int32_t* out){*out=1;return VISE_OK;};
+    assert(d.connect(&host,api)&&!d.ready()&&!d.interactive());
+    assert(d.connect(&host,api)); // already registered, no duplicate subscription
+    for(int i=0;i<120;++i)drawFrame();
+    assert(d.ready()&&!draws);
     {
         assert(d.showTitle&&d.titleTableLoaded()&&d.titleCount()==2&&d.titles.names.at(101)==L"歌曲一");
         cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
@@ -387,8 +452,20 @@ int main(){
     togglePanel();
     auto model=r.panelModel("ready");
     assert(!model.testing&&model.page==menu::Page::Levels);
-    assert(d.setPanel(model));int count=uploads;
+    assert(d.setPanel(model)&&!d.interactive());int count=uploads;
     drawFrame();drawFrame();assert(uploads==count+1&&lastBox.h<1080);
+    assert(d.interactive());
+    d.setPanel({});assert(!d.interactive());
+    assert(d.setPanel(model)&&!d.interactive());
+    rejectDraw=1;drawFrame();assert(!d.interactive()&&d.ready());
+    Sleep(270);assert(!d.interactive());
+    drawFrame();assert(d.interactive());
+    hudCallback(hudUser,nullptr);assert(!d.interactive());
+    drawFrame();assert(d.interactive());
+    ++model.threshold[0];assert(d.setPanel(model));
+    rejectUpload=1;drawFrame();assert(!d.interactive());
+    Sleep(270);drawFrame();assert(d.interactive());
+    std::cout<<"PASS panel capture waits for successful drawing and recovers after failure\n";
     using enum menu::Action;
     auto refresh=[&]{
         assert(d.setPanel(r.panelModel("ready")));drawFrame();return d.geometry(r.mouse.pos);
@@ -491,8 +568,13 @@ int main(){
     press(Redo);press(Redo);assert(style==enlarged);
     press(Select,0);press(Undo);assert(r.live.selected==2&&style.scale==125);
     press(Redo);assert(style==enlarged);
-    press(FaceStep,1);press(FaceStep,1);press(Weight,0,.75f);press(Outline,0,.75f);press(InkColor,5);
-    assert(style.type.slot==0&&style.type.weight==700&&style.type.ink==5&&style.type.outline==4.5f);
+    std::vector<int> slots{0};
+    for(int slot=1;slot<9;++slot)
+        if(fs::is_regular_file(resources/fontFiles[slot]))slots.push_back(slot);
+    press(FaceStep,1);assert(style.type.slot==slots[1%slots.size()]);
+    press(FaceStep,1);press(Weight,0,.75f);press(Outline,0,.75f);press(InkColor,5);
+    int applied=slots[2%slots.size()];
+    assert(style.type.slot==applied&&style.type.weight==700&&style.type.ink==5&&style.type.outline==4.5f);
     auto before=d.anchors;
     press(ApplyType);
     for(int i=0;i<4;++i){
@@ -500,8 +582,8 @@ int main(){
         assert(d.anchors[i].scale==before[i].scale&&d.anchors[i].x==before[i].x);
     }
     press(Undo);assert(d.anchors==before);
-    press(Redo);assert(d.anchors[1].type.slot==0);
-    press(FaceStep,1);assert(style.type.slot==0&&d.anchors[1].type.slot==0);
+    press(Redo);assert(d.anchors[1].type.slot==applied);
+    press(FaceStep,1);assert(style.type.slot==slots[3%slots.size()]&&d.anchors[1].type.slot==applied);
     press(Save);
     CaptionDisplay reload;reload.configure(dir/L"Display.ini");
     assert(!r.layout.active&&reload.anchors==d.anchors&&reload.anchors[2].scale>125);
@@ -510,11 +592,31 @@ int main(){
     press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);
     press(Layout);press(Reset);locked=lockFile(L"Display.ini");
-    togglePanel();assert(r.layout.active&&r.panel&&r.layout.message==3);
+    static int released,cleared;
+    r.mouse.capture=[](int state){assert(!state);++released;};
+    r.mouse.menuOpen=[](int state){assert(!state);++cleared;};
+    auto draft=d.anchors;
+    for(int i=1;i<=5;++i){
+        r.mouse.owns=true;
+        if(i==1)togglePanel();
+        if(i==2)press(Close);
+        if(i==3)r.handleMouse(false,false);
+        if(i==4)r.handleMouse(true,true);
+        if(i==5)press(Save);
+        assert(!r.panel&&!r.mouse.owns&&!r.layout.active&&r.layout.message==3);
+        assert(released==i&&cleared==i&&d.anchors==draft);
+        r.handleMouse(true,false);
+        assert(!r.panel&&!r.mouse.owns&&released==i&&cleared==i);
+        togglePanel();assert(r.panel&&r.layout.active&&d.anchors==draft);
+        refresh();
+    }
     CloseHandle(locked);togglePanel();
     reload.configure(dir/L"Display.ini");
-    assert(!r.layout.active&&!r.panel&&reload.anchors==d.anchors);
-    togglePanel();
+    assert(!r.layout.active&&!r.panel&&reload.anchors==draft);
+    togglePanel();press(Layout);press(Align,2);
+    locked=lockFile(L"Display.ini");togglePanel();CloseHandle(locked);
+    togglePanel();press(Cancel);assert(d.anchors==draft&&!r.layout.active);
+    std::cout<<"PASS locked layout releases input on hotkey, close, blur, escape and save; draft retry and discard\n";
     r.testMode=true;r.audioError=12;
     press(Diagnostics);assert(r.panelModel("ready").note.find(L"录音错误 12")!=std::wstring::npos);
     press(Return);
@@ -560,6 +662,14 @@ int main(){
     d.clear();drawFrame();assert(!d.visible(91)&&!d.visible(94)&&d.titleTableLoaded()&&d.titleCount()==2);
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
     d.drainHud(hudTrace);assert(journal.events.size()==6&&journal.events.back()=="hud_hide");
+    for(int i=0;i<120;++i)drawFrame();
+    const auto beforeWake=draws;
+    d.preview(0);drawFrame();assert(draws>beforeWake);
+    d.preview(-1);drawFrame();drawFrame();
+    auto wake=CaptionDisplay::clockMs();
+    d.publish({{99,wake+3000,0,"唤醒字幕"}},wake);drawFrame();
+    assert(d.visible(99));
+    d.clear();drawFrame();assert(!d.visible(99));
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);
     d.fonts.clear();reload.fonts.clear();
     for(auto name:fontFiles)fs::remove(dir/L"fonts"/name);
