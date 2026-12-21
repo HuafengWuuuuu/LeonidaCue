@@ -10,6 +10,7 @@ struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
 }
 #include "live.hpp"
 #include "panel.hpp"
+#include "hotkey.hpp"
 #include "bootstrap.hpp"
 #include "calibration.hpp"
 namespace lc {
@@ -251,6 +252,7 @@ struct Runtime {
  bool held{},unsupported{},panel{};
  P nextMouseReport{};
  CatalogSetup bootstrap;
+ PanelHotkey hotkey;
  bool testMode{};
  vise_handle_t receiptHandle{};
  bool subscribed{};
@@ -284,6 +286,7 @@ struct Runtime {
  void configure(){
   wchar_t setting[16]{};
   auto file=root/L"plugins/LeonidaCue/LeonidaCue.ini";
+  hotkey=PanelHotkey::load(file);
   GetPrivateProfileStringW(L"LeonidaCue",L"TestMode",L"0",setting,16,file.c_str());
   testMode=std::wstring_view(setting)==L"1";
   live.ui=std::make_unique<NativeDialogue>(host);
@@ -291,8 +294,9 @@ struct Runtime {
   live.configureLevels(root/L"plugins/LeonidaCue/Levels.ini");
  }
  LayoutEditor layout;
- void controls(bool local,bool f11){
-  if(!toggle(f11,local))return;
+ void controls(bool local,bool down,unsigned modifiers=0){
+  // Remember the physical key even when the chord is wrong or out of focus.
+  if(!toggle(down,local)||modifiers!=hotkey.mods)return;
   flushLevels();
   if(layout.active){editMode(false);if(layout.active)return;}
   panel=!panel;notify=0;
@@ -500,6 +504,7 @@ struct Runtime {
   if(panel&&!layout.active&&!mouse.tools)
    for(int i=0;i<4;++i){m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;}
   m.note=catalogMessage(bootstrap.status);
+  if(hotkey.invalid&&m.note.empty())m.note=L"PanelHotkey 无效，已使用默认键 =，请在安装器中重新设置";
   if(m.note.empty()&&!layout.active&&!level::running.load())m.note=L"响度过滤尚未就绪";
   if(!m.mouse&&m.note.empty())m.note=L"鼠标不可用，请关闭其他菜单或检查 VISE";
   if(layout.message==1)m.note=L"已保存所有字幕布局";
@@ -514,8 +519,8 @@ struct Runtime {
   if(rec){
    if(rec->stopping)audio=L"录音正在保存…";
    else if(!rec->ready)audio=L"录音准备中…";
-   else audio=std::format(L"录音 {} 秒　{:.1f} MiB　F11 查看{}",rec->seconds.load(),
-       rec->savedFrames.load()/262144.,rec->signal.load()?L"":L"　等待声音");
+   else audio=std::format(L"录音 {} 秒　{:.1f} MiB　{} 查看{}",rec->seconds.load(),
+       rec->savedFrames.load()/262144.,hotkey.label,rec->signal.load()?L"":L"　等待声音");
   }else if(audioError)audio=std::format(L"录音错误 {}，请重试",audioError);
   else audio=audioSaved?L"录音已保存":L"仅录制本机游戏声音";
   if(!panel){m.page=menu::Page::Recording;m.note=audio;return m;}
@@ -572,11 +577,11 @@ struct Runtime {
  }
  void tick(){
   auto now=us()/1000;
-  bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
+  bool down=(GetAsyncKeyState(hotkey.key)&0x8000)!=0;
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
   bool old=panel,wasOwned=mouse.owns;
   bool local=pid==GetCurrentProcessId();
-  controls(local,down);
+  controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
   handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
   bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
@@ -641,8 +646,9 @@ static void VISE_CALL sample(void*,double){
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  using namespace lc;
  if(!vise_host_compatible(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
- wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
- if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
+ // Match the installer's VISE root even if the game executable lives elsewhere.
+ wchar_t name[32768];auto n=GetModuleFileNameW(GetModuleHandleW(L"vise_core.dll"),name,32768);
+ if(!n||n>=32768)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
  *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.50"),sv("Leonida")};
  rt->live.ui->display.connect(api);

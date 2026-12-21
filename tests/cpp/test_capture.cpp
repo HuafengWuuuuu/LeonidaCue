@@ -207,7 +207,34 @@ static void testRecording(const fs::path& root){
  assert(rec.dropped==1);
  std::cout<<"PASS opt-in controls, WAV, timestamps, event queue and overflow\n";
 }
+static void testHotkey(const fs::path& root){
+ auto file=root/"LeonidaCue.ini";
+ assert(PanelHotkey::load(file).key==VK_OEM_PLUS);
+ std::ofstream(file)<<"[LeonidaCue]\nTestMode=1\n";
+ assert(PanelHotkey::load(file).key==VK_OEM_PLUS&&!PanelHotkey::load(file).invalid);
+ std::ofstream(file)<<"\xef\xbb\xbf[Other]\nPanelHotkey=F9\n[LeonidaCue]\nPanelHotkey= ctrl + f11 \n";
+ Runtime r;r.hotkey=PanelHotkey::load(file);
+ assert(r.hotkey.mods==1&&r.hotkey.key==VK_F11&&r.hotkey.label==L"Ctrl+F11");
+ r.controls(true,true);r.controls(true,true,1);assert(!r.panel);
+ r.controls(true,false);r.controls(false,true,1);r.controls(true,true,1);assert(!r.panel);
+ r.controls(true,false);r.controls(true,true,1);assert(r.panel);
+ r.controls(true,true,0);r.controls(true,true,1);assert(r.panel);
+ r.controls(true,false);r.controls(true,true,5);assert(r.panel);
+ r.controls(true,false);r.controls(true,true,1);assert(!r.panel);
+ for(auto text:{L"",L"Ctrl",L"Ctrl+Ctrl+M",L"F25",L"Alt+F4",L"Esc",L"Ctrl+",L"F11+M"}){
+  auto bad=PanelHotkey::parse(text);assert(bad.invalid&&bad.key==VK_OEM_PLUS&&!bad.mods);
+ }
+ assert(PanelHotkey::parse(L"Alt+M").key=='M');
+ assert(PanelHotkey::parse(L"Shift+Alt+Ctrl+=").label==L"Ctrl+Alt+Shift+=");
+ for(int k=1;k<256;++k){
+  auto key=PanelHotkey::keyName(k);
+  if(!key.empty())assert(PanelHotkey::parse(key).key==k);
+ }
+ fs::remove(file);
+ std::cout<<"PASS shortcut migration, chords, focus, hold, invalid values and key names\n";
+}
 int main(int argc,char** argv){
+ testHotkey(argv[1]);
  assert(argc==2);exercise();fs::path root=argv[1];simulatedHost(root);testRecording(root);run(root,0);run(root,0);run(root,1);run(root,2);
  std::ofstream(root/"blocked")<<"test";Session s;s.start(root/"blocked"/"file");wait(s);assert(s.error==1);
 }

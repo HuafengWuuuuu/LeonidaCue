@@ -86,20 +86,25 @@ internal static partial class Setup {
                 Application.Run(new InstallerForm());
                 return 0;
             }
-            string target=null,action=null;
+            string target=null,action=null,hotkey=null;
             var fonts=new List<string>();
             for(int i=0;i<args.Length;i++){
                 string opt=args[i];
                 if(opt=="--target" && i+1<args.Length)target=args[++i];
+                else if(opt=="--hotkey"&&i+1<args.Length&&hotkey==null){
+                    hotkey=PanelHotkey.Parse(args[++i]);
+                    if(hotkey==null)throw new ArgumentException("不支持的面板快捷键。");
+                }
                 else if(opt=="--font" && i+1<args.Length)fonts.Add(Path.GetFullPath(args[++i]));
                 else if(action==null && new[]{"--list","--verify","--install","--rollback","--uninstall"}.Contains(opt))action=opt;
                 else if(opt=="--help"){
-                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|vise_core.dll] [--font file.ttf ...]");
+                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|vise_core.dll] [--font file.ttf ...] [--hotkey Ctrl+F11]");
                     return 0;
                 }else throw new ArgumentException("参数错误 "+opt);
             }
             if(fonts.Count>8||(fonts.Count!=0&&action!="--install"&&action!="--verify"))
                 throw new ArgumentException("只可在安装或校验时指定最多 8 款自定义字体。");
+            if(hotkey!=null&&action!="--install")throw new ArgumentException("仅安装或更新时可指定快捷键。");
             var choices=Runner.Discover(target).ToList();
             foreach(var item in choices)Console.WriteLine(item);
             if(action=="--list")return choices.Count==0?1:0;
@@ -108,9 +113,10 @@ internal static partial class Setup {
             var selected=choices[0];
             if(action=="--rollback")Change(selected,true);
             else if(action=="--uninstall")Uninstall(selected);
-            else if(action=="--install")Change(selected,false,null,fonts.ToArray());
+            else if(action=="--install")Change(selected,false,null,fonts.ToArray(),hotkey);
             else{
                 Console.WriteLine(selected.Check());
+                Console.WriteLine("PanelHotkey="+(PanelHotkey.Read(selected)??"invalid (using Equals)"));
                 Console.WriteLine(selected.Indexed()?"Catalog ready":"Catalog will be installed from the release package");
 
                 var payload=Payload(selected);

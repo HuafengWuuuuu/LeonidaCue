@@ -65,13 +65,16 @@ internal sealed class InstallerForm:Form {
     bool busy;
     string[] fonts;
     readonly Button importFonts;
+    readonly Button keyButton,resetKey;
+    bool listening;
+    string currentKey=PanelHotkey.Default,pendingKey;
 
     internal InstallerForm(){
         Text="Leonida Cue Native  ·  安装管理";
         Font=new Font("Microsoft YaHei UI",10);
         AutoScaleDimensions=new SizeF(96,96);
         AutoScaleMode=AutoScaleMode.Dpi;
-        DoubleBuffered=true;ClientSize=new Size(750,508);BackColor=Base;ForeColor=Ink;
+        DoubleBuffered=true;ClientSize=new Size(750,566);BackColor=Base;ForeColor=Ink;
         FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
         var logo=Caption(this,"LC",26,20,48,46,Base,15,true);
         logo.BackColor=Pink;logo.TextAlign=ContentAlignment.MiddleCenter;
@@ -95,23 +98,31 @@ internal sealed class InstallerForm:Form {
         ButtonAt(top,"选择 EXE",482,44,90,ChooseExe);
         ButtonAt(top,"选择目录",580,44,96,ChooseFolder);
         gameInfo=Caption(top,"正在查找 VISE 安装目录…",20,88,651,30,Muted,9);
-        var resources=Card(232,116);
+        var resources=Card(232,174);
         Caption(resources,"字幕资源",19,12,125,38,Ink,10,true);
         packInfo=Caption(resources,"随安装包提供，无需下载字幕资源",151,12,525,38,Muted,10);
         Put(resources,new Panel{BackColor=Line},20,58,656,1);
         Caption(resources,"音频映射表",19,65,125,38,Ink,10,true);
         indexInfo=Caption(resources,"预构建映射表随安装包提供",151,65,400,38,Muted,10);
         Caption(resources,"默认 Noto Sans SC · 可选导入字体",526,65,150,38,Muted,8).TextAlign=ContentAlignment.MiddleCenter;
-        status=Caption(this,"正在查找 VISE…",28,355,693,58,Muted,10);
+        Put(resources,new Panel{BackColor=Line},20,116,656,1);
+        Caption(resources,"面板快捷键",19,126,125,38,Ink,10,true);
+        keyButton=ButtonAt(resources,"=",151,126,220,Listen);
+        keyButton.ForeColor=Mint;
+        keyButton.LostFocus+=delegate{StopListening();};
+        Deactivate+=delegate{StopListening();};
+        resetKey=ButtonAt(resources,"恢复默认",382,126,105,()=>SetKey(PanelHotkey.Default));
+        Caption(resources,"点击按键后输入新快捷键",496,126,184,38,Muted,9);
+        status=Caption(this,"正在查找 VISE…",28,413,693,58,Muted,10);
         progress=new ProgressBar{Style=ProgressBarStyle.Marquee,MarqueeAnimationSpeed=30,Visible=false};
-        Put(this,progress,27,418,696,5);
-        remove=ButtonAt(this,"卸载",26,443,90,()=>Run(3));
+        Put(this,progress,27,476,696,5);
+        remove=ButtonAt(this,"卸载",26,501,90,()=>Run(3));
         remove.ForeColor=Red;
-        undo=ButtonAt(this,"回滚",126,443,90,()=>Run(1));
-        importFonts=ButtonAt(this,"导入字体",226,443,145,ChooseFonts);
+        undo=ButtonAt(this,"回滚",126,501,90,()=>Run(1));
+        importFonts=ButtonAt(this,"导入字体",226,501,145,ChooseFonts);
         hints.SetToolTip(importFonts,"选择本地 TTF/TTC 字体，点击安装或更新后保存到 Mod 私有目录。最多保留 8 款。");
-        ButtonAt(this,"重新检查",423,443,110,()=>Run(0));
-        go=ButtonAt(this,"安装或更新",543,443,181,()=>Run(2));
+        ButtonAt(this,"重新检查",423,501,110,()=>Run(0));
+        go=ButtonAt(this,"安装或更新",543,501,181,()=>Run(2));
         go.FlatAppearance.BorderSize=0;go.BackColor=Pink;go.ForeColor=Base;
         go.FlatAppearance.MouseOverBackColor=Color.FromArgb(255,156,178);
         go.FlatAppearance.MouseDownBackColor=Color.FromArgb(251,100,151);
@@ -184,10 +195,39 @@ internal sealed class InstallerForm:Form {
     void Note(string text,bool error=false){
         status.ForeColor=error?Red:Muted;status.Text=text;hints.SetToolTip(status,text);
     }
+    void Listen(){
+        if(listening){StopListening();return;}
+        listening=true;keyButton.Text="请按键 · Esc 取消";
+        Note("支持单键或 Ctrl、Alt、Shift 组合，例如 Ctrl+F11。");
+    }
+    void StopListening(){
+        if(!listening)return;
+        listening=false;ShowKey();
+        Note("已取消快捷键录入。");
+    }
+    void ShowKey(){
+        keyButton.Text=PanelHotkey.Label(pendingKey??currentKey??PanelHotkey.Default);
+        keyButton.Enabled=resetKey.Enabled=Target!=null;
+    }
+    void SetKey(string key){
+        listening=false;pendingKey=key;ShowKey();
+        Note("面板快捷键为 "+keyButton.Text+"，点击「"+go.Text+"」后生效。");
+    }
+    protected override bool ProcessCmdKey(ref Message message,Keys keys){
+        if(!listening)return base.ProcessCmdKey(ref message,keys);
+        Keys key=keys&Keys.KeyCode;
+        if(key==Keys.Escape){StopListening();return true;}
+        if(key==Keys.ControlKey||key==Keys.Menu||key==Keys.ShiftKey)return true;
+        string value=PanelHotkey.FromKeys(keys);
+        if(value==null)Note("此按键不可用，请换一个快捷键或按 Esc 取消。",true);
+        else SetKey(value);
+        return true;
+    }
     void Busy(bool value){
         busy=value;progress.Visible=value;
         foreach(Control c in Controls)if(c is Panel||c is Button)c.Enabled=!value;
         if(!value){
+            ShowKey();
             go.Enabled=false;
             undo.Enabled=Setup.CanRestore(Target);
             remove.Enabled=Target!=null&&(Target.Installed||File.Exists(Target.At(Setup.Files[0])));
@@ -226,6 +266,7 @@ internal sealed class InstallerForm:Form {
         }
     }
     void Choose(Runner runner){
+        pendingKey=null;currentKey=PanelHotkey.Default;
         Target=runner;
         select.Text=runner==null?"请选择 VISE 目录":runner.ToString();
         hints.SetToolTip(select,runner==null?"":runner.Root);
@@ -299,8 +340,9 @@ internal sealed class InstallerForm:Form {
                 Note(op==1?"正在恢复文件…":op==3?"正在检查卸载条件…":"正在检查安装文件…");
                 await Task.Run(delegate{
                     if(op==3)Setup.Uninstall(runner,report);
-                    else Setup.Change(runner,op==1,report,fonts);
+                    else Setup.Change(runner,op==1,report,fonts,pendingKey);
                 });
+                pendingKey=null;
                 Remember(runner);
                 fonts=null;importFonts.Text="导入字体";
                 select.Text=runner.ToString();
@@ -313,6 +355,7 @@ internal sealed class InstallerForm:Form {
                 }
             }
             await Task.Run(()=>runner.CheckHost());
+            currentKey=PanelHotkey.Read(runner);
             gameInfo.Text="VISE 已就绪    ·    "+runner.Root;hints.SetToolTip(gameInfo,runner.Root);
             bool indexed=false;
             await Task.Run(delegate{
@@ -323,7 +366,10 @@ internal sealed class InstallerForm:Form {
             indexInfo.Text=indexed?"已校验，可直接使用":"安装时写入预构建映射表";
             if(op==2&&!indexed)throw new IOException("映射表未通过校验，请回滚后重试。");
             ready=true;
-            Note(op==1?"已恢复上一次操作前的文件。":op==2?"安装完成，字幕已就绪。进入游戏后按 F11 打开设置。":
+            if(currentKey==null&&pendingKey==null){
+                Note("配置中的快捷键无效，将使用 =。可重新录入或恢复默认后更新。",true);return;
+            }
+            Note(op==1?"已恢复上一次操作前的文件。":op==2?"安装完成，字幕已就绪。进入游戏后按 "+PanelHotkey.Label(currentKey)+" 打开设置。":
                  "检查通过。请确认已退出游戏。");
         }catch(Exception e){
             badge.Text="请检查";
