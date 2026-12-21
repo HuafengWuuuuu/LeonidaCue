@@ -178,10 +178,23 @@ constexpr auto dynHashes=[]{
     }
     return names;
 }();
-inline int dynSlot(U h){
-    for(U i=0;i<dynHashes.size();i++)if(dynHashes[i]==h)return int(i);
-    return -1;
+// Bits 16..23 distinguish the 32 known buses. The full ID check is still
+// required: unrelated mixer sends can share the same byte.
+constexpr unsigned dynBucket(U h){return (h>>16)&255;}
+constexpr auto dynIndex=[]{
+    std::array<int8_t,256> slots{};
+    slots.fill(-1);
+    for(U i=0;i<dynHashes.size();++i)slots[dynBucket(dynHashes[i])]=int8_t(i);
+    return slots;
+}();
+constexpr int dynSlot(U h){
+    int slot=dynIndex[dynBucket(h)];
+    return slot>=0&&dynHashes[slot]==h?slot:-1;
 }
+static_assert([]{
+    for(int i=0;i<int(dynHashes.size());++i)if(dynSlot(dynHashes[i])!=i)return false;
+    return true;
+}(),"Dynamic bus IDs must use distinct buckets");
 struct Relay {
     std::atomic_flag busy{};
     P mixer{},bus{};

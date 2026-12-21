@@ -714,6 +714,28 @@ static void scannerMath(){
     settings.enabled=false;
     assert(hold.allow(8,1061,low,settings));
 }
+static void checkAudioLookups(){
+    std::mt19937 rng(42);
+    for(auto id:dynHashes){
+        assert(dynSlot(id)>=0);
+        assert(dynSlot(id^1u)==-1); // same bucket, different ID
+    }
+    for(int n=0;n<100000;n++){
+        U id=rng();
+        auto pos=std::find(dynHashes.begin(),dynHashes.end(),id);
+        assert(dynSlot(id)==(pos==dynHashes.end()?-1:int(pos-dynHashes.begin())));
+    }
+    Block<256> flags;
+    for(U count=0;count<=2048;++count){
+        for(auto& b:flags.bytes)b=count%4==0?0:count%4==1?255:B(rng());
+        ActiveSources active{flags,count};
+        U j;
+        for(U i=0;i<count;++i)
+            if(flags.bytes[i/8]&(1u<<(i%8)))assert(active.next(j)&&j==i);
+        assert(!active.next(j));
+    }
+    std::cout<<"PASS mixer lookup and source order for all pool sizes\n";
+}
 int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="onsets"){
         P serial,ms;
@@ -728,6 +750,7 @@ int main(int argc,char** argv){
         }
         return std::cin.eof()?0:2;
     }
+    checkAudioLookups();
     scannerMath();
     for(U k:{2u,3u}){
         Live::Source s;cue::Entry program{};program.kind=k;s.match=&program;

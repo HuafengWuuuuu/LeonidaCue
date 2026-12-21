@@ -3,7 +3,25 @@
 #include "brief.hpp"
 #include "level.hpp"
 #include "ped_position.hpp"
+#include <bit>
 namespace lc {
+// The 2048-slot snapshot is little-endian. Skip empty groups without
+// changing the order of active sources or the cadence of the scan.
+struct ActiveSources {
+    const Block<256>& bits;
+    U count,offset{};
+    uint64_t word{};
+    bool next(U& index){
+        while(!word){
+            if(offset>=count)return false;
+            word=bits.at<uint64_t>(offset/8);
+            offset+=64;
+        }
+        index=offset-64+std::countr_zero(word);
+        word&=word-1;
+        return index<count;
+    }
+};
 struct Live {
     using Ticket=NativeDialogue::Ticket;
     cue::Catalog catalog;
@@ -747,8 +765,10 @@ struct Live {
             return;
         }
         Mix mix;bool sampled=false;
-        for(U j=0;j<pool.count;++j){
-            if(!(bits.bytes[j/8]&(1u<<(j%8)))||types.bytes[j]!=0)continue;
+        ActiveSources active{bits,pool.count};
+        U j;
+        while(active.next(j)){
+            if(types.bytes[j]!=0)continue;
             P node=pool.base+P(j)*pool.stride;Block<0x200> n;
             if(!read(node,n)){
                 auto it=states.find(j);
