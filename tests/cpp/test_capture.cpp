@@ -242,7 +242,8 @@ static void testHotkey(const fs::path& root){
  press(0);r.controls(true,false);assert(r.panel);
  press(VISE_KEY_MOD_ALT);r.controls(true,false);assert(r.panel);
  press();r.controls(false,false);r.controls(true,false);assert(r.panel);
- r.pendingKey=((GetTickCount64()-1000)<<8)|2;
+ press();
+ for(unsigned i=0;i<r.keyCount.load();++i)r.keys[i].time-=1000;
  r.controls(true,false);assert(r.panel);
  onKey(listener,VK_F10,1,VISE_KEY_MOD_CTRL);
  r.controls(true,false);assert(r.panel);
@@ -252,6 +253,18 @@ static void testHotkey(const fs::path& root){
  r.controls(true,false);assert(!r.panel);
  r.controls(true,true,1);assert(r.panel);
  press();r.controls(true,false);assert(r.panel); // Polled first.
+ // Release, press and release before the next script tick.
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);r.controls(true,true,1);assert(!r.panel);
+ onKey(listener,VK_F11,0,0);press();r.controls(true,false);assert(r.panel);
+ press();press();r.controls(true,false);assert(r.panel);
+ press();press(0);r.controls(true,false);assert(!r.panel);
+ press();r.controls(true,false);assert(r.panel);
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);r.controls(true,true,1);assert(!r.panel);
+ onKey(listener,VK_F11,0,0);onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);
+ r.controls(true,true,1);assert(r.panel);
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL|VISE_KEY_MOD_REPEAT);
+ r.controls(true,true,1);assert(r.panel);
+ onKey(listener,VK_F11,0,0);r.controls(true,false);
  press();r.unlisten(&input);assert(!onKey);
  r.controls(true,false);assert(r.panel);
  r.controls(true,true,1);assert(!r.panel); // No callback, polling still works.
@@ -265,7 +278,7 @@ static void testHotkey(const fs::path& root){
   if(!key.empty())assert(PanelHotkey::parse(key).key==k);
  }
  fs::remove(file);
- std::cout<<"PASS shortcut migration, short VISE taps, polling deduplication, chords, focus, hold and invalid keys\n";
+ std::cout<<"PASS shortcut migration, short and repeated VISE taps, polling deduplication, chords, focus, hold and invalid keys\n";
 }
 int main(int argc,char** argv){
  testHotkey(argv[1]);

@@ -275,18 +275,26 @@ struct Runtime {
   auto ms=us()/1000;
   trace.event(id?"notice_accepted":"notice_rejected",c,id,ms>=trace.start?ms-trace.start:0);
  }
- // The window thread only records a key-down. Never touch UI or game APIs
- // here. The script thread also polls for hosts without window callbacks.
+ // Only record transitions on the window thread. The script thread drains
+ // them in order, then applies panel changes without holding the queue lock.
  vise_handle_t keyHandle{};
  bool listening{};
- std::atomic<uint64_t> pendingKey{};
+ struct KeyTransition {ULONGLONG time;unsigned chord;bool down;};
+ std::array<KeyTransition,64> keys{};
+ std::mutex keyMutex;
+ std::atomic<unsigned> keyCount{};
  static void VISE_CALL keyEvent(void* user,uint32_t key,int32_t down,uint32_t mods){
   auto& r=*static_cast<Runtime*>(user);
-  if(!down||key!=uint32_t(r.hotkey.key)||(mods&VISE_KEY_MOD_REPEAT))return;
+  if(key!=uint32_t(r.hotkey.key)||(down&&(mods&VISE_KEY_MOD_REPEAT)))return;
   unsigned chord=(mods&VISE_KEY_MOD_CTRL?1u:0u)|(mods&VISE_KEY_MOD_ALT?2u:0u)|
                  (mods&VISE_KEY_MOD_SHIFT?4u:0u);
-  if((GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN))&0x8000)chord=8;
-  r.pendingKey.store((GetTickCount64()<<8)|(chord+1));
+  if(down&&((GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN))&0x8000))chord=8;
+  std::lock_guard lock(r.keyMutex);
+  auto count=r.keyCount.load();
+  // Discard a flood as a unit instead of replaying stale presses on resume.
+  if(count==r.keys.size())count=0;
+  r.keys[count]={GetTickCount64(),chord,down!=0};
+  r.keyCount.store(count+1);
  }
  void listen(const vise_host_api_v1* api){
   if(api->register_key&&api->unregister_key)
@@ -296,7 +304,8 @@ struct Runtime {
  }
  void unlisten(const vise_host_api_v1* api){
   if(listening)api->unregister_key(api->ctx,keyHandle);
-  listening=false;pendingKey=0;
+  listening=false;
+  {std::lock_guard lock(keyMutex);keyCount=0;}
   if(subscribed)api->unsubscribe_event(api->ctx,receiptHandle);
   subscribed=false;
  }
@@ -312,15 +321,25 @@ struct Runtime {
  }
  LayoutEditor layout;
  void controls(bool local,bool down,unsigned modifiers=0){
-  // A press may start and finish between two script ticks. Consume it once
-  // even if polling saw it too. Drop stale events after stalls or focus loss.
-  const auto event=pendingKey.load()?pendingKey.exchange(0):0;
-  const bool fresh=event&&GetTickCount64()-(event>>8)<=500;
-  const bool tapped=fresh&&local&&!held;
-  const bool edge=toggle(down,local);
-  if(!edge&&!tapped)return;
-  if(fresh)modifiers=unsigned(event&255)-1;
-  if(modifiers!=hotkey.mods)return;
+  unsigned presses=0;
+  bool received=false;
+  if(keyCount.load()){
+   std::lock_guard lock(keyMutex);
+   const auto now=GetTickCount64();
+   const unsigned count=keyCount.exchange(0);
+   for(unsigned i=0;local&&i<count;++i){
+    const auto& key=keys[i];
+    if(now-key.time>500)continue;
+    received=true;
+    if(toggle(key.down,true)&&key.chord==hotkey.mods)++presses;
+   }
+  }
+  // A queued transition can be newer than the physical sample. Do not
+  // synthesize a second edge from that sample. Poll when events are absent.
+  if(!received&&toggle(down,local)&&modifiers==hotkey.mods)++presses;
+  for(unsigned i=0;i<presses;++i)togglePanel();
+ }
+ void togglePanel(){
   flushLevels();
   if(layout.active){editMode(false);if(layout.active)return;}
   panel=!panel;notify=0;
