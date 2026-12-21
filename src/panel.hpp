@@ -55,8 +55,14 @@ struct PanelMotion {
 struct PanelMouseRoute {
     inline static std::mutex guard;
     inline static PanelMotion motion;
-    inline static PanelMouseRoute* current{};
     inline static bool suppressRaw{};
+    // Both callbacks can outlive UnhookWindowsHookEx. Only the panel tick
+    // can renew suppression, never incoming mouse messages.
+    inline static ULONGLONG lastSample{};
+    static bool active(HWND foreground,ULONGLONG now){
+        // Called with guard held.
+        return motion.game&&motion.game==foreground&&now-lastSample<=500;
+    }
     HHOOK filter{};
     HHOOK lowFilter{};
     HWND window{},receiver{};
@@ -75,9 +81,10 @@ struct PanelMouseRoute {
                     bool handled;
                     {
                         std::lock_guard lock(guard);
-                        if(suppressRaw&&motion.game==foreground){
-                            handled=msg.hwnd==motion.sink||msg.hwnd==motion.game;
-                        }else handled=motion.accept(msg.hwnd,foreground,GetTickCount64(),raw);
+                        auto now=GetTickCount64();
+                        handled=active(foreground,now)&&raw.header.dwType==RIM_TYPEMOUSE&&
+                            (suppressRaw?(msg.hwnd==motion.sink||msg.hwnd==motion.game):
+                                         motion.accept(msg.hwnd,foreground,now,raw));
                     }
                     if(handled){
                         // Foreground WM_INPUT needs default cleanup even when
@@ -92,12 +99,13 @@ struct PanelMouseRoute {
         return CallNextHookEx(nullptr,code,removed,param);
     }
     static LRESULT CALLBACK lowMessage(int code,WPARAM message,LPARAM param){
-        if(code==HC_ACTION&&param&&current&&message>=WM_MOUSEFIRST&&message<=WM_MOUSELAST){
+        if(code==HC_ACTION&&param&&message>=WM_MOUSEFIRST&&message<=WM_MOUSELAST){
             auto& packet=*reinterpret_cast<MSLLHOOKSTRUCT*>(param);
             HWND foreground=GetForegroundWindow();
             std::lock_guard lock(guard);
-            if(current->lowFilter&&motion.game==foreground){
-                motion.acceptLow(foreground,GetTickCount64(),message,packet);
+            auto now=GetTickCount64();
+            if(suppressRaw&&active(foreground,now)){
+                motion.acceptLow(foreground,now,message,packet);
                 // A panel owns the pointer while it is visible. Returning a
                 // nonzero value prevents legacy mouse messages from reaching
                 // the camera or mapped controls in the game.
@@ -126,12 +134,16 @@ struct PanelMouseRoute {
         return nullptr;
     }
     void stop(){
-        {std::lock_guard lock(guard);motion={};}
+        {
+            std::lock_guard lock(guard);
+            suppressRaw=false;
+            lastSample=0;
+            motion={};
+        }
         if(filter)UnhookWindowsHookEx(filter);
         if(lowFilter)UnhookWindowsHookEx(lowFilter);
         filter=nullptr;receiver=window=nullptr;nextCheck=0;
-        lowFilter=nullptr;suppressRaw=false;
-        if(current==this)current=nullptr;
+        lowFilter=nullptr;
     }
     void refresh(HWND game,ULONGLONG now){
         if(window==game&&now<nextCheck)return;
@@ -146,10 +158,10 @@ struct PanelMouseRoute {
                 filter=SetWindowsHookExW(WH_GETMESSAGE,message,nullptr,thread);
                 if(filter){
                     receiver=target;
+                    lowFilter=SetWindowsHookExW(WH_MOUSE_LL,lowMessage,selfModule(),0);
                     std::lock_guard lock(guard);
                     motion.start(game,target,now);
-                    current=this;
-                    lowFilter=SetWindowsHookExW(WH_MOUSE_LL,lowMessage,selfModule(),0);
+                    lastSample=now;
                     suppressRaw=lowFilter!=nullptr;
                 }
             }
@@ -160,7 +172,7 @@ struct PanelMouseRoute {
         auto now=GetTickCount64();
         refresh(game,now);
         std::lock_guard lock(guard);
-        motion.refreshed=now;
+        lastSample=motion.refreshed=now;
         motion.frame(pos,point,width,height,visible);
         bool click=motion.clicked;
         motion.clicked=false;
@@ -187,35 +199,48 @@ struct MenuInput {
     struct Point{float x{},y{};} start;
     caption::Anchor original;
     bool tools{},draining{},blockFailed{};
-    // VISE's UI capture and the game's mapped actions are separate. Disable
-    // only mouse-related actions for this tick, including the release click.
-    void blockGame(const vise_host_api_v1* host,bool foreground,bool supported,bool wasOwned,bool down){
+    ULONGLONG drainUntil{};
+    static constexpr ULONGLONG releaseGraceMs=250;
+    // Never renew a release guard from a stuck asynchronous button state.
+    void blockGame(const vise_host_api_v1* host,bool foreground,bool supported,bool wasOwned,bool down,
+                   ULONGLONG now=GetTickCount64()){
         if(!foreground||!supported||!host||!host->invoke_native){
-            draining=false;blockFailed=owns;return;
+            draining=false;drainUntil=0;blockFailed=owns;return;
         }
         if(!owns&&!wasOwned&&!draining)return;
-        draining=!owns&&down;
-        static constexpr uint32_t actions[]{
+        if(owns){draining=false;drainUntil=0;}
+        else{
+            if(wasOwned)drainUntil=now+releaseGraceMs;
+            if(now>=drainUntil){draining=false;drainUntil=0;return;}
+            draining=down;
+            if(!down)drainUntil=0;
+        }
+        static constexpr uint32_t look[]{
             0xa987235f,0xd2047988, // look LR, UD
             0xc0651d40,0x8ed92e16,0x08f8bc6d,0xa1eb1353, // directional look
+            0x9959a6f0,0x39ccabd5, // look behind, vehicle mouse control
+        };
+        static constexpr uint32_t buttons[]{
             0x07ce1e61,0xf84fa74f,0xf8982f00, // attack, aim, lock on
             0xb2f377e8,0x215bd5f2,0x72c288e6, // melee
             0xd0842edf,0xf78d7337,0xa5bdcd3c,0x430593aa, // weapons, zoom
-            0x9959a6f0,0x39ccabd5, // look behind, vehicle mouse control
             0xd7cafcef,0xf4330038,0xee2804d0,0x27ad4433, // vehicle and passenger
             0x889a626f,0x0c97bac7 // next and previous vehicle weapon
         };
         blockFailed=false;
-        for(auto action:actions){
+        auto block=[&](uint32_t action){
             vise_native_ctx_v1 call{sizeof call,3};
             call.args[1]=action; // PAD::DISABLE_CONTROL_ACTION(0, action, false)
             if(host->invoke_native(host->ctx,0xf863094301664992ull,&call)!=VISE_OK){
                 blockFailed=true;
             }
-        }
+        };
+        // Restore camera movement on the very tick the panel closes.
+        if(owns)for(auto action:look)block(action);
+        for(auto action:buttons)block(action);
     }
     void release(){
-        if(route.window)route.stop();
+        if(route.window||route.filter||route.lowFilter)route.stop();
         if(owns){capture(0);menuOpen(0);}
         owns=false;pressed=false;drag={};tools=false;
     }
