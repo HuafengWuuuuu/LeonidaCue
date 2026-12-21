@@ -59,6 +59,7 @@ class Catalog {
     U n{},rows{};
 public:
     Catalog()=default;
+    bool loaded()const{return pool!=nullptr;}
     Catalog(const Catalog&)=delete;
     ~Catalog(){if(view)UnmapViewOfFile(view);}
     bool open(const std::filesystem::path& path){
