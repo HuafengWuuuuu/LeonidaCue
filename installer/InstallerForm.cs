@@ -80,13 +80,14 @@ internal sealed class InstallerForm:Form {
         logo.BackColor=Pink;logo.TextAlign=ContentAlignment.MiddleCenter;
         Caption(this,"Leonida Cue Native",88,15,267,33,Ink,16,true);
         Caption(this,"简体中文字幕  /  安装管理",90,46,240,23,Muted,9);
+        updateButton=ButtonAt(this,"检查更新",344,25,108,CheckUpdate);
         badge=Caption(this,"正在查找",606,28,118,30,Mint,10,true);
         badge.TextAlign=ContentAlignment.MiddleCenter;
         badge.BackColor=Color.FromArgb(28,55,61);
 
         var top=Card(88,132);
         Caption(top,"VISE 安装位置",18,10,150,30,Ink,11,true);
-        Caption(top,"拖入 vise_core.dll 或包含它的 VISE 目录",190,10,485,30,Muted,9).TextAlign=ContentAlignment.MiddleRight;
+        Caption(top,Runner.Requirement+"  ·  拖入 vise_core.dll 或所在目录",190,10,485,30,Muted,9).TextAlign=ContentAlignment.MiddleRight;
         choices.Renderer=new MenuStyle();
         select=ButtonAt(top,"请选择 VISE 目录",20,44,450,ShowChoices);
         select.TextAlign=ContentAlignment.MiddleLeft;
@@ -143,6 +144,7 @@ internal sealed class InstallerForm:Form {
             if(!busy&&paths!=null&&paths.Length==1)SelectPath(paths[0]);
         };
         Shown+=async delegate{
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate{InstallerUpdate.CleanPrevious();});
             Busy(true);
             int pick=-1;
             try{
@@ -231,6 +233,80 @@ internal sealed class InstallerForm:Form {
             go.Enabled=false;
             undo.Enabled=Setup.CanRestore(Target);
             remove.Enabled=Target!=null&&(Target.Installed||File.Exists(Target.At(Setup.Files[0])));
+        }
+    }
+    readonly Button updateButton;
+    System.Threading.CancellationTokenSource download;
+    async void CheckUpdate(){
+        if(download!=null){
+            updateButton.Enabled=false;download.Cancel();Note("正在取消下载…");return;
+        }
+        if(busy)return;
+        bool enabled=go.Enabled,restarting=false,owned=false;
+        string exe=Application.ExecutablePath;
+        string stage=exe+"."+Guid.NewGuid().ToString("N")+".tmp";
+        Busy(true);
+        try{
+            Note("正在检查 GitHub 正式版…");
+            var current=InstallerUpdate.Current();
+            var update=await Task.Run(()=>InstallerUpdate.Latest(current));
+            if(update==null){Note("当前安装器 v"+current+" 已是最新版本。");return;}
+            string notes=update.Notes.Trim();
+            if(notes.Length>500)notes=notes.Substring(0,500)+"…";
+            string question="当前版本 v"+current+"    新版本 v"+update.Version+"\n\n"+
+                notes+"\n\n下载并重启安装器？未应用的选择会重置。重启后仍需确认安装 Mod。";
+            if(MessageBox.Show(this,question,"更新 Leonida Cue 安装器",MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.OK){
+                Note("已取消更新。");return;
+            }
+            bool saveAs=false;
+            try{
+                using(new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,
+                                     FileOptions.DeleteOnClose)){}
+                saveAs=(File.GetAttributes(exe)&(FileAttributes.ReadOnly|FileAttributes.ReparsePoint))!=0;
+            }catch(UnauthorizedAccessException){saveAs=true;}
+            if(saveAs){
+                using(var picker=new SaveFileDialog{Title="原位置不可写，请另存新版安装器",
+                    Filter="安装器|*.exe",FileName="LeonidaInstaller-"+update.Version+".exe"}){
+                    if(picker.ShowDialog(this)!=DialogResult.OK){Note("已取消更新。");return;}
+                    if(File.Exists(picker.FileName))throw new IOException("请使用新的文件名，以保留已有文件。");
+                    exe=picker.FileName;
+                    stage=exe+"."+Guid.NewGuid().ToString("N")+".tmp";
+                }
+            }
+            Note("正在下载安装器…");
+            updateButton.Enabled=true;updateButton.Text="取消下载";
+            using(var cancel=new System.Threading.CancellationTokenSource()){
+                download=cancel;
+                try{
+                    await Task.Run(()=>update.Download(stage,p=>{
+                        cancel.Token.ThrowIfCancellationRequested();
+                        BeginInvoke(new Action(()=>{
+                            if(download==cancel&&!cancel.IsCancellationRequested)
+                                Note(p<100?"正在下载安装器  "+p+"%":"正在校验 SHA-256…");
+                        }));
+                    }));
+                    owned=true;
+                    cancel.Token.ThrowIfCancellationRequested();
+                }finally{
+                    download=null;updateButton.Enabled=false;updateButton.Text="检查更新";
+                }
+            }
+            if(saveAs){
+                File.Move(stage,exe);owned=false;
+                Note("新版已校验，请打开 "+exe+" 继续安装。");return;
+            }
+            if(Target!=null)Remember(Target);
+            Note("校验通过，正在重启安装器…");
+            await Task.Run(()=>update.Replace(exe,stage,InstallerUpdate.Launch));
+            owned=false;restarting=true;
+        }catch(OperationCanceledException){Note("已取消下载，当前安装器保持不变。");}
+        catch(Exception e){
+            Note("更新未完成。"+e.GetBaseException().Message+" 仍可使用本地安装功能。",true);
+        }finally{
+            if(owned)try{File.Delete(stage);}catch(IOException){}catch(UnauthorizedAccessException){}
+            Busy(false);go.Enabled=enabled;
+            if(restarting)Close();
         }
     }
     void ChooseFonts(){
@@ -354,9 +430,10 @@ internal sealed class InstallerForm:Form {
                     ready=true;return;
                 }
             }
-            await Task.Run(()=>runner.CheckHost());
+            string warning=await Task.Run(()=>runner.CheckHost());
             currentKey=PanelHotkey.Read(runner);
-            gameInfo.Text="VISE 已就绪    ·    "+runner.Root;hints.SetToolTip(gameInfo,runner.Root);
+            gameInfo.Text=(warning==""?"已找到 VISE":"请核对 VISE 组件")+"    ·    "+runner.Root;
+            hints.SetToolTip(gameInfo,warning==""?runner.Root:warning);
             bool indexed=false;
             await Task.Run(delegate{
                 Setup.CheckState(runner);
@@ -368,6 +445,10 @@ internal sealed class InstallerForm:Form {
             ready=true;
             if(currentKey==null&&pendingKey==null){
                 Note("配置中的快捷键无效，将使用 =。可重新录入或恢复默认后更新。",true);return;
+            }
+            if(warning!=""){
+                Note((op==2?"安装完成。":op==1?"已恢复文件。":"可继续安装。")+warning,true);
+                return;
             }
             Note(op==1?"已恢复上一次操作前的文件。":op==2?"安装完成，字幕已就绪。进入游戏后按 "+PanelHotkey.Label(currentKey)+" 打开设置。":
                  "检查通过。请确认已退出游戏。");

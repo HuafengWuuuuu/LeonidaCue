@@ -4,9 +4,8 @@ using System.IO;
 using System.Linq;
 
 internal sealed partial class Runner {
-    static readonly string[] Required={
-        "vise_core.dll","plugins/vise-luau.asi","profiles/1.0.2.1.json","profiles/natives.1.0.2.1.json"
-    };
+    const string Core="vise_core.dll",Luau="plugins/vise-luau.asi";
+    const string Profile="profiles/1.0.2.1.json",Natives="profiles/natives.1.0.2.1.json";
     static readonly HashSet<string> Skip=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
         ".leonida-install",".git","leonida-diagnostics","leonida-recordings","shader-cache",
         "cache","backups","backup","ViceSubNative-backups"
@@ -16,7 +15,7 @@ internal sealed partial class Runner {
         return Directory.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)==0;
     }
     static Runner Probe(string dir,string scope,string exe,bool exact){
-        bool core=File.Exists(Path.Combine(dir,Required[0]));
+        bool core=File.Exists(Path.Combine(dir,Core));
         // The install target is the VISE root, independent of the launcher
         // used to start the game. Keep known installations accessible for
         // repair or rollback even if VISE was temporarily removed.
@@ -38,19 +37,13 @@ internal sealed partial class Runner {
             return (reader.ReadUInt16()&0x2000)!=0&&reader.ReadUInt16()==0x20b;
         }
     }
-    bool Complete(){
-        try{
-            return Required.All(rel=>File.Exists(At(rel))&&new FileInfo(At(rel)).Length>0)&&
-                   IsModule(At(Required[0]))&&IsModule(At(Required[1]));
-        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
-    }
 
     // A manual selection is the search boundary. Never walk up into sibling
     // installations, cross junctions or choose the first hit after truncation.
     static IEnumerable<Runner> Selected(string hint){
         string path=Path.GetFullPath(hint);
         bool file=File.Exists(path);
-        bool dll=file&&String.Equals(Path.GetFileName(path),Required[0],StringComparison.OrdinalIgnoreCase);
+        bool dll=file&&String.Equals(Path.GetFileName(path),Core,StringComparison.OrdinalIgnoreCase);
         if(file&&!dll&&!String.Equals(Path.GetExtension(path),".exe",StringComparison.OrdinalIgnoreCase))
             throw new IOException("请选择 vise_core.dll 或包含它的目录。");
         var root=new DirectoryInfo(file?Path.GetDirectoryName(path):path);
@@ -78,8 +71,7 @@ internal sealed partial class Runner {
             }catch(UnauthorizedAccessException){if(depth==0)throw;}
              catch(IOException){if(depth==0)throw;}
         }
-        var ready=found.Where(r=>r.Complete()).ToList();
-        return (ready.Count!=0?ready:found).OrderBy(r=>r.Root,StringComparer.OrdinalIgnoreCase);
+        return found.OrderBy(r=>r.Root,StringComparer.OrdinalIgnoreCase);
     }
 
     internal static IEnumerable<Runner> Discover(string hint){

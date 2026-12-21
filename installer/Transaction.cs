@@ -31,7 +31,12 @@ internal static partial class Setup {
     internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null,string hotkey=null){
         runner.Stopped();
         if(progress==null)progress=Console.WriteLine;
-        if(!rollback){runner.CheckHost();CheckState(runner);}
+        if(!rollback){
+            progress(Runner.Requirement);
+            string warning=runner.CheckHost();
+            if(warning!="")progress(warning);
+            CheckState(runner);
+        }
         Commit(runner,rollback,false,progress,fonts,hotkey);
     }
     internal static void Uninstall(Runner runner,Action<string> progress=null){
