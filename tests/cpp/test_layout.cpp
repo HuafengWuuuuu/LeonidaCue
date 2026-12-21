@@ -508,8 +508,13 @@ int main(){
     press(Redo);press(Redo);assert(style==enlarged);
     press(Select,0);press(Undo);assert(r.live.selected==2&&style.scale==125);
     press(Redo);assert(style==enlarged);
-    press(FaceStep,1);press(FaceStep,1);press(Weight,0,.75f);press(Outline,0,.75f);press(InkColor,5);
-    assert(style.type.slot==0&&style.type.weight==700&&style.type.ink==5&&style.type.outline==4.5f);
+    std::vector<int> slots{0};
+    for(int slot=1;slot<9;++slot)
+        if(fs::is_regular_file(resources/fontFiles[slot]))slots.push_back(slot);
+    press(FaceStep,1);assert(style.type.slot==slots[1%slots.size()]);
+    press(FaceStep,1);press(Weight,0,.75f);press(Outline,0,.75f);press(InkColor,5);
+    int applied=slots[2%slots.size()];
+    assert(style.type.slot==applied&&style.type.weight==700&&style.type.ink==5&&style.type.outline==4.5f);
     auto before=d.anchors;
     press(ApplyType);
     for(int i=0;i<4;++i){
@@ -517,8 +522,8 @@ int main(){
         assert(d.anchors[i].scale==before[i].scale&&d.anchors[i].x==before[i].x);
     }
     press(Undo);assert(d.anchors==before);
-    press(Redo);assert(d.anchors[1].type.slot==0);
-    press(FaceStep,1);assert(style.type.slot==0&&d.anchors[1].type.slot==0);
+    press(Redo);assert(d.anchors[1].type.slot==applied);
+    press(FaceStep,1);assert(style.type.slot==slots[3%slots.size()]&&d.anchors[1].type.slot==applied);
     press(Save);
     CaptionDisplay reload;reload.configure(dir/L"Display.ini");
     assert(!r.layout.active&&reload.anchors==d.anchors&&reload.anchors[2].scale>125);
