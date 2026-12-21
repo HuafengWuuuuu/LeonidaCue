@@ -293,10 +293,18 @@ struct Runtime {
  LayoutEditor layout;
  void controls(bool local,bool f11){
   if(!toggle(f11,local))return;
+  if(panel){closePanel();return;}
+  panel=true;notify=0;
+  if(layout.suspended){
+   layout.active=true;layout.suspended=false;
+   live.ui->display.preview(live.selected);
+  }
+ }
+ void closePanel(){
+  panel=false;notify=0;
+  mouse.release();
   flushLevels();
-  if(layout.active){editMode(false);if(layout.active)return;}
-  panel=!panel;notify=0;
-  if(!panel)mouse.release();
+  if(layout.active)finishEdit();
  }
  void begin(P now){
   if(!testMode)return;
@@ -305,20 +313,20 @@ struct Runtime {
  }
  MenuInput mouse;
  bool recordClick{},captureClick{};
- void editMode(bool begin,bool save=false,bool discard=false){
+ void beginEdit(){
   auto& d=live.ui->display;
-  if(begin){layout={};layout.original=d.anchors;layout.active=true;layout.message=0;mouse.tools=false;}
-  else if(layout.active){
-   if(save&&!d.save()){layout.message=3;notify=0;return;}
-   // A focus loss, launcher close or unsupported HUD callback is treated as
-   // an interrupted edit. Preserve the current draft instead of silently
-   // restoring the old layout. The explicit Cancel button is the only path
-   // that discards the draft.
-   if(!save&&!discard&&!d.save()){layout.message=3;notify=0;return;}
-   if(discard)d.anchors=layout.original;
-   layout.active=false;layout.message=save||!discard?1:2;
-  }
-  d.preview(layout.active?int(live.selected):-1);notify=0;
+  layout={};layout.original=d.anchors;layout.active=true;mouse.tools=false;
+  d.preview(live.selected);notify=0;
+ }
+ void finishEdit(bool discard=false){
+  if(!layout.active)return;
+  auto& d=live.ui->display;
+  layout.active=false;d.preview(-1);notify=0;
+  if(discard){d.anchors=layout.original;layout.message=2;return;}
+  if(d.save()){layout.message=1;return;}
+  // Keep the draft and its undo history until the next explicit open.
+  // A failed write must never keep input captured or retry every tick.
+  layout.message=3;layout.suspended=true;panel=false;mouse.release();
  }
  std::optional<decltype(live.thresholds)> levelsBefore;
  void flushLevels(){
@@ -364,10 +372,10 @@ struct Runtime {
    if(action==Select||action==Threshold||action==Text||action==Corner||action==Category||action==Label||action==SongTitle)live.selected=i;
    auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
    switch(action){
-    case Close:editMode(false);panel=layout.active;break;
-    case Layout:editMode(true);break;
-    case Save:editMode(false,true);break;
-    case Cancel:editMode(false,false,true);break;
+    case Close:closePanel();return;
+    case Layout:beginEdit();break;
+    case Save:finishEdit();return;
+    case Cancel:finishEdit(true);break;
     case Undo:case Redo:layout.restore(action==Undo,d.anchors,live.selected);break;
     case Mode:
      a.mode(i);
@@ -449,23 +457,21 @@ struct Runtime {
   bool cancel=esc&&!mouse.escape;mouse.escape=esc;
   if(!live.ui){mouse.release();return;}
   auto& d=live.ui->display;
-  if(!panel||!local||cancel||!d.interactive()){
-   flushLevels();
-   if(!local||!d.interactive()){
-    if(layout.active)editMode(false);
-    if(layout.active)d.preview(-1); // retain the draft for a save retry
-    if(!local)panel=layout.active;
-    mouse.release();return;
-   }
-   if(cancel&&panel){
-    if(layout.active)editMode(false);
-    else if(mouse.tools){mouse.tools=false;notify=0;}
-    else panel=false;
-   }
-   if(!panel||!d.interactive())mouse.release();
+  if(!panel||!local){
+   if(panel||mouse.owns||layout.active||levelsBefore)closePanel();
    return;
   }
-  if(layout.active&&layout.message==3)d.preview(live.selected);
+  if(cancel){
+   if(layout.active)finishEdit();
+   else if(mouse.tools){mouse.tools=false;notify=0;}
+   else closePanel();
+   return;
+  }
+  if(!d.interactive()){
+   mouse.release();flushLevels();
+   if(layout.active&&!d.ready())finishEdit();
+   return;
+  }
   mouse.acquire(host);
   if(!mouse.owns)return;
   auto window=GetForegroundWindow();
@@ -652,10 +658,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
  api->unregister_tick(api->ctx,lc::tickToken);
- lc::rt->flushLevels();
- if(lc::rt->layout.active)lc::rt->editMode(false);
  lc::rt->unlisten(api);
- lc::rt->mouse.release();
+ if(lc::rt->layout.suspended)lc::rt->layout.active=true;
+ lc::rt->closePanel();
  lc::rt->live.ui->display.disconnect(api);
  lc::pedpos::stop();lc::receiver::stop();lc::level::stop();delete lc::rt;lc::rt=nullptr;
 }

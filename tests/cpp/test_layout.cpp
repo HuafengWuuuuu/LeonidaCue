@@ -557,11 +557,31 @@ int main(){
     press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);
     press(Layout);press(Reset);locked=lockFile(L"Display.ini");
-    togglePanel();assert(r.layout.active&&r.panel&&r.layout.message==3);
+    static int released,cleared;
+    r.mouse.capture=[](int state){assert(!state);++released;};
+    r.mouse.menuOpen=[](int state){assert(!state);++cleared;};
+    auto draft=d.anchors;
+    for(int i=1;i<=5;++i){
+        r.mouse.owns=true;
+        if(i==1)togglePanel();
+        if(i==2)press(Close);
+        if(i==3)r.handleMouse(false,false);
+        if(i==4)r.handleMouse(true,true);
+        if(i==5)press(Save);
+        assert(!r.panel&&!r.mouse.owns&&!r.layout.active&&r.layout.message==3);
+        assert(released==i&&cleared==i&&d.anchors==draft);
+        r.handleMouse(true,false);
+        assert(!r.panel&&!r.mouse.owns&&released==i&&cleared==i);
+        togglePanel();assert(r.panel&&r.layout.active&&d.anchors==draft);
+        refresh();
+    }
     CloseHandle(locked);togglePanel();
     reload.configure(dir/L"Display.ini");
-    assert(!r.layout.active&&!r.panel&&reload.anchors==d.anchors);
-    togglePanel();
+    assert(!r.layout.active&&!r.panel&&reload.anchors==draft);
+    togglePanel();press(Layout);press(Align,2);
+    locked=lockFile(L"Display.ini");togglePanel();CloseHandle(locked);
+    togglePanel();press(Cancel);assert(d.anchors==draft&&!r.layout.active);
+    std::cout<<"PASS locked layout releases input on hotkey, close, blur, escape and save; draft retry and discard\n";
     r.testMode=true;r.audioError=12;
     press(Diagnostics);assert(r.panelModel("ready").note.find(L"录音错误 12")!=std::wstring::npos);
     press(Return);

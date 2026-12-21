@@ -273,7 +273,7 @@ inline const wchar_t* catalogMessage(U code){
     }
 }
 struct LayoutEditor {
-    bool active{};
+    bool active{},suspended{};
     U message{};
     CaptionDisplay::Layout original{};
     struct Step {U kind;caption::Anchor value;std::optional<CaptionDisplay::Layout> all;};
