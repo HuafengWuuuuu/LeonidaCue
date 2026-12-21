@@ -81,6 +81,16 @@ int main(){
         assert(RegisterRawInputDevices(&device,1,sizeof device));
         route.refresh(game,400);
         assert(route.filter&&route.receiver==sink.load());
+        {
+            std::lock_guard lock(route.guard);
+            assert(route.active(game,400)&&!route.active(sink.load(),400));
+            assert(!route.active(game,901)); // no sample from the panel for >500ms
+        }
+        route.stop();
+        {
+            std::lock_guard lock(route.guard);
+            assert(!route.suppressRaw&&!route.active(game,401)&&!route.active(nullptr,401));
+        }
         route.stop();
         assert(!route.filter&&!route.receiver&&route.registeredMouse(game)==sink.load());
         device.dwFlags=RIDEV_REMOVE;device.hwndTarget=nullptr;
@@ -182,17 +192,54 @@ int main(){
         input.owns=true;
         input.blockGame(&game,true,true,false,false);
         size_t n=calls.size();
+        assert(n==24);
         for(auto code:{0xa987235fu,0xd2047988u,0x07ce1e61u,0xf84fa74fu,0xf4330038u})
             assert(std::count(calls.begin(),calls.end(),code)==1);
         input.blockGame(&game,true,true,true,true);
+        // A second shortcut press while a mouse button is still reported
+        // down must never keep suppressing the camera.
         input.owns=false;
-        input.blockGame(&game,true,true,true,true);assert(input.draining);
-        input.blockGame(&game,true,true,false,true);
-        input.blockGame(&game,true,true,false,false);assert(!input.draining&&calls.size()==5*n);
+        calls.clear();
+        input.blockGame(&game,true,true,true,true,100);assert(input.draining);
+        input.blockGame(&game,true,true,false,true,116);
+        assert(std::count(calls.begin(),calls.end(),0x07ce1e61u)==2);
+        for(auto look:{0xa987235fu,0xd2047988u,0xc0651d40u,0x8ed92e16u,0x08f8bc6du,0xa1eb1353u,
+                       0x9959a6f0u,0x39ccabd5u})
+            assert(std::find(calls.begin(),calls.end(),look)==calls.end());
+        input.blockGame(&game,true,true,false,false,132);assert(!input.draining);
+        assert(std::count(calls.begin(),calls.end(),0x07ce1e61u)==3);
+        auto released=calls.size();
         input.blockGame(&game,true,true,false,false);
         input.blockGame(&game,false,true,true,true);
         input.blockGame(&game,true,false,true,true);
-        assert(!input.draining&&calls.size()==5*n);
+        assert(!input.draining&&calls.size()==released);
+        // Exercise the actual toggle path. A stale down bit cannot extend
+        // the deadline. A later open/close gets an independent guard.
+        Runtime rt;
+        static int captures,menus;
+        rt.mouse.capture=[](int state){assert(!state);++captures;};
+        rt.mouse.menuOpen=[](int state){assert(!state);++menus;};
+        for(int i=1;i<=3;++i){
+            rt.controls(true,true);rt.controls(true,false);assert(rt.panel);
+            rt.mouse.owns=true;
+            rt.mouse.blockGame(&game,true,true,false,true,1000);
+            rt.controls(true,true);rt.controls(true,false);
+            rt.mouse.release(); // duplicate release from handleMouse
+            assert(!rt.panel&&!rt.mouse.owns&&captures==i&&menus==i);
+            calls.clear();
+            rt.mouse.blockGame(&game,true,true,true,true,1010);
+            rt.mouse.blockGame(&game,true,true,false,true,1259);
+            assert(rt.mouse.draining&&calls.size()==2*(n-8));
+            assert(std::find(calls.begin(),calls.end(),0xa987235fu)==calls.end());
+            calls.clear();
+            rt.mouse.blockGame(&game,true,true,false,true,1260);
+            rt.mouse.blockGame(&game,true,true,false,true,1400);
+            assert(!rt.mouse.draining&&calls.empty());
+        }
+        rt.mouse.blockGame(&game,true,true,true,true,2000);
+        rt.mouse.blockGame(&game,false,true,false,true,2001);
+        assert(!rt.mouse.draining&&!rt.mouse.drainUntil);
+        std::cout<<"PASS keyboard close restores look immediately, bounds held clicks and releases VISE once\n";
         input.owns=true;game.invoke_native=[](void*,uint64_t,vise_native_ctx_v1*){return VISE_ERR_UNAVAILABLE;};
         input.blockGame(&game,true,true,false,false);assert(input.blockFailed);
         std::cout<<"PASS gameplay input suppression, close while held, release, focus loss, unsupported build\n";
@@ -532,11 +579,31 @@ int main(){
     press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);
     press(Layout);press(Reset);locked=lockFile(L"Display.ini");
-    togglePanel();assert(r.layout.active&&r.panel&&r.layout.message==3);
+    static int released,cleared;
+    r.mouse.capture=[](int state){assert(!state);++released;};
+    r.mouse.menuOpen=[](int state){assert(!state);++cleared;};
+    auto draft=d.anchors;
+    for(int i=1;i<=5;++i){
+        r.mouse.owns=true;
+        if(i==1)togglePanel();
+        if(i==2)press(Close);
+        if(i==3)r.handleMouse(false,false);
+        if(i==4)r.handleMouse(true,true);
+        if(i==5)press(Save);
+        assert(!r.panel&&!r.mouse.owns&&!r.layout.active&&r.layout.message==3);
+        assert(released==i&&cleared==i&&d.anchors==draft);
+        r.handleMouse(true,false);
+        assert(!r.panel&&!r.mouse.owns&&released==i&&cleared==i);
+        togglePanel();assert(r.panel&&r.layout.active&&d.anchors==draft);
+        refresh();
+    }
     CloseHandle(locked);togglePanel();
     reload.configure(dir/L"Display.ini");
-    assert(!r.layout.active&&!r.panel&&reload.anchors==d.anchors);
-    togglePanel();
+    assert(!r.layout.active&&!r.panel&&reload.anchors==draft);
+    togglePanel();press(Layout);press(Align,2);
+    locked=lockFile(L"Display.ini");togglePanel();CloseHandle(locked);
+    togglePanel();press(Cancel);assert(d.anchors==draft&&!r.layout.active);
+    std::cout<<"PASS locked layout releases input on hotkey, close, blur, escape and save; draft retry and discard\n";
     r.testMode=true;r.audioError=12;
     press(Diagnostics);assert(r.panelModel("ready").note.find(L"录音错误 12")!=std::wstring::npos);
     press(Return);
