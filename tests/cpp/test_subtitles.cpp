@@ -540,6 +540,42 @@ static void radioReplay(Live& live,const char* file){
     }
     for(auto& [track,lines]:seen)std::cout<<std::hex<<track<<std::dec<<" "<<lines.size()<<" cues"<<std::endl;
 }
+static void checkNodeReads(){
+    alignas(4096) Block<8192> poolData;
+    Pool pool{P(&poolData),8,768};
+    Block<256> bits;
+    Block<2048> types;
+    bits.bytes[0]=255;
+    for(U i=0;i<8;++i)poolData.bytes[i*pool.stride+511]=B(i+1);
+    unsigned calls=0;
+    bool failBatch=false;
+    auto reader=[&](P addr,void* out,size_t size){
+        ++calls;
+        if(size>512){
+            assert(size<=4096&&addr/4096==(addr+size-1)/4096);
+            if(failBatch)return false;
+        }
+        return Live::readBytes(addr,out,size);
+    };
+    auto sample=[&](Live::NodeWindow& w,U index){
+        Block<512> node;
+        assert(w.get(pool,bits,types,index,node,reader)&&node.bytes[511]==index+1);
+    };
+    Live::NodeWindow first;
+    for(U j=0;j<8;j++)sample(first,j);
+    assert(calls<8);
+    Live::NodeWindow fallback;failBatch=true;calls=0;
+    sample(fallback,0);assert(calls==2);
+    Live::NodeWindow boundary;failBatch=false;types.bytes[1]=2;calls=0;
+    sample(boundary,0);assert(calls==1&&boundary.end==1);
+    types.bytes[1]=0;bits.bytes[0]=1;
+    Live::NodeWindow sparse;sample(sparse,0);assert(sparse.end==1);
+    bits.bytes[0]=255;poolData.bytes[511]=99;
+    Live::NodeWindow next;
+    Block<512> node;
+    assert(next.get(pool,bits,types,0,node,reader)&&node.bytes[511]==99);
+    std::cout<<"PASS adjacent source reads, page limits, sparse masks, fallback and fresh snapshots\n";
+}
 static void checkStations(){
     P mgrPtr{};
     Live test;test.base=P(&mgrPtr)-0xab5cdf8;
@@ -562,11 +598,22 @@ static void checkStations(){
         else {assert(hash==0xbd161dcea2827a85ull);c->returns[0]=bits(100.f);}
         return VISE_OK;
     };
-    host=&api;test.stations();
+    host=&api;
+    mgrPtr=0;
+    test.stations();
+    assert(!test.failures&&!test.resolveStation(65535).station&&!test.failures);
+    assert(!test.resolveStation(26).station&&test.failures==1);
+    mgrPtr=P(&mgr);
+    assert(!test.resolveStation(26).station&&test.failures==1);
+    test.stations();
+    assert(!test.manager);
     assert(test.resolveStation(26).track==0xb339be6c&&test.resolveStation(26).ms==2500);
     assert(test.resolveStation(13).track==0x586b12c3&&calls==6);
     assert(!test.resolveStation(65535).station);
-    put(b,8,H(26));test.stations();assert(!test.resolveStation(26).station);
+    put(b,8,H(26));test.stations();
+    assert(!test.manager&&!test.resolveStation(26).station&&calls==6);
+    assert(test.manager==mgrPtr);
+    std::cout<<"PASS deferred station table, first request, failed snapshot and next scan invalidation\n";
     put(b,8,H(13));put(a,0x638,0.f);test.stations();assert(!test.resolveStation(26).station);
     put(b,8,H(27));assert(!test.resolveStation(13).station&&calls==6);
     put(mgr,0x840,257u);test.stations();assert(!test.resolveStation(27).station);
@@ -600,6 +647,7 @@ static void worldReplay(Live& live,const char* file){
     std::cerr<<"active rows "<<active<<" inactive rows "<<inactive<<" unique candidates "<<cues.size()<<"\n";
 }
 int main(int argc,char** argv){
+    _set_error_mode(_OUT_TO_STDERR);
     if((argc==3 && std::string_view(argv[1])=="setup") || (argc==4 && std::string_view(argv[1])=="run")){
         Runtime r;r.root=fs::absolute(argv[argc-1]);r.configure();
         assert(!r.testMode);
@@ -622,7 +670,7 @@ int main(int argc,char** argv){
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay.txt");return 0;}
-    checkStations();
+    checkNodeReads();checkStations();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
