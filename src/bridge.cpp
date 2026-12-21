@@ -3,6 +3,14 @@
 #include <string_view>
 #pragma comment(lib,"user32.lib")
 namespace lc {
+// New SDKs append optional host functions. The default SDK check requires
+// the entire build-time table, but we only consume the ABI 1.5 prefix.
+static_assert(VISE_ABI_MAJOR==1 && VISE_ABI_MINOR>=5);
+static constexpr uint16_t requiredMinor=5;
+static bool compatibleHost(const vise_host_api_v1* api){
+ constexpr size_t prefix=offsetof(vise_host_api_v1,return_to_pause_entry)+sizeof(void*);
+ return api&&api->size>=prefix&&api->abi_major==VISE_ABI_MAJOR&&api->abi_minor>=requiredMinor;
+}
 static const vise_host_api_v1* host;
 static vise_handle_t tickToken;
 static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
@@ -640,11 +648,11 @@ static void VISE_CALL sample(void*,double){
 }
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  using namespace lc;
- if(!vise_host_compatible(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
+ if(!compatibleHost(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
  wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
  if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
- *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.50"),sv("Leonida")};
+ *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv("0.8.50"),sv("Leonida")};
  rt->live.ui->display.connect(api);
  auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
  if(result==VISE_OK)rt->listen(api);

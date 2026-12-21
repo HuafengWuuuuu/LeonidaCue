@@ -7,6 +7,7 @@
 // Load the packaged ASI against a separately compiled host ABI without launching a game.
 int wmain(int argc,wchar_t** argv){
     assert(argc==2);
+    _set_error_mode(_OUT_TO_STDERR);
     auto dll=LoadLibraryW(argv[1]);assert(dll);
     auto init=(vise_plugin_entry_fn)GetProcAddress(dll,"vise_plugin_init");
     auto shutdown=(vise_plugin_shutdown_fn)GetProcAddress(dll,"vise_plugin_shutdown");
@@ -27,6 +28,17 @@ int wmain(int argc,wchar_t** argv){
         assert(image->size==sizeof *image);++queries;return VISE_ERR_UNAVAILABLE;
     };
     vise_plugin_info_v1 info{};
+    const auto full=host;
+    constexpr auto v15=offsetof(vise_host_api_v1,return_to_pause_entry)+sizeof(void*);
+    auto rejected=[&](){assert(init(&host,&info)==VISE_ERR_UNAVAILABLE&&!tick);};
+    host.size=v15-1;rejected();
+    host.size=v15;host.abi_minor=4;rejected();
+    host.abi_minor=5;host.abi_major=2;rejected();
+    host.abi_major=1;
+    assert(init(&host,&info)==VISE_OK && tick);
+    assert(info.abi_major==1&&info.abi_minor==5);
+    shutdown(&host);assert(!tick);
+    host=full;
     assert(init(&host,&info)==VISE_OK && tick);
     assert(info.abi_major==host.abi_major && info.abi_minor<=host.abi_minor);
     tick(nullptr,0.016);assert(queries==1);

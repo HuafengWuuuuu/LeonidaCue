@@ -213,11 +213,15 @@ public:
     void preview(int selected){
         std::lock_guard guard(lock);
         positions=anchors;editing=selected>=0&&selected<4?selected:-1;
-        if(editing>=0)failedLanes.fetch_and(~(1u<<editing));
+        if(editing>=0){
+            hudIdle=false;
+            failedLanes.fetch_and(~(1u<<editing));
+        }
     }
     bool setPanel(menu::Model model){
         std::lock_guard guard(lock);
         panelModel=std::move(model);
+        if(panelModel.page!=menu::Page::Hidden)hudIdle=false;
         return registered&&ready()&&panelRetryUntil.load()<=clockMs();
     }
     menu::Frame geometry(menu::Pointer point){
@@ -261,6 +265,7 @@ public:
         current=std::move(rows);
         std::lock_guard guard(lock);
         pending=current;positions=anchors;
+        hudIdle=false;
 #ifdef LC_TEST
         if(!registered){
             painted.clear();for(auto& row:current)painted.push_back(row.token);
@@ -278,6 +283,18 @@ public:
     bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
         if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||
            !host->register_hud||!host->unregister_hud||!api.valid())return false;
+        // VISE 0.9.5 also reports overlay_draw=false when frame generation
+        // compatibility disables the overlay. No HUD can show a warning then.
+        int32_t available=0;
+        if(host->query_capability&&
+           host->query_capability(host->ctx,{"overlay_draw",12},&available)==VISE_OK&&!available){
+            if(!overlayWarned&&host->log){
+                constexpr char reason[]="Leonida Cue: overlay_draw unavailable. Check VISE overlay and frame_gen_compat. Panel input disabled.";
+                host->log(host->ctx,VISE_LOG_WARN,{reason,sizeof(reason)-1});
+                overlayWarned=true;
+            }
+            return false;
+        }
         canvas=api;
         registered=host->register_hud(host->ctx,callback,this,&handle)==VISE_OK;
         return registered;
@@ -331,6 +348,9 @@ private:
     std::atomic<uint64_t> drawRetryUntil{};
     std::atomic<uint64_t> beat{};
     bool registered{};
+    bool overlayWarned{};
+    // Writers wake the HUD under lock. Only a fully cleared frame can park it.
+    std::atomic_bool hudIdle{};
     vise_handle_t handle{};
     caption::CanvasApi canvas{};
     std::mutex renderLock;
@@ -356,6 +376,9 @@ private:
     // Never access game objects or retain draw pointers across HUD callbacks.
     void render(const vise_draw_api_v1& draw){
         uint64_t now=clockMs();beat=now;
+        // VISE dispatches this callback even with the overlay hidden. Keep
+        // the heartbeat, but skip the shared model lock and empty frame work.
+        if(hudIdle.load())return;
         std::vector<Row> rows;
         Layout style;int focus;
         menu::Model model;menu::Pointer cursor;
@@ -364,7 +387,12 @@ private:
             std::lock_guard guard(lock);
             if(panelRetryUntil.load()<=now)model=panelModel;
             cursor=pointer;
-            if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};updatePainted({},rows,now,false,0);return;}
+            if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){
+                frame={};updatePainted({},rows,now,false,0);
+                // A retrying panel is only temporarily hidden.
+                if(panelModel.page==menu::Page::Hidden)hudIdle=true;
+                return;
+            }
             style=positions;focus=editing;
             // A delayed script callback is not an instruction to hide a cue.
             // Explicit clears and each cue's original deadline remain authoritative.
