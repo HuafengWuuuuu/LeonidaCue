@@ -33,17 +33,22 @@ class ManualPackage(unittest.TestCase):
             guide = (ROOT / "docs/manual-install.txt").read_bytes()
             (source / "手动安装说明.txt").write_bytes(guide)
             self.assertNotEqual(package().returncode, 0)
+            english = (ROOT / "docs/manual-install.en.txt").read_bytes()
             (mod / "catalog.bin").write_bytes(b"fixture")
             stamp = mod / "catalog.version"
             stamp.write_text("profile version wrong", encoding="ascii")
             self.assertNotEqual(package().returncode, 0)
             self.assertFalse(archive.exists())
             stamp.write_text("profile version " + hashlib.sha256(b"fixture").hexdigest(), encoding="ascii")
+            self.assertNotEqual(package().returncode, 0)
+            (source / "manual-install.en.txt").write_bytes(english)
             result = package()
             self.assertEqual(result.returncode, 0, result.stderr)
             with zipfile.ZipFile(archive) as z:
                 self.assertEqual(z.read("手动安装说明.txt"), guide)
+                self.assertEqual(z.read("manual-install.en.txt"), english)
                 for token in ("PanelHotkey=Equals", "Ctrl+F11", "catalog.version", "Custom8.ttf"):
-                    self.assertIn(token, guide.decode("utf-8"))
+                    for document in (guide, english):
+                        self.assertIn(token, document.decode("utf-8"))
                 self.assertEqual(z.read("plugins/LeonidaCue/catalog.bin"), b"fixture")
                 self.assertEqual(z.read("plugins/LeonidaCue/catalog.version"), stamp.read_bytes())

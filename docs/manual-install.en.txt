@@ -1,0 +1,104 @@
+Leonida Cue 0.8.55 · Manual installation
+
+Requires VISE 0.7.1 or later with the Luau plugin.
+Close the game and launcher first. In File Explorer, enable View → Show →
+File name extensions to avoid saving .ini.txt files or naming a font Custom1.ttf.ttf.
+
+1. Check the installation directory and subtitle catalog
+
+1. Locate the vise_core.dll loaded when you launch the game. This guide calls
+   its folder <VISE>. If you have several installations, check which one is
+   active. You don't need to specify a separate game directory.
+2. For upgrades, read section 4 first. For a new installation, merge the extracted
+   plugins and scripts folders into their counterparts under <VISE>. Keep other
+   mods intact. Avoid nesting the entire extracted folder inside plugins.
+3. Check the files below. The manual package includes the subtitle catalog.
+   You don't need a separate subtitle archive.
+
+   <VISE>\
+     vise_core.dll
+     plugins\
+       vise-luau.asi                 Required VISE Luau plugin
+       LeonidaAudioBridge.asi        Leonida Cue plugin
+       LeonidaCue\
+         LeonidaCue.ini              Hotkey settings
+         catalog.bin                 Subtitle text, timings and audio mappings
+         catalog.version             Matching version and checksum
+         song-titles.tsv             Song titles
+         fonts\
+           NotoSansSC-Regular.otf    Default font
+     scripts\
+       diagnostic.luau               Interface and notification script
+
+   Use catalog.bin and catalog.version from the same release. If either is
+   missing or verification fails, close the game and copy both files again.
+   The old pack.zh-Hans.zip cannot replace them.
+4. Start the game and enter a playable scene. Press = on the main keyboard
+   to open settings and press it again to close. The default changed from F11
+   to =. If you configured a custom hotkey, use it instead.
+
+2. Change the hotkey manually
+
+Close the game and open <VISE>\plugins\LeonidaCue\LeonidaCue.ini in Notepad.
+Find PanelHotkey under [LeonidaCue]. Add it there if an older configuration
+lacks this entry. Keep only one PanelHotkey line and preserve other settings.
+Save the file and restart the game.
+
+   [LeonidaCue]
+   PanelHotkey=Equals
+
+Replace only the value after the equals sign. Choose one example.
+
+   PanelHotkey=Equals       Restore the default = key, pressed without Shift
+   PanelHotkey=F11          Use the previous F11 binding
+   PanelHotkey=Home         Use Home
+   PanelHotkey=Ctrl+F11     Hold Ctrl and press F11
+   PanelHotkey=Alt+M        Hold Alt and press M
+
+Leave the explanations on the right out of the file. You can combine Ctrl,
+Alt and Shift with one main key. Supported keys include A through Z, 0 through
+9, F1 through F24, NumPad0 through NumPad9, Home, End, PageUp, PageDown,
+Insert, Delete, Space, Up, Down, Left and Right. Punctuation keys include
+Equals, Minus, Comma, Period, Semicolon, Slash, Backtick, LeftBracket,
+RightBracket, Backslash and Quote. Symbol positions vary by keyboard layout.
+You can also record the shortcut directly in the installer.
+
+The game must be in the foreground and modifiers must match exactly.
+Holding the shortcut toggles the panel only once. Esc is reserved for exiting
+and cannot open the panel. Invalid bindings fall back to =. If another mod
+uses the same shortcut, choose a different combination.
+
+3. Install custom fonts manually
+
+1. Close the game and open <VISE>\plugins\LeonidaCue\fonts\. Keep the default
+   font and its license file.
+2. Copy a TTF or TTC font that supports Chinese, up to 24 MiB per file.
+   Give each copy a free name from Custom1.ttf through Custom8.ttf.
+   If Custom1.ttf exists, try Custom2.ttf. Use the same .ttf naming scheme
+   for TTC copies. Renaming leaves the format unchanged. Keep originals intact.
+3. Restart the game, open settings, choose Edit subtitle layout (编辑字幕布局)
+   and select a category. Switch to Custom (自定义), use the arrows beside
+   Font (字体) to preview fonts and click Save layout (保存布局).
+   Native subtitles and notifications still use the game font.
+4. If a font is missing, check its folder, extension, number, size and
+   compatibility. For missing characters or boxes, choose a font with the
+   required Chinese glyphs. Before removing a font, switch back to the default,
+   save the layout, close the game and remove only the relevant Custom file.
+
+4. Upgrade, restore and troubleshoot
+
+Before upgrading, back up LeonidaAudioBridge.asi, the LeonidaCue folder and
+diagnostic.luau outside the VISE directory. Merge new files as in section 1,
+skipping the incoming LeonidaCue.ini. Keep your Display.ini, Levels.ini and
+Custom fonts. Never delete the entire plugins or scripts folder.
+To restore, close the game and restore the backed-up plugin, script and full
+set of matching resources together.
+
+If mod subtitles appear but the panel won't open, bring the game to the
+foreground, release other keys, close other menus and try changing the hotkey
+as in section 2. If that fails, check the VISE UI components and default font.
+If both the panel and mod subtitles are missing, check the active VISE location,
+Luau prerequisite, plugin and script folder structure, then verify the game
+version and subtitle catalog. If problems persist, report your game and VISE
+versions, hotkey, installation method and whether pedestrian or radio subtitles
+appear. Omit personal paths and game assets.

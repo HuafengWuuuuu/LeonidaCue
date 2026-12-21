@@ -1,5 +1,7 @@
 # 依赖与参考
 
+**简体中文** · [English](DEPENDENCIES.en.md)
+
 ## 运行与构建
 
 - VODKA 和 LARP 共用 [VISE](https://github.com/letilav0/VISE) 的 C ABI 和 Luau 运行环境分别负责插件回调和设置面板。构建时需要 VISE x64 SDK 头文件。
