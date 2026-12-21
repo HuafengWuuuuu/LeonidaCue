@@ -207,7 +207,81 @@ static void testRecording(const fs::path& root){
  assert(rec.dropped==1);
  std::cout<<"PASS opt-in controls, WAV, timestamps, event queue and overflow\n";
 }
+static void testHotkey(const fs::path& root){
+ auto file=root/"LeonidaCue.ini";
+ assert(PanelHotkey::load(file).key==VK_OEM_PLUS);
+ std::ofstream(file)<<"[LeonidaCue]\nTestMode=1\n";
+ assert(PanelHotkey::load(file).key==VK_OEM_PLUS&&!PanelHotkey::load(file).invalid);
+ std::ofstream(file)<<"\xef\xbb\xbf[Other]\nPanelHotkey=F9\n[LeonidaCue]\nPanelHotkey= ctrl + f11 \n";
+ Runtime r;r.hotkey=PanelHotkey::load(file);
+ assert(r.hotkey.mods==1&&r.hotkey.key==VK_F11&&r.hotkey.label==L"Ctrl+F11");
+ r.controls(true,true);r.controls(true,true,1);assert(!r.panel);
+ r.controls(true,false);r.controls(false,true,1);r.controls(true,true,1);assert(!r.panel);
+ r.controls(true,false);r.controls(true,true,1);assert(r.panel);
+ r.controls(true,true,0);r.controls(true,true,1);assert(r.panel);
+ r.controls(true,false);r.controls(true,true,5);assert(r.panel);
+ r.controls(true,false);r.controls(true,true,1);assert(!r.panel);
+ static vise_key_fn onKey;
+ static void* listener;
+ vise_host_api_v1 input{};
+ input.register_key=[](void*,vise_key_fn fn,void* user,vise_handle_t* token){
+  onKey=fn;listener=user;*token={17,1};return VISE_OK;
+ };
+ input.unregister_key=[](void*,vise_handle_t token){
+  assert(token.id==17);onKey=nullptr;listener=nullptr;return VISE_OK;
+ };
+ r.controls(true,false);
+ r.listen(&input);assert(onKey);
+ auto press=[&](unsigned mods=VISE_KEY_MOD_CTRL){
+  onKey(listener,VK_F11,1,mods);onKey(listener,VK_F11,0,mods);
+ };
+ press();assert(!r.panel); // The window thread only records the key.
+ r.controls(true,false);assert(r.panel); // Both edges between ticks.
+ press(VISE_KEY_MOD_CTRL|VISE_KEY_MOD_REPEAT);
+ r.controls(true,false);assert(r.panel);
+ press(0);r.controls(true,false);assert(r.panel);
+ press(VISE_KEY_MOD_ALT);r.controls(true,false);assert(r.panel);
+ press();r.controls(false,false);r.controls(true,false);assert(r.panel);
+ press();
+ for(unsigned i=0;i<r.keyCount.load();++i)r.keys[i].time-=1000;
+ r.controls(true,false);assert(r.panel);
+ onKey(listener,VK_F10,1,VISE_KEY_MOD_CTRL);
+ r.controls(true,false);assert(r.panel);
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);
+ r.controls(true,true,1);assert(!r.panel);
+ r.controls(true,true,1);onKey(listener,VK_F11,0,0);
+ r.controls(true,false);assert(!r.panel);
+ r.controls(true,true,1);assert(r.panel);
+ press();r.controls(true,false);assert(r.panel); // Polled first.
+ // Release, press and release before the next script tick.
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);r.controls(true,true,1);assert(!r.panel);
+ onKey(listener,VK_F11,0,0);press();r.controls(true,false);assert(r.panel);
+ press();press();r.controls(true,false);assert(r.panel);
+ press();press(0);r.controls(true,false);assert(!r.panel);
+ press();r.controls(true,false);assert(r.panel);
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);r.controls(true,true,1);assert(!r.panel);
+ onKey(listener,VK_F11,0,0);onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);
+ r.controls(true,true,1);assert(r.panel);
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL|VISE_KEY_MOD_REPEAT);
+ r.controls(true,true,1);assert(r.panel);
+ onKey(listener,VK_F11,0,0);r.controls(true,false);
+ press();r.unlisten(&input);assert(!onKey);
+ r.controls(true,false);assert(r.panel);
+ r.controls(true,true,1);assert(!r.panel); // No callback, polling still works.
+ for(auto text:{L"",L"Ctrl",L"Ctrl+Ctrl+M",L"F25",L"Alt+F4",L"Esc",L"Ctrl+",L"F11+M"}){
+  auto bad=PanelHotkey::parse(text);assert(bad.invalid&&bad.key==VK_OEM_PLUS&&!bad.mods);
+ }
+ assert(PanelHotkey::parse(L"Alt+M").key=='M');
+ assert(PanelHotkey::parse(L"Shift+Alt+Ctrl+=").label==L"Ctrl+Alt+Shift+=");
+ for(int k=1;k<256;++k){
+  auto key=PanelHotkey::keyName(k);
+  if(!key.empty())assert(PanelHotkey::parse(key).key==k);
+ }
+ fs::remove(file);
+ std::cout<<"PASS shortcut migration, short and repeated VISE taps, polling deduplication, chords, focus, hold and invalid keys\n";
+}
 int main(int argc,char** argv){
+ testHotkey(argv[1]);
  assert(argc==2);exercise();fs::path root=argv[1];simulatedHost(root);testRecording(root);run(root,0);run(root,0);run(root,1);run(root,2);
  std::ofstream(root/"blocked")<<"test";Session s;s.start(root/"blocked"/"file");wait(s);assert(s.error==1);
 }

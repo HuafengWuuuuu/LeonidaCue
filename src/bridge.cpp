@@ -10,6 +10,7 @@ struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
 }
 #include "live.hpp"
 #include "panel.hpp"
+#include "hotkey.hpp"
 #include "bootstrap.hpp"
 #include "calibration.hpp"
 namespace lc {
@@ -251,6 +252,7 @@ struct Runtime {
  bool held{},unsupported{},panel{};
  P nextMouseReport{},nextHudAttempt{},panelPendingSince{};
  CatalogSetup bootstrap;
+ PanelHotkey hotkey;
  bool testMode{};
  vise_handle_t receiptHandle{};
  bool subscribed{};
@@ -273,17 +275,44 @@ struct Runtime {
   auto ms=us()/1000;
   trace.event(id?"notice_accepted":"notice_rejected",c,id,ms>=trace.start?ms-trace.start:0);
  }
+ // Only record transitions on the window thread. The script thread drains
+ // them in order, then applies panel changes without holding the queue lock.
+ vise_handle_t keyHandle{};
+ bool listening{};
+ struct KeyTransition {ULONGLONG time;unsigned chord;bool down;};
+ std::array<KeyTransition,64> keys{};
+ std::mutex keyMutex;
+ std::atomic<unsigned> keyCount{};
+ static void VISE_CALL keyEvent(void* user,uint32_t key,int32_t down,uint32_t mods){
+  auto& r=*static_cast<Runtime*>(user);
+  if(key!=uint32_t(r.hotkey.key)||(down&&(mods&VISE_KEY_MOD_REPEAT)))return;
+  unsigned chord=(mods&VISE_KEY_MOD_CTRL?1u:0u)|(mods&VISE_KEY_MOD_ALT?2u:0u)|
+                 (mods&VISE_KEY_MOD_SHIFT?4u:0u);
+  if(down&&((GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN))&0x8000))chord=8;
+  std::lock_guard lock(r.keyMutex);
+  auto count=r.keyCount.load();
+  // Discard a flood as a unit instead of replaying stale presses on resume.
+  if(count==r.keys.size())count=0;
+  r.keys[count]={GetTickCount64(),chord,down!=0};
+  r.keyCount.store(count+1);
+ }
  void listen(const vise_host_api_v1* api){
+  if(api->register_key&&api->unregister_key)
+   listening=api->register_key(api->ctx,keyEvent,this,&keyHandle)==VISE_OK;
   if(testMode&&api->subscribe_event&&api->unsubscribe_event)
    subscribed=api->subscribe_event(api->ctx,sv("leonida.caption.receipt"),receipt,this,&receiptHandle)==VISE_OK;
  }
  void unlisten(const vise_host_api_v1* api){
+  if(listening)api->unregister_key(api->ctx,keyHandle);
+  listening=false;
+  {std::lock_guard lock(keyMutex);keyCount=0;}
   if(subscribed)api->unsubscribe_event(api->ctx,receiptHandle);
   subscribed=false;
  }
  void configure(){
   wchar_t setting[16]{};
   auto file=root/L"plugins/LeonidaCue/LeonidaCue.ini";
+  hotkey=PanelHotkey::load(file);
   GetPrivateProfileStringW(L"LeonidaCue",L"TestMode",L"0",setting,16,file.c_str());
   testMode=std::wstring_view(setting)==L"1";
   live.ui=std::make_unique<NativeDialogue>(host);
@@ -291,8 +320,26 @@ struct Runtime {
   live.configureLevels(root/L"plugins/LeonidaCue/Levels.ini");
  }
  LayoutEditor layout;
- void controls(bool local,bool f11){
-  if(!toggle(f11,local))return;
+ void controls(bool local,bool down,unsigned modifiers=0){
+  unsigned presses=0;
+  bool received=false;
+  if(keyCount.load()){
+   std::lock_guard lock(keyMutex);
+   const auto now=GetTickCount64();
+   const unsigned count=keyCount.exchange(0);
+   for(unsigned i=0;local&&i<count;++i){
+    const auto& key=keys[i];
+    if(now-key.time>500)continue;
+    received=true;
+    if(toggle(key.down,true)&&key.chord==hotkey.mods)++presses;
+   }
+  }
+  // A queued transition can be newer than the physical sample. Do not
+  // synthesize a second edge from that sample. Poll when events are absent.
+  if(!received&&toggle(down,local)&&modifiers==hotkey.mods)++presses;
+  for(unsigned i=0;i<presses;++i)togglePanel();
+ }
+ void togglePanel(){
   flushLevels();
   if(layout.active){editMode(false);if(layout.active)return;}
   panel=!panel;notify=0;
@@ -500,6 +547,7 @@ struct Runtime {
   if(panel&&!layout.active&&!mouse.tools)
    for(int i=0;i<4;++i){m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;}
   m.note=catalogMessage(bootstrap.status);
+  if(hotkey.invalid&&m.note.empty())m.note=L"PanelHotkey 无效，已使用默认键 =，请在安装器中重新设置";
   if(m.note.empty()&&!layout.active&&!level::running.load())m.note=L"响度过滤尚未就绪";
   if(!m.mouse&&m.note.empty())m.note=L"鼠标不可用，请关闭其他菜单或检查 VISE";
   if(layout.message==1)m.note=L"已保存所有字幕布局";
@@ -514,8 +562,8 @@ struct Runtime {
   if(rec){
    if(rec->stopping)audio=L"录音正在保存…";
    else if(!rec->ready)audio=L"录音准备中…";
-   else audio=std::format(L"录音 {} 秒　{:.1f} MiB　F11 查看{}",rec->seconds.load(),
-       rec->savedFrames.load()/262144.,rec->signal.load()?L"":L"　等待声音");
+   else audio=std::format(L"录音 {} 秒　{:.1f} MiB　{} 查看{}",rec->seconds.load(),
+       rec->savedFrames.load()/262144.,hotkey.label,rec->signal.load()?L"":L"　等待声音");
   }else if(audioError)audio=std::format(L"录音错误 {}，请重试",audioError);
   else audio=audioSaved?L"录音已保存":L"仅录制本机游戏声音";
   if(!panel){m.page=menu::Page::Recording;m.note=audio;return m;}
@@ -585,11 +633,11 @@ struct Runtime {
  }
  void tick(){
   auto now=us()/1000;
-  bool down=(GetAsyncKeyState(VK_F11)&0x8000)!=0;
+  bool down=(GetAsyncKeyState(hotkey.key)&0x8000)!=0;
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
   bool old=panel,wasOwned=mouse.owns;
   bool local=pid==GetCurrentProcessId();
-  controls(local,down);
+  controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
   handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
   bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
@@ -654,8 +702,9 @@ static void VISE_CALL sample(void*,double){
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  using namespace lc;
  if(!vise_host_compatible(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
- wchar_t name[MAX_PATH];auto n=GetModuleFileNameW(nullptr,name,MAX_PATH);
- if(!n||n>=MAX_PATH)return VISE_ERR_INTERNAL;
+ // Match the installer's VISE root even if the game executable lives elsewhere.
+ wchar_t name[32768];auto n=GetModuleFileNameW(GetModuleHandleW(L"vise_core.dll"),name,32768);
+ if(!n||n>=32768)return VISE_ERR_INTERNAL;
  host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
  *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,sv("Leonida Audio Bridge"),sv("0.8.50"),sv("Leonida")};
  rt->live.ui->display.connect(api);
