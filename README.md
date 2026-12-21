@@ -73,6 +73,8 @@ Mod 通过游戏原生接口和内部播放数据，找到正在播放的音频�
 
 > VISE 完整安装包同时提供所需的 Luau 插件。
 
+如果按键后面板没有出现，请在 `vise.log` 中搜索 `Leonida Cue: overlay_draw unavailable`。这条提示表示 VISE 没有提供绘制面板的 HUD 接口，插件会保留游戏输入。VISE 0.9.5 的 `frame_gen_compat = safe` 等模式会关闭这个接口。请先核对 VISE 的叠加层设置和启动日志。打开本插件的面板无需先按 Insert。
+
 ### 第二步　安装 Leonida Cue Native
 
 1. 退出游戏和启动器。

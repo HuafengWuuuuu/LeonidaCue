@@ -409,9 +409,22 @@ int main(){
         std::cout<<"PASS bundled Noto font, private face selection, separate body and label colors\n";
     }
     assert(!d.connect(&host,{}));
+    static int notices;
+    host.log=[](void*,vise_log_level_t level,vise_str_view_t text){
+        assert(level==VISE_LOG_WARN&&std::string_view(text.data,text.len).find("overlay_draw")!=std::string_view::npos);
+        ++notices;
+    };
+    host.query_capability=[](void*,vise_str_view_t name,int32_t* out){
+        assert(std::string_view(name.data,name.len)=="overlay_draw");
+        *out=0;return VISE_OK;
+    };
+    assert(!d.connect(&host,api)&&!hudCallback);
+    assert(!d.connect(&host,api)&&!hudCallback&&notices==1);
+    host.query_capability=[](void*,vise_str_view_t,int32_t* out){*out=1;return VISE_OK;};
     assert(d.connect(&host,api)&&!d.ready()&&!d.interactive());
     assert(d.connect(&host,api)); // already registered, no duplicate subscription
-    drawFrame();assert(d.ready()&&!draws);
+    for(int i=0;i<120;++i)drawFrame();
+    assert(d.ready()&&!draws);
     {
         assert(d.showTitle&&d.titleTableLoaded()&&d.titleCount()==2&&d.titles.names.at(101)==L"歌曲一");
         cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
@@ -649,6 +662,14 @@ int main(){
     d.clear();drawFrame();assert(!d.visible(91)&&!d.visible(94)&&d.titleTableLoaded()&&d.titleCount()==2);
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
     d.drainHud(hudTrace);assert(journal.events.size()==6&&journal.events.back()=="hud_hide");
+    for(int i=0;i<120;++i)drawFrame();
+    const auto beforeWake=draws;
+    d.preview(0);drawFrame();assert(draws>beforeWake);
+    d.preview(-1);drawFrame();drawFrame();
+    auto wake=CaptionDisplay::clockMs();
+    d.publish({{99,wake+3000,0,"唤醒字幕"}},wake);drawFrame();
+    assert(d.visible(99));
+    d.clear();drawFrame();assert(!d.visible(99));
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);
     d.fonts.clear();reload.fonts.clear();
     for(auto name:fontFiles)fs::remove(dir/L"fonts"/name);
