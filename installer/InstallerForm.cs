@@ -83,7 +83,7 @@ internal sealed class InstallerForm:Form {
 
         var top=Card(88,132);
         Caption(top,"VISE 安装位置",18,10,150,30,Ink,11,true);
-        Caption(top,"拖入 vise_core.dll 或包含它的 VISE 目录",190,10,485,30,Muted,9).TextAlign=ContentAlignment.MiddleRight;
+        Caption(top,Runner.Requirement+"  ·  拖入 vise_core.dll 或所在目录",190,10,485,30,Muted,9).TextAlign=ContentAlignment.MiddleRight;
         choices.Renderer=new MenuStyle();
         select=ButtonAt(top,"请选择 VISE 目录",20,44,450,ShowChoices);
         select.TextAlign=ContentAlignment.MiddleLeft;
@@ -312,8 +312,9 @@ internal sealed class InstallerForm:Form {
                     ready=true;return;
                 }
             }
-            await Task.Run(()=>runner.CheckHost());
-            gameInfo.Text="VISE 已就绪    ·    "+runner.Root;hints.SetToolTip(gameInfo,runner.Root);
+            string warning=await Task.Run(()=>runner.CheckHost());
+            gameInfo.Text=(warning==""?"已找到 VISE":"请核对 VISE 组件")+"    ·    "+runner.Root;
+            hints.SetToolTip(gameInfo,warning==""?runner.Root:warning);
             bool indexed=false;
             await Task.Run(delegate{
                 Setup.CheckState(runner);
@@ -323,6 +324,10 @@ internal sealed class InstallerForm:Form {
             indexInfo.Text=indexed?"已校验，可直接使用":"安装时写入预构建映射表";
             if(op==2&&!indexed)throw new IOException("映射表未通过校验，请回滚后重试。");
             ready=true;
+            if(warning!=""){
+                Note((op==2?"安装完成。":op==1?"已恢复文件。":"可继续安装。")+warning,true);
+                return;
+            }
             Note(op==1?"已恢复上一次操作前的文件。":op==2?"安装完成，字幕已就绪。进入游戏后按 F11 打开设置。":
                  "检查通过。请确认已退出游戏。");
         }catch(Exception e){

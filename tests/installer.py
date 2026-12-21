@@ -61,7 +61,7 @@ def main() -> None:
                 shutil.copy2(source, target_fonts / source.name)
 
         output = invoke(0, "--verify")
-        check("VISE" in output and "Catalog will be installed" in output,
+        check("VISE" in output and "0.7.1" in output and "Catalog will be installed" in output,
               "DLL-first discovery without game directory", output)
 
         output = invoke(0, "--install")
@@ -98,15 +98,30 @@ def main() -> None:
 
         native = target / "profiles/natives.1.0.2.1.json"
         original_native = native.read_bytes()
-        latest = target / ".leonida-install/latest"
-        latest_before = latest.read_text(encoding="utf-8")
         native.write_text(json.dumps({"build": "wrong", "natives": []}), encoding="utf-8")
-        output = invoke(1, "--install")
-        pending = target / ".leonida-install/pending"
-        check((not pending.exists() or pending.read_text(encoding="utf-8") == "") and
-              latest.read_text(encoding="utf-8") == latest_before,
-              "incompatible VISE profile does not write", output)
+        broken = digest(native)
+        output = invoke(0, "--install")
+        check("natives.1.0.2.1.json" in output and digest(native) == broken,
+              "incompatible native profile warns without overwriting VISE", output)
+        native.write_text("{", encoding="utf-8")
+        output = invoke(0, "--verify")
+        check("natives.1.0.2.1.json" in output, "malformed profile warning", output)
         native.write_bytes(original_native)
+
+        minimal = root / "core only"
+        minimal.mkdir()
+        core = minimal / "vise_core.dll"
+        shutil.copy2(args.runner / "vise_core.dll", core)
+        output = invoke(0, "--install", core)
+        check("0.7.1" in output and "vise-luau.asi" in output and "profiles/" in output
+              and (minimal / "plugins/LeonidaAudioBridge.asi").is_file()
+              and digest(core) == digest(args.runner / "vise_core.dll"),
+              "core only allows install and warns about runtime dependencies", output)
+        output = invoke(0, "--rollback", minimal)
+        check(not (minimal / "plugins/LeonidaAudioBridge.asi").exists(),
+              "core only rollback", output)
+        output = invoke(0, "--list", root)
+        check(str(minimal) in output and str(target) in output, "show both core locations", output)
 
         output = invoke(0, "--uninstall")
         check(not asi.exists() and not script.exists() and not catalog.exists() and settings.exists(),
