@@ -86,7 +86,7 @@ Mod 通过游戏原生接口和内部播放数据，找到正在播放的音频�
 
 ### 手动安装
 
-如果安装器无法运行，也可以使用 Releases 中的手动安装包。
+如果安装器无法运行，也可以使用 Releases 中的手动安装包。解压后先看根目录的[手动安装说明.txt](docs/manual-install.txt)，其中包含字幕库位置、快捷键和自定义字体教程。
 
 1. 退出游戏和启动器。
 2. 解压 `LeonidaCue-*-manual.zip`。
@@ -94,7 +94,7 @@ Mod 通过游戏原生接口和内部播放数据，找到正在播放的音频�
 4. 确认 `plugins/LeonidaCue` 中包含 `catalog.bin`、`catalog.version`、`song-titles.tsv` 和 `fonts/NotoSansSC-Regular.otf`。
 5. 重新启动游戏，按 **F11** 检查字幕面板。
 
-手动安装包中的映射表、歌名表、字体和插件与安装器使用的文件相同。更新时直接覆盖这些 Mod 文件即可，`Display.ini`、`Levels.ini` 和个人导入字体会保留。
+手动升级前先备份原有 Mod 文件。复制新版文件时保留已有的 `LeonidaCue.ini`、`Display.ini`、`Levels.ini` 和 `fonts/Custom1.ttf` 至 `Custom8.ttf`，以免覆盖个人设置。字幕库由 `catalog.bin` 和同版 `catalog.version` 组成，两者一起放在 `vise_core.dll` 所在目录下的 `plugins/LeonidaCue/` 中。
 
 ### 第三步　启动游戏
 

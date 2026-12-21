@@ -5,7 +5,7 @@ import argparse
 import shutil
 from pathlib import Path
 
-from common import PROJECT_ROOT
+from common import PROJECT_ROOT, sha256
 
 
 def main() -> None:
@@ -16,6 +16,14 @@ def main() -> None:
                         "release" / "LeonidaCue-manual.zip")
     args = parser.parse_args()
     source = args.source.resolve()
+    plugin = source / "plugins/LeonidaCue"
+    for name in ("手动安装说明.txt", "scripts/diagnostic.luau", "plugins/LeonidaCue/LeonidaCue.ini",
+                 "plugins/LeonidaCue/catalog.bin", "plugins/LeonidaCue/catalog.version"):
+        if not (source / name).is_file() or not (source / name).stat().st_size:
+            raise RuntimeError(f"missing or empty manual package file: {name}")
+    fields = (plugin / "catalog.version").read_text(encoding="utf-8").split()
+    if len(fields) != 3 or fields[2].upper() != sha256(plugin / "catalog.bin"):
+        raise RuntimeError("staged catalog does not match catalog.version")
     if not (source / "plugins/LeonidaAudioBridge.asi").is_file():
         raise RuntimeError(f"missing staged plugin: {source}")
     if not (source / "plugins/LeonidaCue/song-titles.tsv").is_file():

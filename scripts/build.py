@@ -75,6 +75,7 @@ def main() -> None:
         plugin = app / "plugins/LeonidaCue"
         plugin.mkdir(parents=True, exist_ok=True)
         (app / "scripts").mkdir(exist_ok=True)
+        shutil.copy2(PROJECT_ROOT / "docs/manual-install.txt", app / "手动安装说明.txt")
         shutil.copy2(output / "LeonidaAudioBridge.asi", plugin.parent)
         shutil.copy2(output / "catalog.bin", plugin)
         shutil.copy2(output / "catalog.version", plugin)

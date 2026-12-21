@@ -25,7 +25,7 @@ def main() -> None:
     for directory in (output / "src/catalog", output / "runtime", output / "third_party", output / "scripts", output / "installer", output / "docs"):
         directory.mkdir(parents=True, exist_ok=True)
     for name in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", ".gitignore",
-                 "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "docs/BUILD.md",
+                 "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "docs/BUILD.md", "docs/manual-install.txt",
                  "docs/screenshots/dialogue-and-lyrics.webp", "docs/screenshots/radio-and-lyrics.webp",
                  "docs/screenshots/native-notifications.webp",
                  "third_party/VISE-LICENSE.txt", "third_party/Luau-LICENSE.txt"):
