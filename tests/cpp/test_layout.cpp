@@ -25,6 +25,10 @@ int main(){
         menu::Pointer pos;
         auto game=HWND(1),sink=HWND(2);
         PanelMotion motion;
+        motion.start(game,sink,10);
+        MSLLHOOKSTRUCT first{};first.pt={640,380};
+        assert(motion.acceptLow(game,11,WM_LBUTTONDOWN,first));
+        assert(motion.clicked&&!motion.dx&&!motion.dy);
         motion.start(game,game,100);
         RAWINPUT packet{};
         packet.header.dwType=RIM_TYPEMOUSE;
@@ -358,7 +362,8 @@ int main(){
         std::cout<<"PASS bundled Noto font, private face selection, separate body and label colors\n";
     }
     assert(!d.connect(&host,{}));
-    assert(d.connect(&host,api)&&!d.ready());
+    assert(d.connect(&host,api)&&!d.ready()&&!d.interactive());
+    assert(d.connect(&host,api)); // already registered, no duplicate subscription
     drawFrame();assert(d.ready()&&!draws);
     {
         assert(d.showTitle&&d.titleTableLoaded()&&d.titleCount()==2&&d.titles.names.at(101)==L"歌曲一");
@@ -387,8 +392,20 @@ int main(){
     togglePanel();
     auto model=r.panelModel("ready");
     assert(!model.testing&&model.page==menu::Page::Levels);
-    assert(d.setPanel(model));int count=uploads;
+    assert(d.setPanel(model)&&!d.interactive());int count=uploads;
     drawFrame();drawFrame();assert(uploads==count+1&&lastBox.h<1080);
+    assert(d.interactive());
+    d.setPanel({});assert(!d.interactive());
+    assert(d.setPanel(model)&&!d.interactive());
+    rejectDraw=1;drawFrame();assert(!d.interactive()&&d.ready());
+    Sleep(270);assert(!d.interactive());
+    drawFrame();assert(d.interactive());
+    hudCallback(hudUser,nullptr);assert(!d.interactive());
+    drawFrame();assert(d.interactive());
+    ++model.threshold[0];assert(d.setPanel(model));
+    rejectUpload=1;drawFrame();assert(!d.interactive());
+    Sleep(270);drawFrame();assert(d.interactive());
+    std::cout<<"PASS panel capture waits for successful drawing and recovers after failure\n";
     using enum menu::Action;
     auto refresh=[&]{
         assert(d.setPanel(r.panelModel("ready")));drawFrame();return d.geometry(r.mouse.pos);

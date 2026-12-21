@@ -217,6 +217,10 @@ public:
     }
     bool setPanel(menu::Model model){
         std::lock_guard guard(lock);
+        if(model.page!=panelModel.page){
+            ++panelGeneration;
+            panelPainted=false;
+        }
         panelModel=std::move(model);
         return registered&&ready()&&panelRetryUntil.load()<=clockMs();
     }
@@ -225,7 +229,8 @@ public:
         pointer=point;
         return frame;
     }
-    bool interactive()const{return registered&&ready()&&panelRetryUntil.load()<=clockMs();}
+    bool interactive()const{return registered&&panelPainted.load()&&ready();}
+    bool connected()const{return registered;}
     // Called by the script thread. The HUD thread only appends bounded
     // transitions, never writes files or calls into the recording subsystem.
     void drainHud(cue::Trace& trace){
@@ -276,6 +281,7 @@ public:
         pending.clear();
     }
     bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
+        if(registered)return true;
         if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||
            !host->register_hud||!host->unregister_hud||!api.valid())return false;
         canvas=api;
@@ -328,6 +334,10 @@ private:
     std::atomic<unsigned> failedLanes{};
     std::atomic_bool failed{};
     std::atomic<uint64_t> panelRetryUntil{};
+    // A live HUD heartbeat can come from a caption-only frame. Only a
+    // successful draw of the currently requested page permits capture.
+    uint64_t panelGeneration{};
+    std::atomic_bool panelPainted{};
     std::atomic<uint64_t> drawRetryUntil{};
     std::atomic<uint64_t> beat{};
     bool registered{};
@@ -347,11 +357,13 @@ private:
             if(!draw||draw->size<offsetof(vise_draw_api_v1,measure_text)+sizeof(void*)||
                 !std::isfinite(draw->viewport_width)||!std::isfinite(draw->viewport_height)||
                 draw->viewport_width<320||draw->viewport_height<200||
-                draw->viewport_width>32768||draw->viewport_height>32768)return;
+               draw->viewport_width>32768||draw->viewport_height>32768){
+                self.panelPainted=false;return;
+            }
             std::lock_guard guard(self.renderLock);
             if(!self.failed)self.render(*draw);
             self.drawRetryUntil=0;
-        }catch(...){self.drawRetryUntil=clockMs()+250;}
+        }catch(...){self.panelPainted=false;self.drawRetryUntil=clockMs()+250;}
     }
     // Never access game objects or retain draw pointers across HUD callbacks.
     void render(const vise_draw_api_v1& draw){
@@ -359,9 +371,12 @@ private:
         std::vector<Row> rows;
         Layout style;int focus;
         menu::Model model;menu::Pointer cursor;
+        uint64_t generation;
+        bool panelOk=false;
         menu::Frame geometry{draw.viewport_width,draw.viewport_height};
         {
             std::lock_guard guard(lock);
+            generation=panelGeneration;
             if(panelRetryUntil.load()<=now)model=panelModel;
             cursor=pointer;
             if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};updatePainted({},rows,now,false,0);return;}
@@ -408,7 +423,8 @@ private:
         }
         if(model.page!=menu::Page::Hidden){
             try{
-                if(!panelLayer.draw(canvas,model,cursor,geometry))panelRetryUntil=now+250;
+                panelOk=panelLayer.draw(canvas,model,cursor,geometry);
+                if(!panelOk)panelRetryUntil=now+250;
                 if(cursor.x>=0&&cursor.y>=0&&model.mouse){
                     auto x=cursor.x*geometry.vw,y=cursor.y*geometry.vh;
                     auto hit=geometry.hit(x,y,model.selected);
@@ -420,10 +436,13 @@ private:
                         draw.draw_rect(draw.ctx,x-4,y-4,8,8,1,1,1,1,4);
                     }
                 }
-            }catch(...){panelRetryUntil=now+250;}
+            }catch(...){panelOk=false;panelRetryUntil=now+250;}
         }
         std::lock_guard guard(lock);
         updatePainted(std::move(shown),rows,now,focus>=0,faults);
-        frame=std::move(geometry);
+        if(generation==panelGeneration){
+            frame=std::move(geometry);
+            panelPainted=panelOk&&model.page!=menu::Page::Recording;
+        }
     }
 };

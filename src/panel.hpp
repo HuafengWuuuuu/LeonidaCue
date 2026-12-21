@@ -29,7 +29,7 @@ struct PanelMotion {
     bool acceptLow(HWND foreground,ULONGLONG now,WPARAM message,const MSLLHOOKSTRUCT& packet){
         if(!game||game!=foreground||message==WM_MOUSEMOVE&&lowInitialized&&
            packet.pt.x==lowPoint.x&&packet.pt.y==lowPoint.y)return false;
-        if(!lowInitialized){lowPoint=packet.pt;lowInitialized=true;refreshed=now;return true;}
+        if(!lowInitialized){lowPoint=packet.pt;lowInitialized=true;}
         dx+=packet.pt.x-lowPoint.x;dy+=packet.pt.y-lowPoint.y;lowPoint=packet.pt;
         if(message==WM_LBUTTONDOWN)clicked=true;
         refreshed=now;return true;
