@@ -249,7 +249,7 @@ struct Runtime {
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
  bool held{},unsupported{},panel{};
- P nextMouseReport{};
+ P nextMouseReport{},nextHudAttempt{},panelPendingSince{};
  CatalogSetup bootstrap;
  bool testMode{};
  vise_handle_t receiptHandle{};
@@ -451,7 +451,7 @@ struct Runtime {
   auto& d=live.ui->display;
   if(!panel||!local||cancel||!d.interactive()){
    flushLevels();
-   if(!local||!d.interactive()){
+   if(!local||!d.ready()){
     if(layout.active)editMode(false);
     if(layout.active)d.preview(-1); // retain the draft for a save retry
     if(!local)panel=layout.active;
@@ -548,9 +548,22 @@ struct Runtime {
   auto p=probe.get();auto s=session.get();
   char buf[2048],vol[32]="n/a";
   auto row=live.ui?live.ui->display.anchors[live.selected]:caption::defaults[live.selected];
-  const bool chinese=live.ui&&live.ui->display.setPanel(panelModel(state));
+  bool chinese=false;
+  if(live.ui){
+   auto& display=live.ui->display;
+   // Retry if the UI bridge wasn't available during plugin initialization.
+   if(panel&&!display.connected()&&now>=nextHudAttempt){
+    nextHudAttempt=now+2000;
+    display.connect(host);
+   }
+   chinese=display.setPanel(panelModel(state));
+   if(panel)chinese=display.interactive();
+  }
+  if(!panel||chinese)panelPendingSince=0;
+  else if(!panelPendingSince)panelPendingSince=now;
+  const bool unavailable=panelPendingSince&&now-panelPendingSince>=600;
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.50","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u})",
+  sprintf_s(buf,R"({"version":"0.8.50","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
@@ -561,7 +574,7 @@ struct Runtime {
    level::faults.load(),level::skipped.load(),
    rec?(rec->stopping?3u:rec->ready?2u:1u):audioSaved?4u:0u,
    rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames,
-   U(layout.active),layout.message,U(row.custom),row.x,row.y,row.scale,row.align,row.backdrop,U(live.ui&&live.ui->display.ready()),U(chinese));
+   U(layout.active),layout.message,U(row.custom),row.x,row.y,row.scale,row.align,row.backdrop,U(live.ui&&live.ui->display.ready()),U(chinese),U(unavailable));
   host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+(layout.active?50:panel?150:250);
  }
  bool toggle(bool down,bool local){

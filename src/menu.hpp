@@ -74,8 +74,7 @@ struct Painter {
     static const wchar_t* panelFace(){
         static const bool available=[]{
             Gdiplus::FontFamily f(L"Noto Sans SC");
-            return f.IsAvailable()&&f.IsStyleAvailable(Gdiplus::FontStyleRegular)&&
-                f.IsStyleAvailable(Gdiplus::FontStyleBold);
+            return f.IsAvailable()&&f.IsStyleAvailable(Gdiplus::FontStyleRegular);
         }();
         return available?L"Noto Sans SC":L"Microsoft YaHei UI";
     }
@@ -95,7 +94,8 @@ struct Painter {
     }
     void text(float x,float y,float w,float h,const std::wstring& str,unsigned c=white,
               int px=16,int align=0,bool bold=false){
-        Gdiplus::Font font(&face,float(px),bold?Gdiplus::FontStyleBold:Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+        Gdiplus::Font font(&face,float(px),bold&&face.IsStyleAvailable(Gdiplus::FontStyleBold)?
+            Gdiplus::FontStyleBold:Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
         Gdiplus::SolidBrush brush{Color(c)};
         Gdiplus::StringFormat format;
         format.SetAlignment(Gdiplus::StringAlignment(align));
@@ -266,7 +266,11 @@ struct Surface {
             if(!raster(model,pixels))return false;
             if(id&&height(cached.page)!=h){api.destroy(api.ctx,id);id=0;}
             if(!id)id=api.create(api.ctx,textureWidth,textureHeight(h));
-            if(!id||!api.update(api.ctx,id,pixels.data(),pixels.size(),textureWidth*4))return false;
+            if(!id)return false;
+            if(!api.update(api.ctx,id,pixels.data(),pixels.size(),textureWidth*4)){
+                api.destroy(api.ctx,id);id=0;
+                return false;
+            }
             cached=model;
         }
         float scale=std::min({std::clamp(frame.vh/1000.f,.85f,1.8f),frame.vw/(panelWidth+10.f),(frame.vh-10)/h});
@@ -280,7 +284,10 @@ struct Surface {
             item.area={x+u*scale,y+v*scale,a*scale,b*scale};
             frame.controls.push_back(item);
         }
-        return api.draw(api.ctx,id,x,y,w,hh,1,1,1,1)!=0;
+        if(api.draw(api.ctx,id,x,y,w,hh,1,1,1,1))return true;
+        // Stale surface after a renderer reset. Recreate on the next retry.
+        api.destroy(api.ctx,id);id=0;
+        return false;
     }
 };
 }

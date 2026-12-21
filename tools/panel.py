@@ -80,6 +80,10 @@ def test():
     assert "Recording 42s" in show(panel=0,audio=2,audioTime=42)
     assert show(panel=0,testMode=0,audio=2)==""
     assert "HUD unavailable" in show(panel=1)
+    assert "HUD unavailable" in show(panel=1,testMode=0,panelUnavailable=1)
+    assert show(panel=1,testMode=0,panelUnavailable=0)==""
+    assert show(panel=0,testMode=0,panelUnavailable=1)==""
+    assert show(panel=1,testMode=0,panelUnavailable=1,chinese=1)==""
     assert "Subtitle status 3" in show(panel=1,catalog=3)
     print("PASS graphical HUD event handoff and unavailable canvas fallback")
 
