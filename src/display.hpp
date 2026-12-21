@@ -26,6 +26,9 @@ public:
     caption::Fonts fonts;
     bool showSpeaker=true,showTitle=true;
     caption::SongTitles titles;
+    size_t titleCount()const{return titles.size();}
+    bool titleTableLoaded()const{return titles.loaded;}
+    bool hasSongTitle(uint32_t track)const{return titles.has(track);}
     std::string songText(const cue::Choice& c)const{
         // The cue already represents the currently admitted song.  Look up
         // its native track ID directly instead of requiring a separate
@@ -74,7 +77,18 @@ public:
         return marker==std::string::npos?c.text:c.text.substr(marker+3);
     }
     Row formatCurrent(const cue::Choice& c,uint64_t until,char letter=0)const{
-        return format(c,until,letter,speaker(c.kind));
+        auto row=format(c,until,letter,speaker(c.kind));
+        // Music uses a two-line custom/notification layout.  Keep the title
+        // as the label run so it follows the lane alignment and uses the
+        // music speaker color, while the lyric line remains white.
+        if(c.kind==3&&showTitle&&enabled(3)&&
+           (anchors[3].custom||anchors[3].notification)){
+            if(auto split=row.text.find('\n');split!=std::string::npos&&split){
+                row.prefix=split;
+                row.rgb=0x82f1e7;
+            }
+        }
+        return row;
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
     static caption::Line example(unsigned kind,bool includeSpeaker){
@@ -82,9 +96,11 @@ public:
             {0,L"调度中心: 附近有巡逻车吗？",5,0xffd16a},
             {0,L"路人 A: 晚上一起去海边吗？",5,0x71ddff},
             {0,L"电台: 接下来请欣赏",3,0x82f1e7},
-            {0,L"♪ 沿着海岸一路向南 ♪"}};
+            {0,L"歌曲名称\n♪ 沿着海岸一路向南 ♪",4,0x82f1e7}};
         auto line=samples[kind];
-        if(!includeSpeaker&&line.prefix){
+        // Music titles are part of the lyric presentation and remain visible
+        // even when the three dialogue speaker labels are hidden.
+        if(!includeSpeaker&&line.prefix&&kind!=3){
             line.text.erase(0,line.prefix+1);
             line.prefix=0;
             line.rgb=0xffffff;
@@ -134,7 +150,16 @@ public:
             if(i<3)labels[i]=GetPrivateProfileIntW(L"Display",(name+L"Speaker").c_str(),1,file.c_str())!=0;
             read(L"X",a.x,1,99);read(L"Y",a.y,1,99);read(L"Scale",a.scale,50,200);
             read(L"Align",a.align,0,2);read(L"Backdrop",a.backdrop,0,100);
-            read(L"Font",a.type.slot,0,int(fonts.faces.size())-1);
+            int rawFont=a.type.slot;
+            read(L"Font",rawFont,0,12);
+            std::wstring slots;
+            wchar_t slotMode[20]{};
+            GetPrivateProfileStringW(L"Display",L"FontSlots",L"",slotMode,20,file.c_str());
+            slots=slotMode;
+            // Older files used slots 5..12 for imported fonts after five
+            // bundled choices. Migrate those values once to Custom1..8.
+            if(slots!=L"custom9")rawFont=rawFont>=5?rawFont-4:0;
+            a.type.slot=std::clamp(rawFont,0,int(fonts.faces.size())-1);
             fonts.select(a.type,a.type.slot);
             read(L"Weight",a.type.weight,100,900);
             a.type.weight=caption::weightStep(a.type.weight);
@@ -167,6 +192,7 @@ public:
             put(L"Ink",a.type.ink);put(L"Outline",std::lround(a.type.outline*10.f));
             put(L"OutlineTenths",std::lround(a.type.outline*10.f));
         }
+        text+=L"FontSlots=custom9\r\n";
         text+=showTitle?L"MusicTitle=1\r\n":L"MusicTitle=0\r\n";
         text+=L"ShowSpeaker=";
         text+=showSpeaker?L"1\r\n":L"0\r\n";
@@ -192,14 +218,14 @@ public:
     bool setPanel(menu::Model model){
         std::lock_guard guard(lock);
         panelModel=std::move(model);
-        return registered&&ready()&&!panelFailed;
+        return registered&&ready()&&panelRetryUntil.load()<=clockMs();
     }
     menu::Frame geometry(menu::Pointer point){
         std::lock_guard guard(lock);
         pointer=point;
         return frame;
     }
-    bool interactive()const{return registered&&ready()&&!panelFailed;}
+    bool interactive()const{return registered&&ready()&&panelRetryUntil.load()<=clockMs();}
     // Called by the script thread. The HUD thread only appends bounded
     // transitions, never writes files or calls into the recording subsystem.
     void drainHud(cue::Trace& trace){
@@ -244,7 +270,10 @@ public:
     void clear(){
         current.clear();
         std::lock_guard guard(lock);
-        pending.clear();titles={};
+        // Clearing active rows must not discard static song metadata. The
+        // player can briefly become unavailable during a transition while
+        // the next lyric ticket still belongs to the same configured table.
+        pending.clear();
     }
     bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
         if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||
@@ -298,6 +327,8 @@ private:
     std::array<unsigned,4> misses{};
     std::atomic<unsigned> failedLanes{};
     std::atomic_bool failed{};
+    std::atomic<uint64_t> panelRetryUntil{};
+    std::atomic<uint64_t> drawRetryUntil{};
     std::atomic<uint64_t> beat{};
     bool registered{};
     vise_handle_t handle{};
@@ -309,17 +340,18 @@ private:
     menu::Model panelModel;
     menu::Frame frame;
     menu::Pointer pointer;
-    std::atomic_bool panelFailed{};
     static void VISE_CALL callback(void* user,const vise_draw_api_v1* draw) noexcept{
         auto& self=*static_cast<CaptionDisplay*>(user);
         try{
+            if(self.drawRetryUntil.load()>clockMs())return;
             if(!draw||draw->size<offsetof(vise_draw_api_v1,measure_text)+sizeof(void*)||
                 !std::isfinite(draw->viewport_width)||!std::isfinite(draw->viewport_height)||
                 draw->viewport_width<320||draw->viewport_height<200||
                 draw->viewport_width>32768||draw->viewport_height>32768)return;
             std::lock_guard guard(self.renderLock);
             if(!self.failed)self.render(*draw);
-        }catch(...){self.failed=true;}
+            self.drawRetryUntil=0;
+        }catch(...){self.drawRetryUntil=clockMs()+250;}
     }
     // Never access game objects or retain draw pointers across HUD callbacks.
     void render(const vise_draw_api_v1& draw){
@@ -330,7 +362,7 @@ private:
         menu::Frame geometry{draw.viewport_width,draw.viewport_height};
         {
             std::lock_guard guard(lock);
-            if(!panelFailed)model=panelModel;
+            if(panelRetryUntil.load()<=now)model=panelModel;
             cursor=pointer;
             if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){frame={};updatePainted({},rows,now,false,0);return;}
             style=positions;focus=editing;
@@ -376,7 +408,7 @@ private:
         }
         if(model.page!=menu::Page::Hidden){
             try{
-                if(!panelLayer.draw(canvas,model,cursor,geometry))panelFailed=true;
+                if(!panelLayer.draw(canvas,model,cursor,geometry))panelRetryUntil=now+250;
                 if(cursor.x>=0&&cursor.y>=0&&model.mouse){
                     auto x=cursor.x*geometry.vw,y=cursor.y*geometry.vh;
                     auto hit=geometry.hit(x,y,model.selected);
@@ -388,7 +420,7 @@ private:
                         draw.draw_rect(draw.ctx,x-4,y-4,8,8,1,1,1,1,4);
                     }
                 }
-            }catch(...){panelFailed=true;}
+            }catch(...){panelRetryUntil=now+250;}
         }
         std::lock_guard guard(lock);
         updatePainted(std::move(shown),rows,now,focus>=0,faults);

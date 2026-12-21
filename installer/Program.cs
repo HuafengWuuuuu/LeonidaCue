@@ -98,8 +98,8 @@ internal static partial class Setup {
                     return 0;
                 }else throw new ArgumentException("参数错误 "+opt);
             }
-            if(fonts.Count>13||(fonts.Count!=0&&action!="--install"&&action!="--verify"))
-                throw new ArgumentException("只可在安装或校验时指定最多 13 款字体，固定五款不占自定义名额。");
+            if(fonts.Count>8||(fonts.Count!=0&&action!="--install"&&action!="--verify"))
+                throw new ArgumentException("只可在安装或校验时指定最多 8 款自定义字体。");
             var choices=Runner.Discover(target).ToList();
             foreach(var item in choices)Console.WriteLine(item);
             if(action=="--list")return choices.Count==0?1:0;

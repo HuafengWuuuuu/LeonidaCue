@@ -12,11 +12,13 @@ namespace caption {
 // normal audio cue path.
 struct SongTitles {
     std::unordered_map<uint32_t,std::wstring> names;
+    bool loaded{};
     void load(const std::filesystem::path& path){
         *this={};
         std::error_code ec;
         if(std::filesystem::file_size(path,ec)>256*1024||ec)return;
         std::ifstream file(path,std::ios::binary);
+        if(!file)return;
         std::string line;
         std::unordered_map<uint32_t,std::wstring> parsed;
         while(std::getline(file,line)){
@@ -31,7 +33,12 @@ struct SongTitles {
             for(auto ch:name)if(ch<32||ch==L'~')return;
             if(!parsed.emplace(id,std::move(name)).second)return;
         }
-        if(file.eof()&&!file.bad())names.swap(parsed);
+        if(file.eof()&&!file.bad()){
+            names.swap(parsed);
+            loaded=true;
+        }
     }
+    size_t size()const{return names.size();}
+    bool has(uint32_t track)const{return track&&names.find(track)!=names.end();}
 };
 }

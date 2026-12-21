@@ -63,6 +63,7 @@ class NativeDialogue {
     uint32_t outgoing{};
     uintptr_t outgoingManager{};
     uint64_t outgoingUntil{};
+    uint64_t retryAfter{};
 
     struct NotificationRow {
         cue::Choice line;
@@ -290,13 +291,14 @@ class NativeDialogue {
 #endif
         if (game_remove(base_, state.manager, own_->id)) {
             own_->last_removal = now;
+            retryAfter=0;
             char message[100]{};
             sprintf_s(message, "Leonida Cue: removed owned id=%u", own_->id);
             log(message);
         }
         else {
-            unavailable_ = true;
-            log("Leonida Cue: remove fault; disabled");
+            retryAfter=now+250;
+            log("Leonida Cue: remove fault; retrying");
         }
     }
 
@@ -472,6 +474,7 @@ public:
     // across scans; rebuild only on membership change, never on clock updates.
     void tick(std::vector<Ticket*>& options,cue::Trace& trace){
         if(unavailable_)return;
+        if(trace.now<retryAfter)return;
         bool first=!base_;
         if(!bind()){if(unavailable_)trace.event("signature_error");return;}
         if(first)trace.event("manager_bound");
@@ -555,9 +558,12 @@ public:
         std::optional<uint64_t> admitting; // zero is the ungrouped pool
         for(auto p:render){
             const auto& c=p->line;
+            auto titleSkip=[&](const char* event){if(c.kind==3)trace.event(event,c);};
+            if(c.kind==3)
+                trace.event("title_stage",c,display.titleCount(),display.showTitle?1:0);
             bool keep=holding(c.token);
-            if(p->done||!display.enabled(c.kind))continue;
-            if(p->resume&&native)continue;
+            if(p->done||!display.enabled(c.kind)){titleSkip("title_skip_done");continue;}
+            if(p->resume&&native){titleSkip("title_skip_resume");continue;}
             p->resume=false;
             if(native&&!keep){
                 if(!p->blocked)trace.event(c.kind<2?"native_priority":"native_overlap",c);
@@ -566,15 +572,17 @@ public:
                 else if(originals.contains(c.plain)){
                     trace.event("native_same_text",c);p->done=true;
                 }
-                if(p->done)continue;
+                if(p->done){titleSkip("title_skip_native");continue;}
             }
-            if(p->quiet)continue;
+            if(p->quiet){titleSkip("title_skip_quiet");continue;}
             // Wait for unrelated pending requests before adding a new line.
             if(queuedOther&&!keep&&!presenting(c.token)){
                 if(!p->waiting)trace.event("queue_wait",c);
-                p->waiting=true;continue;
+                p->waiting=true;titleSkip("title_skip_queue");continue;
             }
-            if(c.position>=c.end||(p->deadline&&trace.now>=p->deadline)){p->done=true;continue;}
+            if(c.position>=c.end||(p->deadline&&trace.now>=p->deadline)){
+                p->done=true;titleSkip("title_skip_expired");continue;
+            }
             auto end=trace.now+(c.end-c.position);
             if(p->deadline)end=std::min(end,p->deadline);
             // Only gate a new sentence. A decoder can hand off the last few
@@ -585,7 +593,7 @@ public:
             // pop a second toast. Original short lines still get a first show.
             if(c.kind>=2&&p->noticeSent&&display.notification(c.kind)&&
                !notifying(c.token)&&remaining<400){
-                p->done=true;trace.event("notice_tail",c,0,remaining);continue;
+                p->done=true;trace.event("notice_tail",c,0,remaining);titleSkip("title_skip_tail");continue;
             }
             if(!keep&&!presenting(c.token)&&remaining<minTailMs&&
                (remaining<30||(c.end>c.start&&c.end-c.start>2*minTailMs))){
@@ -594,20 +602,20 @@ public:
                         return old.until>trace.now&&old.sameBroadcast(c,end);
                     });
                 if(!continuation){
-                    p->done=true;trace.event("too_late",c,0,remaining);continue;
+                    p->done=true;trace.event("too_late",c,0,remaining);titleSkip("title_skip_late");continue;
                 }
             }
             if(!keep&&std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){
                 return x.cue==c.cue&&x.id==c.id&&(std::max(x.position,c.position)-std::min(x.position,c.position))<100;
-            }))continue;
+            })){titleSkip("title_skip_duplicate");continue;}
             if(c.kind==1&&!keep){
                 if(!admitting)admitting=p->party;
-                if(*admitting!=p->party)continue;
+                if(*admitting!=p->party){titleSkip("title_skip_party");continue;}
                 auto occupied=std::count_if(nextPed.begin(),nextPed.end(),
                     [&](const Ticket& q){return q.party==p->party;});
                 if(nextPed.size()>=pedLimit||size_t(occupied)>=partyLimit){
                     if(!p->waiting)trace.event("npc_limit",c);
-                    p->waiting=true;continue;
+                    p->waiting=true;titleSkip("title_skip_npc_limit");continue;
                 }
             }
             bool custom=customKind(c.kind);
@@ -617,8 +625,17 @@ public:
             p->applyRoute(line);
             if(!display.speaker(line.kind))
                 line.text=CaptionDisplay::bodyText(line);
-            if(line.kind==3)
+            if(line.kind==3){
+                const bool titleHit=display.hasSongTitle(line.track);
+                trace.event("title_reached",line,display.titleTableLoaded()?1:0,titleHit?1:0);
+                const auto before=line.text.size();
                 line.text=display.songText(line);
+                if(display.titleTableLoaded()){
+                    const bool applied=line.text.size()!=before;
+                    trace.event(applied?"title_applied":titleHit?"title_lookup_hit":"title_lookup_miss",
+                                line,line.track,applied?1:0);
+                }
+            }
             size_t combined=(custom||notification)?bytes:bytes+line.text.size()+(bytes?3:0);
             if(combined>999){
                 if(!p->waiting)trace.event("text_limit",c);
@@ -735,10 +752,12 @@ public:
         id=next;
 #else
         if(!game_add(base_,manager,text.c_str(),duration,id)){
-            unavailable_=true;trace.event("add_fault",nextLines.front());return;
+            retryAfter=trace.now+250;
+            trace.event("add_fault",nextLines.front());return;
         }
 #endif
         submitted=std::move(nextLines);sentPed=std::move(nextPed);
+        retryAfter=0;
         own_.emplace(Owner{manager,id,now+1000LL*duration,0,false,false,0,text});
         for(auto& c:submitted)trace.event("submitted",c,id,c.end-c.position);
         if(submitted.size()>1)trace.event("multiline",{},id,submitted.size());

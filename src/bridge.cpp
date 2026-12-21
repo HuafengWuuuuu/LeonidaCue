@@ -491,7 +491,10 @@ struct Runtime {
   for(unsigned i=0;i<3;++i)m.labels[i]=live.ui->display.speaker(i);
   m.enabled=std::all_of(live.thresholds.begin(),live.thresholds.end(),[](auto& v){return v.enabled;});
   m.style=live.ui->display.anchors[live.selected];
-  if(layout.active)m.fontLabel=live.ui->display.fonts.faces[m.style.type.slot].label;
+  if(layout.active){
+   m.fontLabel=live.ui->display.fonts.faces[m.style.type.slot].label;
+   if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
+  }
   m.canUndo=!layout.undo.empty();m.canRedo=!layout.redo.empty();
   m.page=layout.active?menu::Page::Editor:menu::Page::Levels;
   if(panel&&!layout.active&&!mouse.tools)

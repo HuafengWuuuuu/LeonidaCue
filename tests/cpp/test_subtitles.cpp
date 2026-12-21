@@ -600,12 +600,6 @@ static void worldReplay(Live& live,const char* file){
     std::cerr<<"active rows "<<active<<" inactive rows "<<inactive<<" unique candidates "<<cues.size()<<"\n";
 }
 int main(int argc,char** argv){
-    auto sampleTitle=launchTitle(LR"("C:\Larp\bin\larp.exe" run "E:\游戏 目录\game_scarlett_master.exe" --execute -- -skipToIIS)");
-    assert(sampleTitle==L"E:\\游戏 目录\\game_scarlett_master.exe");
-    assert(launchTitle(L"larp.exe run E:/Game/game_scarlett_master.exe --execute")==L"E:/Game/game_scarlett_master.exe");
-    assert(launchTitle(L"larp.exe run E:/Game/other.exe").empty());
-    assert(launchTitle(L"larp.exe info E:/Game/game_scarlett_master.exe").empty());
-    assert(launchTitle(L"vodka.exe").empty());
     if((argc==3 && std::string_view(argv[1])=="setup") || (argc==4 && std::string_view(argv[1])=="run")){
         Runtime r;r.root=fs::absolute(argv[argc-1]);r.configure();
         assert(!r.testMode);

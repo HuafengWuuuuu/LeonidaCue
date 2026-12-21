@@ -101,7 +101,7 @@ internal sealed class InstallerForm:Form {
         Put(resources,new Panel{BackColor=Line},20,58,656,1);
         Caption(resources,"音频映射表",19,65,125,38,Ink,10,true);
         indexInfo=Caption(resources,"预构建映射表随安装包提供",151,65,400,38,Muted,10);
-        Caption(resources,"固定字体随安装准备",566,65,110,38,Muted,8).TextAlign=ContentAlignment.MiddleCenter;
+        Caption(resources,"默认 Noto Sans SC · 可选导入字体",526,65,150,38,Muted,8).TextAlign=ContentAlignment.MiddleCenter;
         status=Caption(this,"正在查找 VISE…",28,355,693,58,Muted,10);
         progress=new ProgressBar{Style=ProgressBarStyle.Marquee,MarqueeAnimationSpeed=30,Visible=false};
         Put(this,progress,27,418,696,5);
@@ -109,7 +109,7 @@ internal sealed class InstallerForm:Form {
         remove.ForeColor=Red;
         undo=ButtonAt(this,"回滚",126,443,90,()=>Run(1));
         importFonts=ButtonAt(this,"导入字体",226,443,145,ChooseFonts);
-        hints.SetToolTip(importFonts,"选择本地中文 TTF/TTC 字体，点击安装或更新后生效。五款固定字体不占自定义名额，最多再保留 8 款自定义字体。");
+        hints.SetToolTip(importFonts,"选择本地 TTF/TTC 字体，点击安装或更新后保存到 Mod 私有目录。最多保留 8 款。");
         ButtonAt(this,"重新检查",423,443,110,()=>Run(0));
         go=ButtonAt(this,"安装或更新",543,443,181,()=>Run(2));
         go.FlatAppearance.BorderSize=0;go.BackColor=Pink;go.ForeColor=Base;
@@ -195,9 +195,9 @@ internal sealed class InstallerForm:Form {
     }
     void ChooseFonts(){
         if(fonts!=null){fonts=null;importFonts.Text="导入字体";Note("已取消本次字体导入。");return;}
-        using(var picker=new OpenFileDialog{Title="选择中文字体（最多 13 款，每款不超过 24 MiB）",Filter="TrueType 字体|*.ttf;*.ttc",Multiselect=true}){
+        using(var picker=new OpenFileDialog{Title="选择字体（最多 8 款，每款不超过 24 MiB）",Filter="TrueType 字体|*.ttf;*.ttc",Multiselect=true}){
             if(picker.ShowDialog(this)!=DialogResult.OK)return;
-            if(picker.FileNames.Length>13){Note("一次最多选择 13 款字体，其中固定字体不占 8 款自定义名额。");return;}
+            if(picker.FileNames.Length>8){Note("一次最多选择 8 款自定义字体。");return;}
             fonts=picker.FileNames;
             importFonts.Text="取消导入 ("+fonts.Length+")";
             Note("已选择 "+fonts.Length+" 款字体，点击安装或更新后生效。只复制到本机 Mod 目录。");

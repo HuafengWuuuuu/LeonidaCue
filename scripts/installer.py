@@ -18,13 +18,11 @@ def build_installer(output: Path, app: Path | None = None) -> None:
              root / "runtime/diagnostic.luau", bridge,
              root / "runtime/LeonidaCue.ini", root / "LICENSE",
              root / "THIRD_PARTY_NOTICES.md"]
-    # The font binaries are fetched from their official upstream releases at
-    # install time. Keep only the license texts in the installer resources.
-    for family in ("LXGWWenKaiGBLite", "ChillRoundGothic"):
-        files.append(root / "third_party/fonts" / (family + "-OFL.txt"))
     # The installer and manual package consume the same release inputs. The
     # installer never reads the game directory or rebuilds this data.
-    files.extend([output / "catalog.bin", output / "catalog.version", output / "song-titles.tsv"])
+    files.extend([output / "catalog.bin", output / "catalog.version", output / "song-titles.tsv",
+                  root / "third_party/fonts/NotoSansSC-Regular.otf",
+                  root / "third_party/fonts/NotoSansSC-OFL.txt"])
     files = [require_file(path) for path in files]
     resources: list[str] = []
     for index, path in enumerate(files):

@@ -1,86 +1,88 @@
-"""Launcher and catalog integration fixtures."""
+"""Offline tests for the release mapping-table and launcher transaction inputs."""
 from __future__ import annotations
 
 import argparse
-import json
-import os
+import hashlib
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 
-def write(path: Path, text: str, *, bom: bool = False) -> None:
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8-sig" if bom else "utf-8")
+    path.write_text(text, encoding="utf-8")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--build-dir", required=True, type=Path)
-    parser.add_argument("--catalog", type=Path)
     args = parser.parse_args()
-    catalog = args.catalog or args.build_dir / "LeonidaCatalog.exe"
-    pack = args.build_dir / "catalog-test/app/plugins/LeonidaCue/pack.zh-Hans.zip"
-    if not pack.is_file():
-        raise RuntimeError("Run python scripts/catalog.py first")
-    temp = Path(tempfile.mkdtemp(prefix="launcher-test-", dir=args.build_dir))
-    bin_dir = temp / "runner/bin"
-    plugin = bin_dir / "plugins/LeonidaCue"
-    game = temp / "游戏 路径"
-    title = game / "game_scarlett_master.exe"
-    ini = plugin / "LeonidaCue.ini"
-    old = os.environ.get("LARP_GAME_DIR")
-    exe = args.build_dir / "test_subtitles.exe"
+    build = args.build_dir.resolve()
+    catalog = build / "catalog.bin"
+    stamp = build / "catalog.version"
+    exe = build / "test_subtitles.exe"
+    for path in (catalog, stamp, exe):
+        if not path.is_file():
+            raise RuntimeError(f"缺少离线测试输入 {path}")
+    fields = stamp.read_text(encoding="utf-8").split()
+    if len(fields) != 3 or fields[2].lower() != sha256(catalog):
+        raise RuntimeError("构建目录中的映射表校验失败")
+    staged = build / "app" / "plugins" / "LeonidaCue"
+    if staged.parent.parent.exists():
+        if (staged / "LeonidaCatalog.exe").exists():
+            raise RuntimeError("发布暂存目录仍包含已移除的 LeonidaCatalog.exe")
+        for name in ("catalog.bin", "catalog.version", "song-titles.tsv",
+                     "fonts/NotoSansSC-Regular.otf", "fonts/NotoSansSC-OFL.txt"):
+            if not (staged / name).is_file():
+                raise RuntimeError(f"发布暂存目录缺少 {name}")
+        print("PASS clean staged release contents")
 
-    def assert_status(expected: int, case: str, title_path: Path | None = None) -> None:
-        command = [str(exe), "run", str(title_path), str(bin_dir)] if title_path else [str(exe), "setup", str(bin_dir)]
-        result = subprocess.run(command, text=True, capture_output=True)
+    temp = Path(tempfile.mkdtemp(prefix="launcher-test-", dir=build))
+    root = temp / "runner"
+    plugin = root / "plugins" / "LeonidaCue"
+    title = temp / "game" / "game_scarlett_master.exe"
+
+    def run(expected: int, case: str) -> None:
+        result = subprocess.run(
+            [str(exe), "setup", str(root)],
+            text=True,
+            capture_output=True,
+        )
         output = result.stdout + result.stderr
-        if result.returncode != expected or f"setup status {expected} ready 0" not in output:
+        marker = f"setup status {expected} ready {1 if expected == 0 else 0}"
+        if result.returncode != expected or marker not in output:
             raise RuntimeError(f"{case} expected {expected}, got {result.returncode} ({output})")
         print(f"PASS {case}")
 
     try:
-        os.environ.pop("LARP_GAME_DIR", None)
         plugin.mkdir(parents=True)
-        game.mkdir(parents=True)
-        shutil.copy2(catalog, plugin / "LeonidaCatalog.exe")
-        assert_status(3, "missing pack")
-        write(plugin / "pack.zh-Hans.zip", "bad")
-        assert_status(5, "invalid pack")
-        shutil.copy2(pack, plugin / "pack.zh-Hans.zip")
+        title.parent.mkdir(parents=True)
         title.touch()
-        (game / "audio.rpf").touch()
-        (bin_dir / "larp.exe").touch()
-        assert_status(6, "no game configured")
-        os.environ["LARP_GAME_DIR"] = str(game)
-        assert_status(8, "environment fallback")
-        os.environ.pop("LARP_GAME_DIR", None)
-        write(temp / "runner/game-dir.txt", f"{game}\nignored\n", bom=True)
-        assert_status(8, "LarpCity UTF-8 BOM first line")
-        assert_status(6, "explicit missing title overrides stale config", temp / "missing/game_scarlett_master.exe")
-        write(temp / "runner/game-dir.txt", "invalid\n")
-        assert_status(8, "runner passes Unicode title path", title)
-        write(ini, "[LeonidaCue]\nGameDir=..\\relative\n")
-        assert_status(7, "relative override rejected even with title", title)
-        write(ini, f'[LeonidaCue]\nGameDir = "{game.as_posix()}/"\n', bom=True)
-        assert_status(8, "quoted manual game directory")
-        write(ini, "[Other]\nGameDir=bad\n[LeonidaCue]\nGameDir=\n")
-        (bin_dir / "larp.exe").unlink()
-        (bin_dir / "vodka.exe").touch()
-        (bin_dir / "vodka-portable.txt").touch()
-        write(bin_dir / "launcher-config.json", "{")
-        assert_status(6, "malformed launcher JSON")
-        write(bin_dir / "launcher-config.json", json.dumps({"paths": {"gameDir": str(game)}}))
-        assert_status(8, "VODKA paths.gameDir and blank override")
-        if (plugin / "catalog.bin").exists():
-            raise RuntimeError("Invalid game produced a catalog")
+
+        run(3, "missing mapping table")
+
+        shutil.copy2(catalog, plugin / "catalog.bin")
+        run(4, "missing mapping stamp")
+
+        write(plugin / "catalog.version", "1.0.2.1 profile invalidhash\n")
+        run(4, "mapping digest mismatch")
+
+        shutil.copy2(stamp, plugin / "catalog.version")
+        run(0, "valid prebuilt mapping")
+
+        with (plugin / "catalog.bin").open("ab") as stream:
+            stream.write(b"invalid")
+        run(4, "changed mapping rejected")
     finally:
-        if old is None:
-            os.environ.pop("LARP_GAME_DIR", None)
-        else:
-            os.environ["LARP_GAME_DIR"] = old
         shutil.rmtree(temp, ignore_errors=True)
 
 

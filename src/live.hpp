@@ -1168,11 +1168,18 @@ struct Live {
             if(!catalog.open(root/L"plugins/LeonidaCue/catalog.bin")){
                 disabled=true;trace.event("catalog_error");return;
             }
-            if(!ui){
+            if(!ui)
                 ui=std::make_unique<NativeDialogue>(host);
-                ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
-            }
+            // Configure the exact dialogue object used below. Runtime also
+            // prepares the panel-facing instance, but the live processing
+            // path must not rely on that earlier setup surviving unchanged.
+            ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
             trace.event("ready");
+            if(diagnostics){
+                cue::Choice titleStatus{};titleStatus.kind=3;
+                trace.event(ui->display.titleTableLoaded()?"title_table_ready":"title_table_missing",
+                            titleStatus,ui->display.titleCount());
+            }
 #ifndef LC_TEST
             hookStatus=level::start(image);
             if(!hookStatus)trace.event("ped_position_init",{},0,pedpos::start(image));

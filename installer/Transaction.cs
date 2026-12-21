@@ -21,14 +21,22 @@ internal static partial class Setup {
      .Concat(new[]{"plugins/LeonidaCue/fonts/MiSans.ttf",
                   "plugins/LeonidaCue/fonts/MicrosoftYaHeiUI.ttf",
                   "plugins/LeonidaCue/fonts/SimSun.ttf",
-                  "plugins/LeonidaCue/song-titles.tsv"}).ToArray();
-    internal const int MiSansFontIndex=23;
-    internal const int YaHeiFontIndex=24;
-    internal const int SimSunFontIndex=25;
+                  "plugins/LeonidaCue/song-titles.tsv",
+                  "plugins/LeonidaCue/fonts/NotoSansSC-Regular.otf",
+                  "plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt"}).ToArray();
     const int TitlesIndex=26;
     const int UserFonts=15;
     const string Store=".leonida-install";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
+    internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null){
+        runner.Stopped();
+        if(progress==null)progress=Console.WriteLine;
+        if(!rollback){runner.CheckHost();CheckState(runner);}
+        Commit(runner,rollback,false,progress,fonts);
+    }
+    internal static void Uninstall(Runner runner,Action<string> progress=null){
+        Commit(runner,false,true,progress??Console.WriteLine);
+    }
     internal static string Hash(string path){
         using(var file=File.OpenRead(path))using(var h=SHA256.Create())
             return BitConverter.ToString(h.ComputeHash(file)).Replace("-","").ToLowerInvariant();
@@ -50,7 +58,7 @@ internal static partial class Setup {
     }
     static Dictionary<int,byte[]> Payload(Runner runner){
         var data=new Dictionary<int,byte[]>();
-        var resources=new Dictionary<int,int>{{0,1},{1,2},{2,3},{3,4},{4,5},{5,6},{6,12},{7,14},{8,9},{9,10},{10,26}};
+        var resources=new Dictionary<int,int>{{0,1},{1,2},{2,3},{3,4},{4,5},{5,6},{6,9},{7,10},{8,26},{9,27},{10,28}};
         foreach(var resource in resources){
             // Existing settings, comments and encoding are left byte-for-byte intact.
             if(resource.Value==4 && File.Exists(runner.At(Files[resource.Value])))continue;
@@ -180,7 +188,7 @@ internal static partial class Setup {
                     throw new IOException("diagnostic.luau 属于其他程序，已保留原文件。请先确认文件归属。");
                 if(remove){
                     // Disable the ASI first. Keep both user INIs and unrelated files.
-                    foreach(int i in new[]{3,2,0,1,5,6,7,9,10,11,12,13,14,TitlesIndex}){
+                    foreach(int i in new[]{3,2,0,1,5,6,7,9,10,11,12,13,14,23,24,25,27,28,TitlesIndex}){
                         string old=Snapshot(runner.At(Files[i]));
                         if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old});
                     }
@@ -205,6 +213,13 @@ internal static partial class Setup {
                     // transaction and rollback journal complete.
                     string oldPack=Snapshot(runner.At(Files[7]));
                     if(oldPack!=null)journal.Items.Add(new Entry{Index=7,Before=oldPack,After=null});
+                    // Fixed fonts belonged to older releases. Remove them on
+                    // upgrade while leaving user-imported Custom1..Custom8
+                    // files untouched.
+                    foreach(int i in new[]{11,12,13,14,23,24,25}){
+                        string old=Snapshot(runner.At(Files[i]));
+                        if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old,After=null});
+                    }
                 }
                 if(journal.Items.Count==0)return;
                 progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");

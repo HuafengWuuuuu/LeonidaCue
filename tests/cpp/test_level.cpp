@@ -527,6 +527,7 @@ static void checkSongTitle(){
     auto& d=live.ui->display;
     auto& titles=d.titles;
     titles.names={{101,L"First"},{202,L"Second"}};
+    titles.loaded=true;
     cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
     d.anchors[3].custom=true;
     assert(d.songText(song)=="First\n♪ lyric ♪");

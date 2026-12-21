@@ -313,8 +313,7 @@ int main(){
     auto size=GetEnvironmentVariableW(L"LEONIDA_TEST_FONTS",configured,4096);
     if(size&&size<4096)resources=configured;
     fs::create_directories(dir/L"fonts");
-    const wchar_t* fontFiles[]={L"MiSans.ttf",L"MicrosoftYaHeiUI.ttf",L"SimSun.ttf",
-        L"LXGWWenKaiGBLite-Regular.ttf",L"ChillRoundGothic-Regular.ttf",
+    const wchar_t* fontFiles[]={L"NotoSansSC-Regular.otf",
         L"Custom1.ttf",L"Custom2.ttf",L"Custom3.ttf",L"Custom4.ttf",
         L"Custom5.ttf",L"Custom6.ttf",L"Custom7.ttf",L"Custom8.ttf"};
     for(auto name:fontFiles)if(fs::is_regular_file(resources/name))
@@ -324,20 +323,20 @@ int main(){
     auto& d=r.live.ui->display;
     {
         std::vector<uint8_t> prior,pixels;
-        for(int slot=0;slot<13;++slot){
-            if(slot>=5&&!fs::is_regular_file(resources/fontFiles[slot]))continue;
+        for(int slot=0;slot<9;++slot){
+            if(slot>=1&&!fs::is_regular_file(resources/fontFiles[slot]))continue;
             Typeface style;d.fonts.select(style,slot);
             assert(style.slot==slot);
             Bitmap bitmap;int w,h;
             assert(bitmap.render(L"路人：欢迎来到海边！",32,940,1,w,h,pixels,0,0xffffff,style));
-            if(slot>=3&&!d.fonts.faces[slot].file.empty()){
+            if(!d.fonts.faces[slot].file.empty()){
                 wchar_t actual[LF_FACESIZE]{};
                 assert(GetTextFaceW(bitmap.dc,LF_FACESIZE,actual));
                 assert(!_wcsicmp(actual,style.family.data()));
             }
             if(slot&&!d.fonts.faces[slot].file.empty()&&!d.fonts.faces[slot-1].file.empty())assert(pixels!=prior);
             prior=pixels;
-            if(slot>=5)continue;
+            if(slot>=1)continue;
             int prev=0;
             for(int weight:{400,500,600,700,800}){
                 style.weight=weight;
@@ -356,16 +355,21 @@ int main(){
             gold|=pixels[i]==255&&pixels[i+1]==212&&pixels[i+2]==105;
         }
         assert(cyan&&gold);
-        std::cout<<"PASS five font choices, private face selection, separate body and label colors\n";
+        std::cout<<"PASS bundled Noto font, private face selection, separate body and label colors\n";
     }
     assert(!d.connect(&host,{}));
     assert(d.connect(&host,api)&&!d.ready());
     drawFrame();assert(d.ready()&&!draws);
     {
-        assert(d.showTitle&&d.titles.names.at(101)==L"歌曲一");
+        assert(d.showTitle&&d.titleTableLoaded()&&d.titleCount()==2&&d.titles.names.at(101)==L"歌曲一");
         cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
         d.anchors[3].custom=true;
         assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
+        auto titledSong=song;
+        titledSong.text=d.songText(titledSong);
+        auto titled=d.formatCurrent(titledSong,5600);
+        assert(titled.text=="歌曲一\n♪ lyric ♪"&&titled.prefix==std::string("歌曲一").size()&&
+               titled.rgb==0x82f1e7);
         d.anchors[3].custom=false;d.anchors[3].notification=true;
         assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
         d.anchors[3].notification=false;
@@ -446,7 +450,8 @@ int main(){
     for(unsigned i=0;i<4;++i){
         auto withLabel=CaptionDisplay::example(i,true);
         auto hidden=CaptionDisplay::example(i,false);
-        if(i==3)assert(withLabel==hidden&&hidden.text.starts_with(L"♪")&&hidden.text.ends_with(L"♪"));
+        if(i==3)assert(withLabel.prefix==4&&withLabel.rgb==0x82f1e7&&
+                       withLabel.text.starts_with(L"歌曲名称\n")&&hidden==withLabel);
         else assert(withLabel.prefix&&hidden.prefix==0&&hidden.text==withLabel.text.substr(withLabel.prefix+1));
     }
     {
@@ -487,7 +492,7 @@ int main(){
     press(Select,0);press(Undo);assert(r.live.selected==2&&style.scale==125);
     press(Redo);assert(style==enlarged);
     press(FaceStep,1);press(FaceStep,1);press(Weight,0,.75f);press(Outline,0,.75f);press(InkColor,5);
-    assert(style.type.slot==2&&style.type.weight==700&&style.type.ink==5&&style.type.outline==4.5f);
+    assert(style.type.slot==0&&style.type.weight==700&&style.type.ink==5&&style.type.outline==4.5f);
     auto before=d.anchors;
     press(ApplyType);
     for(int i=0;i<4;++i){
@@ -495,8 +500,8 @@ int main(){
         assert(d.anchors[i].scale==before[i].scale&&d.anchors[i].x==before[i].x);
     }
     press(Undo);assert(d.anchors==before);
-    press(Redo);assert(d.anchors[1].type.slot==2);
-    press(FaceStep,1);assert(style.type.slot==3&&d.anchors[1].type.slot==2);
+    press(Redo);assert(d.anchors[1].type.slot==0);
+    press(FaceStep,1);assert(style.type.slot==0&&d.anchors[1].type.slot==0);
     press(Save);
     CaptionDisplay reload;reload.configure(dir/L"Display.ini");
     assert(!r.layout.active&&reload.anchors==d.anchors&&reload.anchors[2].scale>125);
@@ -552,7 +557,7 @@ int main(){
     failLeft=false;d.preview(0);drawFrame();assert(d.custom(0)&&!d.visible(91));
     d.preview(-1);drawFrame();drawFrame();d.drainHud(hudTrace);
     assert(journal.events.size()==5&&journal.events.back()=="hud_show");
-    d.clear();drawFrame();assert(!d.visible(91)&&!d.visible(94));
+    d.clear();drawFrame();assert(!d.visible(91)&&!d.visible(94)&&d.titleTableLoaded()&&d.titleCount()==2);
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
     d.drainHud(hudTrace);assert(journal.events.size()==6&&journal.events.back()=="hud_hide");
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);

@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from common import BUILD_DIR, PROJECT_ROOT, configured_path, find_executable, load_config, run_checked
+from common import BUILD_DIR, PROJECT_ROOT, configured_path, find_executable, load_config, run_checked, sha256
 from installer import build_installer
 
 
@@ -30,6 +30,9 @@ def main() -> None:
             if not source.is_file():
                 raise RuntimeError(f"缺少发布输入 {source}")
             shutil.copy2(source,output/name)
+        fields=(output / "catalog.version").read_text(encoding="utf-8").split()
+        if len(fields)!=3 or fields[2].upper()!=sha256(output / "catalog.bin"):
+            raise RuntimeError("发布输入的 catalog.bin 与 catalog.version 不匹配")
     if not args.test_only:
         if not (output / "catalog.bin").is_file() or not (output / "catalog.version").is_file():
             raise RuntimeError("缺少预构建映射表 build/catalog.bin 或 build/catalog.version")
@@ -67,15 +70,12 @@ def main() -> None:
         build_installer(output)
     if args.release:
         app = output / "app"
+        if app.exists():
+            shutil.rmtree(app)
         plugin = app / "plugins/LeonidaCue"
         plugin.mkdir(parents=True, exist_ok=True)
         (app / "scripts").mkdir(exist_ok=True)
         shutil.copy2(output / "LeonidaAudioBridge.asi", plugin.parent)
-        # Remove the legacy runtime catalog helper from a reused staging
-        # directory. Release packages carry only the prebuilt catalog files.
-        legacy = plugin / "LeonidaCatalog.exe"
-        if legacy.exists():
-            legacy.unlink()
         shutil.copy2(output / "catalog.bin", plugin)
         shutil.copy2(output / "catalog.version", plugin)
         shutil.copy2(output / "song-titles.tsv", plugin)
@@ -84,7 +84,9 @@ def main() -> None:
         shutil.copy2(PROJECT_ROOT / "third_party/minhook/LICENSE.txt", plugin / "MinHook-LICENSE.txt")
         shutil.copy2(PROJECT_ROOT / "LICENSE", plugin / "LICENSE.txt")
         shutil.copy2(PROJECT_ROOT / "THIRD_PARTY_NOTICES.md", plugin)
-        shutil.copytree(PROJECT_ROOT / "third_party/fonts", plugin / "fonts", dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.ttf", "*.ttc"))
+        (plugin / "fonts").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(PROJECT_ROOT / "third_party/fonts/NotoSansSC-Regular.otf", plugin / "fonts/NotoSansSC-Regular.otf")
+        shutil.copy2(PROJECT_ROOT / "third_party/fonts/NotoSansSC-OFL.txt", plugin / "fonts/NotoSansSC-OFL.txt")
     print(f"Build output: {output}")
 
 

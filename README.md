@@ -6,7 +6,7 @@ Mod 通过游戏原生接口和内部播放数据，找到正在播放的音频�
 
 [**下载安装器**](https://github.com/HuafengWuuuuu/LeonidaCue/releases) · [反馈问题](https://github.com/HuafengWuuuuu/LeonidaCue/issues) · [字幕库项目](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations)
 
-![自定义布局效果，路人 A 的对白显示在画面下方，歌词单独显示在右上方](docs/screenshots/dialogue-and-lyrics.webp)
+![电台歌曲与中文字幕效果，歌名和歌词显示在画面右侧](docs/screenshots/radio-lyrics-latest.webp)
 
 ## 功能特色
 
@@ -84,6 +84,18 @@ Mod 通过游戏原生接口和内部播放数据，找到正在播放的音频�
 
 安装器会检查 VISE 前置，把发布包内已经构建并校验的音频映射表写入 VISE 目录，然后安装插件。安装过程以 VISE 目录为目标，进入游戏后直接使用已安装的映射表。使用多个 VISE 安装位置时，请分别确认安装位置并安装。
 
+### 手动安装
+
+如果安装器无法运行，也可以使用 Releases 中的手动安装包。
+
+1. 退出游戏和启动器。
+2. 解压 `LeonidaCue-*-manual.zip`。
+3. 将解压后的 `plugins/LeonidaAudioBridge.asi`、`plugins/LeonidaCue` 和 `scripts/diagnostic.luau` 复制到 VISE 目录中对应的 `plugins` 和 `scripts` 文件夹。
+4. 确认 `plugins/LeonidaCue` 中包含 `catalog.bin`、`catalog.version`、`song-titles.tsv` 和 `fonts/NotoSansSC-Regular.otf`。
+5. 重新启动游戏，按 **F11** 检查字幕面板。
+
+手动安装包中的映射表、歌名表、字体和插件与安装器使用的文件相同。更新时直接覆盖这些 Mod 文件即可，`Display.ini`、`Levels.ini` 和个人导入字体会保留。
+
 ### 第三步　启动游戏
 
 正常启动游戏，进入游戏后按 **F11** 打开字幕设置面板。
@@ -93,6 +105,8 @@ Mod 通过游戏原生接口和内部播放数据，找到正在播放的音频�
 ## 游戏内设置
 
 按 **F11** 打开或关闭设置面板，使用鼠标进行操作。
+
+![F11 字幕设置面板，可分别调整四类字幕的阈值和显示开关](docs/screenshots/settings-panel-latest.webp)
 
 ### 字幕显示方式
 
@@ -108,7 +122,7 @@ Mod 通过游戏原生接口和内部播放数据，找到正在播放的音频�
 
 例如，可以把电台节目和歌词都放进右侧的原生通知区，给画面下方的对白留出空间。
 
-![原生通知效果，电台节目、游戏自带的锻炼次数提示和歌词在画面右侧依次显示](docs/screenshots/native-notifications.webp)
+![F11 字幕布局编辑器，支持对齐、字号、字体和颜色预览](docs/screenshots/layout-editor-latest.webp)
 
 使用自定义布局时，拖动字幕可以调整位置，拖动选框四角可以调整字号。编辑过程中支持撤销和重做。实际播放时，自定义字幕重叠会尝试上下错开，不会修改保存的位置。
 
@@ -118,13 +132,13 @@ F11 主面板的「音乐」一行可单独开关「歌名」，默认开启。�
 
 原生通知和自定义字幕中，歌名独占第一行，下一行显示歌词。原生字幕中，歌名作为说话人显示在歌词前。没有可靠歌名时只显示歌词。发布包内置由[上游曲目表](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/d671aac3bab43d956263611add5200e161d666d8/catalog/music/resource.json)生成的歌名表，安装器和手动包使用同一份数据。歌名表缺少时，歌词仍可正常显示。
 
-### 自定义字体
+### 字体
 
 在 **F11 → 编辑字幕布局** 中选择类别，切换到「自定义」，即可预览字体、字重、正文颜色和描边。四类字幕可以分别设置。「样式应用到全部」只复制这四项，保留各类字幕的位置、字号和显示方式。字重分为 400、500、600、700、800 五档，默认 600。单字重字体由 Mod 调整笔画粗细。已有设置会自动转换到当前格式。描边可连续调节。点击「保存布局」或退出编辑时保存，点击「取消」可放弃修改。原生字幕和原生通知沿用游戏字体。
 
-默认提供五款字体：MiSans、微软雅黑、宋体、霞鹜文楷 GB 轻便版和寒蝉圆黑体。点击「安装或更新」时，安装器会准备固定字体，并把它们保存到当前 VISE 目录的 `plugins/LeonidaCue/fonts`。字体在 Mod 私有目录中使用，系统已有字体会直接复用。MiSans 从 [官方字体页面](https://hyperos.mi.com/font/zh/download) 下载，霞鹜文楷 GB 轻便版从[官方发布页](https://github.com/lxgw/LxgwWenKaiGB-Lite/releases)下载，寒蝉圆黑体从[官方发布页](https://github.com/Warren2060/ChillRoundGothic/releases)下载。微软雅黑和宋体由安装器读取 Windows 已提供的字体文件；也可以用「导入字体」选择本地 TTF/TTC 文件。字体准备完成后即可在布局编辑器中使用。
+自定义字幕默认使用随安装包提供的 [**Google Noto Sans SC**](https://fonts.google.com/specimen/Noto+Sans+SC)，感谢 Noto 字体项目为多语言显示提供这款清晰的无衬线字体。它以字体文件形式保存在 Mod 私有目录，不会安装到 Windows 系统。项目在第三方声明中注明了 Noto Sans SC 的来源和 SIL Open Font License 许可。
 
-安装器在安装或更新阶段自动准备固定字体。每款网络字体独立下载，单款最长等待 5 分钟，完成后继续处理其他安装内容。布局编辑器会使用已准备好的字体。也可以点「导入字体」选择本地中文 TTF/TTC 文件。五款固定字体不占自定义名额，最多额外保留 8 款自定义字体，每款不超过 24 MiB。重复导入相同文件只保留一份。卸载会保留个人导入的字体。
+自定义字幕还支持导入最多 8 款 TTF 或 TTC 字体。点击安装器中的「导入字体」，选择本地字体文件并安装或更新，字体会保存到当前 VISE 目录的 `plugins/LeonidaCue/fonts`，不会安装到 Windows 系统。布局编辑器只显示已经导入的字体，重复导入相同文件只保留一份。卸载会保留个人导入的字体。
 
 ### 说话人显示
 
@@ -170,7 +184,7 @@ Leonida Cue Native 通过 VISE 提供的接口，结合游戏内部的音频播�
 
 游戏运行时，Mod 根据播放位置、音量以及空间信息选择对应的台词，再按每类字幕的设置，通过原生字幕、原生通知或自定义界面显示。
 
-字幕匹配和显示过程在本机完成。发布包内含预构建映射表和歌名表。安装器联网准备字体，字体准备完成后写入 Mod 私有目录。
+字幕匹配和显示过程在本机完成。发布包内含预构建映射表、歌名表和 Google Noto Sans SC 字体文件。其他字体由用户通过安装器导入并保存到 Mod 私有目录。
 
 ## 常见问题
 

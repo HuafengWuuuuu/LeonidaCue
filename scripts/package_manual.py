@@ -20,6 +20,10 @@ def main() -> None:
         raise RuntimeError(f"missing staged plugin: {source}")
     if not (source / "plugins/LeonidaCue/song-titles.tsv").is_file():
         raise RuntimeError("staged package is missing song-titles.tsv")
+    if not (source / "plugins/LeonidaCue/fonts/NotoSansSC-Regular.otf").is_file():
+        raise RuntimeError("staged package is missing the bundled Noto Sans SC font")
+    if not (source / "plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt").is_file():
+        raise RuntimeError("staged package is missing the Noto Sans SC license")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     stem = args.output.with_suffix("")
     archive = Path(shutil.make_archive(str(stem), "zip", root_dir=source))
