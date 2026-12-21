@@ -221,6 +221,40 @@ static void testHotkey(const fs::path& root){
  r.controls(true,true,0);r.controls(true,true,1);assert(r.panel);
  r.controls(true,false);r.controls(true,true,5);assert(r.panel);
  r.controls(true,false);r.controls(true,true,1);assert(!r.panel);
+ static vise_key_fn onKey;
+ static void* listener;
+ vise_host_api_v1 input{};
+ input.register_key=[](void*,vise_key_fn fn,void* user,vise_handle_t* token){
+  onKey=fn;listener=user;*token={17,1};return VISE_OK;
+ };
+ input.unregister_key=[](void*,vise_handle_t token){
+  assert(token.id==17);onKey=nullptr;listener=nullptr;return VISE_OK;
+ };
+ r.controls(true,false);
+ r.listen(&input);assert(onKey);
+ auto press=[&](unsigned mods=VISE_KEY_MOD_CTRL){
+  onKey(listener,VK_F11,1,mods);onKey(listener,VK_F11,0,mods);
+ };
+ press();assert(!r.panel); // The window thread only records the key.
+ r.controls(true,false);assert(r.panel); // Both edges between ticks.
+ press(VISE_KEY_MOD_CTRL|VISE_KEY_MOD_REPEAT);
+ r.controls(true,false);assert(r.panel);
+ press(0);r.controls(true,false);assert(r.panel);
+ press(VISE_KEY_MOD_ALT);r.controls(true,false);assert(r.panel);
+ press();r.controls(false,false);r.controls(true,false);assert(r.panel);
+ r.pendingKey=((GetTickCount64()-1000)<<8)|2;
+ r.controls(true,false);assert(r.panel);
+ onKey(listener,VK_F10,1,VISE_KEY_MOD_CTRL);
+ r.controls(true,false);assert(r.panel);
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);
+ r.controls(true,true,1);assert(!r.panel);
+ r.controls(true,true,1);onKey(listener,VK_F11,0,0);
+ r.controls(true,false);assert(!r.panel);
+ r.controls(true,true,1);assert(r.panel);
+ press();r.controls(true,false);assert(r.panel); // Polled first.
+ press();r.unlisten(&input);assert(!onKey);
+ r.controls(true,false);assert(r.panel);
+ r.controls(true,true,1);assert(!r.panel); // No callback, polling still works.
  for(auto text:{L"",L"Ctrl",L"Ctrl+Ctrl+M",L"F25",L"Alt+F4",L"Esc",L"Ctrl+",L"F11+M"}){
   auto bad=PanelHotkey::parse(text);assert(bad.invalid&&bad.key==VK_OEM_PLUS&&!bad.mods);
  }
@@ -231,7 +265,7 @@ static void testHotkey(const fs::path& root){
   if(!key.empty())assert(PanelHotkey::parse(key).key==k);
  }
  fs::remove(file);
- std::cout<<"PASS shortcut migration, chords, focus, hold, invalid values and key names\n";
+ std::cout<<"PASS shortcut migration, short VISE taps, polling deduplication, chords, focus, hold and invalid keys\n";
 }
 int main(int argc,char** argv){
  testHotkey(argv[1]);

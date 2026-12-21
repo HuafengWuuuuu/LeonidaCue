@@ -275,11 +275,28 @@ struct Runtime {
   auto ms=us()/1000;
   trace.event(id?"notice_accepted":"notice_rejected",c,id,ms>=trace.start?ms-trace.start:0);
  }
+ // The window thread only records a key-down. Never touch UI or game APIs
+ // here. The script thread also polls for hosts without window callbacks.
+ vise_handle_t keyHandle{};
+ bool listening{};
+ std::atomic<uint64_t> pendingKey{};
+ static void VISE_CALL keyEvent(void* user,uint32_t key,int32_t down,uint32_t mods){
+  auto& r=*static_cast<Runtime*>(user);
+  if(!down||key!=uint32_t(r.hotkey.key)||(mods&VISE_KEY_MOD_REPEAT))return;
+  unsigned chord=(mods&VISE_KEY_MOD_CTRL?1u:0u)|(mods&VISE_KEY_MOD_ALT?2u:0u)|
+                 (mods&VISE_KEY_MOD_SHIFT?4u:0u);
+  if((GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN))&0x8000)chord=8;
+  r.pendingKey.store((GetTickCount64()<<8)|(chord+1));
+ }
  void listen(const vise_host_api_v1* api){
+  if(api->register_key&&api->unregister_key)
+   listening=api->register_key(api->ctx,keyEvent,this,&keyHandle)==VISE_OK;
   if(testMode&&api->subscribe_event&&api->unsubscribe_event)
    subscribed=api->subscribe_event(api->ctx,sv("leonida.caption.receipt"),receipt,this,&receiptHandle)==VISE_OK;
  }
  void unlisten(const vise_host_api_v1* api){
+  if(listening)api->unregister_key(api->ctx,keyHandle);
+  listening=false;pendingKey=0;
   if(subscribed)api->unsubscribe_event(api->ctx,receiptHandle);
   subscribed=false;
  }
@@ -295,8 +312,15 @@ struct Runtime {
  }
  LayoutEditor layout;
  void controls(bool local,bool down,unsigned modifiers=0){
-  // Remember the physical key even when the chord is wrong or out of focus.
-  if(!toggle(down,local)||modifiers!=hotkey.mods)return;
+  // A press may start and finish between two script ticks. Consume it once
+  // even if polling saw it too. Drop stale events after stalls or focus loss.
+  const auto event=pendingKey.load()?pendingKey.exchange(0):0;
+  const bool fresh=event&&GetTickCount64()-(event>>8)<=500;
+  const bool tapped=fresh&&local&&!held;
+  const bool edge=toggle(down,local);
+  if(!edge&&!tapped)return;
+  if(fresh)modifiers=unsigned(event&255)-1;
+  if(modifiers!=hotkey.mods)return;
   flushLevels();
   if(layout.active){editMode(false);if(layout.active)return;}
   panel=!panel;notify=0;
