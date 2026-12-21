@@ -26,6 +26,11 @@ def main() -> None:
         directory.mkdir(parents=True, exist_ok=True)
     for name in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", ".gitignore",
                  "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "docs/BUILD.md", "docs/manual-install.txt",
+                 "README.en.md", "THIRD_PARTY_NOTICES.en.md", "CONTRIBUTING.en.md", "CODE_OF_CONDUCT.en.md",
+                 "SECURITY.en.md", "docs/BUILD.en.md", "docs/manual-install.en.txt", "requirements-dev.txt",
+                 "docs/DEPENDENCIES.md", "docs/DEPENDENCIES.en.md",
+                 "docs/screenshots/layout-editor-latest.webp", "docs/screenshots/settings-panel-latest.webp",
+                 "docs/screenshots/radio-lyrics-latest.webp",
                  "docs/screenshots/dialogue-and-lyrics.webp", "docs/screenshots/radio-and-lyrics.webp",
                  "docs/screenshots/native-notifications.webp",
                  "third_party/VISE-LICENSE.txt", "third_party/Luau-LICENSE.txt"):

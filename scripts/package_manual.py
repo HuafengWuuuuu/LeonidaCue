@@ -17,7 +17,7 @@ def main() -> None:
     args = parser.parse_args()
     source = args.source.resolve()
     plugin = source / "plugins/LeonidaCue"
-    for name in ("手动安装说明.txt", "scripts/diagnostic.luau", "plugins/LeonidaCue/LeonidaCue.ini",
+    for name in ("手动安装说明.txt", "manual-install.en.txt", "scripts/diagnostic.luau", "plugins/LeonidaCue/LeonidaCue.ini",
                  "plugins/LeonidaCue/catalog.bin", "plugins/LeonidaCue/catalog.version"):
         if not (source / name).is_file() or not (source / name).stat().st_size:
             raise RuntimeError(f"missing or empty manual package file: {name}")

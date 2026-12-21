@@ -1,5 +1,7 @@
 # 参与贡献
 
+**简体中文** · [English](CONTRIBUTING.en.md)
+
 感谢你为 Leonida Cue Native 提交问题、改进代码或补充文档。
 
 ## 开始之前

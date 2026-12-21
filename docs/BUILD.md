@@ -1,5 +1,7 @@
 # Windows 构建、安装和验证
 
+**简体中文** · [English](BUILD.en.md)
+
 玩家可以直接用安装器，见 [README](../README.md)。开发者需要 Python 3.11 或更高版本、Visual Studio 2022 的 MSVC C++20 工具、Windows SDK、.NET Framework 4.8 和含 `vise.h` 的 VISE x64 SDK。请在 **x64 Native Tools Command Prompt for VS 2022** 中从源码根目录执行命令。
 
 支持 VISE 0.5.0 和 0.9.5 的 Windows x64 SDK。插件仅要求 ABI 1.5 的宿主接口，使用 1.10 头文件编译也保留这个最低要求。`test_runner` 覆盖旧版接口、当前 SDK 和尺寸不足的宿主表。`test_layout` 模拟 HUD 禁用、恢复和空闲后的首次绘制。
@@ -56,7 +58,7 @@ python scripts/song_titles.py
 发布构建完成后，使用以下命令从 `build/app` 生成手动包。
 
 ```cmd
-python scripts/package_manual.py --output "E:\LeonidaCue.local\release\LeonidaCue-manual.zip"
+python scripts/package_manual.py --output "..\LeonidaCue.local\release\LeonidaCue-manual.zip"
 ```
 
 - `--replay` 额外读取本机构建目录里的 `replay.txt`。

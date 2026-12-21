@@ -1,5 +1,7 @@
 # 第三方声明
 
+**简体中文** · [English](THIRD_PARTY_NOTICES.en.md)
+
 Leonida Cue Native 的源代码由本项目贡献者以仓库根目录的 [MIT License](LICENSE) 发布。下列项目、运行环境和素材由其他权利人维护，适用各自的授权。
 
 ## 随仓库提供
@@ -44,7 +46,7 @@ Leonida Cue Native 的源代码由本项目贡献者以仓库根目录的 [MIT L
 
 发布包中的歌名表根据[上游曲目资料](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/d671aac3bab43d956263611add5200e161d666d8/catalog/music/resource.json)构建，并随安装器和手动包提供。仓库不包含上游字幕包。
 
-简体中文译文和字幕时间轴由 [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 项目提供。字幕包由安装器从上游下载，也可由用户选择离线 ZIP。仓库和 Mod 发布包均不包含字幕包。请遵循上游的 [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)。
+简体中文译文和字幕时间轴由 [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 项目提供。仓库和发布包均不包含上游原始字幕压缩包。维护者使用该压缩包生成运行时字幕库（`catalog.bin` 和 `catalog.version`）。安装器和手动包均内置该字幕库，玩家无需另行下载。请遵循上游的 [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)。
 
 ### 游戏、启动器和用户字体
 

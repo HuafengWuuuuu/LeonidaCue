@@ -1,5 +1,7 @@
 # 安全问题报告
 
+**简体中文** · [English](SECURITY.en.md)
+
 请不要通过公开 Issue 报告可能影响系统、启动器或用户文件的安全问题。
 
 请使用 GitHub 仓库的 **Security → Advisories → Report a vulnerability** 私下提交报告。如果该入口不可用，可以先提交一个不包含漏洞细节的 Issue，请求私下联系维护者。
