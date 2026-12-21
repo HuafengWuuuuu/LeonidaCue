@@ -136,7 +136,7 @@ F11 主面板的「音乐」一行可单独开关「歌名」，默认开启。�
 
 在 **F11 → 编辑字幕布局** 中选择类别，切换到「自定义」，即可预览字体、字重、正文颜色和描边。四类字幕可以分别设置。「样式应用到全部」只复制这四项，保留各类字幕的位置、字号和显示方式。字重分为 400、500、600、700、800 五档，默认 600。单字重字体由 Mod 调整笔画粗细。已有设置会自动转换到当前格式。描边可连续调节。点击「保存布局」或退出编辑时保存，点击「取消」可放弃修改。原生字幕和原生通知沿用游戏字体。
 
-自定义字幕默认使用随安装包提供的 [**Google Noto Sans SC**](https://fonts.google.com/specimen/Noto+Sans+SC)，感谢 Noto 字体项目为多语言显示提供这款清晰的无衬线字体。它以字体文件形式保存在 Mod 私有目录，不会安装到 Windows 系统。项目在第三方声明中注明了 Noto Sans SC 的来源和 SIL Open Font License 许可。
+自定义字幕默认使用随包提供的 Noto Sans SC。
 
 自定义字幕还支持导入最多 8 款 TTF 或 TTC 字体。点击安装器中的「导入字体」，选择本地字体文件并安装或更新，字体会保存到当前 VISE 目录的 `plugins/LeonidaCue/fonts`，不会安装到 Windows 系统。布局编辑器只显示已经导入的字体，重复导入相同文件只保留一份。卸载会保留个人导入的字体。
 
@@ -184,7 +184,7 @@ Leonida Cue Native 通过 VISE 提供的接口，结合游戏内部的音频播�
 
 游戏运行时，Mod 根据播放位置、音量以及空间信息选择对应的台词，再按每类字幕的设置，通过原生字幕、原生通知或自定义界面显示。
 
-字幕匹配和显示过程在本机完成。发布包内含预构建映射表、歌名表和 Google Noto Sans SC 字体文件。其他字体由用户通过安装器导入并保存到 Mod 私有目录。
+字幕匹配和显示过程在本机完成。发布包内含预构建映射表、歌名表和默认字体。其他字体由用户通过安装器导入并保存到 Mod 私有目录。
 
 ## 常见问题
 
@@ -230,6 +230,7 @@ Mod 会优先选择附近的对话组，避免多个无关对话同时占满屏�
 - [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) — 提供简体中文译文及字幕时间轴。
 - [VISE](https://github.com/letilav0/VISE) — 提供插件运行环境、游戏原生接口及界面绘制支持。
 - [MinHook](https://github.com/TsudaKageyu/minhook) — 提供游戏内部音频处理观察所需的底层支持。
+- [Google Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC) — 提供默认字幕字体。
 
 字幕库由上游项目维护，游戏资源不包含在本项目内。发行包中的安装器和手动安装包会携带与受支持版本绑定的预构建音频映射表。
 
