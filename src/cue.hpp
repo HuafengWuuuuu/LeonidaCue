@@ -23,6 +23,9 @@ struct Choice {
     P token{};
     U kind{},cue{},position{},start{},end{},station{},track{};
     std::string id,text,plain;
+    std::string original,next,nextOriginal;
+    U rollingUntil{}; // Keep the original sung interval intact, including in diagnostics.
+    U displayEnd()const{return rollingUntil?rollingUntil:end;}
 };
 struct EventTap {
     virtual void push(const char*,const Choice&,U,P,P sampleMs=0)=0;
@@ -57,12 +60,48 @@ class Catalog {
     const char* pool{};
     P bytes{};
     U n{},rows{};
+    const unsigned char* offsets{};
+    const char* originals{};
+    // The UTF-8 pool is variable length, so its trailing integers can be unaligned.
+    static U read32(const unsigned char* p){U v;memcpy(&v,p,sizeof v);return v;}
+    bool bindOriginals(){
+        // Earlier catalogs end with the Chinese pool. No second file is needed.
+        if(bytes<8||memcmp(pool+bytes-8,"LCORG02",8))return true;
+        const P indexBytes=(P(rows)+1)*sizeof(U);
+        if(bytes<=16+indexBytes)return false;
+        const auto footer=reinterpret_cast<const unsigned char*>(pool+bytes-16);
+        const U size=read32(footer);
+        if(read32(footer+4)!=rows||bytes<=16+indexBytes+size)return false;
+        const auto index=footer-indexBytes;
+        if(read32(index)!=0||read32(footer-4)!=size)return false;
+        U last=0;
+        for(P i=1;i<=rows;++i){
+            U end=read32(index+i*4);
+            if(end<last||end-last>4096)return false;
+            last=end;
+        }
+        bytes-=16+indexBytes+size;
+        const auto& tail=cues[rows-1];
+        if(P(tail.offset)+tail.size!=bytes)return false;
+        offsets=index;originals=pool+bytes;
+        return true;
+    }
+    std::string original(U index)const{
+        if(!offsets||index>=rows)return {};
+        auto slot=offsets+P(index)*4;
+        auto begin=read32(slot),size=read32(slot+4)-begin;
+        auto p=originals+begin;
+        if(!size||memchr(p,0,size)||!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,p,size,nullptr,0))return {};
+        return std::string(p,size);
+    }
 public:
     Catalog()=default;
     bool loaded()const{return pool!=nullptr;}
     Catalog(const Catalog&)=delete;
     ~Catalog(){if(view)UnmapViewOfFile(view);}
+    bool hasOriginals()const{return offsets!=nullptr;}
     bool open(const std::filesystem::path& path){
+        if(view)return false;
         HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         if(f==INVALID_HANDLE_VALUE)return false;
         LARGE_INTEGER size{};
@@ -77,6 +116,7 @@ public:
         if(!n||!rows||offset>=P(size.QuadPart))return false;
         entries=(const Entry*)(view+16);cues=(const Cue*)(entries+n);
         pool=(const char*)view+offset;bytes=size.QuadPart-offset;
+        if(!bindOriginals()){pool=nullptr;return false;}
         return true;
     }
     const Entry* lookup(const Key& key)const{
@@ -89,12 +129,14 @@ public:
             if(p->kind!=e->kind||p->first!=e->first)return nullptr;
         return e;
     }
-    bool resolve(const Entry& e,U pos,Choice& out)const{
+    bool resolve(const Entry& e,U pos,Choice& out,bool bilingual=false,bool rolling=false,U trackEnd=0)const{
         auto first=cues+e.first;
         auto q=std::upper_bound(first,first+e.count,pos,[](U a,const Cue& b){return a<b.start;});
         if(q==first)return false;
         --q;
-        if(pos>=q->end||q->size>4096||P(q->offset)+q->size>bytes)return false;
+        rolling=rolling&&e.kind==3;
+        if((!rolling&&pos>=q->end)||(rolling&&trackEnd&&pos>=trackEnd)||
+           q->end<=q->start||q->size>4096||P(q->offset)+q->size>bytes)return false;
         std::string_view data(pool+q->offset,q->size);
         auto a=data.find('\0'),b=data.find('\0',a+1);
         if(a==std::string_view::npos||b==std::string_view::npos||b+1>=data.size())return false;
@@ -102,6 +144,21 @@ public:
         if(role=="instrumental")return false;
         out.plain=zh;out.id=data.substr(0,a);out.kind=e.kind;out.cue=U(q-cues);
         out.position=pos;out.start=q->start;out.end=q->end;
+        out.original=bilingual?original(out.cue):std::string{};
+        out.next.clear();out.nextOriginal.clear();
+        // Only a positive playback observation can select a lyric. Hold the
+        // last started cue through an interlude, including a long outro.
+        out.rollingUntil=rolling?(trackEnd?trackEnd:UINT32_MAX):0;
+        if(rolling&&q+1<first+e.count){
+            const auto& next=q[1];
+            if(next.start<out.rollingUntil){
+                out.rollingUntil=next.start;
+                Choice future;
+                if(resolve(e,next.start,future,bilingual,false)&&future.cue==out.cue+1&&future.id==out.id){
+                    out.next=std::move(future.plain);out.nextOriginal=std::move(future.original);
+                }
+            }
+        }
         if(e.kind==3)out.text="♪ "+zh+" ♪";
         else {
             if(role.empty())role=e.kind==2?"电台":e.kind?"路人":"警务语音";

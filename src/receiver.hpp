@@ -1,5 +1,5 @@
 #pragma once
-#include <MinHook.h>
+#include "observer.hpp"
 
 // Observe the game's own world position result. Never invoke a getter from
 // the subtitle tick or retain a reference to the caller's output buffer.
@@ -41,7 +41,7 @@ inline Code lookup(const Key& key,P now,Sample& out){
     return Native;
 }
 inline P (*original)(P,P);
-inline void* entry{};
+inline RetainedObserver observer;
 inline std::atomic<P> enabledTable{};
 inline bool identity(P object,P vt,Key& k) noexcept {
     __try {
@@ -67,7 +67,6 @@ inline P observe(P object,P output){
 // Installed once, only after observing an active transformed receiver.
 // The existing audio meter owns MinHook initialization and pins this module.
 inline U start(P base){
-    if(entry)return 1;
     constexpr B expected[]={0x56,0x48,0x83,0xec,0x30,0xc5,0xf8,0x28,0x81,0xf0,3,0,0,0x48,0x89,0xd6,
         0xc5,0xf8,0x29,2,0x48,0x8b,0x81,0x10,4,0,0,0x48,0x85,0xc0,0x74,0x14,
         0x48,0x89,0xc1,0x48,0x89,0xf2,0xe8,0x35,0,0,0};
@@ -77,13 +76,18 @@ inline U start(P base){
     if(!ReadProcessMemory(GetCurrentProcess(),(void*)(base+table+0x40),&slot,sizeof slot,nullptr)||slot!=P(target)||
        !ReadProcessMemory(GetCurrentProcess(),target,actual,sizeof actual,nullptr)||
        std::memcmp(actual,expected,sizeof actual))return 2;
-    if(MH_CreateHook(target,(void*)&observe,(void**)&original)!=MH_OK)return 3;
-    if(MH_EnableHook(target)!=MH_OK){MH_RemoveHook(target);return 4;}
-    entry=target;enabledTable.store(base+table,std::memory_order_release);
+    if(observer.address){
+        if(!observer.resume(target))return 1;
+    }else{
+        if(MH_CreateHook(target,(void*)&observe,(void**)&original)!=MH_OK)return 3;
+        if(MH_EnableHook(target)!=MH_OK){MH_RemoveHook(target);return 4;}
+        observer.address=target;
+    }
+    enabledTable.store(base+table,std::memory_order_release);
     return 0;
 }
 inline void stop(){
     enabledTable.store(0,std::memory_order_release);
-    if(entry)MH_DisableHook(entry);
+    observer.stop();
 }
 } // namespace lc::receiver

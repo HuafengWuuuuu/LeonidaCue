@@ -1,6 +1,7 @@
 #pragma once
 #include <intrin.h>
 #include "spatial.hpp"
+#include "observer.hpp"
 
 // The spatial mixer already selected the parameter block (possibly inherited)
 // and adjusted the point. Observe that result, never call the mixer ourselves.
@@ -26,7 +27,7 @@ struct Cell {
 inline std::array<Cell,2048> slots;
 inline std::atomic<P> image{};
 inline std::atomic<U> faults{};
-inline void* entry{};
+inline RetainedObserver observer;
 inline P (*original)(P,P,P,P);
 constexpr U target=0x4dad4b0, caller=0x148193b;
 inline void watch(U j,P token){
@@ -91,7 +92,6 @@ __declspec(noinline) inline P observe(P mixer,P ctx,P work,P fourth){
 }
 // Uses the same pinned module and MinHook lifetime as the level observer.
 inline U start(P base){
-    if(entry)return 1;
     auto matches=[&](U off,std::initializer_list<B> expected){
         B bytes[32]{};
         return expected.size()<=sizeof bytes&&
@@ -104,13 +104,18 @@ inline U start(P base){
        !matches(0x1481920,{0x4d,0x8b,0x84,0x24,0,1,0,0,0x48,0x8b,0x0d,0x21,0xed,0x9c,8,
                             0x48,0x83,0xec,0x20,0x4c,0x89,0xf2,0xe8,0x75,0xbb,0x92,3}))return 2;
     void* fn=(void*)(base+target);
-    if(MH_CreateHook(fn,(void*)&observe,(void**)&original)!=MH_OK)return 3;
-    if(MH_EnableHook(fn)!=MH_OK){MH_RemoveHook(fn);return 4;}
-    entry=fn;image.store(base,std::memory_order_release);
+    if(observer.address){
+        if(!observer.resume(fn))return 1;
+    }else{
+        if(MH_CreateHook(fn,(void*)&observe,(void**)&original)!=MH_OK)return 3;
+        if(MH_EnableHook(fn)!=MH_OK){MH_RemoveHook(fn);return 4;}
+        observer.address=fn;
+    }
+    image.store(base,std::memory_order_release);
     return 0;
 }
 inline void stop(){
     image.store(0,std::memory_order_release);
-    if(entry)MH_DisableHook(entry);
+    observer.stop();
 }
 } // namespace lc::pedpos

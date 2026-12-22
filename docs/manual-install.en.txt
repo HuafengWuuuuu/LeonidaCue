@@ -22,7 +22,7 @@ File name extensions to avoid saving .ini.txt files or naming a font Custom1.ttf
        LeonidaAudioBridge.asi        Leonida Cue plugin
        LeonidaCue\
          LeonidaCue.ini              Hotkey settings
-         catalog.bin                 Subtitle text, timings and audio mappings
+         catalog.bin                 Chinese, originals, timings and audio mappings
          catalog.version             Matching version and checksum
          song-titles.tsv             Song titles
          fonts\
@@ -32,7 +32,7 @@ File name extensions to avoid saving .ini.txt files or naming a font Custom1.ttf
 
    Use catalog.bin and catalog.version from the same release. If either is
    missing or verification fails, close the game and copy both files again.
-   The old pack.zh-Hans.zip cannot replace them.
+   Replace both on upgrade. No separate original-text file is needed.
 4. Start the game and enter a playable scene. Press = on the main keyboard
    to open settings and press it again to close. The default changed from F11
    to =. If you configured a custom hotkey, use it instead.

@@ -39,7 +39,7 @@ internal sealed partial class Catalog {
         if(!File.Exists(zip))return valid?2:3;
         try {
             using(var file=File.OpenRead(zip)) {
-                if(Digest(file)!=PackHash){Log("Unsupported or damaged pack. Expected v1.2.0 Simplified Chinese.");return valid?4:5;}
+                if(Digest(file)!=PackHash){Log("Unsupported or damaged pack. Expected v1.3.0 Simplified Chinese.");return valid?4:5;}
                 if(valid)return 0;
                 string game;
                 int result=LocateGame(title,out game);
@@ -105,12 +105,16 @@ internal sealed partial class Catalog {
             default:return speaker;
         }
     }
-    void ReadLines(int k,string file,BinaryWriter rows,BinaryWriter pool) {
+    // Keep the Chinese pool and cue lengths unchanged for older readers.
+    static string Normalize(string value) {
+        return String.Join(" ",value.Split((char[])null,StringSplitOptions.RemoveEmptyEntries));
+    }
+    void ReadLines(int k,string file,BinaryWriter rows,BinaryWriter pool,BinaryWriter originals,BinaryWriter offsets) {
         IntPtr db=IntPtr.Zero,stmt=IntPtr.Zero;
         ids[k]=new Dictionary<string,Span>(k==0?1120000:4096,StringComparer.Ordinal);
         try {
             Check(sqlite3_open_v2(Utf8.GetBytes(file+"\0"),out db,1,IntPtr.Zero)==0,"Cannot open subtitle database");
-            const string sql="SELECT audio_id,a,b,zh,speaker FROM subtitle_cue ORDER BY audio_id,a,b,zh";
+            const string sql="SELECT audio_id,a,b,zh,speaker,src FROM subtitle_cue ORDER BY audio_id,a,b,zh";
             Check(sqlite3_prepare_v2(db,Utf8.GetBytes(sql+"\0"),-1,out stmt,IntPtr.Zero)==0,"Unknown subtitle schema");
             int rc;
             while((rc=sqlite3_step(stmt))==100) {
@@ -134,7 +138,14 @@ internal sealed partial class Catalog {
                 string role=Role(k,span,Text(stmt,4),text);
                 byte[] data=Utf8.GetBytes(id+"\0"+role+"\0"+text);
                 rows.Write(start);rows.Write(end);rows.Write(checked((uint)pool.BaseStream.Position));rows.Write(data.Length);
-                pool.Write(data);span.count++;total++;
+                pool.Write(data);
+                string source=Normalize(Text(stmt,5));
+                if(source.Length>0 && source.IndexOf('\0')<0 && source!=Normalize(text)) {
+                    byte[] raw=Utf8.GetBytes(source);
+                    if(raw.Length<=4096)originals.Write(raw);
+                }
+                offsets.Write(checked((uint)originals.BaseStream.Position));
+                span.count++;total++;
             }
             Check(rc==101,"Cannot read subtitle rows");
         } finally {
@@ -146,18 +157,22 @@ internal sealed partial class Catalog {
         string[] names={"police_unified","npc","radio","music"};
         string[] labels={"警务语音","路人对话","电台节目","歌曲歌词"};
         string rowsFile=Path.Combine(work,"cues"),poolFile=Path.Combine(work,"text");
+        string sourceFile=Path.Combine(work,"originals"),offsetFile=Path.Combine(work,"offsets");
+        using(var originals=new BinaryWriter(File.Create(sourceFile)))
+        using(var offsets=new BinaryWriter(File.Create(offsetFile)))
         using(var rows=new BinaryWriter(File.Create(rowsFile)))
         using(var pool=new BinaryWriter(File.Create(poolFile))) {
+            offsets.Write(0u);
             for(int k=0;k<4;k++) {
                 if(progress!=null)progress("正在整理"+labels[k]+"  ·  "+(k+1)+" / 6");
                 string db=Path.Combine(work,"part.sqlite");
                 using(var src=zip.GetEntry("zh-Hans/"+names[k]+".sqlite").Open())
                 using(var dst=File.Create(db))src.CopyTo(dst);
-                ReadLines(k,db,rows,pool);File.Delete(db);
+                ReadLines(k,db,rows,pool,originals,offsets);File.Delete(db);
                 Log(names[k]+" assets "+ids[k].Count+" cumulative cues "+total);
             }
         }
-        Check(total==1263234,"Unexpected cue count");
+        Check(total==1264310,"Unexpected cue count");
         if(progress!=null)progress("正在关联游戏音频与台词  ·  5 / 6");
         Bind(archive);
         if(progress!=null)progress("正在生成并校验字幕映射表  ·  6 / 6");
@@ -168,7 +183,11 @@ internal sealed partial class Catalog {
         using(var w=new BinaryWriter(File.Create(output))) {
             w.Write(Utf8.GetBytes("LC080v1\0"));w.Write(links.Count);w.Write(total);
             foreach(var row in links)w.Write(row);
-            foreach(var f in new[]{rowsFile,poolFile})using(var src=File.OpenRead(f))src.CopyTo(w.BaseStream);
+            // Original text, N+1 relative offsets, byte length, N, magic.
+            Check(new FileInfo(offsetFile).Length==4L*(total+1),"Unexpected original index size");
+            foreach(var f in new[]{rowsFile,poolFile,sourceFile,offsetFile})using(var src=File.OpenRead(f))src.CopyTo(w.BaseStream);
+            w.Write(checked((uint)new FileInfo(sourceFile).Length));
+            w.Write(total);w.Write(Utf8.GetBytes("LCORG02\0"));
             w.BaseStream.Flush();
         }
     }

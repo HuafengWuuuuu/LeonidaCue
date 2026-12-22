@@ -85,3 +85,9 @@ python scripts/install.py --target "D:\Games\VODKA\app" --verify-only
 cmake -S . -B build/cmake -A x64 "-DVISE_DIR=D:\VISE\include"
 cmake --build build/cmake --config Release
 ```
+
+## 双语字幕库
+
+运行 `python scripts/catalog.py --pack <pack.zh-Hans.zip>` 时，生成器将同一行的中文和原文写入一份 `catalog.bin`。文件保留原中文布局，尾部依次为原文、每行起始位置及终点、原文字节数、行数和 `LCORG02` 标记。配套 `catalog.version` 校验整个文件。旧库仍可显示中文。
+
+用 `python scripts/originals.py <catalog.bin> <四份 SQLite 所在目录>` 逐行核对两种文本、音频 ID 和时间轴。原文不在上游译文许可范围内，含第三方原文的构建对外分发前须另行核实权限。

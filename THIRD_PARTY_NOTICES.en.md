@@ -44,9 +44,9 @@ The local build or runtime environment provides these system components. They ar
 
 ### GTAVI LocalizationPlus Translations
 
-The song title table is built from [upstream track metadata](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/d671aac3bab43d956263611add5200e161d666d8/catalog/music/resource.json) and shipped with both the installer and the manual package. The repository excludes the upstream subtitle pack.
+The song title table is built from [upstream track metadata](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/0919b8ae717593753f43787afc7d8361c99b0d4d/catalog/music/resource.json) and shipped with both the installer and the manual package. The repository excludes the upstream subtitle pack.
 
-[GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) provides Simplified Chinese translations and subtitle timings. Neither the repository nor releases include the original upstream subtitle archive. Maintainers use it to generate the runtime subtitle catalog (`catalog.bin` and `catalog.version`). Both the installer and the manual package include this catalog. Players need no separate download. Please follow the upstream [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md).
+[GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) provides Simplified Chinese translations and subtitle timings. Neither the repository nor releases include the original upstream subtitle archive. Maintainers use it to generate the runtime subtitle catalog (`catalog.bin` and `catalog.version`). Both the installer and the manual package include this catalog. Players need no separate download. Community translations are shared under CC BY-SA 4.0. The license excludes third-party dialogue, transcripts, lyrics and names, which remain subject to their respective rights holders. See the upstream [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.3.0/LICENSE-TRANSLATIONS.md).
 
 ### Game, launchers and user fonts
 

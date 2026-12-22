@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from common import BUILD_DIR, PROJECT_ROOT, configured_path, find_executable, load_config, run_checked, sha256
+from common import BUILD_DIR, PROJECT_ROOT, configured_path, find_executable, load_config, run_checked, verify_release_catalog
 from installer import build_installer
 
 
@@ -30,9 +30,7 @@ def main() -> None:
             if not source.is_file():
                 raise RuntimeError(f"缺少发布输入 {source}")
             shutil.copy2(source,output/name)
-        fields=(output / "catalog.version").read_text(encoding="utf-8").split()
-        if len(fields)!=3 or fields[2].upper()!=sha256(output / "catalog.bin"):
-            raise RuntimeError("发布输入的 catalog.bin 与 catalog.version 不匹配")
+        verify_release_catalog(output)
     if not args.test_only:
         if not (output / "catalog.bin").is_file() or not (output / "catalog.version").is_file():
             raise RuntimeError("缺少预构建映射表 build/catalog.bin 或 build/catalog.version")

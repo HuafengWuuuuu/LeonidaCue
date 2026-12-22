@@ -9,14 +9,14 @@ from zipfile import ZipFile
 
 import lc_paths as lc
 
-# Release tag v1.2.0. Add new hashes only after checking the upstream schema.
-PACK_SHA256 = "057d58271c8ad6238023e16859e32006e4b16476bc80e8ffaa6e5576deb315f6"
+# Release tag v1.3.0. Add new hashes only after checking the upstream schema.
+PACK_SHA256 = "88aac687907384ac3c2b85d3c259a126a1fa636dc09db63655abcfedc39ff8bc"
 TABLES = ("music", "npc", "radio", "police_unified")
 
 
 def verify(stream):
     if hashlib.file_digest(stream, "sha256").hexdigest() != PACK_SHA256:
-        raise ValueError("Expected upstream v1.2.0 pack.zh-Hans.zip. Check the file and release.")
+        raise ValueError("Expected upstream v1.3.0 pack.zh-Hans.zip. Check the file and release.")
 
 
 @contextmanager

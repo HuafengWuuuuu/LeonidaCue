@@ -1,5 +1,5 @@
 #pragma once
-#include <MinHook.h>
+#include "observer.hpp"
 
 // The send callback is synchronous. Never retain samples, allocate, log,
 // call natives, or wait for a lock on the mixer thread.
@@ -333,7 +333,7 @@ inline std::atomic<bool> running{};
 inline P image{};
 using SendFn=void(*)(P,U,const float*,P,const float*,const float*);
 inline SendFn original{};
-inline void* entry{};
+inline RetainedObserver observer;
 inline void receiver(U index,P input,U n,const float* samples,P bus,const float* cur,const float* prev){
     const P pool=image+0x9af29f8;
     U stride=at<U>(pool,12);
@@ -542,21 +542,25 @@ inline bool signatures(P base){
 }
 inline U start(P base){
     if(!signatures(base))return 1;
-    if(entry)return 2;
+    void* addr=(void*)(base+0x4dccc10);
+    if(observer.address){
+        if(image!=base||faults.load()||!observer.resume(addr))return 2;
+        running=true;
+        return 0;
+    }
     HMODULE pinned{};
     // Keep code and the original trampoline alive even if shutdown races an audio callback.
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
          reinterpret_cast<LPCWSTR>(&onSend),&pinned))return 3;
     if(MH_Initialize()!=MH_OK)return 4;
     image=base;
-    void* addr=(void*)(base+0x4dccc10);
     if(MH_CreateHook(addr,(void*)&onSend,(void**)&original)!=MH_OK){MH_Uninitialize();return 5;}
     if(MH_EnableHook(addr)!=MH_OK){MH_Uninitialize();return 6;}
-    entry=addr;running=true;return 0;
+    observer.address=addr;running=true;return 0;
 }
 inline void stop(){
     running=false;
-    if(entry)MH_DisableHook(entry);
+    observer.stop();
 }
 struct Decision {
     P token{},began{},last{},low{};

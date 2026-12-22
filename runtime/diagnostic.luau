@@ -101,12 +101,17 @@ end)
 vise.ui.on_hud(function()
     local s = last
     if not s or s.chinese == 1 then return end
-    if s.testMode ~= 1 and s.panelUnavailable ~= 1 then return end
+    -- Changing pages also clears chinese until the new page has been drawn.
+    local unavailable = s.panel == 1 and s.panelUnavailable == 1
     local recording = s.testMode == 1 and s.audio >= 1 and s.audio <= 3
-    if s.panel ~= 1 and not recording then return end
+    if not unavailable and not recording then return end
     vise.ui.window("Leonida Cue | Settings", function()
-        vise.ui.text("HUD unavailable. Check VISE and Chinese fonts.")
+        if unavailable then vise.ui.text("HUD unavailable. Retrying panel display.") end
         if recording then vise.ui.text("Recording " .. s.audioTime .. "s") end
-        if s.catalog ~= 0 then vise.ui.text("Subtitle status " .. s.catalog) end
+        if unavailable then
+            if s.target == "unsupported" then vise.ui.text("Unsupported game version. Requires 1.0.2.1.")
+            elseif s.target == "waiting" then vise.ui.text("Waiting for VISE game version.") end
+            if s.catalog ~= 0 then vise.ui.text("Subtitle status " .. s.catalog) end
+        end
     end)
 end)

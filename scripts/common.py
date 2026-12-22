@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 from typing import Sequence
@@ -71,6 +72,24 @@ def sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest().upper()
+
+
+def verify_release_catalog(directory: Path) -> None:
+    """Reject stale Chinese-only inputs even if their old checksum is valid."""
+    path = directory / "catalog.bin"
+    fields = (directory / "catalog.version").read_text(encoding="utf-8").split()
+    if len(fields) != 3 or fields[2].upper() != sha256(path):
+        raise RuntimeError("catalog.bin does not match catalog.version")
+    with path.open("rb") as stream:
+        length = path.stat().st_size
+        if length < 32:
+            raise RuntimeError("Truncated catalog")
+        magic, entries, count = struct.unpack("<8sII", stream.read(16))
+        stream.seek(-16, os.SEEK_END)
+        size, rows, tag = struct.unpack("<II8s", stream.read(16))
+        if (magic != b"LC080v1\0" or tag != b"LCORG02\0" or not entries or not count
+                or count != rows or not size or 36 + 80 * entries + 20 * rows + size >= length):
+            raise RuntimeError("Expected a bilingual release catalog")
 
 
 def copy_atomic(source: Path, destination: Path) -> None:

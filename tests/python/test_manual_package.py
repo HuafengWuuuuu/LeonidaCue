@@ -1,6 +1,7 @@
 """Exercise the manual ZIP contract without private release inputs."""
 import hashlib
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,12 @@ class ManualPackage(unittest.TestCase):
             stamp.write_text("profile version " + hashlib.sha256(b"fixture").hexdigest(), encoding="ascii")
             self.assertNotEqual(package().returncode, 0)
             (source / "manual-install.en.txt").write_bytes(english)
+            self.assertNotEqual(package().returncode, 0)  # Correct hash, no bilingual data.
+            prefix = (struct.pack("<8sII", b"LC080v1", 1, 1) + bytes(80)
+                      + struct.pack("<4I", 0, 1000, 0, 4) + b"A\0\0B")
+            catalog = prefix + b"C" + struct.pack("<4I8s", 0, 1, 1, 1, b"LCORG02")
+            (mod / "catalog.bin").write_bytes(catalog)
+            stamp.write_text("profile version " + hashlib.sha256(catalog).hexdigest(), encoding="ascii")
             result = package()
             self.assertEqual(result.returncode, 0, result.stderr)
             with zipfile.ZipFile(archive) as z:
@@ -50,5 +57,5 @@ class ManualPackage(unittest.TestCase):
                 for token in ("PanelHotkey=Equals", "Ctrl+F11", "catalog.version", "Custom8.ttf"):
                     for document in (guide, english):
                         self.assertIn(token, document.decode("utf-8"))
-                self.assertEqual(z.read("plugins/LeonidaCue/catalog.bin"), b"fixture")
+                self.assertEqual(z.read("plugins/LeonidaCue/catalog.bin"), catalog)
                 self.assertEqual(z.read("plugins/LeonidaCue/catalog.version"), stamp.read_bytes())

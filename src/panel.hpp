@@ -8,10 +8,12 @@ namespace lc {
 struct PanelMotion {
     HWND game{},sink{};
     ULONGLONG refreshed{};
-    int64_t dx{},dy{};
+    int64_t dx{},dy{},lowDx{},lowDy{};
     unsigned packets{};
-    bool initialized{},relative{},clicked{},lowInitialized{};
-    POINT lowPoint{};
+    bool initialized{},relative{},clicked{},lowInitialized{},leftHeld{},pinned{},rawMoved{};
+    POINT lowPoint{},lastPoint{};
+    bool localButtons{},rightHeld{},middleHeld{};
+    bool freeCursor{};
     void start(HWND window,HWND target,ULONGLONG now){
         *this={};game=window;sink=target;refreshed=now;
     }
@@ -21,8 +23,9 @@ struct PanelMotion {
         auto& mouse=packet.data.mouse;
         if(!(mouse.usFlags&MOUSE_MOVE_ABSOLUTE)){
             dx+=mouse.lLastX;dy+=mouse.lLastY;
+            if(mouse.lLastX||mouse.lLastY)rawMoved=true;
         }
-        if(mouse.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)clicked=true;
+        if(!localButtons&&(mouse.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN))clicked=true;
         ++packets;
         return true;
     }
@@ -30,16 +33,32 @@ struct PanelMotion {
         if(!game||game!=foreground||message==WM_MOUSEMOVE&&lowInitialized&&
            packet.pt.x==lowPoint.x&&packet.pt.y==lowPoint.y)return false;
         if(!lowInitialized){lowPoint=packet.pt;lowInitialized=true;}
-        dx+=packet.pt.x-lowPoint.x;dy+=packet.pt.y-lowPoint.y;lowPoint=packet.pt;
-        if(message==WM_LBUTTONDOWN)clicked=true;
+        lowDx+=packet.pt.x-lowPoint.x;lowDy+=packet.pt.y-lowPoint.y;lowPoint=packet.pt;
+        if(message==WM_LBUTTONDOWN)clicked=leftHeld=true;
+        if(message==WM_LBUTTONUP)leftHeld=false;
         refreshed=now;return true;
     }
+    bool interceptLow(WPARAM message)const{
+        // A 1x1 clip fixes the legacy cursor. Let movement reach WM_INPUT.
+        // A press that predates capture still needs its matching release.
+        return !((pinned||freeCursor)&&message==WM_MOUSEMOVE)&&!(message==WM_LBUTTONUP&&!leftHeld);
+    }
     void frame(menu::Pointer& pos,POINT point,LONG width,LONG height,bool visible){
+        // A visible unlocked cursor on a dedicated raw route needs legacy
+        // motion for GetCursorPos. The raw filter still owns camera deltas.
+        freeCursor=visible&&!pinned&&sink&&sink!=game;
+        bool changed=initialized&&(point.x!=lastPoint.x||point.y!=lastPoint.y);
+        lastPoint=point;
         if(!initialized){
             pos.x=float(point.x)/width;pos.y=float(point.y)/height;initialized=true;
         }
         bool centered=std::abs(point.x-width/2)<=1&&std::abs(point.y-height/2)<=1;
-        if(visible&&!centered)relative=false;
+        // A raw packet and a legacy move can describe the same displacement.
+        if(!rawMoved){dx=lowDx;dy=lowDy;}
+        rawMoved=false;
+        if(localButtons)relative=pinned;
+        else if(pinned)relative=true;
+        else if(!centered&&(visible||(changed&&!dx&&!dy&&sink&&sink!=game)))relative=false;
         else if(dx||dy)relative=true;
         if(relative){
             pos.x=std::clamp(pos.x+float(dx)/width,0.f,1.f);
@@ -48,7 +67,7 @@ struct PanelMotion {
             pos.x=float(point.x)/width;pos.y=float(point.y)/height;
         }
         pos.draw=relative||!visible;
-        dx=dy=0;
+        dx=dy=lowDx=lowDy=0;
     }
 };
 
@@ -64,15 +83,56 @@ struct PanelMouseRoute {
         return motion.game&&motion.game==foreground&&now-lastSample<=500;
     }
     HHOOK filter{};
-    HHOOK lowFilter{};
+    HHOOK lowFilter{},buttonFilter{};
+    bool scoped{};
+    DWORD routeError{};
+    bool usable(bool pinned)const{
+        // An unregistered, free cursor can still use normal client coordinates.
+        if(!filter)return !pinned&&!routeError;
+        return scoped||lowFilter;
+    }
+    DWORD lastLowError{};
+    unsigned lowFailures{};
     HWND window{},receiver{};
     ULONGLONG nextCheck{};
+    static bool routeRaw(HWND target,HWND foreground,ULONGLONG now,const RAWINPUT& raw){
+        if(!active(foreground,now)||raw.header.dwType!=RIM_TYPEMOUSE)return false;
+        if(target==motion.sink)return motion.accept(target,foreground,now,raw);
+        return suppressRaw&&target==motion.game;
+    }
+    // The LMB raw sink receives motion; its title window consumes button
+    // messages. Keep this route inside those two process-owned threads.
+    static bool routeButton(HWND target,HWND foreground,ULONGLONG now,UINT msg){
+        if(!motion.localButtons||target!=motion.game||!active(foreground,now))return false;
+        auto paired=[](bool& held,bool down){
+            if(!down&&!held)return false;
+            held=down;
+            return true;
+        };
+        switch(msg){
+        case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:
+            motion.clicked=true;return paired(motion.leftHeld,true);
+        case WM_LBUTTONUP:return paired(motion.leftHeld,false);
+        case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK:return paired(motion.rightHeld,true);
+        case WM_RBUTTONUP:return paired(motion.rightHeld,false);
+        case WM_MBUTTONDOWN:case WM_MBUTTONDBLCLK:return paired(motion.middleHeld,true);
+        case WM_MBUTTONUP:return paired(motion.middleHeld,false);
+        case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:return true;
+        default:return false;
+        }
+    }
     static LRESULT CALLBACK message(int code,WPARAM removed,LPARAM param){
         if(code==HC_ACTION&&removed==PM_REMOVE&&param){
             auto& msg=*reinterpret_cast<MSG*>(param);
             // A separate message-only sink may receive RIM_INPUTSINK even
             // while the game window is foreground. Check the actual HWND.
-            if(msg.message==WM_INPUT){
+            if(msg.message>=WM_LBUTTONDOWN&&msg.message<=WM_MOUSELAST){
+                auto foreground=GetForegroundWindow();
+                std::lock_guard lock(guard);
+                if(routeButton(msg.hwnd,foreground,GetTickCount64(),msg.message)){
+                    msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+                }
+            }else if(msg.message==WM_INPUT){
                 RAWINPUT raw{};UINT size=sizeof raw;
                 auto n=GetRawInputData(reinterpret_cast<HRAWINPUT>(msg.lParam),RID_INPUT,
                                        &raw,&size,sizeof(RAWINPUTHEADER));
@@ -82,16 +142,18 @@ struct PanelMouseRoute {
                     {
                         std::lock_guard lock(guard);
                         auto now=GetTickCount64();
-                        handled=active(foreground,now)&&raw.header.dwType==RIM_TYPEMOUSE&&
-                            (suppressRaw?(msg.hwnd==motion.sink||msg.hwnd==motion.game):
-                                         motion.accept(msg.hwnd,foreground,now,raw));
+                        handled=routeRaw(msg.hwnd,foreground,now,raw);
                     }
                     if(handled){
                         // Foreground WM_INPUT needs default cleanup even when
                         // the launcher will not dispatch it to its camera.
                         if(GET_RAWINPUT_CODE_WPARAM(msg.wParam)==RIM_INPUT)
                             DefWindowProcW(msg.hwnd,WM_INPUT,msg.wParam,msg.lParam);
-                        msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+                        // WH_GETMESSAGE runs before Windows finishes removing
+                        // the packet. Replacing WM_INPUT with WM_NULL strands
+                        // one USER object per packet. Preserve the packet for
+                        // cleanup and omit only the DispatchMessage target.
+                        msg.hwnd=nullptr;
                     }
                 }
             }
@@ -104,7 +166,7 @@ struct PanelMouseRoute {
             HWND foreground=GetForegroundWindow();
             std::lock_guard lock(guard);
             auto now=GetTickCount64();
-            if(suppressRaw&&active(foreground,now)){
+            if(suppressRaw&&active(foreground,now)&&motion.interceptLow(message)){
                 motion.acceptLow(foreground,now,message,packet);
                 // A panel owns the pointer while it is visible. Returning a
                 // nonzero value prevents legacy mouse messages from reaching
@@ -121,11 +183,14 @@ struct PanelMouseRoute {
                            reinterpret_cast<LPCWSTR>(&lowMessage),&module);
         return module;
     }
-    static HWND registeredMouse(HWND game){
+    static HWND registeredMouse(HWND game,DWORD* error=nullptr){
         RAWINPUTDEVICE devices[64]{};
         UINT count=UINT(std::size(devices));
         auto n=GetRegisteredRawInputDevices(devices,&count,sizeof(RAWINPUTDEVICE));
-        if(n==UINT(-1))return nullptr;
+        if(n==UINT(-1)){
+            if(error)*error=GetLastError();
+            return nullptr;
+        }
         for(UINT i=0;i<n;i++){
             auto& d=devices[i];
             if(d.usUsagePage==1&&d.usUsage==2)
@@ -140,82 +205,175 @@ struct PanelMouseRoute {
             lastSample=0;
             motion={};
         }
+        if(buttonFilter)UnhookWindowsHookEx(buttonFilter);
+        buttonFilter=nullptr;scoped=false;routeError=0;
         if(filter)UnhookWindowsHookEx(filter);
         if(lowFilter)UnhookWindowsHookEx(lowFilter);
         filter=nullptr;receiver=window=nullptr;nextCheck=0;
         lowFilter=nullptr;
+        lastLowError=0;
+        lowFailures=0;
     }
     void refresh(HWND game,ULONGLONG now){
         if(window==game&&now<nextCheck)return;
-        HWND target=registeredMouse(game);
-        if(!filter||game!=window||target!=receiver){
+        DWORD lookupError{};
+        HWND target=registeredMouse(game,&lookupError);
+        if(!filter||routeError||game!=window||target!=receiver){
             stop();
             window=game;
+            routeError=lookupError;
             DWORD pid{};
             DWORD thread=target?GetWindowThreadProcessId(target,&pid):0;
             // Never install a global filter or touch a different process.
             if(thread&&pid==GetCurrentProcessId()){
                 filter=SetWindowsHookExW(WH_GETMESSAGE,message,nullptr,thread);
-                if(filter){
+                if(!filter){
+                    routeError=GetLastError();
+                    if(!routeError)routeError=ERROR_INVALID_HOOK_HANDLE;
+                }
+                else{
                     receiver=target;
-                    lowFilter=SetWindowsHookExW(WH_MOUSE_LL,lowMessage,selfModule(),0);
+                    wchar_t name[64]{};
+                    if(target!=game&&GetClassNameW(target,name,64)&&wcscmp(name,L"LarpRawMouseSink")==0){
+                        DWORD owner{};
+                        DWORD title=GetWindowThreadProcessId(game,&owner);
+                        if(!title||owner!=pid)routeError=ERROR_INVALID_WINDOW_HANDLE;
+                        else if(title!=thread){
+                            buttonFilter=SetWindowsHookExW(WH_GETMESSAGE,message,nullptr,title);
+                            if(!buttonFilter)routeError=GetLastError();
+                        }
+                        scoped=!routeError&&(title==thread||buttonFilter);
+                        if(!scoped&&!routeError)routeError=ERROR_INVALID_HOOK_HANDLE;
+                    }
                     std::lock_guard lock(guard);
                     motion.start(game,target,now);
+                    motion.localButtons=scoped;
                     lastSample=now;
-                    suppressRaw=lowFilter!=nullptr;
                 }
+            }else if(target)routeError=ERROR_INVALID_WINDOW_HANDLE;
+        }
+        // The receiver may remain registered after the low-level hook fails.
+        // Retry only the missing part at the existing route check interval.
+        // Rebuilding the raw route here would reset the pointer and drag.
+        if(filter&&!scoped&&!routeError&&!lowFilter){
+            lowFilter=SetWindowsHookExW(WH_MOUSE_LL,lowMessage,selfModule(),0);
+            if(!lowFilter){
+                lastLowError=GetLastError();
+                ++lowFailures;
+            }else{
+                std::lock_guard lock(guard);
+                suppressRaw=true;
             }
         }
         nextCheck=now+250;
     }
-    bool sample(HWND game,menu::Pointer& pos,POINT point,LONG width,LONG height,bool visible){
+    bool sample(HWND game,menu::Pointer& pos,POINT point,LONG width,LONG height,bool visible,bool pinned=false){
         auto now=GetTickCount64();
         refresh(game,now);
         std::lock_guard lock(guard);
+        if(now-lastSample>500){
+            motion.start(motion.game,motion.sink,now);
+            motion.localButtons=scoped;
+        }
         lastSample=motion.refreshed=now;
+        motion.pinned=pinned;
         motion.frame(pos,point,width,height,visible);
-        bool click=motion.clicked;
+        bool click=motion.clicked||motion.leftHeld;
         motion.clicked=false;
         return click;
+    }
+    // During a short page transition keep guarding the game, discard
+    // clicks on the outgoing page and wait for a fresh edge after paint.
+    void hold(ULONGLONG now){
+        std::lock_guard lock(guard);
+        lastSample=motion.refreshed=now;
+        motion.clicked=false;
     }
     void report(cue::Trace& trace){
         unsigned flags=filter?(receiver==window?1:2):0,count{};
         if(lowFilter)flags|=8;
+        if(scoped)flags|=16;
         {
             std::lock_guard lock(guard);
             if(motion.relative)flags|=4;
             count=motion.packets;
         }
         trace.event("panel_mouse",{},flags,count);
+        if(lowFailures)trace.event("panel_low_error",{},lastLowError,lowFailures);
+    }
+};
+// Aggregate evidence only while a testing panel is open. Do not persist
+// coordinates, button identities, raw reports or window handles.
+struct PanelActivity {
+    enum : unsigned { Valid=1, Locked=2, Showing=4, SystemMove=8, PanelMove=16,
+                      Hit=32, Yielded=64, Waiting=128, Busy=256, ReadFailed=512,
+                      Sampled=1024, DrawPointer=2048 };
+    unsigned flags{};
+    POINT previous{};
+    bool sampled{};
+    void sample(POINT point,bool visible,const menu::Pointer& before,const menu::Pointer& pos,
+                const menu::Frame& frame,int selected){
+        flags|=Sampled;
+        if(visible)flags|=Showing;
+        if(pos.draw)flags|=DrawPointer;
+        if(sampled){
+            if(point.x!=previous.x||point.y!=previous.y)flags|=SystemMove;
+            if(pos.x!=before.x||pos.y!=before.y)flags|=PanelMove;
+        }
+        previous=point;sampled=true;
+        if(frame.vw&&frame.vh&&frame.hit(pos.x*frame.vw,pos.y*frame.vh,selected).action!=menu::Action::None)
+            flags|=Hit;
+    }
+    void report(cue::Trace& trace){
+        if(flags)trace.event("panel_activity",{},flags,GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS));
+        flags=0;
     }
 };
 struct MenuInput {
     PanelMouseRoute route;
+    struct Focus {
+        HWND window{};
+        bool pinned{},yielded{};
+        static bool centerClip(HWND game,const RECT& client){
+            RECT clip{};POINT center{client.right/2,client.bottom/2};
+            return GetClipCursor(&clip)&&ClientToScreen(game,&center)&&
+                clip.left==center.x&&clip.top==center.y&&
+                clip.right==center.x+1&&clip.bottom==center.y+1;
+        }
+    } focus;
     using Set=void(VISE_CALL*)(int);
     Set capture{},menuOpen{};
-    bool owns{},pressed{},escape{};
+    enum class State {Idle,Active,Redrawing,Unavailable};
+    State state{};
+    ULONGLONG retryAt{};
+    DWORD failedRoute{};
+    bool owns()const{return state==State::Active||state==State::Redrawing;}
+    bool paused()const{return state==State::Redrawing;}
+    bool canRetry(ULONGLONG now)const{return state!=State::Unavailable||now>=retryAt;}
+    bool pressed{},escape{};
     menu::Pointer pos;
     menu::Hit drag;
     struct Point{float x{},y{};} start;
     caption::Anchor original;
-    bool tools{},draining{},blockFailed{};
+    bool draining{},blockFailed{};
     ULONGLONG drainUntil{};
     static constexpr ULONGLONG releaseGraceMs=250;
     // Never renew a release guard from a stuck asynchronous button state.
     void blockGame(const vise_host_api_v1* host,bool foreground,bool supported,bool wasOwned,bool down,
                    ULONGLONG now=GetTickCount64()){
-        if(!foreground||!supported||!host||!host->invoke_native){
-            draining=false;drainUntil=0;blockFailed=owns;return;
+        if(state==State::Unavailable||focus.yielded||!foreground||!supported||!host||!host->invoke_native){
+            draining=false;drainUntil=0;blockFailed=owns();return;
         }
-        if(!owns&&!wasOwned&&!draining)return;
-        if(owns){draining=false;drainUntil=0;}
+        if(!owns()&&!wasOwned&&!draining)return;
+        if(owns()){draining=false;drainUntil=0;}
         else{
             if(wasOwned)drainUntil=now+releaseGraceMs;
             if(now>=drainUntil){draining=false;drainUntil=0;return;}
             draining=down;
             if(!down)drainUntil=0;
         }
-        static constexpr uint32_t look[]{
+        static constexpr uint32_t axes[]{
+            0x4d8fb4c1,0xfda83190, // move LR, UD
             0xa987235f,0xd2047988, // look LR, UD
             0xc0651d40,0x8ed92e16,0x08f8bc6d,0xa1eb1353, // directional look
             0x9959a6f0,0x39ccabd5, // look behind, vehicle mouse control
@@ -236,16 +394,52 @@ struct MenuInput {
             }
         };
         // Restore camera movement on the very tick the panel closes.
-        if(owns)for(auto action:look)block(action);
+        if(owns())for(auto action:axes)block(action);
         for(auto action:buttons)block(action);
     }
     void release(){
         if(route.window||route.filter||route.lowFilter)route.stop();
-        if(owns){capture(0);menuOpen(0);}
-        owns=false;pressed=false;drag={};tools=false;
+        if(owns()){capture(0);menuOpen(0);}
+        state=State::Idle;pressed=false;drag={};retryAt=0;
     }
-    void acquire(const vise_host_api_v1* host){
-        if(owns||!host)return;
+    void unavailable(ULONGLONG now){
+        release();
+        state=State::Unavailable;retryAt=now+250;
+    }
+    bool waitForPaint(HWND window,bool pending){
+        if(!pending||!owns()||window!=focus.window||focus.yielded){
+            release();return false;
+        }
+        state=State::Redrawing;drag={};pressed=true;
+        route.hold(GetTickCount64());
+        return true;
+    }
+    bool resume(bool down){
+        if(paused()){
+            state=State::Active;
+            pressed=down;
+            return !down;
+        }
+        return owns();
+    }
+    // The launcher can keep the same foreground HWND while releasing its
+    // center clip. Wait for the original input context, not a guessed hotkey.
+    bool followHost(HWND window,bool pinned){
+        focus.yielded=focus.window&&(focus.window!=window||(focus.pinned&&!pinned));
+        if(focus.yielded){
+            release();
+            return false;
+        }
+        if(owns()){focus.window=window;focus.pinned=pinned;}
+        return true;
+    }
+    void claim(HWND window,bool pinned,bool down){
+        focus={window,pinned};
+        pressed=down;failedRoute=0;
+        capture(1);menuOpen(1);state=State::Active;
+    }
+    void acquire(const vise_host_api_v1* host,HWND window,bool pinned){
+        if(owns()||!host||!canRetry(GetTickCount64()))return;
         int32_t busy=0;
         if(host->is_menu_open&&host->is_menu_open(host->ctx,&busy)==VISE_OK&&busy)return;
         auto dll=GetModuleHandleW(L"vise_core.dll");
@@ -253,8 +447,15 @@ struct MenuInput {
         capture=reinterpret_cast<Set>(GetProcAddress(dll,"vise_core_set_input_capture"));
         menuOpen=reinterpret_cast<Set>(GetProcAddress(dll,"vise_core_set_menu_open"));
         if(!capture||!menuOpen)return;
-        pressed=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;
-        capture(1);menuOpen(1);owns=true;
+        // A VISE grant alone does not make a locked cursor usable.
+        auto now=GetTickCount64();
+        route.refresh(window,now);
+        if(!route.usable(pinned)){
+            failedRoute=route.routeError?route.routeError:route.lastLowError;
+            unavailable(now);
+            return;
+        }
+        claim(window,pinned,(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
     }
 };
 inline const wchar_t* catalogMessage(U code){

@@ -257,8 +257,10 @@ struct Runtime {
  fs::path root;std::unique_ptr<Session> session;std::unique_ptr<Collector> probe;
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
- bool held{},unsupported{},panel{};
+ bool held{},panel{};
+ std::string_view targetState="waiting";
  P nextMouseReport{},nextHudAttempt{},panelPendingSince{};
+ menu::Page statusPage{};
  // Must be destroyed before live, which owns the worker's output catalog.
  CatalogSetup bootstrap;
  PanelHotkey hotkey;
@@ -329,6 +331,8 @@ struct Runtime {
   live.configureLevels(root/L"plugins/LeonidaCue/Levels.ini");
  }
  LayoutEditor layout;
+ // Page selection survives temporary input release while waiting for the HUD.
+ bool toolsOpen{};
  void controls(bool local,bool down,unsigned modifiers=0){
   unsigned presses=0;
   bool received=false;
@@ -350,6 +354,8 @@ struct Runtime {
  }
  void togglePanel(){
   if(panel){closePanel();return;}
+  mouse.focus={};
+  activity={};
   panel=true;notify=0;
   if(layout.suspended){
    layout.active=true;layout.suspended=false;
@@ -357,7 +363,7 @@ struct Runtime {
   }
  }
  void closePanel(){
-  panel=false;notify=0;
+  panel=false;toolsOpen=false;notify=0;
   mouse.release();
   flushLevels();
   if(layout.active)finishEdit();
@@ -368,17 +374,19 @@ struct Runtime {
   began=now;session->start(root/L"leonida-diagnostics");
  }
  MenuInput mouse;
+ PanelActivity activity;
  bool recordClick{},captureClick{};
  void beginEdit(){
   auto& d=live.ui->display;
-  layout={};layout.original=d.anchors;layout.active=true;mouse.tools=false;
+  layout={};layout.original=d.anchors;layout.active=true;toolsOpen=false;
   d.preview(live.selected);notify=0;
  }
  void finishEdit(bool discard=false){
   if(!layout.active)return;
   auto& d=live.ui->display;
+  if(discard)d.anchors=layout.original;
   layout.active=false;d.preview(-1);notify=0;
-  if(discard){d.anchors=layout.original;layout.message=2;return;}
+  if(discard){layout.message=2;return;}
   if(d.save()){layout.message=1;return;}
   // Keep the draft and its undo history until the next explicit open.
   // A failed write must never keep input captured or retry every tick.
@@ -418,7 +426,7 @@ struct Runtime {
   bool edge=button&&!mouse.pressed;
   mouse.pressed=button;
   if(!button){flushLevels();mouse.drag={};return;}
-  if(!f.vw||!f.vh||f.page!=(layout.active?menu::Page::Editor:mouse.tools?menu::Page::Tools:menu::Page::Levels))return;
+  if(!f.vw||!f.vh||f.page!=(layout.active?menu::Page::Editor:toolsOpen?menu::Page::Tools:menu::Page::Levels))return;
   if(edge){
    mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
    auto i=mouse.drag.index;
@@ -437,6 +445,14 @@ struct Runtime {
      a.mode(i);
      break;
     case Align:a.mode(2);a.align=i;break;
+    case Bilingual:a.bilingual=!a.bilingual;break;
+    case Rolling:if(live.selected==3)a.rolling=!a.rolling;break;
+    case CenterX:a.x=50;a.xFine=0;a.align=1;break;
+    case AutoWidth:
+     if(a.widthBP)a.widthBP=0;
+     else a.widthBP=int(std::round(10000*std::max(48.f,f.captions[live.selected].w+6)/f.vw));
+     a.widthBP=std::min(a.widthBP,10000);
+     break;
     case FaceStep:d.fonts.cycle(a.type,i);break;
     case Weight:break;
     case Outline:break;
@@ -463,8 +479,8 @@ struct Runtime {
      break;
     }
     case Filter:setLimit(0,true);break;
-    case Diagnostics:mouse.tools=testMode;break;
-    case Return:mouse.tools=false;break;
+    case Diagnostics:toolsOpen=testMode;break;
+    case Return:toolsOpen=false;break;
     case Record:recordClick=testMode;break;
     case Capture:captureClick=testMode;break;
     case Marker:if(testMode&&probe)probe->marker=i+1;break;
@@ -472,7 +488,7 @@ struct Runtime {
    }
    if(layout.active){
     if(action==Mode||action==Align||action==Reset||action==FaceStep||action==Weight||
-       action==Outline||action==InkColor)layout.remember(live.selected,mouse.original,a);
+       action==Outline||action==InkColor||action==AutoWidth||action==CenterX||action==Rolling||action==Bilingual)layout.remember(live.selected,mouse.original,a);
     d.preview(live.selected);
    }
   }
@@ -502,6 +518,22 @@ struct Runtime {
     }
     case Scale:a.mode(2);a.scale=50+int(std::round(fraction*150));break;
     case Backdrop:a.mode(2);a.backdrop=int(std::round(fraction*100));break;
+    case Opacity:a.opacity=int(std::round(fraction*100));break;
+    case NextScale:a.nextScale=50+int(std::round(fraction*100));break;
+    case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
+    case WidthLeft:case WidthRight:{
+     if(!dx){a=mouse.original;break;}
+     float left=area.x,right=left+area.w;
+     if(mouse.drag.action==WidthLeft){
+      right=std::max(right,48.f);
+      left=std::clamp(left+dx,0.f,right-48);
+     }else{
+      left=std::min(left,f.vw-48);
+      right=std::clamp(right+dx,left+48,f.vw);
+     }
+     a.resize(left,right,f.vw);
+     break;
+    }
     case Weight:a.mode(2);a.type.weight=400+100*int(std::round(fraction*4));break;
     case Outline:a.mode(2);a.type.outline=std::round(fraction*60.f)/10.f;break;
     default:return;
@@ -514,62 +546,103 @@ struct Runtime {
   if(!live.ui){mouse.release();return;}
   auto& d=live.ui->display;
   if(!panel||!local){
-   if(panel||mouse.owns||layout.active||levelsBefore)closePanel();
+   if(panel||mouse.owns()||layout.active||levelsBefore)closePanel();
    return;
+  }
+  auto window=GetForegroundWindow();
+  RECT client{};DWORD owner{};GetWindowThreadProcessId(window,&owner);
+  bool valid=owner==GetCurrentProcessId()&&GetClientRect(window,&client)&&client.right&&client.bottom;
+  bool pinned=valid&&MenuInput::Focus::centerClip(window,client);
+  if(testMode&&valid)activity.flags|=PanelActivity::Valid|(pinned?PanelActivity::Locked:0);
+  if(!mouse.followHost(window,pinned)){
+   if(testMode)activity.flags|=PanelActivity::Yielded;
+   flushLevels();return;
   }
   if(cancel){
    if(layout.active)finishEdit();
-   else if(mouse.tools){mouse.tools=false;notify=0;}
+   else if(toolsOpen){toolsOpen=false;notify=0;}
    else closePanel();
    return;
   }
+  if(!valid){mouse.release();return;}
+  // Read the deadline first. A successful draw publishes the new frame
+  // before clearing it, so a first paint between reads cannot cause release.
+  bool waiting=d.pendingPage();
   if(!d.interactive()){
-   mouse.release();flushLevels();
+   if(testMode)activity.flags|=PanelActivity::Waiting;
+   mouse.waitForPaint(window,waiting);
+   flushLevels();
    if(layout.active&&!d.ready())finishEdit();
    return;
   }
-  mouse.acquire(host);
-  if(!mouse.owns)return;
-  auto window=GetForegroundWindow();
-  POINT point{};RECT client{};
-  DWORD owner{};GetWindowThreadProcessId(window,&owner);
-  if(owner!=GetCurrentProcessId()||!GetClientRect(window,&client)||!client.right||!client.bottom||
-     !GetCursorPos(&point)||!ScreenToClient(window,&point)){mouse.release();return;}
+  bool retry=mouse.canRetry(GetTickCount64());
+  mouse.acquire(host,window,pinned);
+  if(!mouse.owns()){
+   if(testMode){
+    activity.flags|=PanelActivity::Busy;
+    if(retry&&mouse.state==MenuInput::State::Unavailable)
+     live.trace.event("panel_unavailable",{},mouse.failedRoute,pinned);
+   }
+   return;
+  }
+  POINT point{};
+  if(!GetCursorPos(&point)||!ScreenToClient(window,&point)){
+   if(testMode)activity.flags|=PanelActivity::ReadFailed;
+   mouse.release();return;
+  }
   auto& pos=mouse.pos;
+  auto before=pos;
   CURSORINFO info{sizeof info};
   bool visible=GetCursorInfo(&info)&&(info.flags&CURSOR_SHOWING);
-  bool clicked=mouse.route.sample(window,pos,point,client.right,client.bottom,visible);
+  bool clicked=mouse.route.sample(window,pos,point,client.right,client.bottom,visible,pinned);
+  if(!mouse.route.usable(pinned)){
+   if(testMode){
+    mouse.route.report(live.trace);
+    live.trace.event("panel_unavailable",{},mouse.route.routeError,pinned);
+   }
+   mouse.unavailable(GetTickCount64());notify=0;return;
+  }
   auto f=d.geometry(pos);
-  pointer(f,pos.x*f.vw,pos.y*f.vh,clicked||(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
+  if(testMode)activity.sample(point,visible,before,pos,f,live.selected);
+  // The scoped route already pairs both button edges. Polling the same
+  // press before the queued message arrives can submit it twice.
+  bool down=clicked||(!mouse.route.scoped&&(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
+  if(mouse.resume(down))pointer(f,pos.x*f.vw,pos.y*f.vh,down);
   if(!panel)mouse.release();
  }
  menu::Model panelModel(std::string_view state){
   menu::Model m;
   if(!panel&&!(testMode&&rec))return m;
-  m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns;
+  m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns();
   m.showSpeaker=live.ui->display.showSpeaker;
   m.showTitle=live.ui->display.showTitle;
   m.categories=live.ui->display.categories;
   for(unsigned i=0;i<3;++i)m.labels[i]=live.ui->display.speaker(i);
-  m.enabled=std::all_of(live.thresholds.begin(),live.thresholds.end(),[](auto& v){return v.enabled;});
+  for(int i=0;i<4;++i)m.filtered[i]=live.thresholds[i].enabled;
   m.style=live.ui->display.anchors[live.selected];
+  m.hasOriginals=bootstrap.status==0&&live.catalog.hasOriginals();
   if(layout.active){
    m.fontLabel=live.ui->display.fonts.faces[m.style.type.slot].label;
    if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
   }
   m.canUndo=!layout.undo.empty();m.canRedo=!layout.redo.empty();
   m.page=layout.active?menu::Page::Editor:menu::Page::Levels;
-  if(panel&&!layout.active&&!mouse.tools)
+  if(panel&&!layout.active&&!toolsOpen)
    for(int i=0;i<4;++i){m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;}
-  m.note=catalogMessage(bootstrap.status);
+  if(targetState=="unsupported")m.note=L"游戏版本不兼容，当前仅支持 1.0.2.1";
+  else if(targetState=="waiting")m.note=L"正在等待 VISE 提供游戏版本信息…";
+  else m.note=catalogMessage(bootstrap.status);
   if(hotkey.invalid&&m.note.empty())m.note=L"PanelHotkey 无效，已使用默认键 =，请在安装器中重新设置";
-  if(m.note.empty()&&!layout.active&&!level::running.load())m.note=L"响度过滤尚未就绪";
+  if(m.note.empty()&&!layout.active&&m.filterCount()&&!level::running.load())
+   m.note=live.initialized?L"暂时无法读取音量，已跳过轻声过滤":L"正在准备轻声过滤";
   if(!m.mouse&&m.note.empty())m.note=L"鼠标不可用，请关闭其他菜单或检查 VISE";
   if(layout.message==1)m.note=L"已保存所有字幕布局";
   if(layout.message==2)m.note=L"已取消布局修改";
-  if(layout.message==4)m.note=L"响度保存失败，请检查 Levels.ini 写入权限";
+  if(layout.message==4)m.note=L"轻声过滤设置保存失败，请检查 Levels.ini 写入权限";
   if(layout.message==3)m.note=L"保存失败，请检查 Display.ini 写入权限";
-  if(mouse.owns&&mouse.blockFailed)m.note=L"游戏输入拦截失败，请先关闭面板";
+  if(mouse.owns()&&mouse.blockFailed)m.note=L"游戏输入拦截失败，请先关闭面板";
+  if(mouse.state==MenuInput::State::Unavailable)m.note=L"鼠标连接中断，已恢复游戏操作，正在重试";
+  if(mouse.focus.yielded)m.note=L"已让出鼠标，恢复游戏捕获后可继续，按 "+hotkey.label+L" 关闭";
   if(!testMode)return m;
   auto s=session.get();auto p=probe.get();
   m.recording=bool(rec);m.capturing=bool(s);
@@ -582,12 +655,14 @@ struct Runtime {
   }else if(audioError)audio=std::format(L"录音错误 {}，请重试",audioError);
   else audio=audioSaved?L"录音已保存":L"仅录制本机游戏声音";
   if(!panel){m.page=menu::Page::Recording;m.note=audio;return m;}
-  if(!mouse.tools||layout.active){
+  bool inputWarning=mouse.focus.yielded||mouse.state==MenuInput::State::Unavailable;
+  if(!toolsOpen||layout.active){
+   if(inputWarning)return m;
    if(rec||audioError)m.note=audio;
    else if(s)m.note=L"正在采集诊断数据，可在测试工具中停止";
    return m;
   }
-  m.page=menu::Page::Tools;m.note=audio;
+  m.page=menu::Page::Tools;if(!inputWarning)m.note=audio;
 
   auto label=state=="saving"?L"保存中":state=="capturing"?L"采集中":state=="saved"?L"已保存":
       state=="unsupported"?L"版本不兼容":state=="starting"?L"准备中":state=="error"?L"异常":L"待机";
@@ -612,6 +687,7 @@ struct Runtime {
   char buf[2048],vol[32]="n/a";
   auto row=live.ui?live.ui->display.anchors[live.selected]:caption::defaults[live.selected];
   bool chinese=false;
+  menu::Page page=menu::Page::Hidden;
   if(live.ui){
    auto& display=live.ui->display;
    // Retry if the UI bridge wasn't available during plugin initialization.
@@ -619,20 +695,30 @@ struct Runtime {
     nextHudAttempt=now+2000;
     display.connect(host);
    }
-   chinese=display.setPanel(panelModel(state));
+   auto model=panelModel(state);
+   page=model.page;
+   chinese=display.setPanel(std::move(model));
    if(panel)chinese=display.interactive();
   }
+  // A page may be drawn and clicked between two status updates. Give
+  // each new page its own grace period, independent of input capture.
+  if(page!=statusPage){
+   statusPage=page;panelPendingSince=now;
+   if(testMode&&page==menu::Page::Tools)live.trace.event("tools_open");
+  }
+  if(testMode&&page==menu::Page::Tools&&chinese&&panelPendingSince)
+   live.trace.event("tools_ready",{},0,now-panelPendingSince);
   if(!panel||chinese)panelPendingSince=0;
   else if(!panelPendingSince)panelPendingSince=now;
   const bool unavailable=panelPendingSince&&now-panelPendingSince>=600;
   if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.55","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
+  sprintf_s(buf,R"({"version":"0.8.55","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"target":"%s","policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
    p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
-   U(panel),live.thresholds[live.selected].db,live.selected,U(testMode),bootstrap.status,
+   U(panel),live.thresholds[live.selected].db,live.selected,U(testMode),bootstrap.status,targetState.data(),
    live.thresholds[0].db,live.thresholds[1].db,live.thresholds[2].db,live.thresholds[3].db,
-   U(live.thresholds[0].enabled),U(level::running.load()),live.hookStatus,
+   U(std::all_of(live.thresholds.begin(),live.thresholds.end(),[](auto& v){return v.enabled;})),U(level::running.load()),live.hookStatus,
    live.programs,live.measured,live.suppressed,live.unknown,live.levels[0],live.levels[1],live.levels[2],live.levels[3],
    level::faults.load(),level::skipped.load(),
    rec?(rec->stopping?3u:rec->ready?2u:1u):audioSaved?4u:0u,
@@ -650,23 +736,36 @@ struct Runtime {
   auto now=us()/1000;
   bool down=(GetAsyncKeyState(hotkey.key)&0x8000)!=0;
   DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
-  bool old=panel,wasOwned=mouse.owns;
+  bool old=panel,wasOwned=mouse.owns();
   bool local=pid==GetCurrentProcessId();
   controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
   handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
   bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
-  bool valid=host->target_image(host->ctx,&image)==VISE_OK&&supported(image);
-  if(mouse.owns||wasOwned||mouse.draining){
+  bool available=host->target_image(host->ctx,&image)==VISE_OK;
+  bool valid=available&&supported(image);
+  const auto previousTarget=targetState;
+  targetState=valid?"ready":available?"unsupported":"waiting";
+  if(previousTarget!=targetState&&live.initialized){
+   if(!valid)std::fill_n(live.levels,4,-121);
+   if(testMode&&live.trace.f){
+    live.trace.now=now;
+    live.trace.event(valid?"target_restored":available?"target_unsupported":"target_waiting");
+   }
+  }
+  if(mouse.owns()||wasOwned||mouse.draining){
    bool pressed=((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON)|GetAsyncKeyState(VK_MBUTTON))&0x8000)!=0;
    mouse.blockGame(host,local,valid,wasOwned,pressed);
-   if(testMode&&mouse.owns&&(!wasOwned||now>=nextMouseReport)){
-    mouse.route.report(live.trace);nextMouseReport=now+1000;
-   }
+  }
+  if(testMode&&(panel||old)&&(panel!=old||mouse.owns()!=wasOwned||now>=nextMouseReport)){
+   if(mouse.owns())mouse.route.report(live.trace);
+   activity.report(live.trace);
+   nextMouseReport=now+1000;
   }
   if(testMode)audio(recordClick,local,valid);
   recordClick=false;
-  if(valid&&bootstrap.ready()){
+  // Publish the independent catalog result even while the target is unavailable.
+  if(bootstrap.ready()&&valid){
    try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
    catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
   }

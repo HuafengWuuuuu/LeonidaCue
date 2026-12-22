@@ -75,7 +75,7 @@ struct Live {
                r.track!=entry->track||clock.ms==NA||r.ms==NA||r.ms<=clock.ms||
                !c.token||c.token!=admitted||c.token!=lineToken||!volume.visible||
                ticket.done||ticket.quiet||ticket.deadline<=f.ms||!advanced||
-               r.ms<c.start||r.ms>=c.end||!last||gateAt!=last||f.ms<=last||
+               r.ms<c.start||r.ms>=c.displayEnd()||!last||gateAt!=last||f.ms<=last||
                f.id.node!=prev.id.node||f.channels!=prev.channels||f.sample<=prev.sample)return false;
             P elapsed=f.ms-last,delta=r.ms-clock.ms;
             return elapsed>120&&elapsed<=400&&delta+40>=elapsed&&delta<=elapsed+40;
@@ -681,7 +681,7 @@ struct Live {
         if(moving){s.advanced=f.ms;++progress;}
         if(!s.advanced||f.ms-s.advanced>110){
             if(ui&&mayHold(s,r,f.ms)&&ui->presenting(s.ticket.line.token)&&
-               pos>=s.ticket.line.start&&pos<s.ticket.line.end){
+               pos>=s.ticket.line.start&&pos<s.ticket.line.displayEnd()){
                 s.ticket.line.position=pos;options.push_back(&s.ticket);
                 trace.event("progress_gap",s.ticket.line,j,f.ms-s.advanced);
             }
@@ -697,12 +697,23 @@ struct Live {
             s.identified=true;
         }
         cue::Choice c;
-        if(!catalog.resolve(*e,pos,c))return;
+        const auto* style=ui&&ui->display.custom(e->kind)?&ui->display.anchors[e->kind]:nullptr;
+        const U trackEnd=layered&&e->track&&r.track==e->track&&r.ms!=NA?r.duration:0;
+        if(!catalog.resolve(*e,pos,c,style&&style->bilingual,style&&style->rolling,trackEnd))return;
         if(e->kind>=2){c.station=r.station;c.track=e->track;}
         auto& t=s.ticket;
+        // During a short decoder stall the station clock can cross a lyric
+        // boundary. Only an already presented line may survive that gap.
+        if(e->kind==3&&!moving&&(!t.line.token||t.line.cue!=c.cue||
+           (ui&&!ui->presenting(t.line.token))))return;
         if(!t.line.token||t.line.cue!=c.cue){
             t={};c.token=++serial;trace.event("candidate",c);++lines;
         }else c.token=t.line.token;
+        // An advancing decoder renews the short HUD lease. A stopped
+        // decoder, station change or missing source cannot renew it.
+        if(moving&&bool(c.rollingUntil)!=bool(t.line.rollingUntil)){
+            t.deadline=0;t.done=false;
+        }else if(moving&&c.rollingUntil&&t.deadline<f.ms+250)t.deadline=0;
         t.line=std::move(c);options.push_back(&t);
     }
     // Bridge an inconclusive read for an existing line only. This cannot create
@@ -722,7 +733,7 @@ struct Live {
            n.at<H>(0x6a)!=id.ord||n.at<H>(0x34)!=s.control||(n.at<B>(0x38)&3)==3||
            n.at<U>(0xac)<s.prev.sample||n.at<U>(0xac)>=id.length)return;
         if(t.line.kind<2&&n.at<U>(0xc0)!=1)return;
-        t.line.position=std::max(t.line.position,U(t.line.end-(t.deadline-trace.now)));
+        if(!t.line.rollingUntil)t.line.position=std::max(t.line.position,U(t.line.end-(t.deadline-trace.now)));
         options.push_back(&t);
         trace.event("read_gap",t.line,j,trace.now-s.advanced);
     }
@@ -738,7 +749,7 @@ struct Live {
             if(!r.station||!r.track||r.ms==NA||previous.ms==NA||r.ms<=previous.ms||
                r.ms-previous.ms>300||r.track!=previous.track||r.station!=previous.station||
                r.control!=previous.control||s.match->track!=r.track||!mayHold(s,r,trace.now)||
-               r.ms<t.line.start||r.ms>=t.line.end)continue;
+               r.ms<t.line.start||r.ms>=t.line.displayEnd())continue;
             if(std::any_of(options.begin(),options.end(),[&](auto p){
                 return p==&t||p->line.id==t.line.id;
             }))continue;
@@ -780,10 +791,10 @@ struct Live {
         if(!ui||!t.line.token||!ui->display.presenting(t.line.token)||
            !ui->display.visible(t.line.token)||t.quiet||s.silentRun)return;
         auto r=t.line.kind>=2?resolveStation(s.control):Radio{};
-        if(!mayHold(s,r,trace.now)||t.deadline-trace.now>t.line.end)return;
+        if(!mayHold(s,r,trace.now)||(!t.line.rollingUntil&&t.deadline-trace.now>t.line.end))return;
         if(t.line.kind>=2&&r.ms!=NA&&s.clock.ms!=NA&&t.line.track&&
-           (r.ms<s.clock.ms||r.ms>=t.line.end||r.ms<t.line.start))return;
-        t.line.position=std::max(t.line.position,U(t.line.end-(t.deadline-trace.now)));
+           (r.ms<s.clock.ms||r.ms>=t.line.displayEnd()||r.ms<t.line.start))return;
+        if(!t.line.rollingUntil)t.line.position=std::max(t.line.position,U(t.line.end-(t.deadline-trace.now)));
         options.push_back(&t);
         trace.event("hud_read_gap",t.line);
     }
@@ -1228,12 +1239,17 @@ struct Live {
             // UI already has both and may contain unsaved user edits.
             ui->display.ensureConfigured(root/L"plugins/LeonidaCue/Display.ini");
             trace.event("ready");
+            if(diagnostics&&catalog.hasOriginals())trace.event("originals_ready");
             if(diagnostics){
                 cue::Choice titleStatus{};titleStatus.kind=3;
                 trace.event(ui->display.titleTableLoaded()?"title_table_ready":"title_table_missing",
                             titleStatus,ui->display.titleCount());
             }
 #ifndef LC_TEST
+            // A quick reload can still see the last session's meter and
+            // position samples. Never reuse their ticket or run identifiers.
+            static P generation{};
+            serial=meterSerial=(generation++ << 32);
             hookStatus=level::start(image);
             if(!hookStatus)trace.event("ped_position_init",{},0,pedpos::start(image));
             for(U i=0;i<4;i++){
@@ -1263,10 +1279,11 @@ struct Live {
             for(auto& [j,s]:states)s.run=0;
         }
         applyLevels(options,subject);
-        ui->tick(options,trace);
+        ui->tick(options,trace,/*lyricsResolved=*/true);
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){
             if(pedpos::faults)trace.event("ped_position_fault",{},0,pedpos::faults.load());
+            if(diagnostics)trace.event("meter_state",{},level::running.load()?1u:0u,hookStatus);
             trace.event("scans_us",{},scans,cost);trace.event("peak_us",{},failures,peak);
             trace.event("sources_matched",{},reads,hits);trace.event("advances_lines",{},progress,lines);
             scans=reads=hits=progress=lines=failures=0;peak=cost=0;summary=now;

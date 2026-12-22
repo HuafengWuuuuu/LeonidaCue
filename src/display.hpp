@@ -19,7 +19,8 @@ public:
         std::string text;
         size_t prefix{};
         uint32_t rgb=0xffffff;
-        std::string plain;
+        std::string plain,next;
+        uint32_t track{},station{},cue{};
         bool operator==(const Row&)const=default;
     };
     Layout anchors=caption::defaults; // script thread only
@@ -88,6 +89,23 @@ public:
                 row.rgb=0x82f1e7;
             }
         }
+        if(c.kind<4&&anchors[c.kind].custom){
+            const auto& style=anchors[c.kind];
+            if(c.kind==3){
+                row.track=c.track;row.station=c.station;row.cue=c.cue;
+                // Strip only LC's wrapper. Keep the title and source punctuation intact.
+                auto start=row.prefix?row.prefix+1:0;
+                std::string_view lyric(row.text);lyric.remove_prefix(start);
+                if(lyric.starts_with("♪ ")&&lyric.ends_with(" ♪")&&lyric.size()>=8){
+                    row.text.resize(row.text.size()-4);row.text.erase(start,4);
+                }
+                if(style.rolling&&!c.next.empty()){
+                    row.next=c.next;
+                    if(style.bilingual&&!c.nextOriginal.empty()&&c.nextOriginal!=c.next)row.next+="\n"+c.nextOriginal;
+                }
+            }
+            if(style.bilingual&&!c.original.empty()&&c.original!=c.plain)row.text+="\n"+c.original;
+        }
         return row;
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
@@ -96,7 +114,7 @@ public:
             {0,L"调度中心: 附近有巡逻车吗？",5,0xffd16a},
             {0,L"路人 A: 晚上一起去海边吗？",5,0x71ddff},
             {0,L"电台: 接下来请欣赏",3,0x82f1e7},
-            {0,L"歌曲名称\n♪ 沿着海岸一路向南 ♪",4,0x82f1e7}};
+            {0,L"歌曲名称\n沿着海岸一路向南",4,0x82f1e7}};
         auto line=samples[kind];
         // Music titles are part of the lyric presentation and remain visible
         // even when the three dialogue speaker labels are hidden.
@@ -153,6 +171,18 @@ public:
             if(i<3)labels[i]=GetPrivateProfileIntW(L"Display",(name+L"Speaker").c_str(),1,file.c_str())!=0;
             read(L"X",a.x,1,99);read(L"Y",a.y,1,99);read(L"Scale",a.scale,50,200);
             read(L"Align",a.align,0,2);read(L"Backdrop",a.backdrop,0,100);
+            int legacy=0;
+            read(L"MaxWidthPct",legacy,20,100);a.widthBP=legacy*100;
+            read(L"WidthBP",a.widthBP,0,10000);
+            read(L"XFine",a.xFine,-100,100);
+            read(L"TextOpacity",a.opacity,0,100);
+            int dual=0;read(L"Bilingual",dual,0,1);a.bilingual=dual!=0;
+            if(i==3){
+                int roll=0;read(L"Rolling",roll,0,1);a.rolling=roll!=0;
+                read(L"NextScale",a.nextScale,50,150);
+                read(L"NextOpacity",a.nextOpacity,0,100);
+            }
+            if(a.x*100+a.xFine<0||a.x*100+a.xFine>10000)a.xFine=0;
             int rawFont=a.type.slot;
             read(L"Font",rawFont,0,12);
             std::wstring slots;
@@ -191,6 +221,11 @@ public:
             put(L"Visible",categories[i]);
             if(i<3)put(L"Speaker",labels[i]);
             put(L"X",a.x);put(L"Y",a.y);put(L"Scale",a.scale);put(L"Align",a.align);put(L"Backdrop",a.backdrop);
+            put(L"WidthBP",a.widthBP);put(L"XFine",a.xFine);
+            put(L"TextOpacity",a.opacity);put(L"Bilingual",a.bilingual);
+            if(i==3){
+                put(L"Rolling",a.rolling);put(L"NextScale",a.nextScale);put(L"NextOpacity",a.nextOpacity);
+            }
             put(L"Font",a.type.slot);put(L"Weight",a.type.weight);
             put(L"Ink",a.type.ink);put(L"Outline",std::lround(a.type.outline*10.f));
             put(L"OutlineTenths",std::lround(a.type.outline*10.f));
@@ -225,6 +260,10 @@ public:
         std::lock_guard guard(lock);
         if(model.page!=panelModel.page){
             ++panelGeneration;
+            // Only an already painted panel may bridge a page transition.
+            // Repeated submissions must never extend the deadline.
+            const auto hidden=menu::Page::Hidden;
+            pageDeadline=panelPainted&&panelModel.page!=hidden&&model.page!=hidden?clockMs()+150:0;
             panelPainted=false;
         }
         panelModel=std::move(model);
@@ -237,6 +276,9 @@ public:
         return frame;
     }
     bool interactive()const{return registered&&panelPainted.load()&&ready();}
+    bool pendingPage()const{
+        return registered&&ready()&&clockMs()<pageDeadline.load();
+    }
     bool connected()const{return registered;}
     // Called by the script thread. The HUD thread only appends bounded
     // transitions, never writes files or calls into the recording subsystem.
@@ -256,12 +298,16 @@ public:
         }
         if(lost)trace.event("hud_overflow",{},0,lost);
     }
-    void publish(std::vector<Row> rows,uint64_t now,const std::unordered_set<std::string>* originals=nullptr){
+    void publish(std::vector<Row> rows,uint64_t now,const std::unordered_set<std::string>* originals=nullptr,
+                 bool lyricsResolved=false){
         std::erase_if(rows,[&](const Row& row){return row.until<=now;});
         // A delayed or temporarily incomplete script snapshot must not make a
         // sentence disappear before its own deadline. An exact original
         // subtitle, a mode switch or a replacement is an explicit change.
         for(const auto& old:current){
+            // A completed selection already includes any short lyric hold
+            // authorized by the source clock and receiver gate.
+            if(old.kind==3&&lyricsResolved)continue;
             if(originals&&!old.plain.empty()&&originals->contains(old.plain))continue;
             if(old.until<=now||!custom(old.kind)||std::any_of(rows.begin(),rows.end(),[&](const Row& row){
                 // A new winner replaces only its own broadcast lane.
@@ -313,6 +359,7 @@ public:
         std::lock_guard guard(renderLock);
         registered=false;failed=true;
         for(auto& layer:layers)layer.clear(canvas);
+        lyrics.clear(canvas);
         panelLayer.clear(canvas);
     }
 private:
@@ -358,6 +405,7 @@ private:
     // successful draw of the currently requested page permits capture.
     uint64_t panelGeneration{};
     std::atomic_bool panelPainted{};
+    std::atomic<uint64_t> pageDeadline{};
     std::atomic<uint64_t> drawRetryUntil{};
     std::atomic<uint64_t> beat{};
     bool registered{};
@@ -368,6 +416,7 @@ private:
     caption::CanvasApi canvas{};
     std::mutex renderLock;
     std::array<caption::Layer,4> layers;
+    caption::LyricGroup lyrics;
 
     menu::Surface panelLayer;
     menu::Model panelModel;
@@ -381,12 +430,12 @@ private:
                 !std::isfinite(draw->viewport_width)||!std::isfinite(draw->viewport_height)||
                 draw->viewport_width<320||draw->viewport_height<200||
                draw->viewport_width>32768||draw->viewport_height>32768){
-                self.panelPainted=false;return;
+                self.pageDeadline=0;self.panelPainted=false;return;
             }
             std::lock_guard guard(self.renderLock);
             if(!self.failed)self.render(*draw);
             self.drawRetryUntil=0;
-        }catch(...){self.panelPainted=false;self.drawRetryUntil=clockMs()+250;}
+        }catch(...){self.pageDeadline=0;self.panelPainted=false;self.drawRetryUntil=clockMs()+250;}
     }
     // Never access game objects or retain draw pointers across HUD callbacks.
     void render(const vise_draw_api_v1& draw){
@@ -406,7 +455,7 @@ private:
             if(panelRetryUntil.load()<=now)model=panelModel;
             cursor=pointer;
             if(pending.empty()&&editing<0&&model.page==menu::Page::Hidden){
-                frame={};updatePainted({},rows,now,false,0);
+                lyrics.stop();frame={};updatePainted({},rows,now,false,0);
                 // A retrying panel is only temporarily hidden.
                 if(panelModel.page==menu::Page::Hidden)hudIdle=true;
                 return;
@@ -422,7 +471,16 @@ private:
         unsigned faults=0;
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
-            for(int i=0;i<4;++i)lines[i].push_back(example(i,i==3||(model.showSpeaker&&model.labels[i])));
+            for(int i=0;i<4;++i){
+                auto line=example(i,i==3||(model.showSpeaker&&model.labels[i]));
+                if(i==3&&!model.showTitle){line.text.erase(0,line.prefix+1);line.prefix=0;}
+                if(style[i].bilingual){
+                    static constexpr const wchar_t* sample[]={L"Any units nearby?",L"Beach tonight?",L"Coming up next",L"South along the coast"};
+                    line.text+=L"\n";line.text+=sample[i];
+                }
+                if(i==3&&style[i].rolling)line.next=style[i].bilingual?L"沿途亮起灯光\nThe lights come on":L"沿途亮起灯光";
+                lines[i].push_back(std::move(line));
+            }
         }else for(auto& row:rows){
             int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
             if(n<=0)continue;
@@ -430,8 +488,17 @@ private:
             if(!MultiByteToWideChar(CP_UTF8,0,row.text.data(),int(row.text.size()),line.text.data(),n))continue;
             if(row.prefix&&row.prefix<=row.text.size())
                 line.prefix=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.prefix),nullptr,0);
+            line.track=row.track;line.station=row.station;line.cue=row.cue;
+            if(row.kind==3&&!row.next.empty()){
+                int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.next.data(),int(row.next.size()),nullptr,0);
+                if(length){
+                    line.next.resize(length);
+                    MultiByteToWideChar(CP_UTF8,0,row.next.data(),int(row.next.size()),line.next.data(),length);
+                }
+            }
             lines[row.kind].push_back(std::move(line));
         }
+        if(lines[3].size()!=1||!style[3].custom||!style[3].rolling)lyrics.stop();
         // Draw the selected lane last, without manufacturing any playback tickets.
         std::vector<caption::Box> occupied;
         for(int pass=0;pass<5;pass++){
@@ -439,7 +506,20 @@ private:
             if(i<0||(pass<4&&i==focus)||!style[i].custom)continue;
             if(lines[i].empty()){misses[i]=0;continue;}
             caption::Box box;
-            if(!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,focus<0?&occupied:nullptr)){
+            for(auto& line:lines[i]){
+                line.opacity=style[i].opacity;
+                if(!line.next.empty()){
+                    line.nextScale=style[i].nextScale;
+                    line.nextOpacity=style[i].nextOpacity;
+                }
+            }
+            bool drawn=false;
+            auto busy=focus<0?&occupied:nullptr;
+            if(i==3&&style[i].rolling&&lines[i].size()==1){
+                drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now);
+                if(!drawn)lyrics.clear(canvas);
+            }
+            if(!drawn&&!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy)){
                 // A lost texture must not disable the settings panel or other lanes.
                 faults|=1u<<i;
                 if(++misses[i]>=3)failedLanes.fetch_or(1u<<i);
@@ -449,8 +529,10 @@ private:
             if(focus<0)for(auto& line:lines[i])shown.push_back(line.token);
             if(focus<0)occupied.push_back(box);
             geometry.captions[i]=box;
-            if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w})for(float y:{box.y,box.y+box.h})
-                draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);
+            if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w}){
+                for(float y:{box.y,box.y+box.h})draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);
+                draw.draw_rect(draw.ctx,x-4,box.y+box.h/2-6,8,12,.3f,.9f,1,1,2);
+            }
         }
         if(model.page!=menu::Page::Hidden){
             try{
@@ -474,6 +556,7 @@ private:
         if(generation==panelGeneration){
             frame=std::move(geometry);
             panelPainted=panelOk&&model.page!=menu::Page::Recording;
+            pageDeadline=0;
         }
     }
 };

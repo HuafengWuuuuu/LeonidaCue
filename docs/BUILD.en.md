@@ -85,3 +85,9 @@ To build only the ASI with CMake, install CMake 3.20 or later and run the follow
 cmake -S . -B build/cmake -A x64 "-DVISE_DIR=D:\VISE\include"
 cmake --build build/cmake --config Release
 ```
+
+## Bilingual catalog
+
+`python scripts/catalog.py --pack <pack.zh-Hans.zip>` pairs each Chinese cue with its original in `catalog.bin`. The legacy Chinese section is followed by UTF-8 originals, offsets including the end position, original byte count, row count and the `LCORG02` marker. `catalog.version` covers the complete file. Older catalogs still display Chinese.
+
+Run `python scripts/originals.py <catalog.bin> <directory containing the four SQLite databases>` to compare both texts, audio IDs and timings. The upstream translation license excludes third-party originals. Verify redistribution rights before distributing a build containing them.
