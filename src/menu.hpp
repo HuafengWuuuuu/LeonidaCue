@@ -218,7 +218,7 @@ struct Painter {
                 text(16,310,568,38,L"当前使用游戏原生字体",white,18,1,true);
                 text(16,350,568,32,L"选择「自定义」后，可单独设置本类字幕的字体、字重、颜色和描边。",muted,15,1);
             }
-            text(16,506,568,30,m.note.empty()?(a.custom&&a.bilingual&&!m.hasOriginals?L"未载入匹配的原文库，游戏中仅显示中文":a.custom?L"拖动左右边调宽，四角调字号，框内移动。长句自动换行。":L"原生显示方式保留游戏内样式"):m.note,muted,14);
+            text(16,506,568,30,m.note.empty()?(a.custom&&a.bilingual&&!m.hasOriginals?L"当前字幕库仅含中文，请更新字幕库":a.custom?L"拖动左右边调宽，四角调字号，框内移动。长句自动换行。":L"原生显示方式保留游戏内样式"):m.note,muted,14);
             if(m.canUndo)button(16,540,64,L"撤销",Action::Undo);
             else text(16,540,64,34,L"撤销",muted,15,1);
             if(m.canRedo)button(86,540,64,L"重做",Action::Redo);

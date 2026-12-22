@@ -60,45 +60,48 @@ class Catalog {
     const char* pool{};
     P bytes{};
     U n{},rows{};
-    const unsigned char* source{};
-    const U* offsets{};
+    const unsigned char* offsets{};
     const char* originals{};
+    // The UTF-8 pool is variable length, so its trailing integers can be unaligned.
+    static U read32(const unsigned char* p){U v;memcpy(&v,p,sizeof v);return v;}
+    bool bindOriginals(){
+        // Earlier catalogs end with the Chinese pool. No second file is needed.
+        if(bytes<8||memcmp(pool+bytes-8,"LCORG02",8))return true;
+        const P indexBytes=(P(rows)+1)*sizeof(U);
+        if(bytes<=16+indexBytes)return false;
+        const auto footer=reinterpret_cast<const unsigned char*>(pool+bytes-16);
+        const U size=read32(footer);
+        if(read32(footer+4)!=rows||bytes<=16+indexBytes+size)return false;
+        const auto index=footer-indexBytes;
+        if(read32(index)!=0||read32(footer-4)!=size)return false;
+        U last=0;
+        for(P i=1;i<=rows;++i){
+            U end=read32(index+i*4);
+            if(end<last||end-last>4096)return false;
+            last=end;
+        }
+        bytes-=16+indexBytes+size;
+        const auto& tail=cues[rows-1];
+        if(P(tail.offset)+tail.size!=bytes)return false;
+        offsets=index;originals=pool+bytes;
+        return true;
+    }
     std::string original(U index)const{
-        if(!source||index>=rows)return {};
-        auto size=offsets[index+1]-offsets[index];
-        auto p=originals+offsets[index];
-        if(!size||size>4096||memchr(p,0,size)||!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,p,size,nullptr,0))return {};
+        if(!offsets||index>=rows)return {};
+        auto slot=offsets+P(index)*4;
+        auto begin=read32(slot),size=read32(slot+4)-begin;
+        auto p=originals+begin;
+        if(!size||memchr(p,0,size)||!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,p,size,nullptr,0))return {};
         return std::string(p,size);
     }
 public:
     Catalog()=default;
     bool loaded()const{return pool!=nullptr;}
     Catalog(const Catalog&)=delete;
-    ~Catalog(){if(view)UnmapViewOfFile(view);if(source)UnmapViewOfFile(source);}
-    bool hasOriginals()const{return source!=nullptr;}
-    // Optional local data, indexed by the verified catalog's exact row order.
-    bool openOriginals(const std::filesystem::path& path,std::string_view digest){
-        if(!loaded()||source||digest.size()!=64)return false;
-        HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
-        if(f==INVALID_HANDLE_VALUE)return false;
-        LARGE_INTEGER size{};
-        P start=76+4*(P(rows)+1);
-        HANDLE map=GetFileSizeEx(f,&size)&&P(size.QuadPart)>=start&&P(size.QuadPart)-start<=UINT32_MAX?
-            CreateFileMappingW(f,nullptr,PAGE_READONLY,0,0,nullptr):nullptr;
-        CloseHandle(f);
-        if(!map)return false;
-        auto p=static_cast<const unsigned char*>(MapViewOfFile(map,FILE_MAP_READ,0,0,0));
-        CloseHandle(map);
-        if(!p)return false;
-        auto index=reinterpret_cast<const U*>(p+76);
-        if(memcmp(p,"LCORG01",8)||memcmp(p+8,digest.data(),64)||memcmp(p+72,&rows,4)||
-           index[0]||index[rows]!=P(size.QuadPart)-start||!std::is_sorted(index,index+P(rows)+1)){
-            UnmapViewOfFile(p);return false;
-        }
-        source=p;offsets=index;originals=reinterpret_cast<const char*>(p+start);
-        return true;
-    }
+    ~Catalog(){if(view)UnmapViewOfFile(view);}
+    bool hasOriginals()const{return offsets!=nullptr;}
     bool open(const std::filesystem::path& path){
+        if(view)return false;
         HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         if(f==INVALID_HANDLE_VALUE)return false;
         LARGE_INTEGER size{};
@@ -113,6 +116,7 @@ public:
         if(!n||!rows||offset>=P(size.QuadPart))return false;
         entries=(const Entry*)(view+16);cues=(const Cue*)(entries+n);
         pool=(const char*)view+offset;bytes=size.QuadPart-offset;
+        if(!bindOriginals()){pool=nullptr;return false;}
         return true;
     }
     const Entry* lookup(const Key& key)const{

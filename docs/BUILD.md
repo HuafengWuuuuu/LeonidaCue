@@ -86,6 +86,8 @@ cmake -S . -B build/cmake -A x64 "-DVISE_DIR=D:\VISE\include"
 cmake --build build/cmake --config Release
 ```
 
-## 本地原文索引
+## 双语字幕库
 
-使用与当前映射完全匹配的四份 SQLite 数据库，在开发机执行 `python scripts/originals.py <catalog.bin 路径> <数据库目录>`。生成器逐行核对音频 ID、起止时间和中文后才在映射旁写入 `originals.bin`。游戏从同一目录读取该文件，检查映射摘要和行数。原文索引只供本地验证，发布包不包含第三方原文。
+运行 `python scripts/catalog.py --pack <pack.zh-Hans.zip>` 时，生成器将同一行的中文和原文写入一份 `catalog.bin`。文件保留原中文布局，尾部依次为原文、每行起始位置及终点、原文字节数、行数和 `LCORG02` 标记。配套 `catalog.version` 校验整个文件。旧库仍可显示中文。
+
+用 `python scripts/originals.py <catalog.bin> <四份 SQLite 所在目录>` 逐行核对两种文本、音频 ID 和时间轴。原文不在上游译文许可范围内，含第三方原文的构建对外分发前须另行核实权限。

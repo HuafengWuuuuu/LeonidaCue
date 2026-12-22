@@ -19,7 +19,7 @@ Leonida Cue 0.8.55 · 手动安装说明
        LeonidaAudioBridge.asi        Leonida Cue 插件
        LeonidaCue\
          LeonidaCue.ini              快捷键配置
-         catalog.bin                 字幕文本、时间轴和音频映射
+         catalog.bin                 中文、原文、时间轴和音频映射
          catalog.version             对应的版本与校验信息
          song-titles.tsv             歌名表
          fonts\
@@ -28,7 +28,7 @@ Leonida Cue 0.8.55 · 手动安装说明
        diagnostic.luau              界面和通知脚本
 
    catalog.bin 和 catalog.version 必须来自同一个发布包。缺失或校验失败时，退出
-   游戏并同时重新复制这两个文件。旧的 pack.zh-Hans.zip 不能替代它们。
+   游戏并同时重新复制这两个文件。升级时覆盖同名文件，无需另装原文库。
 4. 启动游戏并进入可操作场景。按主键盘上的等号键 = 打开设置面板，再按一次关闭。
    旧版默认 F11 已改为 =。已经自定义过按键的玩家，请使用自己的快捷键。
 

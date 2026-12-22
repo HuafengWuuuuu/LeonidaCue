@@ -1291,8 +1291,7 @@ int main(){
         assert(!lanes.hasRows());
     }
     {
-        const auto catalogPath=dir/L"sample.bin",sourcePath=dir/L"sample.orig";
-        std::string digest(64,'a');
+        const auto catalogPath=dir/L"sample.bin";
         auto write=[](std::ofstream& f,auto& value){f.write(reinterpret_cast<const char*>(&value),sizeof value);};
         cue::Entry e{};e.kind=3;e.count=3;
         {
@@ -1301,15 +1300,28 @@ int main(){
             f.write("LC080v1",8);write(f,total);write(f,e.count);write(f,e);
             cue::Cue rows[]={{100,300,0,4},{310,500,4,4},{5100,6500,8,4}};
             write(f,rows);f.write("s\0\0A" "s\0\0B" "s\0\0C",12);
-            std::ofstream g(sourcePath,std::ios::binary);
-            g.write("LCORG01",8);g<<digest;write(g,e.count);
-            uint32_t offsets[]={0,3,6,6};write(g,offsets);g<<"onetwo";
         }
         {
+            cue::Catalog old;cue::Choice line;
+            assert(old.open(catalogPath)&&!old.hasOriginals());
+            assert(old.resolve(e,100,line,true,true)&&line.original.empty()&&line.next=="B");
+        }
+        auto zhSize=fs::file_size(catalogPath);
+        auto append=[&](uint32_t end,uint32_t count,uint32_t size){
+            fs::resize_file(catalogPath,zhSize);
+            std::ofstream f(catalogPath,std::ios::binary|std::ios::app);
+            f<<"onetwo";
+            uint32_t offsets[]={0,end,6,6};write(f,offsets);write(f,size);write(f,count);f.write("LCORG02",8);
+        };
+        for(auto bad:{0,1,2,3}){
+            append(bad==0?7:3,bad==1?2:3,bad==2?0xffffffffu:bad==3?5:6);
+            cue::Catalog invalid;
+            assert(!invalid.open(catalogPath)&&!invalid.loaded()&&!invalid.hasOriginals());
+        }
+        append(3,3,6);
+        {
             cue::Catalog catalog;cue::Choice line;
-            assert(catalog.open(catalogPath)&&!catalog.openOriginals(sourcePath,std::string(64,'b')));
-            assert(catalog.resolve(e,100,line,true,true)&&line.original.empty()&&line.next=="B");
-            assert(catalog.openOriginals(sourcePath,digest));
+            assert(catalog.open(catalogPath)&&catalog.hasOriginals());
             assert(catalog.resolve(e,100,line,true,true)&&line.original=="one"&&line.nextOriginal=="two");
             assert(!catalog.resolve(e,99,line,true,true));
             assert(!catalog.resolve(e,305,line,true,false));
@@ -1327,8 +1339,8 @@ int main(){
                 e.kind=i;assert(catalog.resolve(e,100,line,true,true)&&line.original=="one"&&line.next.empty());
             }
         }
-        fs::remove(catalogPath);fs::remove(sourcePath);
-        std::cout<<"PASS optional originals, bilingual timing, next lyrics and gaps\n";
+        fs::remove(catalogPath);
+        std::cout<<"PASS single catalog, legacy Chinese, invalid offsets, bilingual timing, next lyrics and gaps\n";
     }
     press(Speaker);assert(d.showSpeaker);
     {

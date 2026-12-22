@@ -94,7 +94,6 @@ If the subtitle panel says it has released the mouse in LMB, close the launcher 
 ### Custom subtitles
 
 - **Bilingual subtitles** work only in **Custom** mode. For pedestrian dialogue, police radio, radio shows or lyrics, switch **Chinese only** (仅中文) to **Chinese and original** (中文与原文) and save. Each category is independent. The original appears below the Chinese line. Both native modes show Chinese only.
-- **Original text** is not bundled. If you have a matching `originals.bin`, place it beside `catalog.bin` in `plugins/LeonidaCue/`. Missing, mismatched or identical text leaves only the Chinese line.
 - **Position and width** — Drag inside the preview to move it, a corner to resize text or a side to adjust wrapping. Turn **Auto width** back on to fit the text. **Horizontal center** preserves the height.
 - **Style** — Adjust text opacity separately from background intensity. Undo and redo are available. During playback, overlapping subtitles can move apart without changing saved positions.
 
@@ -167,7 +166,7 @@ Internal source volume can differ from what you hear. Vehicles, explosions or ot
 
 ### Do I need a separate download?
 
-Both packages include Simplified Chinese. Bilingual subtitles also require a matching local original-text catalog.
+Both packages use a single `catalog.bin` for Chinese and original text. Older Chinese-only catalogs still work. Missing or identical originals leave just the Chinese line.
 
 ## Privacy and data
 

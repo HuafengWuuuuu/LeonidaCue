@@ -79,7 +79,6 @@ private:
         if(!(fields>>profile>>pack>>expected)||profile.rfind("1.0.2.1-",0)!=0||
            expected.size()!=64||!digest(binary,actual,stop)||_stricmp(expected.c_str(),actual.c_str())!=0)return 4;
         if(stop.stop_requested()||!target.open(catalog))return 10;
-        target.openOriginals(dir/L"originals.bin",actual);
         return 0;
     }
     std::atomic<U> result{1};

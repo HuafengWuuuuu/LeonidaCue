@@ -1,5 +1,4 @@
-"""The optional local companion file must never cross catalog versions."""
-import hashlib
+"""The two languages share one timestamp and audio ID."""
 import importlib.util
 from pathlib import Path
 import sqlite3
@@ -27,13 +26,18 @@ class TestOriginals(unittest.TestCase):
             data = b"A\0\0" + "同".encode("utf-8")
             catalog.write_bytes(struct.pack("<8sII", b"LC080v1", 1, 4) + bytes(80)
                                 + struct.pack("<IIII", 0, 1000, 0, len(data)) * 4 + data)
-            self.assertEqual(originals.build(catalog, base), (2, 4))
-            output = base / "originals.bin"
-            blob = output.read_bytes()
-            self.assertEqual(blob[8:72], hashlib.sha256(catalog.read_bytes()).hexdigest().encode())
-            self.assertEqual(struct.unpack_from("<6I", blob, 72), (4, 0, 3, 3, 3, 6))
-            self.assertEqual(blob[96:], b"onedos")
-            catalog.write_bytes(catalog.read_bytes()[:-1] + b"x")
+            chinese = catalog.read_bytes()
             with self.assertRaises(ValueError):
-                originals.build(catalog, base)
-            self.assertEqual(output.read_bytes(), blob)
+                originals.verify(catalog, base)
+            blob = chinese + b"onedos" + struct.pack("<7I8s", 0, 3, 3, 3, 6, 6, 4, b"LCORG02")
+            catalog.write_bytes(blob)
+            self.assertEqual(originals.verify(catalog, base), (2, 4))
+            for pos in (len(chinese) - 1, len(chinese), len(chinese) + 10, len(blob) - 1):
+                with self.subTest(position=pos):
+                    corrupt = bytearray(blob)
+                    corrupt[pos] ^= 1
+                    catalog.write_bytes(corrupt)
+                    with self.assertRaises(ValueError):
+                        originals.verify(catalog, base)
+                    self.assertEqual(catalog.read_bytes(), corrupt)
+            self.assertFalse((base / "originals.bin").exists())

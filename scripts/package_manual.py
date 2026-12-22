@@ -5,7 +5,7 @@ import argparse
 import shutil
 from pathlib import Path
 
-from common import PROJECT_ROOT, sha256
+from common import PROJECT_ROOT, verify_release_catalog
 
 
 def main() -> None:
@@ -21,9 +21,7 @@ def main() -> None:
                  "plugins/LeonidaCue/catalog.bin", "plugins/LeonidaCue/catalog.version"):
         if not (source / name).is_file() or not (source / name).stat().st_size:
             raise RuntimeError(f"missing or empty manual package file: {name}")
-    fields = (plugin / "catalog.version").read_text(encoding="utf-8").split()
-    if len(fields) != 3 or fields[2].upper() != sha256(plugin / "catalog.bin"):
-        raise RuntimeError("staged catalog does not match catalog.version")
+    verify_release_catalog(plugin)
     if not (source / "plugins/LeonidaAudioBridge.asi").is_file():
         raise RuntimeError(f"missing staged plugin: {source}")
     if not (source / "plugins/LeonidaCue/song-titles.tsv").is_file():
