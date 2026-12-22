@@ -39,7 +39,7 @@ internal sealed partial class Catalog {
         if(!File.Exists(zip))return valid?2:3;
         try {
             using(var file=File.OpenRead(zip)) {
-                if(Digest(file)!=PackHash){Log("Unsupported or damaged pack. Expected v1.2.0 Simplified Chinese.");return valid?4:5;}
+                if(Digest(file)!=PackHash){Log("Unsupported or damaged pack. Expected v1.3.0 Simplified Chinese.");return valid?4:5;}
                 if(valid)return 0;
                 string game;
                 int result=LocateGame(title,out game);
@@ -157,7 +157,7 @@ internal sealed partial class Catalog {
                 Log(names[k]+" assets "+ids[k].Count+" cumulative cues "+total);
             }
         }
-        Check(total==1263234,"Unexpected cue count");
+        Check(total==1264310,"Unexpected cue count");
         if(progress!=null)progress("正在关联游戏音频与台词  ·  5 / 6");
         Bind(archive);
         if(progress!=null)progress("正在生成并校验字幕映射表  ·  6 / 6");

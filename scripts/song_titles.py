@@ -9,7 +9,7 @@ from pathlib import Path
 
 from common import BUILD_DIR
 
-URL = "https://raw.githubusercontent.com/liusihang/GTAVI-LocalizationPlus-Translations/d671aac3bab43d956263611add5200e161d666d8/catalog/music/resource.json"
+URL = "https://raw.githubusercontent.com/liusihang/GTAVI-LocalizationPlus-Translations/0919b8ae717593753f43787afc7d8361c99b0d4d/catalog/music/resource.json"
 RAW_SHA256 = "137f88507ba91d3563dea79c6917096987697e91ac80def18a6963cadeb8cbd4"
 TABLE_SHA256 = "90fd77dfb034298e80750c9add182b80d29e3dab353168a18fb6d8214bae592b"
 

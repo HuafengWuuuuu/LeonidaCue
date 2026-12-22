@@ -44,9 +44,9 @@ Leonida Cue Native 的源代码由本项目贡献者以仓库根目录的 [MIT L
 
 ### GTAVI LocalizationPlus Translations
 
-发布包中的歌名表根据[上游曲目资料](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/d671aac3bab43d956263611add5200e161d666d8/catalog/music/resource.json)构建，并随安装器和手动包提供。仓库不包含上游字幕包。
+发布包中的歌名表根据[上游曲目资料](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/0919b8ae717593753f43787afc7d8361c99b0d4d/catalog/music/resource.json)构建，并随安装器和手动包提供。仓库不包含上游字幕包。
 
-简体中文译文和字幕时间轴由 [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 项目提供。仓库和发布包均不包含上游原始字幕压缩包。维护者使用该压缩包生成运行时字幕库（`catalog.bin` 和 `catalog.version`）。安装器和手动包均内置该字幕库，玩家无需另行下载。请遵循上游的 [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/main/LICENSE-TRANSLATIONS.md)。
+简体中文译文和字幕时间轴由 [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) 项目提供。仓库和发布包均不包含上游原始字幕压缩包。维护者使用该压缩包生成运行时字幕库（`catalog.bin` 和 `catalog.version`）。安装器和手动包均内置该字幕库，玩家无需另行下载。译文按 CC BY-SA 4.0 共享，发布包不含配套原文库。详见上游 [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.3.0/LICENSE-TRANSLATIONS.md)。
 
 ### 游戏、启动器和用户字体
 

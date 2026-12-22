@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,16 @@ import upstream
 
 
 class ReleaseInputTests(unittest.TestCase):
+    def test_installer_and_generator_use_the_same_release(self):
+        def constants(relative_path):
+            source = (upstream.lc.PROJECT / relative_path).read_text(encoding="utf-8")
+            return dict(re.findall(r'const string (PackHash|Profile)\s*=\s*"([^"]+)"', source))
+
+        generator = constants("src/catalog/GamePath.cs")
+        self.assertEqual(generator["PackHash"], upstream.PACK_SHA256)
+        self.assertTrue(generator["Profile"])
+        self.assertEqual(constants("installer/CatalogConstants.cs"), generator)
+
     def test_corrupt_pack_rejected(self):
         with self.assertRaises(ValueError):
             upstream.verify(io.BytesIO(b"not a release"))
