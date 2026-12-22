@@ -472,7 +472,7 @@ public:
     bool presenting(uint64_t token) const {return (contains(token)&&!own_->retiring)||display.presenting(token)||notifying(token);}
     // A single native row can carry independent timed lines. Keep order stable
     // across scans; rebuild only on membership change, never on clock updates.
-    void tick(std::vector<Ticket*>& options,cue::Trace& trace){
+    void tick(std::vector<Ticket*>& options,cue::Trace& trace,bool lyricsResolved=false){
         if(unavailable_)return;
         if(trace.now<retryAfter)return;
         bool first=!base_;
@@ -580,10 +580,14 @@ public:
                 if(!p->waiting)trace.event("queue_wait",c);
                 p->waiting=true;titleSkip("title_skip_queue");continue;
             }
-            if(c.position>=c.end||(p->deadline&&trace.now>=p->deadline)){
+            const bool rolling=c.rollingUntil&&customKind(c.kind)&&display.anchors[c.kind].rolling;
+            const auto boundary=rolling?c.rollingUntil:c.end;
+            if(c.position>=boundary||(p->deadline&&trace.now>=p->deadline)){
                 p->done=true;titleSkip("title_skip_expired");continue;
             }
-            auto end=trace.now+(c.end-c.position);
+            // The next lyric is selected by the source clock, never by a
+            // timer. Bound the last frame if the script stops ticking.
+            auto end=trace.now+(rolling?750u:boundary-c.position);
             if(p->deadline)end=std::min(end,p->deadline);
             // Only gate a new sentence. A decoder can hand off the last few
             // frames to a new ticket while the original toast is still alive.
@@ -666,7 +670,7 @@ public:
         // previous snapshot active: defer that token until the next retry.
         syncNotifications(std::move(noticeRows),options,originals,trace);
         std::erase_if(overlay,[&](const auto& row){return notifying(row.token);});
-        display.publish(std::move(overlay),trace.now,&originals);
+        display.publish(std::move(overlay),trace.now,&originals,lyricsResolved);
         for(auto p:options)if(p->line.kind>=2&&notifying(p->line.token))p->noticeSent=true;
         if(display.notification(1)){
             // Reserve the NPC slots for successfully dispatched toasts, even

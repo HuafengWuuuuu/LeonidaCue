@@ -1,0 +1,168 @@
+// Two different images in the same process, as in a VISE 0.9.7 shadow reload.
+// Only the test DLL exports the probe. No game process or audio hook is used.
+#ifdef LC_RELOAD_PROBE
+#define LC_TEST
+#include "bridge.cpp"
+#include <cassert>
+using namespace lc;
+
+struct FakeUI {
+    static void check(bool mode){
+        auto& live=rt->live;
+        assert(rt->testMode==mode&&live.initialized&&!live.disabled&&live.catalog.loaded());
+        assert(bool(live.trace.f)==mode&&live.thresholds[1].enabled&&live.thresholds[1].db==-37);
+        assert(!level::running);
+        level::running=true; // Feed the watch at the mixer boundary.
+        auto& ui=*live.ui;
+        ui.base_=live.base;
+        ui.display.anchors[1].mode(1);
+        auto mem=(B*)live.base;
+        auto map=[&](U at){assert(VirtualAlloc(mem+at,8,MEM_COMMIT,PAGE_READWRITE));};
+        map(ui.manager_rva);map(ui.next_id_rva);
+        alignas(16) static B manager[0x1000]{};
+        static U id=99;
+        auto put=[](B* p,auto value){memcpy(p,&value,sizeof value);};
+        put(mem+ui.manager_rva,P(manager));put(mem+ui.next_id_rva,123u);
+        put(manager+4,1u);put(manager+8,1u);put(manager+16,P(&id));put(manager+0x68,20u);
+
+        // Same mapped NPC as test_subtitles. Replay it twice without a reload.
+        const char* hex="41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055";
+        for(U node:{5u,6u}){
+            Frame f{};auto& key=f.id;
+            for(U k=0;k<40;++k)key.dir.bytes[k]=B(std::stoi(std::string(hex+k*2,2),nullptr,16));
+            key.ord=957;key.stream=318735329;key.length=493671;key.rate=48000;
+            key.size=86016;key.capacity=65536;f.source=f.enabled=true;
+            f.ms=live.trace.now;f.sample=key.rate/5;f.total=f.sample;
+            std::vector<Live::Ticket*> options;
+            Live::Radio r{101,201,18};
+            live.observe(node,f,false,18,r,options);assert(options.empty());
+            f.ms+=40;f.sample+=1000;f.total+=1000;
+            live.observe(node,f,false,18,r,options);assert(options.empty());
+            f.ms+=40;f.sample+=1000;f.total+=1000;f.head=2000;
+            live.observe(node,f,false,18,r,options);assert(options.size()==1);
+            auto& ticket=*options.front();
+            assert(ticket.line.kind==1);
+            auto poll=[&](int delta,float power){
+                live.trace.now+=delta;
+                if(power>=0)level::watches[node].batch.add(power,1,live.trace.now);
+                live.applyLevels(options);
+            };
+            live.trace.now=f.ms;
+            poll(0,-1);
+            assert(live.unknown==1&&live.levels[1]==-121&&ticket.quiet);
+            // Missing samples alone can allow unlocated NPC speech after 100 ms.
+            if(node==5){
+                for(int i=0;i<4;++i)poll(50,-1);
+                assert(live.unknown==1&&live.levels[1]==-121&&!ticket.quiet);
+            }else{
+                poll(20,0);
+                assert(live.measured==1&&live.levels[1]==-120&&ticket.quiet);
+            }
+            poll(20,0.01f);
+            assert(!ticket.quiet&&live.measured==1&&live.levels[1]==-20);
+            // A stale sample must disappear. Fresh input must restore the reading.
+            poll(150,-1);
+            assert(live.unknown==1&&live.levels[1]==-121);
+            poll(20,0.01f);
+            assert(live.measured==1&&live.levels[1]==-20&&!ticket.quiet);
+            ui.tick(options,live.trace);
+            assert(ui.presenting(ticket.line.token));
+            // Keep the decoder moving but invalidate one catalog key field.
+            // Once the previous notice expires, no new candidate means no reading.
+            const auto token=ticket.line.token;
+            ++f.id.size;
+            assert(!live.catalog.lookup(Live::key(f,false)));
+            for(int i=0;i<120;++i){
+                f.ms=live.trace.now+=50;
+                f.sample+=2400;f.total+=2400;f.head+=4800;
+                options.clear();
+                live.observe(node,f,false,18,r,options);
+                assert(options.empty());
+                live.applyLevels(options);
+                assert(!live.measured&&!live.unknown&&live.levels[1]==-121);
+                ui.tick(options,live.trace);
+            }
+            assert(!ui.presenting(token));
+        }
+    }
+};
+extern "C" __declspec(dllexport) void probe(int step,int mode){
+    _set_error_mode(_OUT_TO_STDERR);
+    if(step==0){assert(!rt&&!level::running);return;}
+    assert(rt);
+    if(step==1){
+        auto start=GetTickCount64();
+        while(!rt->bootstrap.ready()&&rt->bootstrap.status==1&&GetTickCount64()-start<180000)Sleep(10);
+        assert(rt->bootstrap.ready());
+    }else FakeUI::check(mode!=0);
+}
+#else
+#include <windows.h>
+#include <vise.h>
+#include <cassert>
+#include <cstdio>
+#include <string_view>
+
+int wmain(int argc,wchar_t** argv){
+    _set_error_mode(_OUT_TO_STDERR);
+    assert(argc==4);
+    const int mode=_wtoi(argv[1]);
+    static vise_tick_fn tick;
+    static int notices,clears;
+    static bool queried;
+    static void* mem=VirtualAlloc(nullptr,184995840,MEM_RESERVE,PAGE_READWRITE);
+    assert(mem);
+    vise_host_api_v1 api{};
+    api.size=sizeof api;api.abi_major=VISE_ABI_MAJOR;api.abi_minor=VISE_ABI_MINOR;
+    api.register_tick=[](void*,vise_tick_fn fn,void*,vise_handle_t* token){
+        assert(!tick);tick=fn;*token={42,1};return VISE_OK;
+    };
+    api.unregister_tick=[](void*,vise_handle_t token){
+        assert(tick&&token.id==42);tick=nullptr;return VISE_OK;
+    };
+    api.invoke_native=[](void*,uint64_t,vise_native_ctx_v1*){return VISE_ERR_UNAVAILABLE;};
+    api.emit_event=[](void*,vise_str_view_t name,vise_str_view_t payload,uint32_t){
+        if(std::string_view(name.data,name.len)=="leonida.caption.notification"){
+            const std::string_view json(payload.data,payload.len);
+            if(json.ends_with("\"items\":[]}")){++clears;return VISE_OK;}
+            assert(json.find("\"kind\":1,")!=std::string_view::npos);
+            ++notices;
+        }
+        return VISE_OK;
+    };
+    api.target_image=[](void*,vise_target_image_info_v1* image){
+        if(queried)return VISE_ERR_UNAVAILABLE;
+        queried=true;image->base_address=(uintptr_t)mem;image->image_size=184995840;
+        image->coff_timestamp=0x6af783d4;image->build={"1.0.2.1",7};return VISE_OK;
+    };
+    struct Copy {
+        HMODULE dll;
+        vise_plugin_entry_fn init;
+        vise_plugin_shutdown_fn stop;
+        void (*probe)(int,int);
+        explicit Copy(const wchar_t* path){
+            dll=LoadLibraryW(path);assert(dll);
+            init=(vise_plugin_entry_fn)GetProcAddress(dll,"vise_plugin_init");
+            stop=(vise_plugin_shutdown_fn)GetProcAddress(dll,"vise_plugin_shutdown");
+            probe=(void(*)(int,int))GetProcAddress(dll,"probe");
+            assert(init&&stop&&probe);
+        }
+    };
+    auto run=[&](Copy& copy){
+        queried=false;notices=clears=0;
+        vise_plugin_info_v1 info{};
+        copy.probe(0,mode);
+        assert(copy.init(&api,&info)==VISE_OK&&tick);
+        copy.probe(1,mode);
+        tick(nullptr,.016);assert(queried);
+        copy.probe(2,mode);assert(notices==2&&clears==2);
+    };
+    Copy first(argv[2]);run(first);
+    Copy next(argv[3]);assert(first.dll!=next.dll);
+    next.probe(0,mode);
+    first.stop(&api);assert(!tick);first.probe(0,mode);
+    run(next);
+    next.stop(&api);assert(!tick);next.probe(0,mode);
+    printf("PASS TestMode=%d cold/control=2 shadow/control=2 NPC notifications, missing, silent, fresh, stale, unmapped, recovery\n",mode);
+}
+#endif

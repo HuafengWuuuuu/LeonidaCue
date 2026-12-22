@@ -23,6 +23,9 @@ struct Choice {
     P token{};
     U kind{},cue{},position{},start{},end{},station{},track{};
     std::string id,text,plain;
+    std::string original,next,nextOriginal;
+    U rollingUntil{}; // Keep the original sung interval intact, including in diagnostics.
+    U displayEnd()const{return rollingUntil?rollingUntil:end;}
 };
 struct EventTap {
     virtual void push(const char*,const Choice&,U,P,P sampleMs=0)=0;
@@ -57,11 +60,44 @@ class Catalog {
     const char* pool{};
     P bytes{};
     U n{},rows{};
+    const unsigned char* source{};
+    const U* offsets{};
+    const char* originals{};
+    std::string original(U index)const{
+        if(!source||index>=rows)return {};
+        auto size=offsets[index+1]-offsets[index];
+        auto p=originals+offsets[index];
+        if(!size||size>4096||memchr(p,0,size)||!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,p,size,nullptr,0))return {};
+        return std::string(p,size);
+    }
 public:
     Catalog()=default;
     bool loaded()const{return pool!=nullptr;}
     Catalog(const Catalog&)=delete;
-    ~Catalog(){if(view)UnmapViewOfFile(view);}
+    ~Catalog(){if(view)UnmapViewOfFile(view);if(source)UnmapViewOfFile(source);}
+    bool hasOriginals()const{return source!=nullptr;}
+    // Optional local data, indexed by the verified catalog's exact row order.
+    bool openOriginals(const std::filesystem::path& path,std::string_view digest){
+        if(!loaded()||source||digest.size()!=64)return false;
+        HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        if(f==INVALID_HANDLE_VALUE)return false;
+        LARGE_INTEGER size{};
+        P start=76+4*(P(rows)+1);
+        HANDLE map=GetFileSizeEx(f,&size)&&P(size.QuadPart)>=start&&P(size.QuadPart)-start<=UINT32_MAX?
+            CreateFileMappingW(f,nullptr,PAGE_READONLY,0,0,nullptr):nullptr;
+        CloseHandle(f);
+        if(!map)return false;
+        auto p=static_cast<const unsigned char*>(MapViewOfFile(map,FILE_MAP_READ,0,0,0));
+        CloseHandle(map);
+        if(!p)return false;
+        auto index=reinterpret_cast<const U*>(p+76);
+        if(memcmp(p,"LCORG01",8)||memcmp(p+8,digest.data(),64)||memcmp(p+72,&rows,4)||
+           index[0]||index[rows]!=P(size.QuadPart)-start||!std::is_sorted(index,index+P(rows)+1)){
+            UnmapViewOfFile(p);return false;
+        }
+        source=p;offsets=index;originals=reinterpret_cast<const char*>(p+start);
+        return true;
+    }
     bool open(const std::filesystem::path& path){
         HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         if(f==INVALID_HANDLE_VALUE)return false;
@@ -89,12 +125,14 @@ public:
             if(p->kind!=e->kind||p->first!=e->first)return nullptr;
         return e;
     }
-    bool resolve(const Entry& e,U pos,Choice& out)const{
+    bool resolve(const Entry& e,U pos,Choice& out,bool bilingual=false,bool rolling=false,U trackEnd=0)const{
         auto first=cues+e.first;
         auto q=std::upper_bound(first,first+e.count,pos,[](U a,const Cue& b){return a<b.start;});
         if(q==first)return false;
         --q;
-        if(pos>=q->end||q->size>4096||P(q->offset)+q->size>bytes)return false;
+        rolling=rolling&&e.kind==3;
+        if((!rolling&&pos>=q->end)||(rolling&&trackEnd&&pos>=trackEnd)||
+           q->end<=q->start||q->size>4096||P(q->offset)+q->size>bytes)return false;
         std::string_view data(pool+q->offset,q->size);
         auto a=data.find('\0'),b=data.find('\0',a+1);
         if(a==std::string_view::npos||b==std::string_view::npos||b+1>=data.size())return false;
@@ -102,6 +140,21 @@ public:
         if(role=="instrumental")return false;
         out.plain=zh;out.id=data.substr(0,a);out.kind=e.kind;out.cue=U(q-cues);
         out.position=pos;out.start=q->start;out.end=q->end;
+        out.original=bilingual?original(out.cue):std::string{};
+        out.next.clear();out.nextOriginal.clear();
+        // Only a positive playback observation can select a lyric. Hold the
+        // last started cue through an interlude, including a long outro.
+        out.rollingUntil=rolling?(trackEnd?trackEnd:UINT32_MAX):0;
+        if(rolling&&q+1<first+e.count){
+            const auto& next=q[1];
+            if(next.start<out.rollingUntil){
+                out.rollingUntil=next.start;
+                Choice future;
+                if(resolve(e,next.start,future,bilingual,false)&&future.cue==out.cue+1&&future.id==out.id){
+                    out.next=std::move(future.plain);out.nextOriginal=std::move(future.original);
+                }
+            }
+        }
         if(e.kind==3)out.text="♪ "+zh+" ♪";
         else {
             if(role.empty())role=e.kind==2?"电台":e.kind?"路人":"警务语音";

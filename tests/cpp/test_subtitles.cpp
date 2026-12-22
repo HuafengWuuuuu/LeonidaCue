@@ -4,8 +4,10 @@
 #include <iostream>
 using namespace lc;
 struct FakeUI {
+    static void lyrics(B* mem);
     // Only fake creation/removal. Inspect the same native queue, ID table and text as production.
-    static void check(cue::Choice line){
+    static void check(Live& live,std::vector<Live::Ticket*>& options){
+        auto line=options.front()->line;
         {
             struct Tap:cue::EventTap{
                 std::vector<std::string> events;
@@ -35,16 +37,44 @@ struct FakeUI {
         U id=99;
         put(m+4,1u);put(m+8,1u);put(m+12,1u);put(m+16,P(&id));put(m+0x68,20u);
         cue::Trace log;log.open("build/subtitle_trace",100);assert(log.f);log.event("candidate",line);
-        NativeDialogue::Ticket t{line};std::vector<NativeDialogue::Ticket*> v{&t};
+        // Keep the observed NPC token through the meter and both manager states.
+        put(m+12,0u);
+        level::running=true;
+        live.trace.now=live.states.at(5).last;
+        live.applyLevels(options);
+        auto& meter=level::watches[5];
+        assert(meter.token==line.token);
+        assert(live.levels[1]==-121&&!live.measured&&live.unknown==1);
+        auto sample=[&](float power){
+            live.trace.now+=20;
+            meter.batch.add(power,level::hash("speech"),live.trace.now);
+            live.applyLevels(options);
+            assert(live.measured==1&&options.front()->line.token==line.token);
+        };
+        sample(1e-6f);
+        assert(options.front()->quiet&&live.suppressed==1);
+        ui.tick(options,log);assert(!ui.presenting(line.token));
+        sample(1e-2f);
+        assert(!options.front()->quiet&&!live.suppressed);
+        live.trace.now+=20;live.applyLevels(options);
+        assert(live.levels[1]==-121&&live.unknown==1&&!options.front()->quiet);
+        sample(0);assert(live.levels[1]==-120);
+        sample(1e-2f);assert(live.levels[1]==-20&&!options.front()->quiet);
+        std::cout<<"PASS NPC readout distinguishes no sample, silence and recovery\n";
+        level::running=false;
+        put(m+12,1u);
+        auto t=*options.front();std::vector<NativeDialogue::Ticket*> v{&t};
         ui.tick(v,log);assert(t.blocked&&t.done&&!ui.own_);
         put(m+12,0u);ui.tick(v,log);assert(!ui.own_);
-        t={line};ui.tick(v,log);assert(ui.own_&&ui.own_->id==123&&!ui.own_->seen);
+        lyrics(mem);
+        t=*options.front();ui.tick(v,log);assert(ui.own_&&ui.own_->id==123&&!ui.own_->seen);
         put(m+0x114,1u);put(m+0x120,123u);
         ui.tick(v,log);assert(!ui.own_->seen&&!t.blocked);
         id=123;put(m+0x114,0u);put(m+12,1u);put(m+0x58,1u);put(m+0x5c,1u);put(m+0x60,P(table));
         U h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;
         table[0]=h&127;put(table+16,id);put(table+48,P(line.text.data()));put(table+56,H(line.text.size()));
-        ui.tick(v,log);assert(ui.own_->seen);
+        ui.tick(v,log);assert(ui.own_->seen&&ui.confirmed(line.token));
+        std::cout<<"PASS mapped NPC meter rejection, native priority and confirmed display\n";
         // A consistent native snapshot can briefly omit the owned record while
         // the game's subtitle table is rebuilt. The existing line must survive
         // that gap instead of being removed and re-added.
@@ -66,13 +96,16 @@ struct FakeUI {
             };
             NativeDialogue notices(&api);notices.base_=P(mem);
             notices.display.anchors[2].notification=notices.display.anchors[3].notification=true;
+            notices.display.anchors[3].widthBP=2000;
             cue::Trace clock;clock.now=123456789;
             NativeDialogue::Ticket song{line},radio{line};
             song.line.kind=3;song.line.token=150;song.line.position=69443;song.line.end=72580;
+            song.line.text="♪ "+std::string(160,'W')+" ♪";
             radio.line.kind=2;radio.line.token=126;radio.line.position=202;radio.line.end=2280;
             std::vector<NativeDialogue::Ticket*> opts{&song};
             notices.tick(opts,clock);
             assert(!notices.own_&&notices.presenting(150)&&packets.size()==1);
+            assert(packets.back().find(song.line.text)!=std::string::npos);
             assert(packets.back().find("\"remainingMs\":3137")!=std::string::npos);
             clock.now+=100;notices.tick(opts,clock);
             assert(packets.size()==1); // same line, no countdown resubmission
@@ -215,6 +248,7 @@ struct FakeUI {
         }
         {
             NativeDialogue split(nullptr);split.base_=P(mem);
+            for(auto& a:split.display.anchors)a.widthBP=2000;
             split.display.anchors[1].custom=true;
             split.display.anchors[3].custom=true;
             NativeDialogue::Ticket npc{line},song{line},radio{line},copy{line};
@@ -223,14 +257,14 @@ struct FakeUI {
             assert(CaptionDisplay::readable(npc.line)=="路人: 你好");
             song.line.kind=3;song.line.token=802;song.line.id="song";song.line.text="♪ 晚安 ♪";
             song.line.end=song.line.position+200;
-            radio.line.kind=2;radio.line.token=803;radio.line.id="radio";radio.line.text="广播";
+            radio.line.kind=2;radio.line.token=803;radio.line.id="radio";radio.line.text="广播"+std::string(160,'X');
             radio.line.end=radio.line.position+900;
             copy=npc;copy.line.token=804;
             std::vector<NativeDialogue::Ticket*> opts{&npc,&song,&radio,&copy};
             auto start=log.now;
             split.tick(opts,log);
             assert(split.confirmed(801)&&split.confirmed(802)&&!split.presenting(804));
-            assert(split.own_&&split.own_->text=="广播"&&split.own_->end_us==int64_t(start+900)*1000);
+            assert(split.own_&&split.own_->text==radio.line.text&&split.own_->end_us==int64_t(start+900)*1000);
             assert(split.submitted.size()==1&&!split.display.presenting(803));
             log.now+=40;opts.clear();split.tick(opts,log);
             // A missing intermediate option does not hide an active custom
@@ -241,6 +275,18 @@ struct FakeUI {
             song.deadline=0;opts={&song};only.tick(opts,log);
             assert(!only.own_&&only.confirmed(802));
             log.now+=200;only.tick(opts,log);assert(!only.presenting(802)&&song.done);
+            NativeDialogue rolling(nullptr);rolling.base_=P(mem);
+            auto& style=rolling.display.anchors[3];style.custom=style.rolling=true;
+            NativeDialogue::Ticket gap{};
+            gap.line=song.line;gap.line.end=200;gap.line.rollingUntil=10000;gap.line.position=8200;
+            gap.line.next="早安";gap.line.token=805;
+            opts={&gap};rolling.tick(opts,log,true);
+            assert(rolling.confirmed(805)&&gap.deadline==log.now+750);
+            log.now+=35;opts.clear();rolling.tick(opts,log,true);
+            assert(!rolling.presenting(805));
+            style.rolling=false;gap.deadline=0;opts={&gap};rolling.tick(opts,log,true);
+            assert(!rolling.presenting(805));
+            std::cout<<"PASS rolling interlude stops on source loss and single mode keeps original expiry\n";
             std::cout<<"PASS mixed native/custom routing, duplicate rejection, CJK, detached NPC and expiry\n";
         }
         // Suppressed lines never acquire a ticket in the game queue.
@@ -442,12 +488,179 @@ struct FakeUI {
         VirtualFree(mem,0,MEM_RELEASE);
     }
 };
+void FakeUI::lyrics(B* mem){
+    // One stereo source in the simulated image. Use the real scan, pause,
+    // catalog, selection and display paths. Supply station and meter snapshots.
+    Live live;live.base=P(mem);
+    assert(live.catalog.open("build/catalog.bin"));
+    live.ui=std::make_unique<NativeDialogue>(nullptr);
+    auto& ui=*live.ui;ui.base_=live.base;
+    ui.display.anchors[3].custom=ui.display.anchors[2].custom=true;
+    auto map=[&](U at,U size){assert(VirtualAlloc(mem+at,size,MEM_COMMIT,PAGE_READWRITE));};
+    auto put=[](B* p,auto v){memcpy(p,&v,sizeof v);};
+    B node[512]{},banks[16]{},resource[80]{},fmt[32]{},header[16]{},stream[8]{};
+    constexpr U control=13,length=28911370;
+    constexpr U status=0x1660+0x3030+0x468*control+0x460;
+    B mixer[status+4]{};mixer[status]=1;
+    map(0x9af29f8,sizeof(Pool));put(mem+0x9af29f8,Pool{P(node),1,sizeof node});
+    map(0x9aeb630,0xaa8+2048);B& active=mem[0x9aeb630];
+    map(0xa924088,8);put(mem+0xa924088,P(mixer));
+    map(0xa9246e8,8);put(mem+0xa9246e8,P(banks));
+    put(node,live.base+0x65f4e20);put(node+0x34,H(control));node[0x37]=255;
+    put(node+0x60,P(123));put(node+0x6a,H(1));put(node+0x70,P(fmt));
+    put(node+0x78,H(2));put(node+0xbc,H(48000));put(node+0xd8,length);
+    put(fmt,length);put(fmt+8,H(48000));fmt[28]=11;fmt[29]=2;
+    put(banks+8,P(resource));put(resource+0x30,P(header));put(resource+0x40,P(stream));
+    put(header,0x54414441u);header[6]=0x25;put(header+8,2u);put(stream+4,49522517u);
+    auto& slot=live.slots[control];
+    slot.queried=true;
+    auto& r=slot.data;
+    level::running=true;
+    std::vector<Live::Ticket*> options;
+    P now=1000;
+    auto step=[&](U dt,float power=.01f,bool consume=true,U distance=100){
+        now+=dt;live.trace.now=now;r.ms+=dt;
+        if(consume)put(node+0xac,r.ms*96);
+        options.clear();live.scan(options);live.retainProgram(options);
+        auto& s=live.states.at(0);
+        s.range={distance,1,0,1};s.rangeAt=now;s.rangeControl=control;s.rangeStation=s.station;
+        live.nextRange=now+100;
+        if(power>=0)level::watches[0].batch.add(power,1,now);
+        live.applyLevels(options,{1,0});
+        ui.tick(options,live.trace,/*lyricsResolved=*/true);
+        assert(!live.failures);
+    };
+    auto start=[&](U pos=46000){
+        live.states.clear();live.focus={};live.leaders={NA,NA};
+        ui.display.clear();active=1;mixer[status+2]=0;
+        slot.object=1;r={4086899508u,476030366,control,pos-100,301160};
+        step(50);step(50);step(50);
+        auto& t=live.states.at(0).ticket;
+        assert(t.line.position==pos+50&&t.line.kind==3&&ui.confirmed(t.line.token));
+        return t.line.token;
+    };
+    auto token=start();
+    ui.display.publish({{99999,now+5000,2,"news"}},now);
+    slot.object=0;step(50);
+    assert(options.empty()&&ui.presenting(99999));
+    assert(!ui.presenting(token));
+    for(int i=0;i<310;++i){step(50);assert(options.empty());}
+    assert(!ui.display.hasRows());
+    token=start();++r.station;step(50);
+    assert(options.empty()&&!ui.presenting(token));
+    token=start();++r.track;step(50);
+    assert(options.empty()&&!ui.presenting(token));
+    token=start();mixer[status+2]=1;step(50);
+    assert(!live.states.at(0).advanced&&options.empty()&&!ui.presenting(token));
+    mixer[status+2]=0;step(50);assert(ui.presenting(token));
+
+    token=start();active=0;step(100);step(45);
+    assert(options.size()==1&&ui.presenting(token)&&options.front()->line.position==r.ms);
+    step(20);assert(options.empty()&&!ui.presenting(token));
+    step(50);assert(options.empty()&&!ui.presenting(token));
+    token=start(300500);
+    for(int i=0;i<9;++i)step(50);
+    assert(r.ms==301000&&options.empty()&&!ui.presenting(token));
+
+    // Real catalog. An 11.5 second gap between the first two sung lines
+    // must keep one ticket, not repeatedly hide and re-submit the title.
+    ui.display.anchors[3].rolling=true;
+    token=start(49000);
+    auto upcoming=live.states.at(0).ticket.line.next;
+    assert(!upcoming.empty());
+    while(r.ms<60950){
+        step(50);
+        assert(ui.confirmed(token)&&live.states.at(0).ticket.line.token==token);
+    }
+    step(50);
+    auto advanced=live.states.at(0).ticket.line;
+    assert(r.ms==61000&&advanced.plain==upcoming&&advanced.token!=token);
+    assert(ui.confirmed(advanced.token)&&!ui.presenting(token));
+    token=start(54000);slot.object=0;step(50);
+    assert(options.empty()&&!ui.presenting(token));
+    token=start(54000);++r.track;step(50);
+    assert(options.empty()&&!ui.presenting(token));
+    token=start(300500);
+    while(r.ms<301150){step(50);assert(ui.confirmed(token));}
+    step(50);assert(!ui.presenting(token));
+    ui.display.anchors[3].rolling=false;
+    token=start(49000);
+    while(r.ms<49500)step(50);
+    assert(!ui.presenting(token));
+    std::cout<<"PASS rolling song 11.5s gap, transition, retune, outro, actual end and single-line expiry\n";
+
+    // Same station outside the car. Keep audible lyrics across a text gap,
+    // then lose the receiver send, recover and fall below the distance limit.
+    token=start();
+    for(int i=0;i<300;++i)step(50,.01f,true,500);
+    auto next=live.states.at(0).ticket.line.token;
+    assert(next!=token&&ui.confirmed(next)&&!ui.presenting(token));
+    step(60,-1);step(60,-1);assert(ui.presenting(next));
+    step(20,-1);assert(!ui.presenting(next));
+    step(50,.01f,false);assert(options.empty()&&!ui.presenting(next));
+    step(50);assert(ui.presenting(next));
+    for(int i=0;i<20;++i)step(50,.000001f,true,1000);
+    assert(ui.presenting(next));
+    step(50,.000001f,true,1000);assert(!ui.presenting(next));
+
+    // With a silent receiver the station and samples may still be advancing.
+    token=start();
+    for(int i=0;i<21;++i)step(50,0);
+    assert(!ui.presenting(token));
+    while(r.ms<61050)step(50,0);
+    assert(options.size()==1&&options.front()->quiet&&options.front()->line.token!=token);
+    assert(!ui.display.hasRows());
+
+    // Station time alone must not start a lyric when the decoder stalls.
+    start();
+    while(r.ms<60950)step(50);
+    auto before=live.serial;
+    step(50,.01f,false);
+    assert(options.empty()&&live.serial==before&&!ui.display.hasRows());
+    step(50);assert(live.serial>before&&ui.confirmed(live.serial));
+    level::running=false;
+    std::cout<<"PASS lyric stop, replacement, pause, end, receiver gaps and outdoor playback\n";
+}
 static Frame frame(const char* hex,U i,U h,U n,U r,U z){
     Frame f{};auto& id=f.id;
     for(U k=0;k<40;++k)id.dir.bytes[k]=B(std::stoi(std::string(hex+k*2,2),nullptr,16));
     id.ord=H(i);id.stream=h;id.length=n;id.rate=H(r);id.size=z;
     id.capacity=65536;f.ms=1000;f.source=f.enabled=true;
     return f;
+}
+static void checkRejectedSpeech(Live& live,Frame npc){
+    auto reject=[&](Frame f){
+        assert(!live.catalog.lookup(Live::key(f,false)));
+        std::vector<Live::Ticket*> opts;
+        live.states.erase(5);
+        live.observe(5,f,false,18,{},opts);
+        auto old=f;
+        f.ms+=40;f.sample+=1000;f.total+=1000;f.head+=2000;
+        assert(!strcmp(classify(&old,f),"read"));
+        live.observe(5,f,false,18,{},opts);
+        assert(opts.empty()&&!live.states.at(5).match&&!live.states.at(5).ticket.line.token);
+    };
+    ++npc.id.size;
+    reject(npc);
+    // Locate a real shared key without embedding any catalog rows.
+    std::ifstream file("build/catalog.bin",std::ios::binary);
+    U count{};
+    file.seekg(8);file.read(reinterpret_cast<char*>(&count),sizeof count);
+    file.seekg(16);
+    cue::Entry prev{},entry{};
+    for(U i=0;i<count;++i,prev=entry){
+        assert(file.read(reinterpret_cast<char*>(&entry),sizeof entry));
+        auto& k=entry.key;
+        if(!i||prev.key!=k||prev.kind+entry.kind!=1||k.layout!=2||k.samples<=1000)continue;
+        auto& id=npc.id;
+        memcpy(id.dir.bytes.data(),k.dir,sizeof k.dir);
+        id.ord=H(k.ordinal);id.stream=k.stream;id.length=k.samples;id.rate=H(k.rate);id.size=k.extent;
+        assert(Live::key(npc,false)==k);
+        reject(npc);
+        std::cout<<"PASS advancing speech with unknown and shared police/NPC keys\n";
+        return;
+    }
+    assert(false&&"Expected a shared police/NPC key in the test catalog");
 }
 // 0.8.1 session, node 152 generation 8453. These are control values only.
 static void outputReturn(Live& live,bool previouslyVisible){
@@ -649,6 +862,19 @@ static void worldReplay(Live& live,const char* file){
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
     if((argc==3 && std::string_view(argv[1])=="setup") || (argc==4 && std::string_view(argv[1])=="run")){
+        struct Target {bool available=true,supported=false;} target;
+        vise_host_api_v1 api{};
+        api.ctx=&target;
+        api.target_image=[](void* p,vise_target_image_info_v1* t)->vise_status_t{
+            auto& target=*static_cast<Target*>(p);
+            if(!target.available)return VISE_ERR_UNAVAILABLE;
+            t->base_address=0x140000000;t->image_size=184995840;t->coff_timestamp=0x6af783d4;
+            t->build=sv(target.supported?"1.0.2.1":"1.0.2.2");
+            return VISE_OK;
+        };
+        api.invoke_native=[](void*,uint64_t,vise_native_ctx_v1*){return VISE_ERR_UNAVAILABLE;};
+        host=&api;
+        api.log=[](void*,vise_log_level_t,vise_str_view_t){};
         Runtime r;r.root=fs::absolute(argv[argc-1]);r.configure();
         assert(!r.testMode);
         auto path=r.root/L"plugins/LeonidaCue/Display.ini";
@@ -671,16 +897,41 @@ int main(int argc,char** argv){
         r.bootstrap.start(r.root,r.live.catalog);
         assert(r.bootstrap.status==1);
         r.bootstrap.start(r.root,r.live.catalog); // no second worker
-        bool ready=false;
+        auto note=[&](){
+            r.panel=true;
+            auto text=r.panelModel("ready").note;
+            r.panel=false;
+            return text;
+        };
+        r.tick();
+        assert(note().find(L"1.0.2.1")!=std::wstring::npos);
         auto start=GetTickCount64();
         do {
-            ready=r.bootstrap.ready();
+            r.tick();
             if(r.bootstrap.status!=1)break;
             Sleep(10);
         }while(GetTickCount64()-start<180000);
-        assert(r.bootstrap.status!=1);
+        assert(r.bootstrap.status!=1&&!r.live.initialized);
+        bool ready=r.bootstrap.status==0;
         assert(ready==r.bootstrap.ready());
         assert(ready==r.live.catalog.loaded());
+        target.available=false;r.tick();
+        assert(note().find(L"等待")!=std::wstring::npos&&!r.live.initialized);
+        target.available=target.supported=true;r.tick();
+        assert(r.live.initialized==ready);
+        if(!ready)assert(note()==catalogMessage(r.bootstrap.status));
+        else assert(note().find(L"1.0.2.1")==std::wstring::npos);
+        if(ready){
+            assert(note().find(L"跳过轻声过滤")!=std::wstring::npos);
+            r.live.levels[1]=-20;
+            target.available=false;r.tick();
+            assert(r.live.levels[1]==-121&&note().find(L"等待")!=std::wstring::npos);
+            target.available=true;r.tick();
+            assert(r.live.catalog.loaded()&&r.targetState=="ready");
+        }
+        target.supported=false;r.tick();
+        assert(note().find(L"1.0.2.1")!=std::wstring::npos);
+        host=nullptr;
         assert(!r.session&&!r.rec&&!r.live.trace.f);
         std::cout<<"setup status "<<r.bootstrap.status<<" ready "<<ready<<std::endl;
         return int(r.bootstrap.status);
@@ -696,6 +947,7 @@ int main(int argc,char** argv){
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);
     std::vector<NativeDialogue::Ticket*> opts;
+    checkRejectedSpeech(live,npc);
     for(auto f:{npc,police,radio}){
         Live::Radio r{101,201,18};opts.clear();
         auto e=live.catalog.lookup(Live::key(f,false));assert(e);
@@ -710,7 +962,11 @@ int main(int argc,char** argv){
         std::cout<<line.id<<" "<<line.text<<std::endl;
         assert(line.kind==(f.id.ord==957?1:f.id.ord==307?0:2));
         if(line.kind==1){
-            FakeUI::check(line);
+            cue::Choice boundary;
+            assert(live.catalog.resolve(*e,line.start,boundary)&&boundary.cue==line.cue);
+            assert(live.catalog.resolve(*e,line.end-1,boundary)&&boundary.cue==line.cue);
+            assert(!live.catalog.resolve(*e,line.end,boundary)||boundary.cue!=line.cue);
+            FakeUI::check(live,opts);
             auto token=line.token;
             f.id.decoder=123;
             opts.clear();f.ms+=55;f.sample+=2400;f.total+=2400;f.head+=4800;

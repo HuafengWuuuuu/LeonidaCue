@@ -79,12 +79,24 @@ def test():
     assert show(panel=0,chinese=1,audio=2) == ""
     assert "Recording 42s" in show(panel=0,audio=2,audioTime=42)
     assert show(panel=0,testMode=0,audio=2)==""
-    assert "HUD unavailable" in show(panel=1)
-    assert "HUD unavailable" in show(panel=1,testMode=0,panelUnavailable=1)
-    assert show(panel=1,testMode=0,panelUnavailable=0)==""
-    assert show(panel=0,testMode=0,panelUnavailable=1)==""
-    assert show(panel=1,testMode=0,panelUnavailable=1,chinese=1)==""
-    assert "Subtitle status 3" in show(panel=1,catalog=3)
+    for mode in (0, 1):
+        # Opening or changing pages clears chinese until the next HUD draw.
+        assert show(panel=1,testMode=mode,hudReady=1,chinese=0,panelUnavailable=0)==""
+        assert show(panel=1,testMode=mode,hudReady=0,panelUnavailable=0)==""
+        warning=show(panel=1,testMode=mode,panelUnavailable=1,catalog=3)
+        assert "HUD unavailable" in warning and "Subtitle status 3" in warning
+        assert "font" not in warning.lower()
+        assert show(panel=0,testMode=mode,panelUnavailable=1)==""
+        assert show(panel=1,testMode=mode,panelUnavailable=1,chinese=1)==""
+    for audio in (1,2,3):
+        assert show(panel=1,audio=audio,audioTime=42)=="Recording 42s"
+        assert show(panel=0,audio=audio,audioTime=42)=="Recording 42s"
+        assert "Recording 42s" in show(panel=1,audio=audio,audioTime=42,panelUnavailable=1)
+    assert show(panel=0,audio=4)==""
+    assert "Requires 1.0.2.1" in show(panel=1, panelUnavailable=1, target="unsupported", catalog=0)
+    assert "Waiting for VISE" in show(panel=1, panelUnavailable=1, target="waiting", catalog=0)
+    assert "Requires" not in show(panel=1, panelUnavailable=1, target="ready", catalog=0)
+    assert show(panel=1, panelUnavailable=0, target="unsupported")==""
     print("PASS graphical HUD event handoff and unavailable canvas fallback")
 
 

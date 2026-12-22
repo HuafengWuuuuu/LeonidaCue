@@ -9,15 +9,27 @@ namespace menu {
 using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
     Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner,Speaker,
-    FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle};
+    FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity};
 enum class Page {Hidden,Levels,Editor,Tools,Recording};
 struct Model {
     Page page{};
     int selected{};
-    bool enabled{},testing{},capturing{},recording{},mouse{},canUndo{},canRedo{};
-    bool showSpeaker{true},showTitle{true};
+    bool testing{},capturing{},recording{},mouse{},canUndo{},canRedo{};
+    bool showSpeaker{true},showTitle{true},hasOriginals{};
     std::array<int,4> threshold{},level{};
-    std::array<bool,4> categories{};
+    std::array<bool,4> categories{},filtered{};
+    int filterCount()const{return int(std::count(filtered.begin(),filtered.end(),true));}
+    const wchar_t* filterLabel()const{
+        int count=filterCount();
+        return count==4?L"已开启":count?L"部分开启":L"已关闭";
+    }
+    enum class Reading {Off,Missing,Silent,Quiet,Audible};
+    Reading reading(int i)const{
+        if(!filtered[i])return Reading::Off;
+        if(level[i]<-120)return Reading::Missing;
+        if(level[i]==-120)return Reading::Silent;
+        return level[i]<threshold[i]?Reading::Quiet:Reading::Audible;
+    }
     std::array<bool,3> labels{};
     caption::Anchor style;
     std::wstring note,diagnostics,fontLabel;
@@ -48,6 +60,11 @@ struct Frame {
             auto b=captions[i];
             if(!b.w)continue;
             if(i==selected){
+                // Reserve the middle even when a one-line box is short.
+                if(std::abs(y-b.y-b.h/2)<=std::max(5.f,b.h/2-8)){
+                    if(std::abs(x-b.x)<=10)return {b,Action::WidthLeft,i};
+                    if(std::abs(x-b.x-b.w)<=10)return {b,Action::WidthRight,i};
+                }
                 for(float u:{b.x,b.x+b.w})for(float v:{b.y,b.y+b.h})
                     if(std::abs(x-u)<=11&&std::abs(y-v)<=11)return {b,Action::Corner,i};
             }
@@ -62,7 +79,7 @@ inline constexpr float panelWidth=600.f;
 inline int height(Page p){
     switch(p){
         case Page::Levels:return 458;
-        case Page::Editor:return 560;
+        case Page::Editor:return 588;
         case Page::Recording:return 54;
         default:return 460;
     }
@@ -120,6 +137,18 @@ struct Painter {
         rect(pos-2,y-7,4,14,c,0);
         hits.push_back({{x,y-13,w,26},a,i});
     }
+    void soundStatus(float y,Model::Reading state,unsigned fg){
+        using enum Model::Reading;
+        const wchar_t* label=L"";
+        switch(state){
+            case Off:label=L"过滤已关";break;
+            case Missing:label=L"未测到音量";break;
+            case Silent:label=L"当前静音";break;
+            case Quiet:label=L"声音太小";break;
+            case Audible:label=L"音量达标";break;
+        }
+        text(188,y+3,96,26,label,fg,15,1);
+    }
     void paint(const Model& m){
         int h=height(m.page);
         rect(0,0,panelWidth,float(h),base,6);
@@ -144,8 +173,13 @@ struct Painter {
             slide(105,211,393,(a.scale-50)/150.f,Action::Scale);
             text(510,194,74,34,std::format(L"{}%",a.scale),white,16,2);
             text(16,228,86,34,L"背景强度",muted);
-            slide(105,245,393,a.backdrop/100.f,Action::Backdrop);
-            text(510,228,74,34,std::format(L"{}%",a.backdrop),white,16,2);
+            slide(105,245,124,a.backdrop/100.f,Action::Backdrop);
+            text(230,228,60,34,std::format(L"{}%",a.backdrop),white,15,2);
+            if(a.custom){
+                text(301,228,100,34,L"文字不透明度",muted,15);
+                slide(406,245,115,a.opacity/100.f,Action::Opacity);
+                text(524,228,60,34,std::format(L"{}%",a.opacity),white,15,2);
+            }
             rect(16,267,568,1,0x60ffffff);
             if(a.custom){
                 text(16,276,80,34,L"字体",muted);
@@ -166,31 +200,46 @@ struct Painter {
                     if(i==a.type.ink)text(x,396,54,34,L"✓",ink,18,1,true);
                     hits.push_back({{x,396,54,34},Action::InkColor,i});
                 }
+                button(16,436,140,a.widthBP?L"自动宽度  关":L"自动宽度  开",Action::AutoWidth,0,!a.widthBP);
+                button(164,436,112,L"水平居中",Action::CenterX);
+                button(284,436,146,a.bilingual?L"中文与原文":L"仅中文",Action::Bilingual,0,a.bilingual);
+                if(m.selected==3){
+                    button(438,436,146,a.rolling?L"滚动歌词  开":L"滚动歌词  关",Action::Rolling,0,a.rolling);
+                    if(a.rolling){
+                        text(16,474,90,34,L"下句字号",muted,15);
+                        slide(105,491,124,(a.nextScale-50)/100.f,Action::NextScale);
+                        text(230,474,60,34,std::format(L"{}%",a.nextScale),white,15,2);
+                        text(301,474,107,34,L"下句不透明度",muted,15);
+                        slide(406,491,115,a.nextOpacity/100.f,Action::NextOpacity);
+                        text(524,474,60,34,std::format(L"{}%",a.nextOpacity),white,15,2);
+                    }
+                }
             }else{
                 text(16,310,568,38,L"当前使用游戏原生字体",white,18,1,true);
                 text(16,350,568,32,L"选择「自定义」后，可单独设置本类字幕的字体、字重、颜色和描边。",muted,15,1);
             }
-            text(16,432,568,30,m.note.empty()?(a.custom?L"拖动字幕调整位置，拖动选框四角缩放":L"原生显示方式保留游戏内样式"):m.note,muted,14);
-            if(m.canUndo)button(16,500,64,L"撤销",Action::Undo);
-            else text(16,500,64,34,L"撤销",muted,15,1);
-            if(m.canRedo)button(86,500,64,L"重做",Action::Redo);
-            else text(86,500,64,34,L"重做",muted,15,1);
-            button(156,500,94,L"重置本类",Action::Reset);
-            button(398,500,68,L"取消",Action::Cancel);
-            button(472,500,112,L"保存布局",Action::Save,0,true);
+            text(16,506,568,30,m.note.empty()?(a.custom&&a.bilingual&&!m.hasOriginals?L"未载入匹配的原文库，游戏中仅显示中文":a.custom?L"拖动左右边调宽，四角调字号，框内移动。长句自动换行。":L"原生显示方式保留游戏内样式"):m.note,muted,14);
+            if(m.canUndo)button(16,540,64,L"撤销",Action::Undo);
+            else text(16,540,64,34,L"撤销",muted,15,1);
+            if(m.canRedo)button(86,540,64,L"重做",Action::Redo);
+            else text(86,540,64,34,L"重做",muted,15,1);
+            button(156,540,94,L"重置本类",Action::Reset);
+            button(398,540,68,L"取消",Action::Cancel);
+            button(472,540,112,L"保存布局",Action::Save,0,true);
         }else if(m.page==Page::Levels){
-            text(16,61,233,34,L"响度过滤",white,17,0,true);
-            button(497,61,87,m.enabled?L"已开启":L"已关闭",Action::Filter,0,m.enabled);
+            text(16,61,90,34,L"轻声过滤",white,17,0,true);
+            text(110,61,377,34,L"向左拖，轻声也显示　　向右拖，只看较响的声音",muted,15);
+            button(497,61,87,m.filterLabel(),Action::Filter,0,m.filterCount()==4);
             for(int i=0;i<4;++i){
                 float y=106+63.f*i;
-                int n=m.level[i];
                 bool sel=i==m.selected;
                 auto fg=sel?ink:white;
                 if(sel)rect(0,y,388,62,focused,0);
                 else rect(16,y,568,1,0x55ffffff);
                 text(16,y,70,62,labels[i],fg,18,0,true);
-                text(91,y+3,147,26,std::format(L"阈值  {} dBFS",m.threshold[i]),fg,15);
-                text(235,y+3,146,26,n<-120?L"暂无信号":n==-120?L"静音":std::format(L"实时  {} dBFS",n),sel?ink:muted,14,2);
+                text(91,y+3,94,26,L"← 字幕更多",fg,15);
+                soundStatus(y,m.reading(i),fg);
+                text(287,y+3,96,26,L"字幕更少 →",fg,15,2);
                 slide(96,y+43,282,(m.threshold[i]+90)/90.f,Action::Threshold,i,sel);
                 if(i<3)button(396,y+14,90,m.labels[i]?L"说话人 开":L"说话人 关",Action::Label,i,m.labels[i]);
                 else button(396,y+14,90,m.showTitle?L"歌名 开":L"歌名 关",Action::SongTitle,3,m.showTitle);
@@ -198,7 +247,10 @@ struct Painter {
                 hits.push_back({{0,y,panelWidth,62},Action::Select,i});
             }
             rect(16,358,568,1,0x55ffffff);
-            text(16,360,568,29,m.note.empty()?L"向右拖动提高阈值，过滤更多较轻的声音":m.note,muted,14);
+            text(16,360,568,29,!m.note.empty()?m.note:
+                 m.filterCount()==4?L"漏掉轻声对白就往左拖，远处的字幕太多就往右拖。松手自动保存。":
+                 m.filterCount()?L"仅部分分类过滤轻声，点击「部分开启」可全部开启":
+                 L"已关闭轻声过滤。滑杆位置会保留，重新开启后生效。",muted,14);
             const int count=m.testing?4:3;
             constexpr float gap=8.f;
             const float bw=(panelWidth-32-gap*(count-1))/count;

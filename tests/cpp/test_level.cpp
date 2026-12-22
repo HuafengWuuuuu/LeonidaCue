@@ -184,8 +184,37 @@ static void checkIntegration(){
         for(U i:{2u,3u})live.states[i].advanced=live.trace.now;
         live.applyLevels(options);
     };
-    sample();
     U routes[]={hash("spchdsp_2"),hash("speech"),hash("radiodjsc_7"),hash("radiodjsc_3")};
+    // Use the same synthetic speech source before, during and after a reload.
+    RetainedObserver local{(void*)&fakeSend};
+    assert(!local.resume(local.address));
+    put(in,0x5f8,H(1));put(bus,0x810,routes[1]);g[0]=.5f;
+    auto speech=[&](){
+        // Stopping and starting the observer can take longer than the
+        // 100 ms watch lifetime. Arm this source on each fresh tick.
+        auto& s=live.states.at(1);
+        auto pull=[&](){return watches[1].pull(identify(s.prev,1),s.ticket.line.token,us()/1000);};
+        assert(!pull().count);
+        auto before=calls;
+        dispatch(in,3,x,bus,g,g);
+        assert(calls==before+1);
+        return pull();
+    };
+    assert(speech().count);
+    for(int reload=0;reload<3;++reload){
+        running=false;local.stop();local.stop();
+        assert(local.stopped&&!local.resume(nullptr));
+        assert(!speech().count);
+        assert(local.resume((void*)&fakeSend)&&!local.stopped);
+        assert(!local.resume(local.address));
+        running=true;
+        assert(speech().count);
+    }
+    // Start the four-source scenario with fresh bindings and deadlines.
+    sample();
+    assert(!live.measured&&live.levels[1]==-121);
+    auto beforeChecks=calls;
+    std::cout<<"PASS same speech source resumes after three observer reloads\n";
     for(U i=0;i<4;i++){
         put(in,0x5f8,H(i));
         put(bus,0x810,hash("delay_reflection"));
@@ -201,7 +230,7 @@ static void checkIntegration(){
     }
     put(in,0x5f8,H(3));
     sample();
-    assert(calls==8&&live.measured==4&&live.suppressed==1&&!faults.load());
+    assert(calls==beforeChecks+8&&live.measured==4&&live.suppressed==1&&!faults.load());
     for(U i=0;i<4;i++)assert(options[i]->quiet==(i==0));
     put(bus,0x802,B(1));
     dispatch(in,3,x,bus,g,g);sample();
@@ -405,8 +434,8 @@ static void checkIntegration(){
     std::cout<<"PASS spatial scanner return gate, FE, multi-input, ramp boundary, room, missing and other sends\n";
     assert(!faults.load());VirtualFree((void*)image,0,MEM_RELEASE);
     running=false;sample();for(auto t:options)assert(!t->quiet);
-    assert(MH_DisableHook((void*)&fakeSend)==MH_OK);
-    dispatch(in,3,x,bus,g,g);assert(calls==13);
+    local.stop();
+    dispatch(in,3,x,bus,g,g);assert(calls==beforeChecks+13);
     assert(MH_Uninitialize()==MH_OK);
     std::cout<<"PASS local send callback, all 4 kinds, simultaneous levels, reuse, bypass and unchanged forwarding\n";
 }

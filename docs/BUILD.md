@@ -85,3 +85,7 @@ python scripts/install.py --target "D:\Games\VODKA\app" --verify-only
 cmake -S . -B build/cmake -A x64 "-DVISE_DIR=D:\VISE\include"
 cmake --build build/cmake --config Release
 ```
+
+## 本地原文索引
+
+使用与当前映射完全匹配的四份 SQLite 数据库，在开发机执行 `python scripts/originals.py <catalog.bin 路径> <数据库目录>`。生成器逐行核对音频 ID、起止时间和中文后才在映射旁写入 `originals.bin`。游戏从同一目录读取该文件，检查映射摘要和行数。原文索引只供本地验证，发布包不包含第三方原文。

@@ -45,7 +45,7 @@ As you walk from one group to another, the mod tries to keep existing lines visi
 
 The mod selects sources for shows and songs separately. Both can appear at once, even from different stations.
 
-Once the mod selects a show or song, it leaves gaps during pauses and instrumental breaks. It stays with the same content if another radio briefly gets louder. It only reselects when the content ends, stays below the display threshold or another source remains significantly closer.
+Pauses and instrumental breaks are blank by default. With rolling lyrics enabled, the last sung line stays visible until the next line begins or the song ends. It stays with the same content if another radio briefly gets louder. It only reselects when the content ends, stays below the display threshold or another source remains significantly closer.
 
 For example, if one nearby radio plays the news and another plays a song, you can see both the news and the lyrics when both qualify.
 
@@ -113,6 +113,8 @@ The release package includes prepared subtitle text, timings and song titles. Th
 
 Press the hotkey once to open or close the panel. Use the mouse to adjust settings. For combinations, hold the modifiers before pressing the main key. Updates preserve custom bindings.
 
+If the subtitle panel says it has released the mouse in LMB, close the launcher settings and check that camera movement has returned. You can also close the panel with its hotkey. When switching pages, release the mouse button before clicking a control on the new page.
+
 ![Settings panel with separate thresholds and visibility switches for all four categories](docs/screenshots/settings-panel-latest.webp)
 
 ### Display modes
@@ -125,13 +127,15 @@ Press the hotkey once to open or close the panel. Use the mouse to adjust settin
 |---|---|---|
 | Native subtitles | The game's subtitle style and position | Match pedestrian dialogue to the original subtitles |
 | Native notifications | The game's notification area and default notification colors | Separate police or radio traffic from dialogue |
-| Custom | Adjustable position, font size, alignment and background intensity, with colored speaker labels and white text | Keep lyrics in one place or give each category its own area |
+| Custom | Adjustable position, maximum width, font size, alignment and background intensity, with colored speaker labels and white text | Keep lyrics in one place or give each category its own area |
 
 For example, put both shows and lyrics in the native notification area on the right to leave room for dialogue at the bottom.
 
 ![Layout editor with alignment, size, font and color previews](docs/screenshots/layout-editor-latest.webp)
 
 In custom mode, drag subtitles to move them and drag the selection corners to resize the text. You can undo and redo edits. During playback, the mod tries to separate overlapping custom subtitles vertically without changing saved positions.
+
+In Custom mode, drag either side of the preview to change how long lines wrap. Drag inside to move, or drag a corner to scale the text. Horizontal center keeps the current vertical position. Dragging an edge disables Auto width. Turn it back on to size to the content. Each category saves its own relative width, from a 48 px handle area up to the visible view.
 
 ### Song titles
 
@@ -153,19 +157,16 @@ Click **Speaker** (说话人) next to pedestrians, police or radio to toggle lab
 
 Turning labels off hides pedestrian numbers, police designations and station names added by the mod while keeping the dialogue. Lyrics and the game's own subtitles are unaffected.
 
-### Loudness filtering
+Custom layouts have separate text and background opacity. Toggle Chinese and original text in each category. Missing, duplicate or incompatible original text falls back to Chinese. Rolling lyrics keep the current and next lines and the optional title visible during instrumental gaps. At each change, the upcoming line moves up and the old one fades out. The title stays separate and both languages move together. The last line stays until the song ends. Stopping, tuning away or changing songs clears the old lyrics. The next line uses its own relative size and opacity for both languages. Custom lyrics omit musical notes and keep the title toggle independent.
 
-Each row's **Subtitles** (字幕) switch controls category visibility. **Loudness filter** (响度过滤) at the top controls volume filtering across all four categories. Thresholds save independently and take effect when you release the mouse button.
+### Filtering quiet sounds
 
-| Category | Default threshold |
-|---|---:|
-| Pedestrian dialogue | −37 dBFS |
-| Police speech | −35 dBFS |
-| Radio shows | −35 dBFS |
-| Song lyrics | −40 dBFS |
+- **Drag left for more subtitles.** Try moving the pedestrian slider left if you keep missing quiet dialogue.
+- **Drag right for fewer subtitles.** Move a slider right if distant sounds clutter the screen.
 
-- **Raise the threshold** to filter out more faint sounds and show fewer subtitles.
-- **Lower the threshold** to show subtitles for more sounds.
+Release to save. Select a row and click **Reset category** (重置本类) to restore its default position. The middle label shows whether a sound falls below your setting (声音太小) or reaches it (音量达标). A subtitle still needs a matching line. **No reading** (未测到音量) means there is no volume data yet. **Silent** (当前静音) means the game reported silence.
+
+**Filter quiet sounds** (轻声过滤) controls all four filters. Click **Partially enabled** (部分开启) to enable all four. Rows marked **Unfiltered** (过滤已关) remember their slider position until filtering resumes. Each row's **Subtitles** (字幕) switch controls its visibility separately.
 
 When source distance is available, the mod also adjusts display criteria dynamically based on that distance.
 
@@ -201,7 +202,7 @@ The catalog may lack the audio, the mod may be unable to match it accurately, th
 
 ### Why do I only see some of the people speaking nearby?
 
-The mod favors nearby conversation groups to keep unrelated conversations from filling the screen. Try lowering the pedestrian loudness threshold slightly in settings.
+The mod favors nearby conversation groups to keep unrelated conversations from filling the screen. Try dragging the pedestrian slider slightly to the left.
 
 ### Why do I sometimes see subtitles for sounds I can barely hear?
 

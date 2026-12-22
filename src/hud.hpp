@@ -24,6 +24,7 @@ struct Typeface {
 inline constexpr std::array<uint32_t,8> palette{
     0xffffff,0xffedce,0xffd469,0xffaaa4,0xffb7dd,0xc7b6ff,0x8fdeff,0x89f4ce
 };
+inline int padding(float radius){return std::max(3,int(std::ceil(radius))+1);}
 struct Anchor {
     bool custom{};
     int x=50,y=50,scale=100,align=VISE_TEXT_ALIGN_CENTER,backdrop=0;
@@ -32,6 +33,25 @@ struct Anchor {
     bool notification{};
     void mode(int choice){custom=choice==2;notification=choice==1;}
     Typeface type{};
+    // Store manual geometry relative to the viewport. Keep sub-percent
+    // precision so dragging one edge does not make the other edge jump.
+    int widthBP{},xFine{};
+    int opacity=100,nextScale=80,nextOpacity=65;
+    bool bilingual{},rolling{};
+    int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
+    int manualWidth(float vw)const{
+        return std::clamp(int(std::round(vw*widthBP/10000.f)),48,int(vw));
+    }
+    int textLimit(float viewport)const{
+        if(!widthBP)return std::clamp(int(viewport*.8f),100,1018);
+        return manualWidth(viewport)-6-2*padding(type.outline);
+    }
+    void resize(float left,float right,float vw){
+        widthBP=int(std::round((right-left)*10000/vw));
+        int origin=int(std::round((left+(right-left)*align*.5f)*10000/vw));
+        x=std::clamp((origin+50)/100,1,99);
+        xFine=origin-100*x;
+    }
     bool operator==(const Anchor&)const=default;
 };
 using Layout=std::array<Anchor,4>;
@@ -70,13 +90,36 @@ struct Line {
     std::wstring text;
     size_t prefix{};
     uint32_t rgb=0xffffff;
+    std::wstring next;
+    int opacity=100,nextScale=80,nextOpacity=65;
+    uint32_t track{},station{},cue{};
     bool operator==(const Line&)const=default;
 };
 struct Bitmap {
-    static int samples(int px){return px<=48?4:2;}
+    static int samples(float px){return px<=48?4:2;}
+    static int breakAt(const wchar_t* text,int fit,int length){
+        // GDI returns a count of UTF-16 code units. Never wrap inside a pair,
+        // even when a closing mark moves the boundary back by one character.
+        auto previous=[&](int end){
+            return end-(end>=2&&IS_LOW_SURROGATE(text[end-1])&&IS_HIGH_SURROGATE(text[end-2])?2:1);
+        };
+        int count=std::max(1,fit);
+        if(count>=length)return length;
+        if(IS_HIGH_SURROGATE(text[count-1])&&IS_LOW_SURROGATE(text[count]))count+=count==1?1:-1;
+        if(count==length)return count;
+        auto word=[](wchar_t c){return c<128&&iswalnum(c);};
+        int fallback=0;
+        for(int cut=count;cut>0;cut=previous(cut)){
+            if(wcschr(L"，。、！？：；”》）…】,.!?:;)]",text[cut])||wcschr(L"（《“【([",text[cut-1]))continue;
+            if(!word(text[cut])||!word(text[cut-1]))return cut;
+            if(!fallback)fallback=cut;
+        }
+        return fallback?fallback:count; // Even an unbroken word must advance.
+    }
     HDC dc=CreateCompatibleDC(nullptr);
     HFONT font{};
     HBITMAP image{};
+    bool tooWide{};
     HGDIOBJ oldFont{},oldImage{};
     ~Bitmap(){
         if(oldImage)SelectObject(dc,oldImage);
@@ -85,18 +128,18 @@ struct Bitmap {
         if(font)DeleteObject(font);
         if(dc)DeleteDC(dc);
     }
-    bool render(const std::wstring& text,int px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,
+    bool render(const std::wstring& text,float px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,
                 size_t prefix=0,uint32_t rgb=0xffffff,const Typeface& type={}){
         if(!dc)return false;
         const int ss=samples(px);
-        const float radius=std::clamp(type.outline,0.f,6.f);
-        const int pad=std::max(3,int(std::ceil(radius))+1);
-        limit=std::min(limit,1024-2*pad);
+        const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
+        const int pad=padding(radius);
+        if(limit<=0)return false;
         // Native mode delegates text to the game. For custom positions use a
         // locally installed Chinese face, never the Latin-only HUD atlas.
         for(auto name:{type.family.data(),L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans SC"}){
             if(!*name)continue;
-            font=CreateFontW(-ss*px,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            font=CreateFontW(-int(ss*px),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                 OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,name);
             if(!font)continue;
             oldFont=SelectObject(dc,font);
@@ -125,15 +168,7 @@ struct Bitmap {
             int count=0;SIZE extent{};
             if(stop>at){
                 if(!GetTextExtentExPointW(dc,text.data()+at,int(stop-at),ss*limit,&count,nullptr,&extent))return false;
-                count=std::max(1,count);
-                if(at+count<stop){
-                    auto split=[&](wchar_t c){return c<128&&iswalnum(c);};
-                    int cut=count;
-                    while(cut>0&&split(text[at+cut])&&split(text[at+cut-1]))--cut;
-                    if(cut>0)count=cut;
-                    if(count>1&&wcschr(L"，。、！？：；”》）…",text[at+count]))--count;
-                    if(IS_HIGH_SURROGATE(text[at+count-1])&&IS_LOW_SURROGATE(text[at+count]))count+=count==1?1:-1;
-                }
+                count=breakAt(text.data()+at,count,int(stop-at));
                 if(!GetTextExtentPoint32W(dc,text.data()+at,count,&extent))return false;
             }
             longest=std::max(longest,int(extent.cx));
@@ -144,10 +179,11 @@ struct Bitmap {
         }
         // Use denser grayscale coverage for typical 720p to 1440p text.
         // Only the final 1:1 canvas is uploaded, never the oversized DIB.
-        w=std::clamp((longest+ss-1)/ss+2*pad,8,limit+2*pad);
+        w=std::max((longest+ss-1)/ss+2*pad,8);
         int lineHeight=(metrics.tmHeight+ss-1)/ss;
         h=int(runs.size())*lineHeight+2*pad;
-        if(h>1024)return false;
+        tooWide=longest>ss*limit;
+        if(h>1024||tooWide)return false;
         BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
         bi.bmiHeader.biWidth=ss*w;bi.bmiHeader.biHeight=-ss*h;bi.bmiHeader.biPlanes=1;
         bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
@@ -303,28 +339,51 @@ inline int avoidOverlap(Box box,int screen,const std::vector<Box>& occupied,int 
 struct Layer {
     int shift{};
     uint32_t id{};
+    std::vector<uint32_t> tiles; // Additional horizontal canvases for wide rows.
     int width{},height{},pixels{},wrap{},align{};
     int capacityW{},capacityH{},center{},screen{},anchorX{},viewport{};
     std::vector<Line> cached;
     struct Image {int w{},h{};std::vector<uint8_t> data;};
+    static void fade(Image& im,int percent){
+        if(percent==100)return;
+        for(size_t p=3;p<im.data.size();p+=4)
+            im.data[p]=uint8_t((im.data[p]*percent+50)/100);
+    }
+    static void append(Image& current,const Image& below,int justify){
+        int w=std::max(current.w,below.w),h=current.h+below.h;
+        Image joined{w,h};
+        joined.data.resize(size_t(w)*h*4);
+        int top=0;
+        for(const Image* part:std::array<const Image*,2>{&current,&below}){
+            int left=(w-part->w)*justify/2;
+            for(int y=0;y<part->h;++y)
+                std::copy_n(part->data.data()+y*part->w*4,part->w*4,joined.data.data()+((top+y)*w+left)*4);
+            top+=part->h;
+        }
+        current=std::move(joined);
+    }
     // Only retain active rows of the last successful upload. A new NPC or
     // a layout drag can reuse unchanged glyphs without rerasterizing them.
     std::vector<std::shared_ptr<Image>> rasters;
-    int rasterSize{};
+    float rasterSize{};
     Typeface rendered;
     std::vector<Seat> seats;
     void clear(const CanvasApi& api){
         if(id)api.destroy(api.ctx,id);
+        for(auto tile:tiles)api.destroy(api.ctx,tile);
+        tiles.clear();
         id=0;capacityW=capacityH=0;cached.clear();rasters.clear();
     }
     bool upload(const CanvasApi& api,const std::vector<Line>& lines,int px,int limit,int justify,int cy,int vh,int cx,int vw,const Typeface& type={}){
         std::vector<std::shared_ptr<Image>> images(lines.size());
         std::vector<Seat> next;
         int w=0,h=0;
-        // Keep one VISE canvas per category, even for six simultaneous NPCs.
-        int size=px;
+        // All rows share a single raster, tiled horizontally only if needed.
+        int room=std::min(vh,1024);
+        float size=float(px);
         for(;;){
             next.clear();w=h=0;
+            bool tooWide=false;
             for(size_t i=0;i<lines.size();++i){
                 const auto& line=lines[i];
                 images[i].reset();
@@ -335,15 +394,40 @@ struct Layer {
                 if(!images[i]){
                     images[i]=std::make_shared<Image>();
                     auto& fresh=*images[i];
-                    if(!Bitmap{}.render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type)&&fresh.h<=1024)return false;
+                    Bitmap bitmap;
+                    if(!bitmap.render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type)){
+                        if(bitmap.tooWide){tooWide=true;break;}
+                        if(fresh.h<=1024)return false;
+                    }else{
+                        fade(fresh,line.opacity);
+                        if(!line.next.empty()){
+                            Image below;
+                            Bitmap secondary;
+                            if(!secondary.render(line.next,std::max(.25f,size*line.nextScale/100.f),limit,justify,
+                                              below.w,below.h,below.data,0,0xffffff,type)){
+                                if(bitmap.tooWide){tooWide=true;break;}
+                                if(below.h<=1024)return false;
+                                fresh.h+=below.h;
+                            }else if(fresh.h+below.h>room)fresh.h+=below.h;
+                            else{
+                                fade(below,line.nextOpacity);
+                                append(fresh,below,justify);
+                            }
+                        }
+                    }
                 }
                 const auto& im=*images[i];
                 next.push_back({line.token,-1,im.h,std::clamp(cx-im.w*justify/2,0,vw-im.w),im.w});
                 h+=im.h;
             }
-            if(h<=std::min(vh,1024))break;
-            if(size<=12)return false;
-            size=std::max(12,std::min(size-1,int(size*std::sqrt(double(std::min(vh,1024))/h))));
+            if(!tooWide&&h<=room)break;
+            // Preserve the usual 12px floor if possible. In a very narrow
+            // column fit all rows together instead of dropping the lane.
+            if(size<=.25f)return false;
+            float fit=tooWide?size/2:size*std::sqrt(float(room)/h);
+            // Below 12px the existing 4x coverage mask supports quarter-pixel steps.
+            float step=size>12?1.f:.25f;
+            size=std::clamp(std::floor(fit/step)*step,size>12?12.f:step,size-step);
         }
         bool retain=cy==center&&screen==vh&&px==pixels&&wrap==limit&&align==justify;
         if(!arrange(next,retain?seats:std::vector<Seat>{},cy,vh))return false;
@@ -357,6 +441,7 @@ struct Layer {
         // changes pixels in the same texture. Clear the entire unused tail.
         int cw=std::max(capacityW,(w+255)/256*256);
         int ch=std::max(capacityH,(h+127)/128*128);
+        if(capacityW>1024&&w<=capacityW-1024)cw=(w+255)/256*256;
         bool grow=!id||cw!=capacityW||ch!=capacityH;
         std::vector<uint8_t> padded(size_t(cw)*ch*4,0);
         for(size_t i=0;i<images.size();++i){
@@ -365,15 +450,31 @@ struct Layer {
             for(int y=0;y<im.h;++y)
                 std::copy_n(im.data.data()+y*im.w*4,im.w*4,padded.data()+((y+next[i].top-top)*cw+left)*4);
         }
-        auto target=grow?api.create(api.ctx,cw,ch):id;
-        if(!target)return false;
-        if(!api.update(api.ctx,target,padded.data(),padded.size(),cw*4)){
-            if(grow)api.destroy(api.ctx,target);
-            else clear(api);
-            return false;
+        // VISE accepts up to 1024 px per texture. Split AFTER shaping and
+        // wrapping so a tile boundary never inserts a break or cuts a glyph.
+        int count=(cw+1023)/1024;
+        if(grow)clear(api);
+        for(int part=0;part<count;++part){
+            int start=part*1024,span=std::min(1024,cw-start);
+            uint32_t target=grow?api.create(api.ctx,span,ch):(part?tiles[part-1]:id);
+            if(!target){clear(api);return false;}
+            if(grow){
+                if(part)tiles.push_back(target);
+                else id=target;
+            }
+            const uint8_t* data=padded.data();
+            std::vector<uint8_t> tile;
+            if(count>1){
+                tile.resize(size_t(span)*ch*4);
+                for(int y=0;y<ch;++y)
+                    std::copy_n(data+(y*cw+start)*4,span*4,tile.data()+y*span*4);
+                data=tile.data();
+            }
+            if(!api.update(api.ctx,target,data,size_t(span)*ch*4,span*4)){
+                clear(api);return false;
+            }
         }
-        if(grow&&id)api.destroy(api.ctx,id);
-        id=target;capacityW=cw;capacityH=ch;
+        capacityW=cw;capacityH=ch;
         cached=lines;rasters=std::move(images);rasterSize=size;seats=std::move(next);center=cy;screen=vh;anchorX=cx;viewport=vw;
         width=w;height=h;pixels=px;wrap=limit;align=justify;rendered=type;
         return true;
@@ -386,11 +487,11 @@ struct Layer {
                const std::vector<Line>& lines,bool selected,Box& box,const std::vector<Box>* occupied=nullptr){
         if(lines.empty())return false;
         const float vw=hud.viewport_width,vh=hud.viewport_height;
-        int cy=int(std::round(vh*a.y/100.f)),cx=int(std::round(vw*a.x/100.f));
+        int cy=int(std::round(vh*a.y/100.f)),cx=a.anchorX(vw);
         // Rasterize at the physical pixel size. A fractional shift alone can
         // soften every stroke when a canvas is sampled with linear filtering.
         int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
-        int limit=std::clamp(int(vw*.8f),100,1018);
+        int limit=a.textLimit(vw);
         bool continuing=occupied&&center==cy&&anchorX==cx&&screen==int(vh)&&viewport==int(vw)&&
             std::any_of(lines.begin(),lines.end(),[&](auto& line){
                 return std::any_of(cached.begin(),cached.end(),[&](auto& old){return line.token==old.token;});
@@ -412,17 +513,146 @@ struct Layer {
         shift=occupied?avoidOverlap(box,int(vh),*occupied,continuing?shift:0):0;
         box.y+=shift;
         auto [x,y,w,h]=box;
-        if(hud.draw_rect&&a.backdrop)for(auto& seat:seats)
-            hud.draw_rect(hud.ctx,float(seat.left)-3,float(seat.top+shift),float(seat.width)+6,float(seat.height),
+        if(hud.draw_rect&&a.backdrop)for(auto& seat:seats){
+            int x0=std::max(0,seat.left-3),x1=std::min(int(vw),seat.left+seat.width+3);
+            hud.draw_rect(hud.ctx,float(x0),float(seat.top+shift),float(x1-x0),float(seat.height),
                           0.02f,0.03f,0.05f,a.backdrop*.01f,4);
+        }
         // Anchor the content, not the transparent padding. Retry a lost
         // canvas once in this frame without resubmitting the subtitle.
-        auto draw=[&]{return api.draw(api.ctx,id,x,y,capacityW*(w/width),capacityH*(h/height),1,1,1,1);};
+        auto draw=[&]{
+            for(int start=0;start<width;start+=1024){
+                auto target=start?tiles[start/1024-1]:id;
+                if(!api.draw(api.ctx,target,x+start,y,float(std::min(1024,capacityW-start)),float(capacityH),1,1,1,1))return false;
+            }
+            return true;
+        };
         if(!draw()){
             clear(api);
             if(!refresh()||!draw()){clear(api);return false;}
         }
-        if(selected&&hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,x-3,y,w+6,h,1,1,1,1,2,2);
+        if(selected){
+            if(a.widthBP){
+                box.w=float(a.manualWidth(vw));
+                box.x=std::clamp(float(cx)-std::round(box.w*a.align*.5f),0.f,vw-box.w);
+            }
+            if(hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,box.x,y,box.w,h,1,1,1,1,2,2);
+        }
+        return true;
+    }
+};
+
+// Keep the title and both lyric groups in independent textures. During a
+// transition only draw transforms change. Wrapped and bilingual lines move
+// as a unit, and another track can never inherit the departing caption.
+struct LyricGroup {
+    Layer title,current,upcoming,departing;
+    Line previous;
+    Anchor style;
+    Box last{},from{},priorLine{},priorNext{},lastLine{},lastNext{};
+    int viewport{},screen{};
+    uint64_t started{};
+    static constexpr int duration=340;
+    void stop(){started=0;previous={};}
+    void clear(const CanvasApi& api){
+        for(auto layer:{&title,&current,&upcoming,&departing})layer->clear(api);
+        stop();
+    }
+    static float ease(float t){
+        t=std::clamp(t,0.f,1.f);
+        return t*t*(3.f-2.f*t);
+    }
+    static Box blend(Box a,Box b,float t){
+        return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.w+(b.w-a.w)*t,a.h+(b.h-a.h)*t};
+    }
+    static bool draw(const CanvasApi& api,const Layer& layer,Box rect,float opacity){
+        if(opacity<=0||!rect.w||!rect.h)return true;
+        if(!layer.id||!layer.width||!layer.height)return false;
+        float sx=rect.w/layer.width,sy=rect.h/layer.height;
+        for(int x=0;x<layer.width;x+=1024){
+            auto id=x?layer.tiles[x/1024-1]:layer.id;
+            if(!api.draw(api.ctx,id,rect.x+x*sx,rect.y,sx*std::min(1024,layer.capacityW-x),
+                         sy*layer.capacityH,1,1,1,opacity))return false;
+        }
+        return true;
+    }
+    bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,const Line& line,
+               bool selected,Box& box,const std::vector<Box>* busy,uint64_t now){
+        int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
+        int cx=a.anchorX(float(vw)),cy=int(std::round(vh*a.y/100.f));
+        int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
+        int limit=a.textLimit(float(vw));
+        bool same=a==style&&viewport==vw&&screen==vh;
+        if(!same||previous!=line){
+            bool named=line.prefix&&line.prefix<line.text.size()&&line.text[line.prefix]==L'\n';
+            auto body=named?line.text.substr(line.prefix+1):line.text;
+            auto name=named?line.text.substr(0,line.prefix):std::wstring{};
+            bool advance=same&&busy&&previous.token&&line.token!=previous.token&&
+                line.track==previous.track&&line.station==previous.station&&line.cue==previous.cue+1&&
+                !previous.next.empty()&&previous.next==body&&
+                line.prefix==previous.prefix&&previous.text.compare(0,line.prefix,name)==0;
+            started=advance?now:0;
+            if(advance){
+                std::swap(current,departing);
+                priorLine=lastLine;priorNext=lastNext;from=last;
+            }
+            auto prepare=[&](Layer& layer,const std::wstring& text,int size,bool label=false){
+                if(text.empty()){if(layer.id)layer.clear(api);return true;}
+                Line item{0,text,label?text.size():0,label?line.rgb:0xffffff};
+                if(same&&layer.id&&layer.cached.size()==1&&layer.cached[0]==item&&layer.pixels==size)return true;
+                return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type);
+            };
+            if(!prepare(title,name,std::max(10,(px*84+50)/100),true)||
+               !prepare(current,body,px)||!prepare(upcoming,line.next,(px*a.nextScale+50)/100))return false;
+            previous=line;style=a;viewport=vw;screen=vh;
+        }
+        if(!busy||now<started||now-started>=duration)started=0;
+        const float t=started?float(now-started)/duration:1.f;
+        const float move=ease(t);
+        int gap=std::max(2,px/7);
+        int header=title.id?title.height+gap:0;
+        int next=upcoming.id?upcoming.height+gap:0;
+        int width=std::max({title.id?title.width:0,current.width,upcoming.id?upcoming.width:0});
+        int height=header+current.height+next;
+        // The compact painter fits exceptionally tall, narrow columns.
+        if(height>vh||width>vw)return false;
+        int left=std::clamp(cx-width*a.align/2,0,vw-width);
+        int top=std::clamp(cy-height/2,0,vh-height);
+        Box target{float(left),float(top),float(width),float(height)};
+        box=started?blend(from,target,move):target;
+        if(busy)box.y+=avoidOverlap(box,vh,*busy,0);
+        auto place=[&](const Layer& layer,int dy){
+            return Box{std::round(box.x+(box.w-layer.width)*a.align*.5f),box.y+dy,
+                       float(layer.width),float(layer.height)};
+        };
+        if(hud.draw_rect&&a.backdrop)
+            hud.draw_rect(hud.ctx,box.x-3,box.y,box.w+6,box.h,.02f,.03f,.05f,a.backdrop*.01f,4);
+        float alpha=a.opacity*.01f,dim=a.nextOpacity*.01f;
+        if(title.id&&!draw(api,title,place(title,0),alpha))return false;
+        auto active=place(current,header);
+        auto below=place(upcoming,header+current.height+gap);
+        if(started){
+            // Fade the outgoing line before it touches the stationary title.
+            float out=ease(t/.53f);
+            auto old=priorLine;old.y-=out*gap;
+            if(!draw(api,departing,old,alpha*(1-out)))return false;
+            auto rising=blend(priorNext,active,move);
+            if(!draw(api,current,rising,dim+(alpha-dim)*move))return false;
+        }else if(!draw(api,current,active,alpha))return false;
+        if(upcoming.id){
+            float enter=ease((t-.38f)/.62f);
+            auto pos=below;
+            pos.y+=std::min(px*.32f*(1-enter),std::max(0.f,vh-pos.y-pos.h));
+            if(!draw(api,upcoming,pos,dim*enter))return false;
+        }
+        lastLine=active;lastNext=below;last=box;
+        if(selected){
+            if(a.widthBP){
+                box.w=float(a.manualWidth(float(vw)));
+                box.x=std::clamp(float(cx)-std::round(box.w*a.align*.5f),0.f,vw-box.w);
+            }
+            if(hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,box.x,box.y,box.w,box.h,1,1,1,1,2,2);
+        }
         return true;
     }
 };
