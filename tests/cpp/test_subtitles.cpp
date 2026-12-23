@@ -735,6 +735,7 @@ static void replay(Live& live,const char* path){
 }
 static void radioReplay(Live& live,const char* file){
     std::ifstream in(file);assert(in);
+    constexpr bool layered=true; // Radio captures contain interleaved ADAT stems.
     Live::Radio r{};
     Frame f{};U node{},gen{},oldTuned{};P oldCar{};
     f.id.ord=1;
@@ -744,10 +745,19 @@ static void radioReplay(Live& live,const char* file){
         f.id.clip=gen;
         live.trace.now=f.ms;
         std::vector<NativeDialogue::Ticket*> opts;
-        live.observe(node,f,true,r.control,r,opts);
+        live.observe(node,f,layered,r.control,r,opts);
         for(auto t:opts){
             auto& v=t->line;
-            if(live.states[node].match->track)assert(v.position==r.ms);
+            const auto entry=live.states.at(node).match;
+            assert(entry&&r.station);
+            assert(!entry->track||!r.track||entry->track==r.track);
+            if(layered&&entry->track&&entry->track==r.track&&r.ms!=NA){
+                assert(v.position==r.ms);
+            }else{
+                assert(f.id.rate&&f.channels);
+                const auto sourceMs=P(f.sample)*1000/(P(f.id.rate)*f.channels);
+                assert(v.position==sourceMs);
+            }
             seen[r.track].insert(v.cue);
         }
     }
@@ -1042,7 +1052,10 @@ int main(int argc,char** argv){
     run(153);assert(opts.empty());r.station=44;
     run(153);assert(opts.empty());
     assert(!Live::receiverActive(0)&&!Live::receiverActive(-1)&&Live::receiverActive(.05f));
-    r={0x48548c26,0,153};run(153);run(153);
+    r={0x48548c26,0,153};run(153);
+    f.sample-=1920; // No track and no sample advance since the clock switch.
+    run(153);assert(opts.empty());
+    run(153);
     assert(opts.size()==1&&opts[0]->line.position==(f.sample-1920)/96);
     r.station=0;run(153);assert(opts.empty());
     std::cout<<"PASS real keys, consumption, background exclusion, lyrics, native priority and visibility\n";
