@@ -63,7 +63,13 @@ def main() -> None:
                      f"/IMPLIB:{output / 'bridge.lib'}"]
         else:
             flags = [f"/Fe{output / (unit + '.exe')}"]
-        run_checked([cl, *options, source, *objects, f"/Fo{output / (unit + '.obj')}", *flags])
+        unit_objects = objects
+        if unit == "test_capture":
+            # Only the adapter includes the bridge. Keep it private to this executable.
+            adapter = output / "capture_adapter.obj"
+            run_checked([cl, *options, "/c", source.with_name("capture_adapter.cpp"), f"/Fo{adapter}"])
+            unit_objects = [adapter, *objects]
+        run_checked([cl, *options, source, *unit_objects, f"/Fo{output / (unit + '.obj')}", *flags])
     if not args.test_only:
         build_installer(output)
     if args.release:

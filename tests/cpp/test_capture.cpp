@@ -1,7 +1,13 @@
-#include "bridge.cpp"
+#include "survey.hpp"
+#include "capture_adapter.hpp"
+#include "cue.hpp"
+#include "calibration.hpp"
 #include <cassert>
 #include <iostream>
 using namespace lc;
+using capture_test::CaptureRuntime;
+using capture_test::ScopedHost;
+using capture_test::sv;
 static void wait(Session& s){
  for(int i=0;i<5000&&!s.finished;i++)Sleep(1);
  assert(s.finished);
@@ -41,7 +47,7 @@ template<size_t N>struct Obj:Block<N>{
  P ptr(){return P(this->bytes.data());}
 };
 void exercise(){
- Runtime rt;assert(!rt.toggle(true,false)&&!rt.toggle(true,true));
+ CaptureRuntime rt;assert(!rt.toggle(true,false)&&!rt.toggle(true,true));
  for(int i=0;i<4;i++)assert(!rt.toggle(false,true)&&rt.toggle(true,true)&&!rt.toggle(true,true));
  vise_target_image_info_v1 t{sizeof t};assert(!rt.supported(t));
  t.base_address=0x140000000;t.image_size=184995840;t.coff_timestamp=0x6af783d4;t.build=sv("1.0.2.1");assert(rt.supported(t));t.build=sv("1.0.2.2");assert(!rt.supported(t));
@@ -55,9 +61,8 @@ void exercise(){
   throw std::runtime_error("missing row");
  };
  {
-  Collector c;c.page=f.get();c.domain=Peds;c.deadline=us()+500000;
   Obj<0xb80> manager;Obj<0x228> talk;P mgr=manager.ptr();
-  c.base=P(&mgr)-0xab739c0;c.player={1,0};
+  capture_test::ConversationProbe c(*f,P(&mgr)-0xab739c0);
   manager.set(0xb78,1u);manager.set(0xa58,talk.ptr());
   talk.set(0x188,51u);talk.set(0x19c,3u);talk.set(0x30,H(2));talk.set(0x1e4,1u);
   vise_host_api_v1 api{};
@@ -73,11 +78,11 @@ void exercise(){
     }
     return VISE_OK;
   };
-  host=&api;c.conversationPairs();host=nullptr;
+  {ScopedHost host(api);c.read();}
   auto& pairRow=read(Extra,0xa00);
   assert(pairRow.x[1]==51&&pairRow.x[2]==1&&pairRow.x[4]!=pairRow.x[5]);
   assert(pairRow.x[6]==bits(5.f)&&pairRow.x[7]==bits(7.f));
-  f->init(25);talk.set(0x1e4,2u);c.conversationPairs();assert(f->count==1);
+  f->init(25);talk.set(0x1e4,2u);c.read();assert(f->count==1);
   f->init(25);
  }
  node.set(0,base+0x65f4e20);node.set(0x60,dec.ptr());node.set(0x6a,H(1));node.set(0x78,H(2));node.set(0x114,U(11<<17));
@@ -150,20 +155,20 @@ static void simulatedHost(fs::path root){
   ((Sim*)p)->status.assign(value.data,value.len);return VISE_OK;};
  api.invoke_native=[](void* p,P,vise_native_ctx_v1* c)->vise_status_t{
   ++((Sim*)p)->calls;c->return_count=2;return VISE_OK;};
- host=&api;Runtime r;r.root=root;P t=10000;
- r.configure();assert(!r.testMode);
+ ScopedHost host(api);CaptureRuntime r;P t=10000;
+ r.configure(root);assert(!r.testMode());
  r.audio(true,true,true);r.process(t,true);r.begin(t);
- assert(!r.rec&&!r.session&&!r.probe&&!r.panel&&!simulation.calls&&simulation.status.empty());
+ assert(!r.recording()&&!r.session()&&!r.probing()&&!r.panel()&&!simulation.calls&&simulation.status.empty());
  auto config=root/"plugins/LeonidaCue/LeonidaCue.ini";
  fs::create_directories(config.parent_path());
  for(auto value:{"true","11","0","1"}){
   std::ofstream(config)<<"[LeonidaCue]\nTestMode="<<value<<"\n";
-  r.configure();assert(r.testMode==(std::string_view(value)=="1"));
+  r.configure(root);assert(r.testMode()==(std::string_view(value)=="1"));
  }
  fs::remove(config);
- r.process(t,true);assert(!r.session&&!simulation.calls&&simulation.status.find("unsupported")!=std::string::npos);
+ r.process(t,true);assert(!r.session()&&!simulation.calls&&simulation.status.find("unsupported")!=std::string::npos);
  simulation.supported=true;
- r.controls(true,true);assert(r.panel&&!r.session);
+ r.controls(true,true);assert(r.panel()&&!r.session());
  r.setLimit(-34);
  r.status(t,"ready");
  assert(simulation.status.find("\"panel\":1")!=std::string::npos);
@@ -172,21 +177,21 @@ static void simulatedHost(fs::path root){
  assert(simulation.status.find("\"musicDb\":-40")!=std::string::npos);
  assert(simulation.status.find("\"rxDb\"")==std::string::npos);
  assert(simulation.status.find("\"meter\":0")!=std::string::npos);
- assert(!r.session);
+ assert(!r.session());
  for(int n=0;n<2;n++){
-  r.process(t+=300,true);assert(r.session);
-  while(!r.session->opened&&!r.session->finished)Sleep(2);
+  r.process(t+=300,true);assert(r.session());
+  while(!r.session()->opened&&!r.session()->finished)Sleep(2);
   r.process(t+=300,false);assert(simulation.calls&&simulation.status.find("capturing")!=std::string::npos);
-  r.process(t+=300,true);wait(*r.session);r.process(t+=300,false);
-  assert(!r.session&&simulation.status.find("saved")!=std::string::npos);
+  r.process(t+=300,true);wait(*r.session());r.process(t+=300,false);
+  assert(!r.session()&&simulation.status.find("saved")!=std::string::npos);
  }
- host=nullptr;std::cout<<"PASS repeated ASI sessions, unsupported build, F11 status events\n";
+ std::cout<<"PASS repeated ASI sessions, unsupported build, F11 status events\n";
 }
 static void testRecording(const fs::path& root){
- Runtime r;r.testMode=true;r.audio(true,true,true);assert(!r.rec&&!r.panel);
- r.panel=true;
- r.audio(true,false,true);assert(!r.rec);r.audio(false,true,true);
- r.audio(true,true,false);assert(!r.rec);
+ CaptureRuntime r;r.enableTestMode();r.audio(true,true,true);assert(!r.recording()&&!r.panel());
+ r.showPanel();
+ r.audio(true,false,true);assert(!r.recording());r.audio(false,true,true);
+ r.audio(true,true,false);assert(!r.recording());
  auto path=root/"calibration";fs::create_directory(path);
  calibration::Recorder rec;rec.queue.reset(new calibration::Recorder::Row[rec.capacity]);
  calibration::Files out;out.open(path);
@@ -213,14 +218,14 @@ static void testHotkey(const fs::path& root){
  std::ofstream(file)<<"[LeonidaCue]\nTestMode=1\n";
  assert(PanelHotkey::load(file).key==VK_OEM_PLUS&&!PanelHotkey::load(file).invalid);
  std::ofstream(file)<<"\xef\xbb\xbf[Other]\nPanelHotkey=F9\n[LeonidaCue]\nPanelHotkey= ctrl + f11 \n";
- Runtime r;r.hotkey=PanelHotkey::load(file);
- assert(r.hotkey.mods==1&&r.hotkey.key==VK_F11&&r.hotkey.label==L"Ctrl+F11");
- r.controls(true,true);r.controls(true,true,1);assert(!r.panel);
- r.controls(true,false);r.controls(false,true,1);r.controls(true,true,1);assert(!r.panel);
- r.controls(true,false);r.controls(true,true,1);assert(r.panel);
- r.controls(true,true,0);r.controls(true,true,1);assert(r.panel);
- r.controls(true,false);r.controls(true,true,5);assert(r.panel);
- r.controls(true,false);r.controls(true,true,1);assert(!r.panel);
+ CaptureRuntime r;r.loadHotkey(file);
+ assert(r.hotkey().mods==1&&r.hotkey().key==VK_F11&&r.hotkey().label==L"Ctrl+F11");
+ r.controls(true,true);r.controls(true,true,1);assert(!r.panel());
+ r.controls(true,false);r.controls(false,true,1);r.controls(true,true,1);assert(!r.panel());
+ r.controls(true,false);r.controls(true,true,1);assert(r.panel());
+ r.controls(true,true,0);r.controls(true,true,1);assert(r.panel());
+ r.controls(true,false);r.controls(true,true,5);assert(r.panel());
+ r.controls(true,false);r.controls(true,true,1);assert(!r.panel());
  static vise_key_fn onKey;
  static void* listener;
  vise_host_api_v1 input{};
@@ -235,39 +240,39 @@ static void testHotkey(const fs::path& root){
  auto press=[&](unsigned mods=VISE_KEY_MOD_CTRL){
   onKey(listener,VK_F11,1,mods);onKey(listener,VK_F11,0,mods);
  };
- press();assert(!r.panel); // The window thread only records the key.
- r.controls(true,false);assert(r.panel); // Both edges between ticks.
+ press();assert(!r.panel()); // The window thread only records the key.
+ r.controls(true,false);assert(r.panel()); // Both edges between ticks.
  press(VISE_KEY_MOD_CTRL|VISE_KEY_MOD_REPEAT);
- r.controls(true,false);assert(r.panel);
- press(0);r.controls(true,false);assert(r.panel);
- press(VISE_KEY_MOD_ALT);r.controls(true,false);assert(r.panel);
- press();r.controls(false,false);r.controls(true,false);assert(r.panel);
+ r.controls(true,false);assert(r.panel());
+ press(0);r.controls(true,false);assert(r.panel());
+ press(VISE_KEY_MOD_ALT);r.controls(true,false);assert(r.panel());
+ press();r.controls(false,false);r.controls(true,false);assert(r.panel());
  press();
- for(unsigned i=0;i<r.keyCount.load();++i)r.keys[i].time-=1000;
- r.controls(true,false);assert(r.panel);
+ r.ageKeys(1000);
+ r.controls(true,false);assert(r.panel());
  onKey(listener,VK_F10,1,VISE_KEY_MOD_CTRL);
- r.controls(true,false);assert(r.panel);
+ r.controls(true,false);assert(r.panel());
  onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);
- r.controls(true,true,1);assert(!r.panel);
+ r.controls(true,true,1);assert(!r.panel());
  r.controls(true,true,1);onKey(listener,VK_F11,0,0);
- r.controls(true,false);assert(!r.panel);
- r.controls(true,true,1);assert(r.panel);
- press();r.controls(true,false);assert(r.panel); // Polled first.
+ r.controls(true,false);assert(!r.panel());
+ r.controls(true,true,1);assert(r.panel());
+ press();r.controls(true,false);assert(r.panel()); // Polled first.
  // Release, press and release before the next script tick.
- onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);r.controls(true,true,1);assert(!r.panel);
- onKey(listener,VK_F11,0,0);press();r.controls(true,false);assert(r.panel);
- press();press();r.controls(true,false);assert(r.panel);
- press();press(0);r.controls(true,false);assert(!r.panel);
- press();r.controls(true,false);assert(r.panel);
- onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);r.controls(true,true,1);assert(!r.panel);
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);r.controls(true,true,1);assert(!r.panel());
+ onKey(listener,VK_F11,0,0);press();r.controls(true,false);assert(r.panel());
+ press();press();r.controls(true,false);assert(r.panel());
+ press();press(0);r.controls(true,false);assert(!r.panel());
+ press();r.controls(true,false);assert(r.panel());
+ onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);r.controls(true,true,1);assert(!r.panel());
  onKey(listener,VK_F11,0,0);onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL);
- r.controls(true,true,1);assert(r.panel);
+ r.controls(true,true,1);assert(r.panel());
  onKey(listener,VK_F11,1,VISE_KEY_MOD_CTRL|VISE_KEY_MOD_REPEAT);
- r.controls(true,true,1);assert(r.panel);
+ r.controls(true,true,1);assert(r.panel());
  onKey(listener,VK_F11,0,0);r.controls(true,false);
  press();r.unlisten(&input);assert(!onKey);
- r.controls(true,false);assert(r.panel);
- r.controls(true,true,1);assert(!r.panel); // No callback, polling still works.
+ r.controls(true,false);assert(r.panel());
+ r.controls(true,true,1);assert(!r.panel()); // No callback, polling still works.
  for(auto text:{L"",L"Ctrl",L"Ctrl+Ctrl+M",L"F25",L"Alt+F4",L"Esc",L"Ctrl+",L"F11+M"}){
   auto bad=PanelHotkey::parse(text);assert(bad.invalid&&bad.key==VK_OEM_PLUS&&!bad.mods);
  }
