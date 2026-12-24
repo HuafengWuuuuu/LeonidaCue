@@ -1,5 +1,7 @@
 #define LC_TEST
-#include "bridge.cpp"
+#include "subtitles_adapter.hpp"
+#include "panel.hpp"
+#include <set>
 #include <cassert>
 #include <iostream>
 using namespace lc;
@@ -16,8 +18,8 @@ struct FakeUI {
                     events.emplace_back(what);
                 }
             } tap;
-            Runtime r;r.live.trace.tap=&tap;
-            auto send=[&](std::string_view message){Runtime::receipt(&r,{},sv(message));};
+            subtitles_test::Harness r;r.setTap(&tap);
+            auto send=[&](std::string_view message){r.receipt(message);};
             send("\"31:2:123\"");assert(tap.events.empty());
             r.testMode=true;
             for(auto bad:{"","null","31:2:99","\"0:2:123\"","\"31:5:123\"","\"31:2:123x\"","\"31:2:4294967296\""})send(bad);
@@ -821,7 +823,7 @@ static void checkStations(){
         else {assert(hash==0xbd161dcea2827a85ull);c->returns[0]=bits(100.f);}
         return VISE_OK;
     };
-    host=&api;
+    subtitles_test::setHost(&api);
     mgrPtr=0;
     test.stations();
     assert(!test.failures&&!test.resolveStation(65535).station&&!test.failures);
@@ -840,7 +842,7 @@ static void checkStations(){
     put(b,8,H(13));put(a,0x638,0.f);test.stations();assert(!test.resolveStation(26).station);
     put(b,8,H(27));assert(!test.resolveStation(13).station&&calls==6);
     put(mgr,0x840,257u);test.stations();assert(!test.resolveStation(27).station);
-    host=nullptr;
+    subtitles_test::setHost(nullptr);
     std::cout<<"PASS simultaneous independent station clocks, no car calls, zero activity, ambiguity and reuse\n";
 }
 static void checkLiveHost(){
@@ -874,8 +876,8 @@ static void checkLiveHost(){
     };
     auto other=api;
     other.ctx=&second;
-    auto saved=host;
-    host=&api;
+    auto saved=liveHost();
+    subtitles_test::setHost(&api);
     const Handle pair{0x200000003ull,0x400000005ull},missing{NA,0};
     std::initializer_list<P> args{0x100000001ull,7};
     assert(Live::query(2,args,2)==pair&&Live::one(1,args)==3);
@@ -886,12 +888,12 @@ static void checkLiveHost(){
     live.tick("build",0,100);
     assert(live.ui&&first.order=="21133QI");
     // Queries read the current API. An existing dialogue keeps its original API.
-    host=&other;
+    subtitles_test::setHost(&other);
     live.tick("build",0,119);
     assert(first.order=="21133QI"&&second.order.empty());
     live.tick("build",0,120);
     assert(first.order=="21133QII"&&second.order=="Q");
-    host=saved;
+    subtitles_test::setHost(saved);
     std::cout<<"PASS live host calls "<<first.order<<" / "<<second.order<<"\n";
 }
 static void worldReplay(Live& live,const char* file){
@@ -930,16 +932,16 @@ int main(int argc,char** argv){
             auto& target=*static_cast<Target*>(p);
             if(!target.available)return VISE_ERR_UNAVAILABLE;
             t->base_address=0x140000000;t->image_size=184995840;t->coff_timestamp=0x6af783d4;
-            t->build=sv(target.supported?"1.0.2.1":"1.0.2.2");
+            t->build=subtitles_test::view(target.supported?"1.0.2.1":"1.0.2.2");
             return VISE_OK;
         };
         api.invoke_native=[](void*,uint64_t,vise_native_ctx_v1*){return VISE_ERR_UNAVAILABLE;};
-        host=&api;
+        subtitles_test::setHost(&api);
         api.log=[](void*,vise_log_level_t,vise_str_view_t){};
-        Runtime r;r.root=fs::absolute(argv[argc-1]);r.configure();
+        subtitles_test::Harness r;r.configure(fs::absolute(argv[argc-1]));
         assert(!r.testMode);
         auto path=r.root/L"plugins/LeonidaCue/Display.ini";
-        auto& display=r.live.ui->display;
+        auto& display=r.display();
         display.anchors[0].x=123;
         display.ensureConfigured(path);
         assert(display.anchors[0].x==123); // keep draft; no second font load
@@ -954,48 +956,43 @@ int main(int argc,char** argv){
             CatalogSetup early;
             early.start(r.root,interrupted);
         }
-        assert(!r.bootstrap.ready());
-        r.bootstrap.start(r.root,r.live.catalog);
-        assert(r.bootstrap.status==1);
-        r.bootstrap.start(r.root,r.live.catalog); // no second worker
-        auto note=[&](){
-            r.panel=true;
-            auto text=r.panelModel("ready").note;
-            r.panel=false;
-            return text;
-        };
+        assert(!r.ready());
+        r.startCatalog();
+        assert(r.status==1);
+        r.startCatalog(); // no second worker
+        auto note=[&](){return r.panelNote();};
         r.tick();
         assert(note().find(L"1.0.2.1")!=std::wstring::npos);
         auto start=GetTickCount64();
         do {
             r.tick();
-            if(r.bootstrap.status!=1)break;
+            if(r.status!=1)break;
             Sleep(10);
         }while(GetTickCount64()-start<180000);
-        assert(r.bootstrap.status!=1&&!r.live.initialized);
-        bool ready=r.bootstrap.status==0;
-        assert(ready==r.bootstrap.ready());
-        assert(ready==r.live.catalog.loaded());
+        assert(r.status!=1&&!r.initialized);
+        bool ready=r.status==0;
+        assert(ready==r.ready());
+        assert(ready==r.loaded());
         target.available=false;r.tick();
-        assert(note().find(L"等待")!=std::wstring::npos&&!r.live.initialized);
+        assert(note().find(L"等待")!=std::wstring::npos&&!r.initialized);
         target.available=target.supported=true;r.tick();
-        assert(r.live.initialized==ready);
-        if(!ready)assert(note()==catalogMessage(r.bootstrap.status));
+        assert(r.initialized==ready);
+        if(!ready)assert(note()==catalogMessage(r.status));
         else assert(note().find(L"1.0.2.1")==std::wstring::npos);
         if(ready){
             assert(note().find(L"跳过轻声过滤")!=std::wstring::npos);
-            r.live.levels[1]=-20;
+            r.npcLevel=-20;
             target.available=false;r.tick();
-            assert(r.live.levels[1]==-121&&note().find(L"等待")!=std::wstring::npos);
+            assert(r.npcLevel==-121&&note().find(L"等待")!=std::wstring::npos);
             target.available=true;r.tick();
-            assert(r.live.catalog.loaded()&&r.targetState=="ready");
+            assert(r.loaded()&&r.targetState=="ready");
         }
         target.supported=false;r.tick();
         assert(note().find(L"1.0.2.1")!=std::wstring::npos);
-        host=nullptr;
-        assert(!r.session&&!r.rec&&!r.live.trace.f);
-        std::cout<<"setup status "<<r.bootstrap.status<<" ready "<<ready<<std::endl;
-        return int(r.bootstrap.status);
+        subtitles_test::setHost(nullptr);
+        assert(!r.hasSession()&&!r.hasRecorder()&&!r.hasTraceFile());
+        std::cout<<"setup status "<<r.status<<" ready "<<ready<<std::endl;
+        return int(r.status);
     }
 
     Live live;assert(live.catalog.open("build/catalog.bin"));
