@@ -1,5 +1,6 @@
 #define LC_TEST
-#include "bridge.cpp"
+#include "live.hpp"
+#include "spatial_adapter.hpp"
 #include <cassert>
 #include <iostream>
 using namespace lc;
@@ -451,7 +452,7 @@ int main(){
         assert(hash==0x6c660bb25792a0f9ull);
         c->return_count=2;c->returns[0]=bits(31.f);c->returns[1]=0;return VISE_OK;
     };
-    host=&api;
+    spatial_test::setHost(&api);
     Live live;
     live.base=b;live.trace.now=100;
     auto& source=live.states[2];
@@ -476,7 +477,7 @@ int main(){
     char lines[2048]{};
     assert(fread(lines,1,sizeof(lines)-1,live.trace.f)==written);
     assert(strstr(lines,"npc_unique\t77\t1")&&strstr(lines,"range_lead\t78\t3"));
-    host=nullptr;
+    spatial_test::setHost(nullptr);
     VirtualFree((void*)b,0,MEM_RELEASE);
     std::cout<<"PASS native party join, stale handles, conflict, receiver selection and unknown positions\n";
 }
