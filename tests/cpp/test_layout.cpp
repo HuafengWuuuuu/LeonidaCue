@@ -1,54 +1,4 @@
-#define LC_TEST
-#include "survey.hpp"
-// Test fixture only. A hidden client window gives T09 a valid process and
-// client rectangle without bringing the runner to the foreground.
-static HWND testForeground{};
-static bool testPinned{};
-static unsigned foregroundHits{},clipHits{},packetHits{};
-static BOOL simulatedClip(RECT* clip){
-    if(!testForeground)return GetClipCursor(clip);
-    ++clipHits;
-    if(!testPinned){*clip={0,0,1920,1080};return TRUE;}
-    RECT client{};
-    if(!GetClientRect(testForeground,&client))return FALSE;
-    POINT center{client.right/2,client.bottom/2};
-    if(!ClientToScreen(testForeground,&center))return FALSE;
-    *clip={center.x,center.y,center.x+1,center.y+1};
-    return TRUE;
-}
-#define GetForegroundWindow() (testForeground?(++foregroundHits,testForeground): ::GetForegroundWindow())
-#define GetClipCursor simulatedClip
-#include "survey.hpp"
-// Force a transient low-level installation failure without touching the
-// launcher's raw device. All other requests use the real Windows APIs.
-static int failLowAttempts{},failedLowCalls{};
-static HHOOK attemptHook(int kind,HOOKPROC fn,HINSTANCE module,DWORD thread){
-    if(kind==WH_MOUSE_LL&&failLowAttempts>0){
-        --failLowAttempts;
-        ++failedLowCalls;
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return nullptr;
-    }
-    return SetWindowsHookExW(kind,fn,module,thread);
-}
-// Only the synthetic packet below uses the stub. Keep the real Windows
-// function for all other messages, including registered-device tests.
-static RAWINPUT fixturePacket{};
-static UINT readPacket(HRAWINPUT h,UINT type,LPVOID out,PUINT size,UINT header){
-    if(h==reinterpret_cast<HRAWINPUT>(&fixturePacket)&&type==RID_INPUT&&out&&*size>=sizeof fixturePacket){
-        ++packetHits;
-        *static_cast<RAWINPUT*>(out)=fixturePacket;
-        return sizeof fixturePacket;
-    }
-    return GetRawInputData(h,type,out,size,header);
-}
-#define GetRawInputData readPacket
-#define SetWindowsHookExW attemptHook
-#include "bridge.cpp"
-#undef SetWindowsHookExW
-#undef GetRawInputData
-#undef GetClipCursor
-#undef GetForegroundWindow
+#include "layout_adapter.hpp"
 #include <cassert>
 #include <iostream>
 using namespace lc;
@@ -539,7 +489,7 @@ int main(){
         assert(!input.draining&&calls.size()==released);
         // Exercise the actual toggle path. A stale down bit cannot extend
         // the deadline. A later open/close gets an independent guard.
-        Runtime rt;
+        layout_test::Panel rt;
         static int captures,menus;
         rt.mouse.capture=[](int state){assert(!state);++captures;};
         rt.mouse.menuOpen=[](int state){assert(!state);++menus;};
@@ -726,9 +676,9 @@ int main(){
             placed.push_back(b);
         }
     }
-    Runtime r;
-    r.root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
-    auto dir=r.root/L"plugins/LeonidaCue";
+    layout_test::Panel r;
+    auto root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
+    auto dir=root/L"plugins/LeonidaCue";
     assert(fs::create_directories(dir));
     auto resources=fs::path(__FILE__).parent_path().parent_path().parent_path()/L"third_party/fonts";
     wchar_t configured[4096]{};
@@ -741,8 +691,7 @@ int main(){
     for(auto name:fontFiles)if(fs::is_regular_file(resources/name))
         fs::copy_file(resources/name,dir/L"fonts"/name);
     std::ofstream(dir/L"song-titles.tsv",std::ios::binary)<<"00000065\t歌曲一\n000000ca\tTrack B\n";
-    r.configure();
-    auto& d=r.live.ui->display;
+    auto& d=r.configure(root);
     {
         auto legacy=dir/L"old.ini";
         assert(CaptionDisplay::writeConfig(legacy,L"[Display]\r\nPolice=Custom\r\nNPCMaxWidthPct=19\r\nRadioMaxWidthPct=101\r\nMusicMaxWidthPct=0\r\n"));
@@ -909,7 +858,7 @@ int main(){
         std::cout<<"PASS rolling lyric handoff, fixed title, fading and no per-frame upload\n";
     }
     auto togglePanel=[&](){r.controls(true,true);r.controls(true,false);};
-    r.live.selected=0;
+    r.selected=0;
     togglePanel();
     auto model=r.panelModel("ready");
     assert(!model.testing&&model.page==menu::Page::Levels);
@@ -1010,7 +959,7 @@ int main(){
         host.is_menu_open=[](void*,int32_t* busy)->vise_status_t{
             ++acquireAttempts;*busy=1;return VISE_OK;
         };
-        lc::host=&host;
+        layout_test::setHost(&host);
         r.mouse.capture=[](int on){assert(!on);++releases;};
         r.mouse.menuOpen=[](int on){assert(!on);};
         // A user can click before the next periodic status acknowledges the
@@ -1021,7 +970,7 @@ int main(){
                 events.push_back(name);
             }
         } pageEvents;
-        r.live.trace.tap=&pageEvents;
+        r.setTap(&pageEvents);
         static std::string payload;
         host.emit_event=[](void*,vise_str_view_t,vise_str_view_t value,U)->vise_status_t{
             payload.assign(value.data,value.len);return VISE_OK;
@@ -1052,7 +1001,7 @@ int main(){
         status(2500,false,false);
         drawFrame();
         status(2650,true,false);
-        r.live.trace.tap=nullptr;
+        r.setTap(nullptr);
         assert((pageEvents.events==std::vector<std::string>{"tools_open","tools_ready"}));
         host.emit_event=nullptr;
         std::cout<<"PASS tools page timeout starts at selection, rejected draw, retry and status recovery\n";
@@ -1060,7 +1009,7 @@ int main(){
             press(Diagnostics,0,.5f,hold);
             auto tools=r.panelModel("ready");
             assert(tools.page==Tools&&!tools.recording&&!tools.capturing);
-            assert(!r.recordClick&&!r.captureClick&&!r.rec&&!r.session);
+            assert(!r.recordClick&&!r.captureClick&&!r.hasRecorder()&&!r.hasSession());
             assert(d.setPanel(tools)&&!d.interactive());
         };
         enter(true);
@@ -1220,13 +1169,13 @@ int main(){
         std::cout<<"PASS initially free and center-locked, both close orders, rejected frame during handoff, 599/600ms, retry and held recapture\n";
         assert(DestroyWindow(testForeground));testForeground=nullptr;
         std::cout<<"PASS combined Tools handoff before/after paint, busy host, held resume, fresh click, close, blur and reopen\n";
-        lc::host=nullptr;
+        layout_test::setHost(nullptr);
         host.is_menu_open=nullptr;
         r.testMode=false;
         std::cout<<"PASS tools page draw order, held click, rejected frame retry, return, close and focus loss\n";
     }
     assert(weightStep(100)==400&&weightStep(445)==400&&weightStep(647)==600&&weightStep(900)==800);
-    r.live.thresholds[2].enabled=false;
+    r.thresholds[2].enabled=false;
     auto mixed=r.panelModel("ready");
     assert(mixed.filterCount()==3&&!mixed.filtered[2]&&mixed.filtered[0]);
     assert(std::wstring_view(mixed.filterLabel())==L"部分开启");
@@ -1238,11 +1187,11 @@ int main(){
     mixed.threshold[2]=-33;assert(mixed.reading(2)==menu::Model::Reading::Audible);
     press(Filter);assert(r.panelModel("ready").filterCount()==4);
     press(Filter);assert(r.panelModel("ready").filterCount()==0);
-    press(Threshold,3,0.01f);assert(r.live.thresholds[3].db==-89);
-    press(Threshold,3,0.99f);assert(r.live.thresholds[3].db==-1);
-    press(Threshold,3);assert(r.live.thresholds[3].db==-45);
-    press(Reset);assert(r.live.thresholds[3].db==Live::defaults[3].db);
-    for(auto& value:r.live.thresholds)assert(!value.enabled);
+    press(Threshold,3,0.01f);assert(r.thresholds[3].db==-89);
+    press(Threshold,3,0.99f);assert(r.thresholds[3].db==-1);
+    press(Threshold,3);assert(r.thresholds[3].db==-45);
+    press(Reset);assert(r.thresholds[3].db==Live::defaults[3].db);
+    for(auto& value:r.thresholds)assert(!value.enabled);
     press(Threshold,1,0.6f);
     Live check;check.configureLevels(dir/L"Levels.ini");
     assert(check.thresholds[1].db==-36);
@@ -1266,7 +1215,7 @@ int main(){
     press(Category,2);assert(d.enabled(2)&&r.layout.message==3);
     CloseHandle(locked);
     locked=lockFile(L"Levels.ini");
-    press(Threshold,1);assert(r.live.thresholds[1].db==-36&&r.layout.message==4);
+    press(Threshold,1);assert(r.thresholds[1].db==-36&&r.layout.message==4);
     CloseHandle(locked);
     press(Speaker);assert(!d.showSpeaker);
     for(unsigned i=0;i<4;++i){
@@ -1456,7 +1405,7 @@ int main(){
     press(Undo);assert(style.scale==125&&style.x==60);
     press(Undo);assert(style.x==50&&style.y==61);
     press(Redo);press(Redo);assert(style==enlarged);
-    press(Select,0);press(Undo);assert(r.live.selected==2&&style.scale==125);
+    press(Select,0);press(Undo);assert(r.selected==2&&style.scale==125);
     press(Redo);assert(style==enlarged);
     std::vector<int> slots{0};
     for(int slot=1;slot<9;++slot)
@@ -1539,10 +1488,10 @@ int main(){
     source.ticket.line.kind=0;source.ticket.line.token=91;source.ticket.line.end=1000;
     source.ticket.deadline=now+500;source.advanced=now;
     std::vector<Live::Ticket*> opts;
-    r.live.trace.now=now+70;r.live.recoverReadMiss(source,opts);
+    r.setTraceTime(now+70);r.recoverReadMiss(source,opts);
     assert(opts.size()==1&&opts.front()->line.position==570&&source.ticket.deadline==now+500);
-    opts.clear();r.live.trace.now=now+146;r.live.recoverReadMiss(source,opts);assert(opts.empty());
-    source.advanced=now+146;source.ticket.done=true;r.live.recoverReadMiss(source,opts);assert(opts.empty());
+    opts.clear();r.setTraceTime(now+146);r.recoverReadMiss(source,opts);assert(opts.empty());
+    source.advanced=now+146;source.ticket.done=true;r.recoverReadMiss(source,opts);assert(opts.empty());
     failLeft=true;drawFrame();assert(!d.visible(91)&&d.visible(94)&&d.ready()&&d.custom(0));
     drawFrame();drawFrame();assert(!d.custom(0)&&d.custom(3)&&d.ready());
     d.drainHud(hudTrace);
@@ -1589,6 +1538,6 @@ int main(){
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";
     d.fonts.clear();reload.fonts.clear();
     for(auto name:fontFiles)fs::remove(dir/L"fonts"/name);
-    fs::remove(dir/L"song-titles.tsv");fs::remove(dir/L"fonts");fs::remove(dir/L"Levels.ini");fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(r.root);
+    fs::remove(dir/L"song-titles.tsv");fs::remove(dir/L"fonts");fs::remove(dir/L"Levels.ini");fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(root);
     std::cout<<"PASS in-game HUD, mouse drag, resize, sliders, controls, Chinese alpha, reuse, save/cancel and fallback\n";
 }

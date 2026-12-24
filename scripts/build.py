@@ -64,7 +64,7 @@ def main() -> None:
         else:
             flags = [f"/Fe{output / (unit + '.exe')}"]
         unit_objects = objects
-        if unit in ("test_capture", "test_level", "test_spatial"):
+        if unit in ("test_capture", "test_level", "test_spatial", "test_layout"):
             # Only the adapter includes the bridge. Keep it private to this executable.
             name = unit.removeprefix("test_") + "_adapter"
             adapter = output / f"{name}.obj"
