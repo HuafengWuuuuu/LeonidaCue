@@ -4,8 +4,10 @@
 // client rectangle without bringing the runner to the foreground.
 static HWND testForeground{};
 static bool testPinned{};
+static unsigned foregroundHits{},clipHits{},packetHits{};
 static BOOL simulatedClip(RECT* clip){
     if(!testForeground)return GetClipCursor(clip);
+    ++clipHits;
     if(!testPinned){*clip={0,0,1920,1080};return TRUE;}
     RECT client{};
     if(!GetClientRect(testForeground,&client))return FALSE;
@@ -14,7 +16,7 @@ static BOOL simulatedClip(RECT* clip){
     *clip={center.x,center.y,center.x+1,center.y+1};
     return TRUE;
 }
-#define GetForegroundWindow() (testForeground?testForeground: ::GetForegroundWindow())
+#define GetForegroundWindow() (testForeground?(++foregroundHits,testForeground): ::GetForegroundWindow())
 #define GetClipCursor simulatedClip
 #include "survey.hpp"
 // Force a transient low-level installation failure without touching the
@@ -34,6 +36,7 @@ static HHOOK attemptHook(int kind,HOOKPROC fn,HINSTANCE module,DWORD thread){
 static RAWINPUT fixturePacket{};
 static UINT readPacket(HRAWINPUT h,UINT type,LPVOID out,PUINT size,UINT header){
     if(h==reinterpret_cast<HRAWINPUT>(&fixturePacket)&&type==RID_INPUT&&out&&*size>=sizeof fixturePacket){
+        ++packetHits;
         *static_cast<RAWINPUT*>(out)=fixturePacket;
         return sizeof fixturePacket;
     }
@@ -1582,6 +1585,8 @@ int main(){
         std::cout<<"PASS four overlapping anchors separated using wrapped heights, including song title and lyrics\n";
     }
     d.disconnect(&host);assert(!hudCallback&&created==destroyed);
+    assert(foregroundHits&&clipHits&&packetHits&&failedLowCalls>=2);
+    std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";
     d.fonts.clear();reload.fonts.clear();
     for(auto name:fontFiles)fs::remove(dir/L"fonts"/name);
     fs::remove(dir/L"song-titles.tsv");fs::remove(dir/L"fonts");fs::remove(dir/L"Levels.ini");fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(r.root);

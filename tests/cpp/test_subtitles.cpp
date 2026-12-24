@@ -843,6 +843,57 @@ static void checkStations(){
     host=nullptr;
     std::cout<<"PASS simultaneous independent station clocks, no car calls, zero activity, ambiguity and reuse\n";
 }
+static void checkLiveHost(){
+    static_assert(sizeof(Handle)==16&&alignof(Handle)==8&&offsetof(Handle,b)==8);
+    struct Calls {
+        DWORD thread=GetCurrentThreadId();
+        std::string order;
+    } first,second;
+    vise_host_api_v1 api{};
+    api.ctx=&first;
+    api.invoke_native=[](void* ctx,P hash,vise_native_ctx_v1* c)->vise_status_t{
+        auto& calls=*static_cast<Calls*>(ctx);
+        assert(calls.thread==GetCurrentThreadId()&&c->size==sizeof(*c)&&!c->return_count);
+        if(hash==0x6f9a64f38e2b40a7ull){
+            assert(!c->arg_count);
+            calls.order+='Q';
+            return VISE_ERR_UNAVAILABLE;
+        }
+        assert(c->arg_count==2&&c->args[0]==0x100000001ull&&c->args[1]==7);
+        calls.order+=char('0'+hash);
+        c->returns[0]=0x200000003ull;
+        c->returns[1]=0x400000005ull;
+        c->return_count=hash==1?1:2;
+        return hash==3?VISE_ERR_UNAVAILABLE:VISE_OK;
+    };
+    api.target_image=[](void* ctx,vise_target_image_info_v1* image){
+        auto& calls=*static_cast<Calls*>(ctx);
+        assert(calls.thread==GetCurrentThreadId()&&image->size==sizeof(*image));
+        calls.order+='I';
+        return VISE_ERR_UNAVAILABLE;
+    };
+    auto other=api;
+    other.ctx=&second;
+    auto saved=host;
+    host=&api;
+    const Handle pair{0x200000003ull,0x400000005ull},missing{NA,0};
+    std::initializer_list<P> args{0x100000001ull,7};
+    assert(Live::query(2,args,2)==pair&&Live::one(1,args)==3);
+    assert(Live::query(1,args,2)==Handle{});
+    assert(Live::query(3,args)==missing&&Live::query(3,args,2)==Handle{});
+    Live live;
+    assert(live.catalog.open("build/catalog.bin"));
+    live.tick("build",0,100);
+    assert(live.ui&&first.order=="21133QI");
+    // Queries read the current API. An existing dialogue keeps its original API.
+    host=&other;
+    live.tick("build",0,119);
+    assert(first.order=="21133QI"&&second.order.empty());
+    live.tick("build",0,120);
+    assert(first.order=="21133QII"&&second.order=="Q");
+    host=saved;
+    std::cout<<"PASS live host calls "<<first.order<<" / "<<second.order<<"\n";
+}
 static void worldReplay(Live& live,const char* file){
     std::ifstream in(file);assert(in);
     Frame f{};f.id.ord=1;
@@ -951,7 +1002,7 @@ int main(int argc,char** argv){
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay.txt");return 0;}
-    checkNodeReads();checkStations();
+    checkNodeReads();checkStations();checkLiveHost();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
