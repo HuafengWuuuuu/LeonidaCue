@@ -1,4 +1,6 @@
 #pragma once
+#include "capture_io.hpp"
+#include "host.hpp"
 #include "dialogue.hpp"
 #include "brief.hpp"
 #include "level.hpp"
@@ -515,7 +517,8 @@ struct Live {
     static Handle query(P hash,std::initializer_list<P> args={},U count=1){
         vise_native_ctx_v1 c{sizeof c,U(args.size())};
         std::copy(args.begin(),args.end(),c.args);
-        if(host->invoke_native(host->ctx,hash,&c)!=VISE_OK||c.return_count<count)return {count==1?P(NA):0,0};
+        const auto* api=liveHost();
+        if(api->invoke_native(api->ctx,hash,&c)!=VISE_OK||c.return_count<count)return {count==1?P(NA):0,0};
         return {c.returns[0],c.returns[1]};
     }
     static U one(P hash,std::initializer_list<P> args={}){return U(query(hash,args).a);}
@@ -1234,7 +1237,7 @@ struct Live {
                 disabled=true;trace.event("catalog_error");return;
             }
             if(!ui)
-                ui=std::make_unique<NativeDialogue>(host);
+                ui=std::make_unique<NativeDialogue>(liveHost());
             // A replaced UI still needs fonts and titles. The panel's original
             // UI already has both and may contain unsaved user edits.
             ui->display.ensureConfigured(root/L"plugins/LeonidaCue/Display.ini");

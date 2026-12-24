@@ -1,5 +1,5 @@
 #include "survey.hpp"
-#include <vise.h>
+#include "host.hpp"
 #include <string_view>
 #pragma comment(lib,"user32.lib")
 namespace lc {
@@ -14,7 +14,7 @@ static bool compatibleHost(const vise_host_api_v1* api){
 static const vise_host_api_v1* host;
 static vise_handle_t tickToken;
 static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
-struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
+const vise_host_api_v1* liveHost() noexcept{return host;}
 }
 #include "live.hpp"
 #include "panel.hpp"
