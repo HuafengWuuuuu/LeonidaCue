@@ -1,5 +1,6 @@
 #define LC_TEST
-#include "bridge.cpp"
+#include "live.hpp"
+#include "level_adapter.hpp"
 #include <cassert>
 #include <iostream>
 #include <random>
@@ -104,23 +105,23 @@ static void checkPolicy(){
     assert(!radio.allow(4,2460,soft,s,true));
     Batch timed;timed.add(.5f,4,20);timed.add(-1,5,200);
     assert(timed.last==20&&timed.count==1&&timed.unknown==1);
-    Runtime panel;
+    level_test::Panel panel;
     constexpr int initialDb[]={-35,-37,-35,-40};
-    for(U i=0;i<4;++i)assert(panel.live.thresholds[i].db==initialDb[i]);
+    for(U i=0;i<4;++i)assert(panel.thresholds()[i].db==initialDb[i]);
     panel.controls(true,true);
-    assert(panel.panel&&!panel.session);
-    panel.controls(true,true);assert(panel.panel);
-    panel.setLimit(-34);assert(panel.live.thresholds[0].db==-34);
+    assert(panel.visible()&&!panel.hasSession());
+    panel.controls(true,true);assert(panel.visible());
+    panel.setLimit(-34);assert(panel.thresholds()[0].db==-34);
     panel.setLimit(0,true);
-    for(auto& v:panel.live.thresholds)assert(!v.enabled);
+    for(auto& v:panel.thresholds())assert(!v.enabled);
     for(U i=0;i<4;i++){
-        panel.live.selected=i;
+        panel.select(i);
         panel.setLimit(initialDb[i]+1);
-        assert(panel.live.thresholds[i].db==initialDb[i]+1);
+        assert(panel.thresholds()[i].db==initialDb[i]+1);
         panel.setLimit(initialDb[i]+1,false,true);
-        assert(panel.live.thresholds[i].db==initialDb[i]);
+        assert(panel.thresholds()[i].db==initialDb[i]);
     }
-    panel.controls(true,false);panel.controls(true,true);assert(!panel.panel);
+    panel.controls(true,false);panel.controls(true,true);assert(!panel.visible());
     std::cout<<"PASS independent attack, release, gap, cue turnover and F11 settings\n";
 }
 static void checkIntegration(){
