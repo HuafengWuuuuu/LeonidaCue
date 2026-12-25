@@ -16,12 +16,15 @@ def main():
     source = root / "tests/cpp/test_signal_reload.cpp"
     flags = ["cl", "/nologo", "/EHsc", "/std:c++20", "/utf-8", "/O2", "/MT",
              f"/I{root / 'src'}", f"/I{root / 'third_party/minhook/include'}",
-             f"/I{args.vise.resolve()}", source]
+             f"/I{args.vise.resolve()}"]
     objects = [build / f"mh_{unit}.obj" for unit in ("buffer", "hook", "trampoline", "hde64")]
     with tempfile.TemporaryDirectory(dir=build) as temp:
         work = Path(temp)
-        subprocess.run([*flags, "/Fehost.exe"], cwd=work, check=True)
-        subprocess.run([*flags, "/DLC_RELOAD_PROBE", "/LD", *objects, "/link",
+        subprocess.run([*flags, source, "/Fehost.exe"], cwd=work, check=True)
+        probe = [*flags, "/DLC_RELOAD_PROBE"]
+        adapter = source.with_name("signal_reload_adapter.cpp")
+        subprocess.run([*probe, "/c", adapter, "/Fosignal_reload_adapter.obj"], cwd=work, check=True)
+        subprocess.run([*probe, source, "/LD", "signal_reload_adapter.obj", *objects, "/link",
                         "/OUT:shadow1.asi"], cwd=work, check=True)
         shutil.copyfile(work / "shadow1.asi", work / "shadow2.asi")
         cfg = work / "plugins/LeonidaCue"

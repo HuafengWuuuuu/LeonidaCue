@@ -2,14 +2,14 @@
 // Only the test DLL exports the probe. No game process or audio hook is used.
 #ifdef LC_RELOAD_PROBE
 #define LC_TEST
-#include "bridge.cpp"
+#include "signal_reload_adapter.hpp"
 #include <cassert>
 using namespace lc;
 
 struct FakeUI {
     static void check(bool mode){
-        auto& live=rt->live;
-        assert(rt->testMode==mode&&live.initialized&&!live.disabled&&live.catalog.loaded());
+        auto& live=reload_test::live();
+        assert(reload_test::testMode()==mode&&live.initialized&&!live.disabled&&live.catalog.loaded());
         assert(bool(live.trace.f)==mode&&live.thresholds[1].enabled&&live.thresholds[1].db==-37);
         assert(!level::running);
         level::running=true; // Feed the watch at the mixer boundary.
@@ -88,12 +88,12 @@ struct FakeUI {
 };
 extern "C" __declspec(dllexport) void probe(int step,int mode){
     _set_error_mode(_OUT_TO_STDERR);
-    if(step==0){assert(!rt&&!level::running);return;}
-    assert(rt);
+    if(step==0){assert(!reload_test::active()&&!level::running);return;}
+    assert(reload_test::active());
     if(step==1){
         auto start=GetTickCount64();
-        while(!rt->bootstrap.ready()&&rt->bootstrap.status==1&&GetTickCount64()-start<180000)Sleep(10);
-        assert(rt->bootstrap.ready());
+        while(!reload_test::ready()&&reload_test::status()==1&&GetTickCount64()-start<180000)Sleep(10);
+        assert(reload_test::ready());
     }else FakeUI::check(mode!=0);
 }
 #else
