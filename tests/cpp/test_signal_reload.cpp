@@ -14,15 +14,15 @@ struct FakeUI {
         assert(!level::running);
         level::running=true; // Feed the watch at the mixer boundary.
         auto& ui=*live.ui;
-        ui.base_=live.base;
+        ui.native_.base_=live.base;
         ui.display.anchors[1].mode(1);
         auto mem=(B*)live.base;
         auto map=[&](U at){assert(VirtualAlloc(mem+at,8,MEM_COMMIT,PAGE_READWRITE));};
-        map(ui.manager_rva);map(ui.next_id_rva);
+        map(ui.native_.manager_rva);map(ui.native_.next_id_rva);
         alignas(16) static B manager[0x1000]{};
         static U id=99;
         auto put=[](B* p,auto value){memcpy(p,&value,sizeof value);};
-        put(mem+ui.manager_rva,P(manager));put(mem+ui.next_id_rva,123u);
+        put(mem+ui.native_.manager_rva,P(manager));put(mem+ui.native_.next_id_rva,123u);
         put(manager+4,1u);put(manager+8,1u);put(manager+16,P(&id));put(manager+0x68,20u);
 
         // Same mapped NPC as test_subtitles. Replay it twice without a reload.

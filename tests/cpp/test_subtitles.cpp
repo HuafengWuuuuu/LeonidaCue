@@ -8,6 +8,98 @@
 using namespace lc;
 struct FakeUI {
     static void lyrics(B* mem);
+    static void channels(B* mem,B* manager){
+        struct Tap : cue::EventTap {
+            std::vector<std::pair<std::string,uint64_t>> events;
+            std::vector<bool> hudAtNativeSubmit;
+            const CaptionDisplay* display{};
+            void push(const char* what,const cue::Choice& line,U,P,P) override {
+                events.emplace_back(what,line.token);
+                if(std::string_view(what)=="submitted")hudAtNativeSubmit.push_back(display->presenting(902));
+            }
+        } tap;
+        struct Host {
+            std::vector<std::string> packets;
+            std::vector<bool> hudAtDispatch;
+            const CaptionDisplay* display{};
+            bool reject{};
+        } host;
+        vise_host_api_v1 api{};
+        api.ctx=&host;
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            auto& host=*static_cast<Host*>(ctx);
+            host.packets.emplace_back(payload.data,payload.len);
+            host.hudAtDispatch.push_back(host.display->presenting(902));
+            return host.reject?VISE_ERR_UNAVAILABLE:VISE_OK;
+        };
+        NativeDialogue ui(&api);
+        ui.native_.base_=P(mem);
+        ui.display.anchors[1].mode(2);
+        ui.display.anchors[2].notification=true;
+        ui.display.anchors[3].mode(2);
+        host.display=tap.display=&ui.display;
+        cue::Trace trace;
+        trace.now=1000;
+        trace.tap=&tap;
+        NativeDialogue::Ticket police{},npc{},radio{},expired{};
+        auto setup=[](NativeDialogue::Ticket& ticket,U kind,P token,const char* name){
+            ticket.line.kind=kind;
+            ticket.line.token=token;
+            ticket.line.end=1000;
+            ticket.line.id=ticket.line.text=ticket.line.plain=name;
+        };
+        setup(police,0,901,"police");
+        setup(npc,1,902,"npc");
+        setup(radio,2,903,"radio");
+        setup(expired,3,904,"expired");
+        expired.line.position=expired.line.end;
+        auto duplicate=npc;
+        duplicate.line.token=905;
+        std::vector<NativeDialogue::Ticket*> options{&expired,&duplicate,&radio,&npc,&police};
+
+        auto setPending=[&](U pending){memcpy(manager+0x114,&pending,sizeof pending);};
+        setPending(1);
+        ui.tick(options,trace);
+        assert(tap.events.size()==7&&tap.events[0]==std::make_pair(std::string("queue_wait"),P(901)));
+        assert(tap.events[4]==std::make_pair(std::string("title_stage"),P(904)));
+        assert(tap.events.back()==std::make_pair(std::string("title_skip_queue"),P(904)));
+        assert(expired.waiting&&!expired.done&&!ui.native_.hasOwner()&&host.packets.empty()&&!ui.display.hasRows());
+        tap.events.clear();
+        ui.tick(options,trace);
+        assert(tap.events.size()==2); // repeat title diagnostics, no second queue_wait
+
+        setPending(0);
+        tap.events.clear();
+        ui.tick(options,trace);
+        const std::vector<std::pair<std::string,uint64_t>> admitted{
+            {"hud_submit",902},{"title_stage",904},{"title_skip_expired",904},
+            {"notice_submit",903},{"submitted",901},
+        };
+        assert(tap.events==admitted&&expired.done);
+        assert(host.packets.size()==1&&host.packets.front().starts_with("{\"receipt\":true,"));
+        assert(host.hudAtDispatch==std::vector<bool>{false}&&tap.hudAtNativeSubmit==std::vector<bool>{true});
+        assert(ui.confirmed(902)&&!ui.presenting(905)&&ui.presenting(903)&&!ui.confirmed(903));
+        assert(ui.native_.submitted.size()==1&&ui.native_.presenting(901)&&!ui.confirmed(901));
+
+        // Failed notification retirement still owns the token until its next
+        // successful dispatch. The HUD preserves its existing independent row.
+        ui.display.anchors[2].mode(2);
+        host.reject=true;
+        options={&npc,&radio};
+        ++trace.now;
+        ui.tick(options,trace);
+        assert(ui.notifications_.presenting(903)&&!ui.display.presenting(903)&&ui.confirmed(902));
+        assert(!ui.native_.hasOwner());
+        host.reject=false;
+        ++trace.now;
+        ui.tick(options,trace);
+        assert(!ui.notifications_.presenting(903)&&ui.confirmed(903)&&ui.confirmed(902));
+        assert(host.packets.size()==3&&host.packets[1]==host.packets[2]);
+        ui.clearPed(trace);
+        assert(!ui.presenting(901)&&!ui.presenting(902)&&!ui.presenting(903)&&ui.heldPed.empty());
+        assert(host.packets.size()==3);
+        std::cout<<"PASS channel gates, dispatch order, observation and retry cleanup\n";
+    }
     static void observation(Live::Ticket ticket,P base){
         using capture::LocationSnapshot;
         using capture::ObservationSnapshot;
@@ -20,7 +112,7 @@ struct FakeUI {
         assert(first.token()==ticket.line.token&&first.generation()==7&&!first.location());
 
         NativeDialogue ui(nullptr);
-        ui.base_=base;
+        ui.native_.base_=base;
         ui.display.anchors[1].mode(2);
         cue::Trace trace;
         trace.now=first.observedMs();
@@ -66,17 +158,18 @@ struct FakeUI {
         }
         auto mem=(B*)VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE);
         assert(mem);
-        NativeDialogue ui(nullptr);ui.base_=P(mem);
+        NativeDialogue ui(nullptr);ui.native_.base_=P(mem);
         auto map=[&](U at){assert(VirtualAlloc(mem+at,8,MEM_COMMIT,PAGE_READWRITE));};
-        map(ui.manager_rva);map(ui.next_id_rva);
+        map(ui.native_.manager_rva);map(ui.native_.next_id_rva);
         alignas(16) B m[0x1000]{},table[0x710]{};
         auto put=[](B* p,auto v){memcpy(p,&v,sizeof v);};
-        put(mem+ui.manager_rva,P(m));put(mem+ui.next_id_rva,123u);
+        put(mem+ui.native_.manager_rva,P(m));put(mem+ui.native_.next_id_rva,123u);
         U id=99;
         put(m+4,1u);put(m+8,1u);put(m+12,1u);put(m+16,P(&id));put(m+0x68,20u);
         cue::Trace log;log.open("build/subtitle_trace",100);assert(log.f);log.event("candidate",line);
         // Keep the observed NPC token through the meter and both manager states.
         put(m+12,0u);
+        channels(mem,m);
         observation(*options.front(),P(mem));
         level::running=true;
         live.trace.now=live.states.at(5).last;
@@ -103,27 +196,27 @@ struct FakeUI {
         level::running=false;
         put(m+12,1u);
         auto t=*options.front();std::vector<NativeDialogue::Ticket*> v{&t};
-        ui.tick(v,log);assert(t.blocked&&t.done&&!ui.own_);
-        put(m+12,0u);ui.tick(v,log);assert(!ui.own_);
+        ui.tick(v,log);assert(t.blocked&&t.done&&!ui.native_.own_);
+        put(m+12,0u);ui.tick(v,log);assert(!ui.native_.own_);
         lyrics(mem);
-        t=*options.front();ui.tick(v,log);assert(ui.own_&&ui.own_->id==123&&!ui.own_->seen);
+        t=*options.front();ui.tick(v,log);assert(ui.native_.own_&&ui.native_.own_->id==123&&!ui.native_.own_->seen);
         put(m+0x114,1u);put(m+0x120,123u);
-        ui.tick(v,log);assert(!ui.own_->seen&&!t.blocked);
+        ui.tick(v,log);assert(!ui.native_.own_->seen&&!t.blocked);
         id=123;put(m+0x114,0u);put(m+12,1u);put(m+0x58,1u);put(m+0x5c,1u);put(m+0x60,P(table));
         U h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;
         table[0]=h&127;put(table+16,id);put(table+48,P(line.text.data()));put(table+56,H(line.text.size()));
-        ui.tick(v,log);assert(ui.own_->seen&&ui.confirmed(line.token));
+        ui.tick(v,log);assert(ui.native_.own_->seen&&ui.confirmed(line.token));
         std::cout<<"PASS mapped NPC meter rejection, native priority and confirmed display\n";
         // A consistent native snapshot can briefly omit the owned record while
         // the game's subtitle table is rebuilt. The existing line must survive
         // that gap instead of being removed and re-added.
         put(m+0x5c,0u);log.now+=20;ui.tick(v,log);
-        assert(ui.own_&&!ui.own_->retiring&&ui.own_->seen);
+        assert(ui.native_.own_&&!ui.native_.own_->retiring&&ui.native_.own_->seen);
         put(m+0x5c,1u);put(table+48,P(line.text.data()));put(table+56,H(line.text.size()));
-        log.now+=20;ui.tick(v,log);assert(ui.own_&&!ui.own_->retiring);
+        log.now+=20;ui.tick(v,log);assert(ui.native_.own_&&!ui.native_.own_->retiring);
         log.now+=line.end-line.position;v.clear();ui.tick(v,log);
-        assert(ui.own_->retiring&&ui.own_->last_removal);
-        put(m+12,0u);put(m+0x5c,0u);ui.tick(v,log);assert(!ui.own_);
+        assert(ui.native_.own_->retiring&&ui.native_.own_->last_removal);
+        put(m+12,0u);put(m+0x5c,0u);ui.tick(v,log);assert(!ui.native_.own_);
         {
             std::vector<std::string> packets;
             vise_host_api_v1 api{};
@@ -133,7 +226,7 @@ struct FakeUI {
                 static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
                 return VISE_OK;
             };
-            NativeDialogue notices(&api);notices.base_=P(mem);
+            NativeDialogue notices(&api);notices.native_.base_=P(mem);
             notices.display.anchors[2].notification=notices.display.anchors[3].notification=true;
             notices.display.anchors[3].widthBP=2000;
             cue::Trace clock;clock.now=123456789;
@@ -143,7 +236,8 @@ struct FakeUI {
             radio.line.kind=2;radio.line.token=126;radio.line.position=202;radio.line.end=2280;
             std::vector<NativeDialogue::Ticket*> opts{&song};
             notices.tick(opts,clock);
-            assert(!notices.own_&&notices.presenting(150)&&packets.size()==1);
+            assert(!notices.native_.own_&&notices.presenting(150)&&packets.size()==1);
+            assert(packets.back().starts_with("{\"items\":["));
             assert(packets.back().find(song.line.text)!=std::string::npos);
             assert(packets.back().find("\"remainingMs\":3137")!=std::string::npos);
             clock.now+=100;notices.tick(opts,clock);
@@ -156,12 +250,14 @@ struct FakeUI {
             notices.display.anchors[3].mode(2);
             auto emit=api.emit_event;api.emit_event=nullptr;
             notices.tick(opts,clock);
-            assert(notices.notifying(150)&&!notices.display.presenting(150));
+            assert(notices.notifications_.presenting(150)&&!notices.display.presenting(150));
             api.emit_event=emit;notices.tick(opts,clock);
-            assert(!notices.notifying(150)&&notices.display.presenting(150)&&notices.notifying(126));
-            assert(!notices.own_&&song.deadline==until&&packets.size()==3);
+            assert(!notices.notifications_.presenting(150)&&notices.display.presenting(150)&&
+                   notices.notifications_.presenting(126));
+            assert(!notices.native_.own_&&song.deadline==until&&packets.size()==3);
             notices.display.anchors[3].mode(1);notices.tick(opts,clock);
-            assert(!notices.display.presenting(150)&&notices.notifying(150)&&notices.notifying(126));
+            assert(!notices.display.presenting(150)&&notices.notifications_.presenting(150)&&
+                   notices.notifications_.presenting(126));
             assert(song.deadline==until&&packets.size()==4);
             clock.now+=375;notices.tick(opts,clock);
             assert(packets.size()==5&&!notices.presenting(126)&&notices.presenting(150));
@@ -286,7 +382,7 @@ struct FakeUI {
             std::cout<<"PASS late notification gate, existing sentence and detached short NPC notice\n";
         }
         {
-            NativeDialogue split(nullptr);split.base_=P(mem);
+            NativeDialogue split(nullptr);split.native_.base_=P(mem);
             for(auto& a:split.display.anchors)a.widthBP=2000;
             split.display.anchors[1].custom=true;
             split.display.anchors[3].custom=true;
@@ -303,18 +399,18 @@ struct FakeUI {
             auto start=log.now;
             split.tick(opts,log);
             assert(split.confirmed(801)&&split.confirmed(802)&&!split.presenting(804));
-            assert(split.own_&&split.own_->text==radio.line.text&&split.own_->end_us==int64_t(start+900)*1000);
-            assert(split.submitted.size()==1&&!split.display.presenting(803));
+            assert(split.native_.own_&&split.native_.own_->text==radio.line.text&&split.native_.own_->end_us==int64_t(start+900)*1000);
+            assert(split.native_.submitted.size()==1&&!split.display.presenting(803));
             log.now+=40;opts.clear();split.tick(opts,log);
             // A missing intermediate option does not hide an active custom
             // line. It expires on its original timeline instead.
             assert(split.confirmed(801)&&split.presenting(802));
             log.now=start+400;split.tick(opts,log);assert(!split.presenting(801));
-            NativeDialogue only(nullptr);only.base_=P(mem);only.display.anchors[3].custom=true;
+            NativeDialogue only(nullptr);only.native_.base_=P(mem);only.display.anchors[3].custom=true;
             song.deadline=0;opts={&song};only.tick(opts,log);
-            assert(!only.own_&&only.confirmed(802));
+            assert(!only.native_.own_&&only.confirmed(802));
             log.now+=200;only.tick(opts,log);assert(!only.presenting(802)&&song.done);
-            NativeDialogue rolling(nullptr);rolling.base_=P(mem);
+            NativeDialogue rolling(nullptr);rolling.native_.base_=P(mem);
             auto& style=rolling.display.anchors[3];style.custom=style.rolling=true;
             NativeDialogue::Ticket gap{};
             gap.line=song.line;gap.line.end=200;gap.line.rollingUntil=10000;gap.line.position=8200;
@@ -331,22 +427,22 @@ struct FakeUI {
         // Suppressed lines never acquire a ticket in the game queue.
         // Reopening at a later position can only use the remaining time.
         {
-            NativeDialogue filtered(nullptr);filtered.base_=P(mem);
+            NativeDialogue filtered(nullptr);filtered.native_.base_=P(mem);
             NativeDialogue::Ticket quiet{line},heard{line};
             quiet.quiet=true;quiet.line.token=500;quiet.line.id="quiet";
             heard.line.id="heard";heard.line.token=501;heard.line.text="loud";
             std::vector<NativeDialogue::Ticket*> choices{&quiet};
             filtered.tick(choices,log);
-            assert(!filtered.own_&&!quiet.deadline&&!quiet.done);
+            assert(!filtered.native_.own_&&!quiet.deadline&&!quiet.done);
             choices.push_back(&heard);
             filtered.tick(choices,log);
-            assert(filtered.own_&&filtered.own_->text=="loud"&&!quiet.deadline);
-            NativeDialogue restored(nullptr);restored.base_=P(mem);
+            assert(filtered.native_.own_&&filtered.native_.own_->text=="loud"&&!quiet.deadline);
+            NativeDialogue restored(nullptr);restored.native_.base_=P(mem);
             quiet.quiet=false;quiet.line.position=quiet.line.end-130;
             choices={&quiet};restored.tick(choices,log);
-            assert(!restored.own_&&quiet.done&&!quiet.deadline);
+            assert(!restored.native_.own_&&quiet.done&&!quiet.deadline);
             for(auto mode:{0,1}){
-                NativeDialogue ui(nullptr);ui.base_=P(mem);
+                NativeDialogue ui(nullptr);ui.native_.base_=P(mem);
                 ui.display.anchors[1].custom=mode==1;
                 auto check=[&](U token,U start,U pos,U end,bool skip){
                     NativeDialogue::Ticket test{line};auto& c=test.line;
@@ -361,7 +457,7 @@ struct FakeUI {
             std::cout<<"PASS native and custom admission boundaries and original short cues\n";
         }
         {
-            NativeDialogue cap(nullptr);cap.base_=P(mem);
+            NativeDialogue cap(nullptr);cap.native_.base_=P(mem);
             NativeDialogue::Ticket rows[6]{};
             std::vector<NativeDialogue::Ticket*> choices;
             for(U i=0;i<6;i++){
@@ -370,15 +466,15 @@ struct FakeUI {
                 choices.push_back(&rows[i]);
             }
             cap.tick(choices,log);
-            assert(cap.own_&&cap.own_->text=="0~n~1~n~2~n~4~n~5"&&rows[3].waiting&&!rows[3].done);
-            NativeDialogue vacancy(nullptr);vacancy.base_=P(mem);
+            assert(cap.native_.own_&&cap.native_.own_->text=="0~n~1~n~2~n~4~n~5"&&rows[3].waiting&&!rows[3].done);
+            NativeDialogue vacancy(nullptr);vacancy.native_.base_=P(mem);
             rows[0].quiet=true;vacancy.tick(choices,log);
-            assert(vacancy.own_&&vacancy.own_->text=="1~n~2~n~3~n~4~n~5");
+            assert(vacancy.native_.own_&&vacancy.native_.own_->text=="1~n~2~n~3~n~4~n~5");
         }
         // Confirmed NPCs outlive source detachment, station changes and
         // competition. Their copies never outlive the original cue deadlines.
         {
-            NativeDialogue keep(nullptr);keep.base_=P(mem);
+            NativeDialogue keep(nullptr);keep.native_.base_=P(mem);
             NativeDialogue::Ticket lanes[5]{};
             std::vector<NativeDialogue::Ticket*> opts;
             for(U i=0;i<5;i++){
@@ -389,37 +485,37 @@ struct FakeUI {
             }
             auto began=log.now;
             keep.tick(opts,log);
-            assert(keep.heldPed.empty()&&keep.own_->text=="0~n~1~n~2");
+            assert(keep.heldPed.empty()&&keep.native_.own_->text=="0~n~1~n~2");
             auto render=[&](U n){
                 id=n;put(m+12,1u);put(m+0x5c,1u);put(table+16,id);
                 U x=id;x=(x^(x>>16))*0x85ebca6b;x=(x^(x>>13))*0xc2b2ae35;x^=x>>16;table[0]=x&127;
-                put(table+48,P(keep.own_->text.data()));put(table+56,H(keep.own_->text.size()));
-                put(mem+keep.next_id_rva,n+1);
+                put(table+48,P(keep.native_.own_->text.data()));put(table+56,H(keep.native_.own_->text.size()));
+                put(mem+keep.native_.next_id_rva,n+1);
             };
             render(123);log.now+=55;keep.tick(opts,log);
             assert(keep.heldPed.size()==3&&keep.heldPed.front().party==0);
             lanes[0].quiet=true;lanes[1].done=true;
             lanes[4].party=8;lanes[4].quiet=true;opts={&lanes[0],&lanes[1],&lanes[3],&lanes[4]};
             log.now+=170;keep.tick(opts,log);
-            assert(keep.own_->id==123&&!keep.own_->retiring&&keep.heldPed.size()==3);
+            assert(keep.native_.own_->id==123&&!keep.native_.own_->retiring&&keep.heldPed.size()==3);
             assert(keep.heldPed[0].deadline==began+1000);
             opts.clear();log.now=began+999;keep.tick(opts,log);
-            assert(keep.own_->id==123&&!keep.own_->retiring);
+            assert(keep.native_.own_->id==123&&!keep.native_.own_->retiring);
             log.now++;keep.tick(opts,log);
-            assert(keep.own_->id==124&&keep.own_->text=="1~n~2");
-            assert(keep.own_->end_us==int64_t(began+1500)*1000);
+            assert(keep.native_.own_->id==124&&keep.native_.own_->text=="1~n~2");
+            assert(keep.native_.own_->end_us==int64_t(began+1500)*1000);
             render(124);log.now+=60;opts={&lanes[4]};keep.tick(opts,log);
-            assert(keep.heldPed.size()==2&&keep.own_->text=="1~n~2");
+            assert(keep.heldPed.size()==2&&keep.native_.own_->text=="1~n~2");
             opts.clear();log.now=began+1500;keep.tick(opts,log);
-            assert(keep.own_->text=="2"&&keep.own_->end_us==int64_t(began+2000)*1000);
+            assert(keep.native_.own_->text=="2"&&keep.native_.own_->end_us==int64_t(began+2000)*1000);
             render(125);log.now+=60;keep.tick(opts,log);
             log.now=began+2000;keep.tick(opts,log);
-            assert(keep.heldPed.empty()&&keep.own_->retiring);
-            put(m+12,0u);put(m+0x5c,0u);put(mem+ui.next_id_rva,123u);
+            assert(keep.heldPed.empty()&&keep.native_.own_->retiring);
+            put(m+12,0u);put(m+0x5c,0u);put(mem+ui.native_.next_id_rva,123u);
             // Two trios share a single native record. Only the current winner
             // can start a sentence. No new sentence displaces a confirmed one.
             for(uint64_t second:{0ULL,19ULL}){
-                keep.own_.reset();keep.clearPed(log);
+                keep.native_.own_.reset();keep.clearPed(log);
                 NativeDialogue::Ticket crowd[10]{};
                 for(U i=0;i<10;i++){
                     auto& q=crowd[i];auto& c=q.line;
@@ -429,58 +525,58 @@ struct FakeUI {
                 }
                 began=log.now;opts={&crowd[0],&crowd[1],&crowd[2]};
                 keep.tick(opts,log);render(123);log.now+=50;keep.tick(opts,log);
-                assert(keep.heldPed.size()==3&&keep.own_->text=="2~n~1~n~0");
+                assert(keep.heldPed.size()==3&&keep.native_.own_->text=="2~n~1~n~0");
                 opts={&crowd[3],&crowd[4],&crowd[5]};
                 log.now+=90;keep.tick(opts,log);
                 const std::string six="2~n~1~n~0~n~5~n~4~n~3";
-                assert(keep.own_->id==124&&keep.own_->text==six);
+                assert(keep.native_.own_->id==124&&keep.native_.own_->text==six);
                 render(124);log.now+=60;keep.tick(opts,log);
-                assert(keep.heldPed.size()==6&&keep.own_->end_us==int64_t(began+1200)*1000);
+                assert(keep.heldPed.size()==6&&keep.native_.own_->end_us==int64_t(began+1200)*1000);
                 opts={&crowd[6]};keep.tick(opts,log);
-                assert(crowd[6].waiting&&keep.own_->id==124);
+                assert(crowd[6].waiting&&keep.native_.own_->id==124);
                 crowd[8].line.kind=0;crowd[8].line.text=std::string(980,'p');
                 opts={&crowd[7],&crowd[8]};log.now+=100;keep.tick(opts,log);
-                assert(crowd[7].waiting&&crowd[8].waiting&&keep.own_->text==six&&!keep.own_->retiring);
+                assert(crowd[7].waiting&&crowd[8].waiting&&keep.native_.own_->text==six&&!keep.native_.own_->retiring);
                 crowd[8].line.text="P";crowd[9].line.kind=3;
                 opts.push_back(&crowd[9]);keep.tick(opts,log);
-                assert(keep.own_->id==125&&keep.own_->text=="P~n~"+six+"~n~9");
+                assert(keep.native_.own_->id==125&&keep.native_.own_->text=="P~n~"+six+"~n~9");
                 render(125);log.now+=60;keep.tick(opts,log);
-                assert(keep.heldPed.size()==6&&!keep.own_->retiring);
+                assert(keep.heldPed.size()==6&&!keep.native_.own_->retiring);
                 log.now=began+1200;crowd[7].line.position=crowd[7].line.end-375;
                 keep.tick(opts,log);
-                assert(keep.own_->text=="P~n~2~n~1~n~5~n~4~n~3~n~7~n~9");
+                assert(keep.native_.own_->text=="P~n~2~n~1~n~5~n~4~n~3~n~7~n~9");
                 assert(crowd[7].deadline==began+1575);
                 render(126);log.now+=60;keep.tick(opts,log);
                 assert(keep.heldPed.size()==6&&keep.confirmed(crowd[7].line.token));
                 log.now=began+1575;opts.clear();keep.tick(opts,log);
-                assert(keep.own_->text=="5~n~4~n~3");
-                put(m+12,0u);put(m+0x5c,0u);put(mem+ui.next_id_rva,123u);
+                assert(keep.native_.own_->text=="5~n~4~n~3");
+                put(m+12,0u);put(m+0x5c,0u);put(mem+ui.native_.next_id_rva,123u);
             }
             std::cout<<"PASS two NPC trios, overflow, expiry, ungrouped transition and text budget\n";
             // 0.8.17 recording, token 298. Already visible by +58 ms.
             // Detach at +228, return at +340 with the old ticket marked done.
-            keep.own_.reset();keep.clearPed(log);
+            keep.native_.own_.reset();keep.clearPed(log);
             NativeDialogue::Ticket actual{line};actual.party=79;
             actual.line.token=298;actual.line.position=4669;actual.line.end=8080;
             opts={&actual};began=log.now;keep.tick(opts,log);render(123);
             log.now=began+58;keep.tick(opts,log);
             assert(keep.heldPed.size()==1&&keep.heldPed.front().party==79&&actual.deadline==began+3411);
             log.now=began+228;opts.clear();keep.tick(opts,log);
-            assert(keep.confirmed(298)&&!keep.own_->retiring);
+            assert(keep.confirmed(298)&&!keep.native_.own_->retiring);
             actual.done=true;opts={&actual,&lanes[4]};
             log.now=began+340;keep.tick(opts,log);
-            assert(keep.own_->text==line.text&&keep.confirmed(298));
+            assert(keep.native_.own_->text==line.text&&keep.confirmed(298));
             // New native speech does not cut off the already visible NPC.
             U parallel[]={123,501};
             put(m+8,2u);put(m+12,2u);put(m+16,P(parallel));
             log.now=began+400;keep.tick(opts,log);
-            assert(keep.confirmed(298)&&keep.own_->id==123);
+            assert(keep.confirmed(298)&&keep.native_.own_->id==123);
             put(m+8,1u);put(m+12,1u);put(m+16,P(&id));
             opts.clear();log.now=began+3410;keep.tick(opts,log);
             assert(keep.confirmed(298));
             log.now++;keep.tick(opts,log);
-            assert(keep.heldPed.empty()&&keep.own_->retiring);
-            put(m+12,0u);put(m+0x5c,0u);put(mem+ui.next_id_rva,123u);
+            assert(keep.heldPed.empty()&&keep.native_.own_->retiring);
+            put(m+12,0u);put(m+0x5c,0u);put(mem+ui.native_.next_id_rva,123u);
             std::cout<<"PASS three independent NPC deadlines, group exclusion and 298 detach/return\n";
         }
         // Two separate NPCs and a song use three independently timed lines.
@@ -488,42 +584,42 @@ struct FakeUI {
         a.line.token=701;b.line.token=702;song.line.token=703;
         b.line.text="乙";b.line.id="npc_B";b.line.end=line.position+900;
         song.line.text="♪ 音乐 ♪";song.line.id="song";song.line.kind=3;
-        id=130;put(mem+ui.next_id_rva,id);put(table+16,id);
+        id=130;put(mem+ui.native_.next_id_rva,id);put(table+16,id);
         h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;table[0]=h&127;
         v={&song,&b,&a};
         for(auto q:v)log.event("candidate",q->line);
         ui.tick(v,log);
-        assert(ui.own_&&ui.submitted.size()==3);
-        auto combined=ui.own_->text;
+        assert(ui.native_.own_&&ui.native_.submitted.size()==3);
+        auto combined=ui.native_.own_->text;
         assert(combined==line.text+"~n~乙~n~♪ 音乐 ♪");
         put(m+12,1u);put(m+0x5c,1u);put(table+48,P(combined.data()));put(table+56,H(combined.size()));
         log.now+=50;ui.tick(v,log);
-        assert(ui.own_->seen&&!ui.own_->retiring);
+        assert(ui.native_.own_->seen&&!ui.native_.own_->retiring);
         // An unrelated request may be cancelled before the next draw.
         put(m+0x114,1u);put(m+0x120,901u);
-        ui.tick(v,log);assert(!a.done&&!song.done&&!ui.own_->retiring);
+        ui.tick(v,log);assert(!a.done&&!song.done&&!ui.native_.own_->retiring);
         put(m+0x114,0u);
         auto due=a.deadline;
         Live::Source src{};src.ticket=a;src.advanced=log.now;
         assert(Live::mayHold(src,{},log.now+100)&&!Live::mayHold(src,{},log.now+146));
         log.now+=50;ui.tick(v,log);
-        assert(a.deadline==due&&ui.own_->id==130&&!ui.own_->retiring);
-        log.now+=800;put(mem+ui.next_id_rva,124u);ui.tick(v,log);
-        assert(ui.own_&&ui.own_->id==124&&b.done&&ui.own_->text==line.text+"~n~♪ 音乐 ♪");
+        assert(a.deadline==due&&ui.native_.own_->id==130&&!ui.native_.own_->retiring);
+        log.now+=800;put(mem+ui.native_.next_id_rva,124u);ui.tick(v,log);
+        assert(ui.native_.own_&&ui.native_.own_->id==124&&b.done&&ui.native_.own_->text==line.text+"~n~♪ 音乐 ♪");
         assert(a.deadline==due&&!a.done&&!song.done);
         log.now+=30;put(m+0x114,1u);put(m+0x120,124u);
-        ui.tick(v,log);assert(ui.own_&&!ui.own_->retiring&&!a.done);
+        ui.tick(v,log);assert(ui.native_.own_&&!ui.native_.own_->retiring&&!a.done);
         // A reset discards held speech. Genuine story dialogue blocks new speech.
         ui.clearPed(log);
-        put(m+0x114,0u);put(m+0x5c,0u);id=500;put(mem+ui.next_id_rva,501u);
+        put(m+0x114,0u);put(m+0x5c,0u);id=500;put(mem+ui.native_.next_id_rva,501u);
         v={&song};log.now+=50;ui.tick(v,log);
-        assert(ui.own_&&ui.own_->text==song.line.text&&!song.done);
+        assert(ui.native_.own_&&ui.native_.own_->text==song.line.text&&!song.done);
         U displayed[2]={500,501};put(m+8,2u);put(m+12,2u);put(m+16,P(displayed));
         put(m+0x5c,1u);id=501;put(table+16,id);
         h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;table[0]=h&127;
         put(table+48,P(song.line.text.data()));put(table+56,H(song.line.text.size()));
         log.now+=40;ui.tick(v,log);
-        assert(ui.own_&&ui.own_->seen&&!ui.own_->retiring&&!song.done);
+        assert(ui.native_.own_&&ui.native_.own_->seen&&!ui.native_.own_->retiring&&!song.done);
         VirtualFree(mem,0,MEM_RELEASE);
     }
 };
@@ -533,7 +629,7 @@ void FakeUI::lyrics(B* mem){
     Live live;live.base=P(mem);
     assert(live.catalog.open("build/catalog.bin"));
     live.ui=std::make_unique<NativeDialogue>(nullptr);
-    auto& ui=*live.ui;ui.base_=live.base;
+    auto& ui=*live.ui;ui.native_.base_=live.base;
     ui.display.anchors[3].custom=ui.display.anchors[2].custom=true;
     auto map=[&](U at,U size){assert(VirtualAlloc(mem+at,size,MEM_COMMIT,PAGE_READWRITE));};
     auto put=[](B* p,auto v){memcpy(p,&v,sizeof v);};
