@@ -763,6 +763,162 @@ static Frame frame(const char* hex,U i,U h,U n,U r,U z){
     id.capacity=65536;f.ms=1000;f.source=f.enabled=true;
     return f;
 }
+struct CountedMix : Mix {
+    static inline U begins{},samples{};
+    bool begin(P image,auto read){
+        ++begins;
+        return Mix::begin(image,read);
+    }
+    std::vector<voice::Send> sample(const Frame& f,P token,Meters& meters,auto read)const{
+        ++samples;
+        return Mix::sample(f,token,meters,read);
+    }
+};
+struct PoliceMixTap : cue::EventTap {
+    using Event=std::tuple<std::string,P,U,P>;
+    std::vector<Event> events;
+    static bool diagnostic(std::string_view event){
+        return event.starts_with("route_")||event.starts_with("bus_")||event=="input_rms";
+    }
+    void push(const char* event,const cue::Choice& line,U handle,P value,P)override{
+        if(diagnostic(event))events.emplace_back(event,line.token,handle,value);
+    }
+};
+static auto policeChoice(const cue::Choice& line){
+    return std::tie(line.token,line.kind,line.cue,line.position,line.start,line.end,line.station,line.track,
+                    line.id,line.text,line.plain,line.original,line.next,line.nextOriginal,line.rollingUntil);
+}
+static std::vector<cue::Choice> policeMix(const Frame& police,U mode,bool switching=false){
+    Live live;
+    assert(live.catalog.open("build/catalog.bin"));
+    auto mem=static_cast<B*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
+    assert(mem);live.base=P(mem);
+    auto map=[&](U at,U size){assert(VirtualAlloc(mem+at,size,MEM_COMMIT,PAGE_READWRITE));};
+    auto put=[](B* p,auto value){memcpy(p,&value,sizeof value);};
+    auto& id=police.id;
+    B node[0x200]{},dec[0x140]{},banks[16]{},resource[80]{},fmt[32]{},header[16]{};
+    Ring ring{};
+    U num=id.dir.at<U>(8);
+    assert(id.ord&&id.ord<num-1);
+    std::vector<U> streams(num+4);
+    streams[0]=id.dir.at<U>(16);streams[id.ord]=id.stream;
+    memcpy(streams.data()+num-1,id.dir.bytes.data()+20,20);
+    memcpy(header,id.dir.bytes.data(),sizeof header);
+    put(banks+8,P(resource));put(resource+0x30,P(header));put(resource+0x40,P(streams.data()));
+    put(fmt,id.length);put(fmt+8,id.rate);fmt[28]=11;
+    put(node,live.base+0x65f4e20);put(node+8,H(7));put(node+0x34,H(1));node[0x37]=255;
+    put(node+0x60,P(dec));put(node+0x6a,id.ord);put(node+0x70,P(fmt));
+    put(node+0x78,H(1));put(node+0xbc,id.rate);put(node+0xc0,1u);
+    put(node+0xd8,id.length);put(node+0xe0,id.size);node[0x117]=2;
+    put(dec,live.base+0x65f4730);put(dec+8,11u);put(dec+0x10c,id.capacity);
+    put(dec+0x134,1u);put(dec+0x138,P(&ring));
+    map(0x9af29f8,sizeof(Pool));put(mem+0x9af29f8,Pool{P(node),1,sizeof node});
+    map(0x9aeb630,0xaa8+2048);mem[0x9aeb630]=1;
+    map(0xa9246e8,8);put(mem+0xa9246e8,P(banks));
+    map(0x9aea944,12);
+
+    constexpr U status=0x1660+0x3030+0x468+0x460;
+    B mixer[status+4]{},input[0x600]{},outputs[2][0x820]{},sends[2][144]{};
+    std::array<std::int16_t,4608> meter{};
+    mixer[status]=1;mixer[0x1540]=1;put(mixer+0x1548,77u);
+    put(mixer+0x14,2u);put(mixer+0x18,P(outputs));put(mixer+0x28,P(input));
+    map(0xa924088,8);put(mem+0xa924088,P(mixer));
+    put(input+0x230,2u);put(input+0x234,2u);put(input+0x240,P(sends));
+    put(input+0x5b0,1u);put(input+0x5e0,P(meter.data()));put(input+0x5f4,7u);
+    map(0x9ac81c0,64);
+    for(U i=0;i<2;++i){
+        auto bus=outputs[i]+0x7d0;
+        put(bus,1u);put(bus+4,i);put(bus+20,-int(i));bus[50]=1;bus[58]=B(i);
+        put(bus+64,0x1234u+i);
+        put(mem+0x9ac81c0+32*i+24,i<<16);
+        put(sends[i],i?.25f:.5f);put(sends[i]+128,H(i));
+    }
+
+    PoliceMixTap tap;
+    auto consumers=[&](U mask){
+        if((mask&1)&&!live.trace.f)assert(!tmpfile_s(&live.trace.f));
+        if(!(mask&1)&&live.trace.f){fclose(live.trace.f);live.trace.f=nullptr;}
+        live.trace.tap=(mask&2)?&tap:nullptr;
+    };
+    consumers(mode);
+    std::vector<cue::Choice> choices;
+    std::vector<Live::Ticket*> options;
+    live.trace.now=1000;
+    U position=8000,cursor=0;
+    auto step=[&](U dt,bool candidate,bool sampled,bool rms=false,bool unknown=false){
+        live.trace.now+=dt;position+=128;cursor+=256;ring.read+=256;
+        put(node+0xac,position);put(node+0x40,P(position));put(input+0x5e8,cursor);
+        const long fileStart=live.trace.f?ftell(live.trace.f):0;
+        tap.events.clear();options.clear();CountedMix::begins=CountedMix::samples=0;
+        live.scan<CountedMix>(options);
+        assert(!live.failures&&options.size()==size_t(candidate));
+        assert(CountedMix::begins==U(sampled)&&CountedMix::samples==U(sampled));
+        cue::Choice line=candidate?options.front()->line:cue::Choice{};
+        if(candidate)assert(line.kind==0&&line.token);
+        choices.push_back(line);
+        std::vector<PoliceMixTap::Event> expected;
+        if(sampled){
+            if(unknown)expected.emplace_back("route_unknown",line.token,0,0);
+            else for(U i=0;i<2;++i){
+                expected.emplace_back(i?"route_blocked":"route_gain",line.token,0x1234+i,
+                                      std::bit_cast<U>(i?.25f:.5f));
+                expected.emplace_back(i?"bus_idle":"bus_closed",line.token,0x1234+i,77);
+                if(rms)expected.emplace_back("input_rms",line.token,0,0);
+            }
+        }
+        if(live.trace.tap)assert(tap.events==expected);
+        if(live.trace.f){
+            char row[1024];
+            size_t n=0;
+            assert(fileStart>=0&&!fseek(live.trace.f,fileStart,SEEK_SET));
+            while(fgets(row,sizeof row,live.trace.f)){
+                std::string_view data(row);
+                auto start=data.find('\t')+1,end=data.find('\t',start);
+                auto event=data.substr(start,end-start);
+                if(!PoliceMixTap::diagnostic(event))continue;
+                assert(n<expected.size());
+                const auto& [name,token,handle,value]=expected[n++];
+                assert(event==name&&data.substr(end).starts_with("\t"+std::to_string(token)+"\t"));
+                assert(data.ends_with("\t"+std::to_string(handle)+"\t"+std::to_string(value)+"\n"));
+            }
+            assert(n==expected.size()&&!fseek(live.trace.f,0,SEEK_END));
+        }
+    };
+    step(20,false,false);
+    if(switching){
+        step(20,true,false); // Candidate already exists with diagnostics off.
+        assert(!live.states.at(0).mixed&&!live.states.at(0).measuredToken);
+        consumers(2);step(10,true,true);
+        consumers(0);step(10,true,false);
+        assert(live.states.at(0).mixed==1050&&live.states.at(0).measuredToken==choices.back().token);
+        consumers(1);step(10,true,true,true); // Same token, 20 ms after its last sample.
+        consumers(3);step(10,true,false);
+        consumers(0);step(40,true,false); // Due even without a token change.
+    }else{
+        step(20,true,mode!=0);
+        step(20,true,false);
+        step(20,true,mode!=0,mode!=0);
+        live.states.at(0).ticket.line={}; // Reissue the same cue with a fresh ticket inside 40 ms.
+        step(20,true,mode!=0);
+        assert(choices[4].token!=choices[3].token);
+        step(20,true,false);
+        mixer[0x1540]=0;step(20,true,mode!=0,false,true);
+        mixer[status+2]=1;step(20,false,false);
+        mixer[status+2]=0;step(20,true,mode!=0,false,true);
+    }
+    assert(VirtualFree(mem,0,MEM_RELEASE));
+    return choices;
+}
+static void checkPoliceMix(const Frame& police){
+    std::array<std::vector<cue::Choice>,4> choices;
+    // Exercise each enabled sink before testing the disabled regression.
+    for(U mode:{1u,2u,3u,0u})choices[mode]=policeMix(police,mode);
+    for(U mode=1;mode<4;++mode)
+        assert(std::equal(choices[0].begin(),choices[0].end(),choices[mode].begin(),choices[mode].end(),
+                         [](const auto& a,const auto& b){return policeChoice(a)==policeChoice(b);}));
+    policeMix(police,0,true);
+    std::cout<<"PASS police mix consumers, exact events, 40 ms and ticket cadence, pause and live switches\n";
+}
 static void checkRejectedSpeech(Live& live,Frame npc){
     auto reject=[&](Frame f){
         assert(!live.catalog.lookup(live_radio::key(f,false)));
@@ -1141,6 +1297,7 @@ int main(int argc,char** argv){
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
+    checkPoliceMix(police);
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);
     std::vector<NativeDialogue::Ticket*> opts;
     checkRejectedSpeech(live,npc);
