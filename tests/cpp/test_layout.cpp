@@ -830,6 +830,98 @@ int main(){
         std::cout<<"PASS stable seats through departure, order changes, slot reuse and six NPCs\n";
     }
     {
+        caption::Layer layer;
+        vise_draw_api_v1 hud{};hud.viewport_width=1920;hud.viewport_height=1080;
+        Anchor a;Box box;
+        std::vector<Line> lines{{120,L"Speaker\nFirst line",7,0x71ddff,L"Next line"}};
+        auto paint=[&](const std::vector<Box>* occupied=nullptr){
+            const int previousDraws=draws;
+            assert(layer.paint(api,hud,a,lines,false,box,occupied));
+            assert(draws==previousDraws+1);
+            assert(layer.cached==lines&&layer.seats.size()==lines.size());
+            for(size_t i=0;i<lines.size();++i)assert(layer.seats[i].token==lines[i].token);
+        };
+        auto geometry=[](Box b){return std::array{b.x,b.y,b.w,b.h};};
+        paint();
+        const int warmCreates=created,warmUploads=uploads;
+        const auto warmRaster=layer.rasters.front();
+        const auto warmPixels=uploaded;
+        for(int frame=0;frame<12;++frame){
+            switch(frame%4){
+            case 0: ++lines[0].token;break;
+            case 1: ++lines[0].cue;break;
+            case 2: ++lines[0].track;break;
+            case 3: ++lines[0].station;break;
+            }
+            paint();
+            assert(created==warmCreates&&uploads==warmUploads);
+            assert(layer.rasters.front()==warmRaster&&uploaded==warmPixels);
+        }
+        const auto oldBox=box;
+        ++a.x;++a.y;++lines[0].token;
+        paint();assert(box.x>oldBox.x&&box.y>oldBox.y&&uploads==warmUploads&&created==warmCreates);
+        const auto rest=box;
+        std::vector<Box> occupied{rest};
+        paint(&occupied);
+        const int displaced=layer.shift;
+        assert(displaced&&box.y!=rest.y);
+        occupied.clear();
+        ++lines[0].cue;
+        paint(&occupied);assert(layer.shift==displaced);
+        ++lines[0].token;
+        paint(&occupied);assert(!layer.shift&&geometry(box)==geometry(rest)&&uploads==warmUploads);
+        paint(&occupied);assert(!layer.shift&&created==warmCreates);
+
+        auto repaint=[&]{
+            const int previousUploads=uploads;
+            paint();assert(uploads==previousUploads+1);
+            const auto pixels=uploaded;
+            caption::Layer fresh;
+            // Match the existing texture capacity so the whole padded canvas is comparable.
+            fresh.capacityW=layer.capacityW;fresh.capacityH=layer.capacityH;
+            Box rebuilt;
+            assert(fresh.paint(api,hud,a,lines,false,rebuilt));
+            assert(uploaded==pixels&&geometry(rebuilt)==geometry(box));
+            fresh.clear(api);
+        };
+        lines[0].text+=L" extended";repaint();
+        --lines[0].prefix;repaint();
+        lines[0].rgb=0xffaa77;repaint();
+        lines[0].next=L"Different upcoming line";repaint();
+        lines[0].opacity=75;repaint();
+        lines[0].nextScale=95;repaint();
+        lines[0].nextOpacity=40;repaint();
+        std::copy_n(L"Arial",6,a.type.family.begin());repaint();
+        a.scale=140;repaint();
+        a.widthBP=1600;repaint();
+        a.align=VISE_TEXT_ALIGN_LEFT;repaint();
+        const int fixedWrap=layer.wrap,fixedSize=layer.pixels;
+        --hud.viewport_width;
+        assert(a.textLimit(hud.viewport_width)==fixedWrap);
+        repaint();
+        --hud.viewport_height;repaint();assert(layer.pixels==fixedSize);
+        layer.clear(api);
+
+        a=Anchor{};
+        lines={{201,L"First row"},{202,L"Second row"}};
+        paint();
+        const auto firstRaster=layer.rasters.front(),secondRaster=layer.rasters.back();
+        const int top0=layer.seats[0].top,top1=layer.seats[1].top;
+        const int multiCreates=created,multiUploads=uploads;
+        ++lines[0].cue;++lines[1].station;
+        paint();assert(created==multiCreates&&uploads==multiUploads);
+        lines[0].token=203;lines[1].token=204;
+        paint();assert(created==multiCreates&&uploads==multiUploads);
+        assert(layer.seats[0].top==top0&&layer.seats[1].top==top1);
+        std::swap(lines[0].token,lines[1].token);
+        paint();assert(created==multiCreates&&uploads==multiUploads+1);
+        assert(layer.seats[0].top==top1&&layer.seats[1].top==top0);
+        assert(layer.rasters[0]==firstRaster&&layer.rasters[1]==secondRaster);
+        paint();assert(uploads==multiUploads+1);
+        layer.clear(api);
+        std::cout<<"PASS caption pixel reuse, invalidation, seat locks and token-only overlap continuity\n";
+    }
+    {
         NativeDialogue::Ticket t;
         cue::Choice generic;generic.text="~HC_0x142600a0~警务语音:~s~ 收到。";
         auto copy=generic;t.applyRoute(copy);
@@ -1056,8 +1148,10 @@ int main(){
         };
         frame(1000);assert(seen.size()==3);
         auto title=seen[0],first=seen[1],from=seen[2];
+        auto previousUpcoming=group.upcoming.rasters.front();
         line.text=L"歌名\n第二句\nTwo";line.next=L"第三句\nThree";++line.token;++line.cue;
         frame(1100);assert(group.started==1100&&seen.size()==3);
+        assert(group.current.pixels>group.upcoming.pixels&&group.current.rasters.front()!=previousUpcoming);
         assert(seen[0].id==title.id&&seen[0].y==title.y&&seen[1].id==first.id&&seen[2].y==from.y);
         auto count=uploads;
         frame(1270);assert(seen.size()==4&&seen[2].y<from.y&&seen[2].y>first.y);
@@ -1065,7 +1159,9 @@ int main(){
         frame(1440);assert(!group.started&&seen.size()==3&&seen[1].y==first.y&&uploads==count);
         line.text=L"歌名\n第三句\nThree";line.next=L"结尾";++line.track;++line.token;++line.cue;
         frame(1500);assert(!group.started&&seen.size()==3);
-        group.stop();line.text=L"歌名\n结尾";line.next.clear();++line.token;++line.cue;
+        line.text=L"歌名\n结尾";line.next=L"最后";++line.token;++line.cue;
+        frame(1510);assert(group.started==1510);
+        line.text=L"歌名\n最后";line.next.clear();++line.station;++line.token;++line.cue;
         frame(1550);assert(!group.started&&seen.size()==2);
         group.clear(recording);seen.clear();
         std::cout<<"PASS rolling lyric handoff, fixed title, fading and no per-frame upload\n";
@@ -1723,6 +1819,33 @@ int main(){
     d.publish({{99,wake+3000,0,"唤醒字幕"}},wake);drawFrame();
     assert(d.visible(99));
     d.clear();drawFrame();assert(!d.visible(99));
+    {
+        struct IdentityJournal : cue::EventTap {
+            std::vector<std::pair<std::string,uint64_t>> events;
+            void push(const char* name,const cue::Choice& c,U,P,P)override{
+                if(c.token==301||c.token==302)events.emplace_back(name,c.token);
+            }
+        } identity;
+        hudTrace.tap=&identity;
+        d.anchors[2].mode(2);
+        CaptionDisplay::Row row{301,d.clockMs()+10000,2,"同一行字幕"};
+        d.publish({row},d.clockMs());drawFrame();
+        assert(d.visible(301));
+        const int warmCreates=created,warmUploads=uploads,warmDraws=draws;
+        row.token=302;
+        for(int frame=0;frame<4;++frame){
+            ++row.cue;
+            d.publish({row},d.clockMs());drawFrame();
+            assert(!d.visible(301)&&d.visible(302));
+        }
+        assert(created==warmCreates&&uploads==warmUploads&&draws==warmDraws+4);
+        d.drainHud(hudTrace);
+        assert((identity.events==std::vector<std::pair<std::string,uint64_t>>{
+            {"hud_show",301},{"hud_hide",301},{"hud_show",302}}));
+        d.clear();drawFrame();
+        hudTrace.tap=&journal;
+        std::cout<<"PASS same-pixel playback replacement reports distinct hud_hide and hud_show tokens\n";
+    }
     {
         for(auto& a:d.anchors){
             a.mode(2);a.widthBP=2000;a.x=a.y=50;a.backdrop=70;

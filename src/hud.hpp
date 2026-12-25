@@ -98,6 +98,10 @@ struct Line {
     std::wstring next;
     int opacity=100,nextScale=80,nextOpacity=65;
     uint32_t track{},station{},cue{};
+    bool samePixels(const Line& other)const{
+        return text==other.text&&prefix==other.prefix&&rgb==other.rgb&&next==other.next&&
+            opacity==other.opacity&&nextScale==other.nextScale&&nextOpacity==other.nextOpacity;
+    }
     bool operator==(const Line&)const=default;
 };
 struct Bitmap {
@@ -393,7 +397,9 @@ struct Layer {
                 const auto& line=lines[i];
                 images[i].reset();
                 if(size==rasterSize&&type==rendered&&wrap==limit&&align==justify){
-                    auto match=std::find(cached.begin(),cached.end(),line);
+                    auto match=std::find_if(cached.begin(),cached.end(),[&](const Line& old){
+                        return line.samePixels(old);
+                    });
                     if(match!=cached.end())images[i]=rasters[match-cached.begin()];
                 }
                 if(!images[i]){
@@ -484,6 +490,17 @@ struct Layer {
         width=w;height=h;pixels=px;wrap=limit;align=justify;rendered=type;
         return true;
     }
+    bool keepsSeatPositions(const std::vector<Line>& lines)const{
+        // Matching rasters and anchors already fix seat sizes and left edges.
+        // Check whether the new tokens would keep the same tops under the seat locks.
+        auto next=seats;
+        for(size_t i=0;i<lines.size();++i){
+            next[i].token=lines[i].token;
+            next[i].top=-1;
+        }
+        return arrange(next,seats,center,screen)&&
+            std::equal(next.begin(),next.end(),seats.begin(),[](const Seat& a,const Seat& b){return a.top==b.top;});
+    }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                const std::wstring& text,bool selected,Box& box){
         return paint(api,hud,a,std::vector<Line>{{1,text}},selected,box);
@@ -502,8 +519,19 @@ struct Layer {
                 return std::any_of(cached.begin(),cached.end(),[&](auto& old){return line.token==old.token;});
             });
         auto refresh=[&]{return upload(api,lines,px,limit,a.align,cy,int(vh),cx,int(vw),a.type);};
-        if(!id||rendered!=a.type||lines!=cached||px!=pixels||limit!=wrap||align!=a.align||
-           screen!=int(vh)||viewport!=int(vw)||((center!=cy||anchorX!=cx)&&lines.size()>1)){
+        const bool multiple=lines.size()>1;
+        bool needsUpload=!id||rendered!=a.type||px!=pixels||limit!=wrap||align!=a.align||
+            screen!=int(vh)||viewport!=int(vw)||(multiple&&(center!=cy||anchorX!=cx));
+        if(!needsUpload&&lines!=cached){
+            needsUpload=!std::equal(lines.begin(),lines.end(),cached.begin(),cached.end(),
+                [](const Line& line,const Line& old){return line.samePixels(old);})||
+                (multiple&&!keepsSeatPositions(lines));
+            if(!needsUpload){
+                cached=lines;
+                for(size_t i=0;i<lines.size();++i)seats[i].token=lines[i].token;
+            }
+        }
+        if(needsUpload){
             if(!refresh()&&!refresh())return false;
         }
         if(lines.size()==1&&(center!=cy||anchorX!=cx)){
