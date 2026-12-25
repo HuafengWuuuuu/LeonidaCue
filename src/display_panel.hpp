@@ -1,0 +1,91 @@
+#pragma once
+#include "hud.hpp"
+#include "menu.hpp"
+#include <atomic>
+#include <cstdint>
+#include <utility>
+
+namespace caption {
+struct EditPreview {
+    Layout style=defaults;
+    int selected=-1;
+};
+
+template<class Value>
+struct PreviewCommand {
+    uint64_t generation;
+    Value value;
+};
+
+struct PreviewSnapshot {
+    uint64_t generation;
+    EditPreview edit;
+    menu::Model model;
+    menu::Pointer pointer;
+};
+
+// Commands, snapshots and geometry share the display's frame mutex with
+// caption rows. Timing and paint flags can also be read without that mutex.
+class DisplayPanel {
+public:
+    uint64_t nextGeneration()const{return generation+1;}
+    int selected()const{return edit.selected;}
+    bool hidden()const{return model.page==menu::Page::Hidden;}
+    bool painted()const{return panelPainted.load();}
+    uint64_t deadline()const{return pageDeadline.load();}
+    uint64_t retryAt()const{return retryUntil.load();}
+    void retryAfter(uint64_t now){retryUntil=now+250;}
+
+    void submit(const PreviewCommand<EditPreview>& command){
+        if(!accept(command.generation))return;
+        edit=command.value;
+        if(edit.selected<0||edit.selected>=4)edit.selected=-1;
+    }
+    void submit(PreviewCommand<menu::Model> command,uint64_t (*clockMs)()){
+        if(!accept(command.generation))return;
+        if(command.value.page!=model.page){
+            pageGeneration=command.generation;
+            // Only an already painted panel can bridge a change of page.
+            const auto hidden=menu::Page::Hidden;
+            pageDeadline=panelPainted&&model.page!=hidden&&command.value.page!=hidden?clockMs()+150:0;
+            panelPainted=false;
+        }
+        model=std::move(command.value);
+    }
+    void submit(const PreviewCommand<menu::Pointer>& command){
+        if(!accept(command.generation))return;
+        pointer=command.value;
+    }
+    PreviewSnapshot snapshot(uint64_t now)const{
+        return {generation,edit,retryAt()<=now?model:menu::Model{},pointer};
+    }
+    menu::Frame geometry()const{return frame;}
+    void clearGeometry(){frame={};}
+    void completeFrame(uint64_t paintedGeneration,menu::Frame geometry,bool ok,menu::Page page){
+        // A same-page edit can arrive during a draw without invalidating its
+        // geometry. A page change always requires a paint after that change.
+        if(paintedGeneration<pageGeneration)return;
+        frame=std::move(geometry);
+        panelPainted=ok&&page!=menu::Page::Recording;
+        pageDeadline=0;
+    }
+    void invalidatePaint(){
+        pageDeadline=0;
+        panelPainted=false;
+    }
+
+private:
+    bool accept(uint64_t next){
+        if(next<=generation)return false;
+        generation=next;
+        return true;
+    }
+    uint64_t generation{},pageGeneration{};
+    EditPreview edit;
+    menu::Model model;
+    menu::Pointer pointer;
+    menu::Frame frame;
+    std::atomic_bool panelPainted{};
+    std::atomic<uint64_t> pageDeadline{},retryUntil{};
+};
+}

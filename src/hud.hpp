@@ -1,11 +1,16 @@
 #pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <vise.h>
-#include <array>
-#include <string>
-#include <vector>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 #include <windows.h>
 #pragma comment(lib,"gdi32.lib")
 

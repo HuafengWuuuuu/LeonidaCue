@@ -2,27 +2,27 @@
 // Only the test DLL exports the probe. No game process or audio hook is used.
 #ifdef LC_RELOAD_PROBE
 #define LC_TEST
-#include "bridge.cpp"
+#include "signal_reload_adapter.hpp"
 #include <cassert>
 using namespace lc;
 
 struct FakeUI {
     static void check(bool mode){
-        auto& live=rt->live;
-        assert(rt->testMode==mode&&live.initialized&&!live.disabled&&live.catalog.loaded());
+        auto& live=reload_test::live();
+        assert(reload_test::testMode()==mode&&live.initialized&&!live.disabled&&live.catalog.loaded());
         assert(bool(live.trace.f)==mode&&live.thresholds[1].enabled&&live.thresholds[1].db==-37);
         assert(!level::running);
         level::running=true; // Feed the watch at the mixer boundary.
         auto& ui=*live.ui;
-        ui.base_=live.base;
+        ui.native_.base_=live.base;
         ui.display.anchors[1].mode(1);
         auto mem=(B*)live.base;
         auto map=[&](U at){assert(VirtualAlloc(mem+at,8,MEM_COMMIT,PAGE_READWRITE));};
-        map(ui.manager_rva);map(ui.next_id_rva);
+        map(ui.native_.manager_rva);map(ui.native_.next_id_rva);
         alignas(16) static B manager[0x1000]{};
         static U id=99;
         auto put=[](B* p,auto value){memcpy(p,&value,sizeof value);};
-        put(mem+ui.manager_rva,P(manager));put(mem+ui.next_id_rva,123u);
+        put(mem+ui.native_.manager_rva,P(manager));put(mem+ui.native_.next_id_rva,123u);
         put(manager+4,1u);put(manager+8,1u);put(manager+16,P(&id));put(manager+0x68,20u);
 
         // Same mapped NPC as test_subtitles. Replay it twice without a reload.
@@ -71,7 +71,7 @@ struct FakeUI {
             // Once the previous notice expires, no new candidate means no reading.
             const auto token=ticket.line.token;
             ++f.id.size;
-            assert(!live.catalog.lookup(Live::key(f,false)));
+            assert(!live.catalog.lookup(live_radio::key(f,false)));
             for(int i=0;i<120;++i){
                 f.ms=live.trace.now+=50;
                 f.sample+=2400;f.total+=2400;f.head+=4800;
@@ -88,12 +88,12 @@ struct FakeUI {
 };
 extern "C" __declspec(dllexport) void probe(int step,int mode){
     _set_error_mode(_OUT_TO_STDERR);
-    if(step==0){assert(!rt&&!level::running);return;}
-    assert(rt);
+    if(step==0){assert(!reload_test::active()&&!level::running);return;}
+    assert(reload_test::active());
     if(step==1){
         auto start=GetTickCount64();
-        while(!rt->bootstrap.ready()&&rt->bootstrap.status==1&&GetTickCount64()-start<180000)Sleep(10);
-        assert(rt->bootstrap.ready());
+        while(!reload_test::ready()&&reload_test::status()==1&&GetTickCount64()-start<180000)Sleep(10);
+        assert(reload_test::ready());
     }else FakeUI::check(mode!=0);
 }
 #else
@@ -108,14 +108,15 @@ int wmain(int argc,wchar_t** argv){
     assert(argc==4);
     const int mode=_wtoi(argv[1]);
     static vise_tick_fn tick;
+    static void* tickUser;
     static int notices,clears;
     static bool queried;
     static void* mem=VirtualAlloc(nullptr,184995840,MEM_RESERVE,PAGE_READWRITE);
     assert(mem);
     vise_host_api_v1 api{};
     api.size=sizeof api;api.abi_major=VISE_ABI_MAJOR;api.abi_minor=VISE_ABI_MINOR;
-    api.register_tick=[](void*,vise_tick_fn fn,void*,vise_handle_t* token){
-        assert(!tick);tick=fn;*token={42,1};return VISE_OK;
+    api.register_tick=[](void*,vise_tick_fn fn,void* user,vise_handle_t* token){
+        assert(!tick&&user);tick=fn;tickUser=user;*token={42,1};return VISE_OK;
     };
     api.unregister_tick=[](void*,vise_handle_t token){
         assert(tick&&token.id==42);tick=nullptr;return VISE_OK;
@@ -154,7 +155,7 @@ int wmain(int argc,wchar_t** argv){
         copy.probe(0,mode);
         assert(copy.init(&api,&info)==VISE_OK&&tick);
         copy.probe(1,mode);
-        tick(nullptr,.016);assert(queried);
+        tick(tickUser,.016);assert(queried);
         copy.probe(2,mode);assert(notices==2&&clears==2);
     };
     Copy first(argv[2]);run(first);

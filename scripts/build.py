@@ -41,6 +41,13 @@ def main() -> None:
             legacy.unlink()
     options = ["/nologo", "/EHsc", "/std:c++20", "/utf-8", "/O2", "/MT", "/W3",
                "/Isrc", "/Ithird_party/minhook/include", f"/I{vise}"]
+    if not (args.plugin_only or args.release or args.test_only):
+        for header in ("display_config.hpp", "display_panel.hpp", "display_text.hpp",
+                       "fonts.hpp", "song_titles.hpp", "lifecycle_gate.hpp", "capture_snapshot.hpp",
+                       "live_pool.hpp", "live_radio.hpp", "live_selection.hpp",
+                       "dialogue_events.hpp", "dialogue_policy.hpp", "output_native.hpp",
+                       "output_notification.hpp", "output_custom.hpp"):
+            run_checked([cl, *options, "/TP", "/Zs", PROJECT_ROOT / "src" / header])
     objects: list[Path] = []
     for part in ("buffer", "hook", "trampoline", "hde/hde64"):
         object_path = output / f"mh_{Path(part).name}.obj"
@@ -55,7 +62,7 @@ def main() -> None:
     else:
         units = ["bridge", "test_spatial", "test_level", "test_capture",
                  "test_subtitles", "test_voice", "test_priority", "test_mix",
-                 "test_runner", "test_layout"]
+                 "test_runner", "test_layout", "test_lifecycle"]
     for unit in units:
         source = PROJECT_ROOT / ("src/bridge.cpp" if unit == "bridge" else f"tests/cpp/{unit}.cpp")
         if unit == "bridge":
@@ -63,7 +70,14 @@ def main() -> None:
                      f"/IMPLIB:{output / 'bridge.lib'}"]
         else:
             flags = [f"/Fe{output / (unit + '.exe')}"]
-        run_checked([cl, *options, source, *objects, f"/Fo{output / (unit + '.obj')}", *flags])
+        unit_objects = objects
+        if unit in ("test_capture", "test_level", "test_spatial", "test_layout", "test_subtitles"):
+            # Only the adapter includes the bridge. Keep it private to this executable.
+            name = unit.removeprefix("test_") + "_adapter"
+            adapter = output / f"{name}.obj"
+            run_checked([cl, *options, "/c", source.with_name(f"{name}.cpp"), f"/Fo{adapter}"])
+            unit_objects = [adapter, *objects]
+        run_checked([cl, *options, source, *unit_objects, f"/Fo{output / (unit + '.obj')}", *flags])
     if not args.test_only:
         build_installer(output)
     if args.release:

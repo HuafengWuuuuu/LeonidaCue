@@ -1,5 +1,6 @@
 #pragma once
 #include "observer.hpp"
+#include "lifecycle_gate.hpp"
 
 // Observe the game's own world position result. Never invoke a getter from
 // the subtitle tick or retain a reference to the caller's output buffer.
@@ -17,14 +18,19 @@ struct Sample {
 };
 struct Cell {
     std::atomic_flag busy{};
+    P generation{};
     Sample value{};
 };
+inline DecoupledGate gate;
 inline std::array<Cell,256> cache;
 inline Cell& cell(P r){return cache[((r>>4)^(r>>12)^(r>>20))&255];}
-inline void publish(const Sample& sample){
+inline void publish(const Sample& sample,const DecoupledGate::Lease& lease){
     auto& c=cell(sample.key.object);
     if(c.busy.test_and_set(std::memory_order_acquire))return;
-    if(c.value.ms<=sample.ms)c.value=sample;
+    if(lease.current()&&(c.generation!=lease.generation()||c.value.ms<=sample.ms)){
+        c.generation=lease.generation();
+        c.value=sample;
+    }
     c.busy.clear(std::memory_order_release);
 }
 enum Code : U {
@@ -33,16 +39,19 @@ enum Code : U {
 };
 inline Code lookup(const Key& key,P now,Sample& out){
     auto& c=cell(key.object);
+    const auto generation=gate.current();
+    if(!(generation&1))return Pending;
     if(c.busy.test_and_set(std::memory_order_acquire))return Pending;
+    const bool current=c.generation==generation;
     out=c.value;
     c.busy.clear(std::memory_order_release);
-    if(!out.ms||out.key!=key)return Pending;
+    if(!current||gate.current()!=generation||!out.ms||out.key!=key)return Pending;
     if(out.ms>now||now-out.ms>150)return Expired;
     return Native;
 }
-inline P (*original)(P,P);
+using Getter=P(*)(P,P);
+inline std::atomic<Getter> original{};
 inline RetainedObserver observer;
-inline std::atomic<P> enabledTable{};
 inline bool identity(P object,P vt,Key& k) noexcept {
     __try {
         if(*(volatile P*)object!=vt)return false;
@@ -51,16 +60,29 @@ inline bool identity(P object,P vt,Key& k) noexcept {
         return k.station&&k.transform&&k.state&&k.state!=4;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+inline P forward(P object,P output,DecoupledGate::Lease& lease){
+    P result;
+    __try{result=original.load(std::memory_order_acquire)(object,output);}
+    __finally{if(AbnormalTermination())lease.release();}
+    return result;
+}
+inline bool copyPosition(P output,Sample& sample) noexcept{
+    __try{
+        std::memcpy(sample.xyz,(void*)output,sizeof sample.xyz);
+        return true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 inline P observe(P object,P output){
-    P vt=enabledTable.load(std::memory_order_acquire);
+    auto lease=gate.enter();
+    P vt=lease.payload();
     Sample sample{};
     bool track=vt&&identity(object,vt,sample.key);
-    P result=original(object,output);
+    P result=forward(object,output,lease);
     Key after{};
-    if(track&&result==output&&output&&identity(object,vt,after)&&after==sample.key){
-        std::memcpy(sample.xyz,(void*)output,sizeof sample.xyz);
+    if(track&&lease.current()&&result==output&&output&&identity(object,vt,after)&&after==sample.key&&
+       copyPosition(output,sample)){
         sample.ms=us()/1000;
-        publish(sample);
+        publish(sample,lease);
     }
     return result;
 }
@@ -79,15 +101,19 @@ inline U start(P base){
     if(observer.address){
         if(!observer.resume(target))return 1;
     }else{
-        if(MH_CreateHook(target,(void*)&observe,(void**)&original)!=MH_OK)return 3;
-        if(MH_EnableHook(target)!=MH_OK){MH_RemoveHook(target);return 4;}
+        void* trampoline{};
+        if(MH_CreateHook(target,(void*)&observe,&trampoline)!=MH_OK)return 3;
+        original.store(reinterpret_cast<Getter>(trampoline),std::memory_order_release);
         observer.address=target;
+        observer.stopped=true;
+        if(!observer.resume(target))return 4;
     }
-    enabledTable.store(base+table,std::memory_order_release);
+    if(!gate.restart(base+table)){observer.stop();return 1;}
     return 0;
 }
 inline void stop(){
-    enabledTable.store(0,std::memory_order_release);
+    gate.close();
     observer.stop();
+    gate.drain();
 }
 } // namespace lc::receiver

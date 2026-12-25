@@ -1,5 +1,5 @@
 #include "survey.hpp"
-#include <vise.h>
+#include "host.hpp"
 #include <string_view>
 #pragma comment(lib,"user32.lib")
 namespace lc {
@@ -12,9 +12,8 @@ static bool compatibleHost(const vise_host_api_v1* api){
  return api&&api->size>=prefix&&api->abi_major==VISE_ABI_MAJOR&&api->abi_minor>=requiredMinor;
 }
 static const vise_host_api_v1* host;
-static vise_handle_t tickToken;
 static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
-struct Handle {P a{},b{};bool operator==(const Handle&) const=default;};
+const vise_host_api_v1* liveHost() noexcept{return host;}
 }
 #include "live.hpp"
 #include "panel.hpp"
@@ -220,6 +219,14 @@ struct Collector:Probe {
  }
 };
 struct Runtime {
+ using Callbacks=ContextGate<Runtime>;
+ enum CallbackRole {Tick,KeyCallback,Receipt};
+ ContextRegistration<Runtime,vise_handle_t,Tick> tickRegistration;
+ ContextRegistration<Runtime,vise_handle_t,KeyCallback> keyRegistration;
+ ContextRegistration<Runtime,vise_handle_t,Receipt> receiptRegistration;
+ std::atomic_flag ticking{};
+ std::atomic_bool stopping{},deferredStop{};
+ CaptionDisplay* callbackDisplay{};
  Live live;
  std::unique_ptr<calibration::Recorder> rec;
  bool audioActive{};
@@ -265,12 +272,15 @@ struct Runtime {
  CatalogSetup bootstrap;
  PanelHotkey hotkey;
  bool testMode{};
- vise_handle_t receiptHandle{};
- bool subscribed{};
  // VISE delivers this on the script thread. The payload is a JSON string
  // "stableKey:kind:gameHandle". Zero means the UI call returned no handle.
- static void VISE_CALL receipt(void* user,vise_str_view_t,vise_str_view_t payload){
-  auto& self=*static_cast<Runtime*>(user);
+ static void VISE_CALL receipt(void* user,vise_str_view_t,vise_str_view_t payload) noexcept{
+  auto lease=Callbacks::enter(user,Receipt);
+  if(!lease)return;
+  try{lease->receive(payload);}catch(...){}
+ }
+ void receive(vise_str_view_t payload){
+  auto& self=*this;
   auto& trace=self.live.trace;
   if(!self.testMode||(!trace.f&&!trace.tap)||!payload.data||payload.len<7||payload.len>36)return;
   std::string_view s(payload.data,payload.len);
@@ -288,14 +298,17 @@ struct Runtime {
  }
  // Only record transitions on the window thread. The script thread drains
  // them in order, then applies panel changes without holding the queue lock.
- vise_handle_t keyHandle{};
- bool listening{};
  struct KeyTransition {ULONGLONG time;unsigned chord;bool down;};
  std::array<KeyTransition,64> keys{};
  std::mutex keyMutex;
  std::atomic<unsigned> keyCount{};
- static void VISE_CALL keyEvent(void* user,uint32_t key,int32_t down,uint32_t mods){
-  auto& r=*static_cast<Runtime*>(user);
+ static void VISE_CALL keyEvent(void* user,uint32_t key,int32_t down,uint32_t mods) noexcept{
+  auto lease=Callbacks::enter(user,KeyCallback);
+  if(!lease)return;
+  try{lease->queueKey(key,down,mods);}catch(...){}
+ }
+ void queueKey(uint32_t key,int32_t down,uint32_t mods){
+  auto& r=*this;
   if(key!=uint32_t(r.hotkey.key)||(down&&(mods&VISE_KEY_MOD_REPEAT)))return;
   unsigned chord=(mods&VISE_KEY_MOD_CTRL?1u:0u)|(mods&VISE_KEY_MOD_ALT?2u:0u)|
                  (mods&VISE_KEY_MOD_SHIFT?4u:0u);
@@ -309,16 +322,67 @@ struct Runtime {
  }
  void listen(const vise_host_api_v1* api){
   if(api->register_key&&api->unregister_key)
-   listening=api->register_key(api->ctx,keyEvent,this,&keyHandle)==VISE_OK;
+   keyRegistration.attach(*this,[&](void* user,vise_handle_t* handle){
+    return api->register_key(api->ctx,keyEvent,user,handle)==VISE_OK;
+   });
   if(testMode&&api->subscribe_event&&api->unsubscribe_event)
-   subscribed=api->subscribe_event(api->ctx,sv("leonida.caption.receipt"),receipt,this,&receiptHandle)==VISE_OK;
+   receiptRegistration.attach(*this,[&](void* user,vise_handle_t* handle){
+    return api->subscribe_event(api->ctx,sv("leonida.caption.receipt"),receipt,user,handle)==VISE_OK;
+   });
  }
- void unlisten(const vise_host_api_v1* api){
-  if(listening)api->unregister_key(api->ctx,keyHandle);
-  listening=false;
-  {std::lock_guard lock(keyMutex);keyCount=0;}
-  if(subscribed)api->unsubscribe_event(api->ctx,receiptHandle);
-  subscribed=false;
+ bool unlisten(const vise_host_api_v1* api){
+  keyRegistration.close();
+  receiptRegistration.close();
+  const auto until=Callbacks::deadline();
+  if(!keyRegistration.drain(until)||!receiptRegistration.drain(until))return false;
+  const bool keyRemoved=keyRegistration.detach([&](vise_handle_t handle){
+   return api->unregister_key(api->ctx,handle)==VISE_OK;
+  });
+  const bool receiptRemoved=receiptRegistration.detach([&](vise_handle_t handle){
+   return api->unsubscribe_event(api->ctx,handle)==VISE_OK;
+  });
+  keyCount=0;
+  return keyRemoved&&receiptRemoved;
+ }
+ bool disconnectCallbacks(const vise_host_api_v1* api){
+  stopping=true;
+  tickRegistration.close();
+  keyRegistration.close();
+  receiptRegistration.close();
+  if(callbackDisplay)callbackDisplay->closeCallbacks();
+  const auto until=Callbacks::deadline();
+  const bool tickIdle=tickRegistration.drain(until);
+  const bool keyIdle=keyRegistration.drain(until);
+  const bool receiptIdle=receiptRegistration.drain(until);
+  const bool hudIdle=!callbackDisplay||callbackDisplay->drainCallbacks(until);
+  // A shutdown reentered from a leased callback may be running on the
+  // very thread the host's unregister would wait for.
+  if(!tickIdle){
+   // Finish stopping the observers once a timed-out tick leaves its body.
+   // It may be the thread that is currently calling shutdown.
+   deferredStop=true;
+   if(!ticking.test_and_set(std::memory_order_acquire))leaveTick();
+   return false;
+  }
+  stopObservers();
+  if(!keyIdle||!receiptIdle||!hudIdle)return false;
+  const bool tickRemoved=tickRegistration.detach([&](vise_handle_t handle){
+   return api->unregister_tick(api->ctx,handle)==VISE_OK;
+  });
+  const bool inputRemoved=unlisten(api);
+  if(layout.suspended)layout.active=true;
+  closePanel();
+  const bool hudRemoved=!callbackDisplay||callbackDisplay->disconnect(api);
+  return tickRemoved&&inputRemoved&&hudRemoved;
+ }
+ void stopObservers(){
+  pedpos::stop();receiver::stop();level::stop();
+  if(rec)rec->stopping=true;
+  if(session)session->stop=true;
+ }
+ void leaveTick(){
+  ticking.clear(std::memory_order_release);
+  if(deferredStop.exchange(false))stopObservers();
  }
  void configure(){
   wchar_t setting[16]{};
@@ -327,6 +391,7 @@ struct Runtime {
   GetPrivateProfileStringW(L"LeonidaCue",L"TestMode",L"0",setting,16,file.c_str());
   testMode=std::wstring_view(setting)==L"1";
   live.ui=std::make_unique<NativeDialogue>(host);
+  callbackDisplay=&live.ui->display;
   live.ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
   live.configureLevels(root/L"plugins/LeonidaCue/Levels.ini");
  }
@@ -743,6 +808,7 @@ struct Runtime {
   bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
   bool available=host->target_image(host->ctx,&image)==VISE_OK;
+  if(stopping)return;
   bool valid=available&&supported(image);
   const auto previousTarget=targetState;
   targetState=valid?"ready":available?"unsupported":"waiting";
@@ -809,8 +875,27 @@ struct Runtime {
  }
 };
 static Runtime* rt;
-static void VISE_CALL sample(void*,double){
- try{if(rt)rt->tick();}catch(...){if(rt&&rt->session){rt->session->error=6;rt->session->stop=true;}}
+static void VISE_CALL sample(void* user,double) noexcept{
+ auto lease=Runtime::Callbacks::enter(user,Runtime::Tick);
+ if(!lease||lease->ticking.test_and_set(std::memory_order_acquire))return;
+ struct TickExit {
+  Runtime& owner;
+  ~TickExit(){owner.leaveTick();}
+ } tickExit{*lease};
+ if(lease->stopping)return;
+ try{lease->tick();}
+ catch(...){if(lease->session){lease->session->error=6;lease->session->stop=true;}}
+}
+enum class PluginState {Idle,Starting,Running,Stopping,Retained};
+static std::mutex lifecycleMutex;
+static PluginState pluginState=PluginState::Idle;
+static bool shutdownRequested;
+static void finishShutdown(const vise_host_api_v1* api) noexcept{
+ bool safe=false;
+ try{safe=!rt||rt->disconnectCallbacks(api);}catch(...){}
+ if(safe){delete rt;rt=nullptr;}
+ std::lock_guard lock(lifecycleMutex);
+ pluginState=safe?PluginState::Idle:PluginState::Retained;
 }
 }
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
@@ -819,19 +904,44 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
  // Match the installer's VISE root even if the game executable lives elsewhere.
  wchar_t name[32768];auto n=GetModuleFileNameW(GetModuleHandleW(L"vise_core.dll"),name,32768);
  if(!n||n>=32768)return VISE_ERR_INTERNAL;
- host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
- *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv("0.8.60"),sv("Leonida")};
- rt->bootstrap.start(rt->root,rt->live.catalog);
- rt->live.ui->display.connect(api);
- auto result=api->register_tick(api->ctx,sample,nullptr,&tickToken);
- if(result==VISE_OK)rt->listen(api);
- if(result!=VISE_OK){rt->live.ui->display.disconnect(api);delete rt;rt=nullptr;}return result;
+ {
+  std::lock_guard lock(lifecycleMutex);
+  if(pluginState!=PluginState::Idle)return VISE_ERR_UNAVAILABLE;
+  pluginState=PluginState::Starting;
+  shutdownRequested=false;
+ }
+ auto result=VISE_ERR_INTERNAL;
+ try{
+  // A host callback can be paused before its first instruction, even if
+  // the slot later drains. Keep callback code and its registry mapped.
+  HMODULE pinned{};
+  if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+       reinterpret_cast<LPCWSTR>(&sample),&pinned)){
+   host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
+   *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv("0.8.60"),sv("Leonida")};
+   rt->bootstrap.start(rt->root,rt->live.catalog);
+   rt->callbackDisplay->connect(api);
+   if(rt->tickRegistration.attach(*rt,[&](void* user,vise_handle_t* handle){
+    result=api->register_tick(api->ctx,sample,user,handle);
+    return result==VISE_OK;
+   }))rt->listen(api);
+  }
+ }catch(...){result=VISE_ERR_INTERNAL;}
+ {
+  std::lock_guard lock(lifecycleMutex);
+  if(result==VISE_OK&&!shutdownRequested){pluginState=PluginState::Running;return result;}
+  pluginState=PluginState::Stopping;
+ }
+ finishShutdown(api);
+ return result==VISE_OK?VISE_ERR_UNAVAILABLE:result;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
- api->unregister_tick(api->ctx,lc::tickToken);
- lc::rt->unlisten(api);
- if(lc::rt->layout.suspended)lc::rt->layout.active=true;
- lc::rt->closePanel();
- lc::rt->live.ui->display.disconnect(api);
- lc::pedpos::stop();lc::receiver::stop();lc::level::stop();delete lc::rt;lc::rt=nullptr;
+ using namespace lc;
+ {
+  std::lock_guard lock(lifecycleMutex);
+  if(pluginState==PluginState::Starting){shutdownRequested=true;return;}
+  if(pluginState!=PluginState::Running||api!=host)return;
+  pluginState=PluginState::Stopping;
+ }
+ finishShutdown(api);
 }

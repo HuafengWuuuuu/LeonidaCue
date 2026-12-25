@@ -1,0 +1,119 @@
+#pragma once
+#include "fonts.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <string>
+#include <windows.h>
+
+namespace caption {
+struct DisplayConfig {
+    Layout anchors=caption::defaults; // script thread only
+    bool showSpeaker=true,showTitle=true;
+    std::array<bool,4> categories{true,true,true,true};
+    std::array<bool,3> labels{true,true,true};
+    bool enabled(unsigned kind)const{return kind<categories.size()&&categories[kind];}
+    bool speaker(unsigned kind)const{return kind==3||(kind<labels.size()&&showSpeaker&&labels[kind]);}
+    bool save()const{
+        if(path.empty())return false;
+        std::wstring text=L"[Display]\r\n";
+        for(int i=0;i<4;i++){
+            auto& a=anchors[i];
+            std::wstring name(names[i]);
+            text+=name+(a.custom?L"=Custom\r\n":a.notification?L"=NativeNotification\r\n":L"=NativeSubtitle\r\n");
+            auto put=[&](const wchar_t* key,int value){text+=name+key+L"="+std::to_wstring(value)+L"\r\n";};
+            put(L"Visible",categories[i]);
+            if(i<3)put(L"Speaker",labels[i]);
+            put(L"X",a.x);put(L"Y",a.y);put(L"Scale",a.scale);put(L"Align",a.align);put(L"Backdrop",a.backdrop);
+            put(L"WidthBP",a.widthBP);put(L"XFine",a.xFine);
+            put(L"TextOpacity",a.opacity);put(L"Bilingual",a.bilingual);
+            if(i==3){
+                put(L"Rolling",a.rolling);put(L"NextScale",a.nextScale);put(L"NextOpacity",a.nextOpacity);
+            }
+            put(L"Font",a.type.slot);put(L"Weight",a.type.weight);
+            put(L"Ink",a.type.ink);put(L"Outline",std::lround(a.type.outline*10.f));
+            put(L"OutlineTenths",std::lround(a.type.outline*10.f));
+        }
+        text+=L"FontSlots=custom9\r\n";
+        text+=showTitle?L"MusicTitle=1\r\n":L"MusicTitle=0\r\n";
+        text+=L"ShowSpeaker=";
+        text+=showSpeaker?L"1\r\n":L"0\r\n";
+        return writeConfig(path,text);
+    }
+    static bool writeConfig(const std::filesystem::path& path,const std::wstring& text){
+        std::string data;
+        for(auto ch:text)data.push_back(static_cast<char>(ch)); // ASCII keys and numbers only
+        auto temp=path.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+        auto f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE)return false;
+        DWORD count{};
+        bool ok=WriteFile(f,data.data(),DWORD(data.size()),&count,nullptr)&&count==data.size()&&FlushFileBuffers(f);
+        CloseHandle(f);
+        if(ok&&MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return true;
+        DeleteFileW(temp.c_str());return false;
+    }
+protected:
+    std::filesystem::path path;
+
+    void readConfig(const Fonts& fonts){
+        const auto& file=path;
+        showTitle=GetPrivateProfileIntW(L"Display",L"MusicTitle",1,file.c_str())!=0;
+        for(int i=0;i<4;i++){
+            wchar_t value[20]{};
+            std::wstring name(names[i]);
+            GetPrivateProfileStringW(L"Display",name.c_str(),L"Native",value,20,file.c_str());
+            auto& a=anchors[i];
+            a.custom=!_wcsicmp(value,L"Custom");
+            a.notification=!_wcsicmp(value,L"Notification")||!_wcsicmp(value,L"NativeNotification");
+            auto read=[&](const wchar_t* suffix,int& dest,int lo,int hi){
+                int n=GetPrivateProfileIntW(L"Display",(name+suffix).c_str(),dest,file.c_str());
+                if(n>=lo&&n<=hi)dest=n;
+            };
+            categories[i]=GetPrivateProfileIntW(L"Display",(name+L"Visible").c_str(),1,file.c_str())!=0;
+            if(i<3)labels[i]=GetPrivateProfileIntW(L"Display",(name+L"Speaker").c_str(),1,file.c_str())!=0;
+            read(L"X",a.x,1,99);read(L"Y",a.y,1,99);read(L"Scale",a.scale,50,200);
+            read(L"Align",a.align,0,2);read(L"Backdrop",a.backdrop,0,100);
+            int legacy=0;
+            read(L"MaxWidthPct",legacy,20,100);a.widthBP=legacy*100;
+            read(L"WidthBP",a.widthBP,0,10000);
+            read(L"XFine",a.xFine,-100,100);
+            read(L"TextOpacity",a.opacity,0,100);
+            int dual=0;read(L"Bilingual",dual,0,1);a.bilingual=dual!=0;
+            if(i==3){
+                int roll=0;read(L"Rolling",roll,0,1);a.rolling=roll!=0;
+                read(L"NextScale",a.nextScale,50,150);
+                read(L"NextOpacity",a.nextOpacity,0,100);
+            }
+            if(a.x*100+a.xFine<0||a.x*100+a.xFine>10000)a.xFine=0;
+            int rawFont=a.type.slot;
+            read(L"Font",rawFont,0,12);
+            std::wstring slots;
+            wchar_t slotMode[20]{};
+            GetPrivateProfileStringW(L"Display",L"FontSlots",L"",slotMode,20,file.c_str());
+            slots=slotMode;
+            // Older files used slots 5..12 for imported fonts after five
+            // bundled choices. Migrate those values once to Custom1..8.
+            if(slots!=L"custom9")rawFont=rawFont>=5?rawFont-4:0;
+            a.type.slot=std::clamp(rawFont,0,int(fonts.faces.size())-1);
+            fonts.select(a.type,a.type.slot);
+            read(L"Weight",a.type.weight,100,900);
+            a.type.weight=caption::weightStep(a.type.weight);
+            read(L"Ink",a.type.ink,0,int(caption::palette.size())-1);
+            // New files store tenths explicitly.  Older files used the four
+            // integer presets under Outline, so retain those values exactly.
+            int outlineTenths=GetPrivateProfileIntW(L"Display",(name+L"OutlineTenths").c_str(),-1,file.c_str());
+            if(outlineTenths>=0&&outlineTenths<=60)a.type.outline=outlineTenths/10.f;
+            else {
+                int legacy=GetPrivateProfileIntW(L"Display",(name+L"Outline").c_str(),-1,file.c_str());
+                if(legacy>=0&&legacy<=3)a.type.outline=float(legacy);
+                else if(legacy>3&&legacy<=60)a.type.outline=legacy/10.f;
+            }
+        }
+        showSpeaker=GetPrivateProfileIntW(L"Display",L"ShowSpeaker",1,file.c_str())!=0;
+    }
+
+private:
+    static constexpr const wchar_t* names[]={L"Police",L"NPC",L"Radio",L"Music"};
+};
+}
