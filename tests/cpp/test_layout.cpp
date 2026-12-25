@@ -19,6 +19,118 @@ static void drawFrame(float vw=1920,float vh=1080){
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
 }
+static void testPanelTextureCache(){
+    using namespace menu;
+    struct Canvas {
+        int creates{},updates{},draws{};
+        std::vector<uint8_t> pixels;
+        caption::CanvasApi api(){
+            caption::CanvasApi out{};
+            out.ctx=this;
+            out.create=[](void* ctx,uint32_t,uint32_t){++static_cast<Canvas*>(ctx)->creates;return 1u;};
+            out.update=[](void* ctx,uint32_t,const uint8_t* data,size_t bytes,uint32_t){
+                auto& c=*static_cast<Canvas*>(ctx);
+                ++c.updates;
+                c.pixels.assign(data,data+bytes);
+                return 1;
+            };
+            out.draw=[](void* ctx,uint32_t,float,float,float,float,float,float,float,float){
+                ++static_cast<Canvas*>(ctx)->draws;
+                return 1;
+            };
+            out.destroy=[](void*,uint32_t){};
+            return out;
+        }
+    } canvas,reference;
+    Surface surface,fresh;
+    Model model;
+    model.page=Page::Levels;
+    model.threshold.fill(-40);
+    model.filtered={false,true,true,true};
+    model.level={-120,-130,-60,-30};
+    Pointer cursor;
+    float vw=1920,vh=1080;
+    auto draw=[&](Surface& layer,Canvas& target){
+        menu::Frame frame{.vw=vw,.vh=vh};
+        assert(layer.draw(target.api(),model,cursor,frame));
+        return frame;
+    };
+    auto box=[](caption::Box b){return std::array{b.x,b.y,b.w,b.h};};
+    auto match=[&](const menu::Frame& actual,const menu::Frame& expected){
+        assert(actual.page==expected.page&&box(actual.panel)==box(expected.panel));
+        assert(actual.controls.size()==expected.controls.size());
+        for(size_t i=0;i<actual.controls.size();++i){
+            const auto& a=actual.controls[i];
+            const auto& b=expected.controls[i];
+            assert(a.action==b.action&&a.index==b.index&&box(a.area)==box(b.area));
+        }
+        assert(canvas.pixels==reference.pixels);
+    };
+    auto fullDraw=[&]{
+        fresh.clear(reference.api());
+        return draw(fresh,reference);
+    };
+    auto repaint=[&](int newTextures){
+        const int creates=canvas.creates,updates=canvas.updates,draws=canvas.draws;
+        auto frame=draw(surface,canvas);
+        assert(canvas.creates==creates+newTextures&&canvas.updates==updates+1&&canvas.draws==draws+1);
+        match(frame,fullDraw());
+    };
+
+    repaint(1);
+    const auto warmModel=model;
+    for(int i=0;i<60;++i){
+        const int d=i%2+1;
+        model.level={-120+d,-130+d,-60+d,-30+d};
+        assert(model!=warmModel);
+        vw=i%2?1280.f:1920.f;
+        vh=i%2?720.f:1080.f;
+        cursor.dx=i%2?.12f:.035f;
+        const auto frame=draw(surface,canvas);
+        assert(canvas.creates==1&&canvas.updates==1&&canvas.draws==i+2);
+        const auto threshold=std::find_if(frame.controls.begin(),frame.controls.end(),[](const Hit& h){
+            return h.action==Action::Threshold&&h.index==0;
+        });
+        assert(threshold!=frame.controls.end());
+        const auto b=threshold->area;
+        assert(frame.hit(b.x+b.w/2,b.y+b.h/2,model.selected).action==Action::Threshold);
+        if(i<2)match(frame,fullDraw());
+    }
+    model.level[3]=-41;repaint(0);
+    model.level[3]=-40;repaint(0);
+    model.level[2]=-120;repaint(0);
+    model.level[2]=-119;repaint(0);
+    model.level[1]=-120;repaint(0);
+    model.level[1]=-121;repaint(0);
+    ++model.threshold[0];repaint(0);
+    model.filtered[0]=true;repaint(0);
+    model.note=L"Levels";repaint(0);
+    model.selected=3;repaint(0);
+    model.testing=true;repaint(0);
+    model.categories[0]=true;repaint(0);
+    model.labels[0]=true;repaint(0);
+    model.showTitle=false;repaint(0);
+    model.showSpeaker=false;repaint(0);
+
+    model.page=Page::Editor;repaint(1);
+    model.style.custom=true;repaint(0);
+    model.style.bilingual=true;repaint(0);
+    model.fontLabel=L"Font";repaint(0);
+    model.canUndo=true;repaint(0);
+    model.canRedo=true;repaint(0);
+    model.note.clear();repaint(0);
+    model.hasOriginals=true;repaint(0);
+    model.page=Page::Tools;repaint(1);
+    model.diagnostics=L"Diagnostics";repaint(0);
+    model.capturing=true;repaint(0);
+    model.recording=true;repaint(0);
+    model.note=L"Tools";repaint(0);
+    model.page=Page::Recording;repaint(1);
+    model.note=L"Recording";repaint(0);
+    surface.clear(canvas.api());
+    fresh.clear(reference.api());
+    std::cout<<"PASS panel cache keeps 60 same-band frames upload-free and matches fresh pixels and hits on repaint\n";
+}
 static void testPreviewCommands(){
     using namespace caption;
     using enum menu::Page;
@@ -73,6 +185,7 @@ int main(){
     _set_error_mode(_OUT_TO_STDERR);
     using namespace caption;
     testPreviewCommands();
+    testPanelTextureCache();
     {
         // The low-level hook may consume the down event before the async key
         // state changes. A drag must survive ticks without a second down.
