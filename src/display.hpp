@@ -31,8 +31,9 @@ public:
         return caption::format(c,until,letter,includeSpeaker);
     }
     static std::string bodyText(const cue::Choice& c){return caption::bodyText(c);}
-    Row formatCurrent(const cue::Choice& c,uint64_t until,char letter=0)const{
-        return caption::formatCurrent(anchors,c,until,letter,speaker(c.kind),showTitle&&enabled(3));
+    Row formatCurrent(const cue::Choice& c,uint64_t until,char letter=0,
+                      const capture::ObservationSnapshot& observation={})const{
+        return caption::formatCurrent(anchors,c,until,letter,speaker(c.kind),showTitle&&enabled(3),observation);
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
     static caption::Line example(unsigned kind,bool includeSpeaker){return caption::example(kind,includeSpeaker);}
@@ -128,7 +129,14 @@ public:
             }))continue;
             rows.push_back(old);
         }
-        if(rows==current)return;
+        if(std::equal(rows.begin(),rows.end(),current.begin(),current.end(),
+                      [](const Row& row,const Row& old){return row.samePresentation(old);})){
+            if(rows==current)return;
+            std::lock_guard guard(lock);
+            for(size_t i=0;i<rows.size();++i)
+                pending[i].observation=current[i].observation=rows[i].observation;
+            return;
+        }
         current=std::move(rows);
         std::lock_guard guard(lock);
         pending=current;
@@ -183,6 +191,9 @@ public:
         return true;
     }
 private:
+#ifdef LC_TEST
+    friend struct FakeUI;
+#endif
     std::vector<Row> current,pending;
     mutable std::mutex lock;
     std::vector<uint64_t> painted;

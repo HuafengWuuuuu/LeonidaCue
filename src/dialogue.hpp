@@ -339,6 +339,7 @@ public:
         uint64_t party{},actor{};
         char letter{};
         bool named{},scannerRoute{},noticeGap{},noticeAdvancing{},noticeSent{};
+        capture::ObservationSnapshot observation;
         void applyRoute(Choice& copy)const{
             constexpr std::string_view generic="~警务语音:~s~";
             if(copy.kind||!scannerRoute||!copy.text.starts_with("~HC_0x"))return;
@@ -527,6 +528,7 @@ public:
                 if(c.position>=c.end)p.deadline=trace.now;
                 else p.deadline=std::min(p.deadline,trace.now+(c.end-c.position));
                 if(!p.party&&q->party)p.party=q->party;
+                if(q->observation.token()==c.token)p.observation=q->observation;
             }
             if(native&&originals.contains(p.line.plain)){
                 trace.event("native_same_text",p.line);p.deadline=trace.now;
@@ -652,7 +654,7 @@ public:
             if(c.kind==1)nextPed.push_back(*p);
             if(custom){
                 if(!display.presenting(c.token))trace.event("hud_submit",nextLines.back(),uint32_t(p->letter),end-trace.now);
-                overlay.push_back(display.formatCurrent(nextLines.back(),p->deadline,p->letter));
+                overlay.push_back(display.formatCurrent(nextLines.back(),p->deadline,p->letter,p->observation));
                 if(c.kind==1)customPed.push_back(*p);
                 continue;
             }

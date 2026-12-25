@@ -788,7 +788,7 @@ static void checkAudioLookups(){
     Block<256> flags;
     for(U count=0;count<=2048;++count){
         for(auto& b:flags.bytes)b=count%4==0?0:count%4==1?255:B(rng());
-        ActiveSources active{flags,count};
+        live_pool::ActiveSources active{flags,count};
         U j;
         for(U i=0;i<count;++i)
             if(flags.bytes[i/8]&(1u<<(i%8)))assert(active.next(j)&&j==i);

@@ -4,9 +4,45 @@
 #include <set>
 #include <cassert>
 #include <iostream>
+#include <type_traits>
 using namespace lc;
 struct FakeUI {
     static void lyrics(B* mem);
+    static void observation(Live::Ticket ticket,P base){
+        using capture::LocationSnapshot;
+        using capture::ObservationSnapshot;
+        static_assert(!std::is_aggregate_v<ObservationSnapshot>);
+        static_assert(!std::is_aggregate_v<LocationSnapshot>);
+        static_assert(!std::is_constructible_v<LocationSnapshot,uint64_t,void*,uint32_t>);
+        static_assert(std::is_same_v<decltype(LocationSnapshot{0,0,0}.entityHandle()),uint32_t>);
+        static_assert(std::is_same_v<decltype(ticket.observation.location()),std::optional<LocationSnapshot>>);
+        const auto first=ticket.observation;
+        assert(first.token()==ticket.line.token&&first.generation()==7&&!first.location());
+
+        NativeDialogue ui(nullptr);
+        ui.base_=base;
+        ui.display.anchors[1].mode(2);
+        cue::Trace trace;
+        trace.now=first.observedMs();
+        std::vector<Live::Ticket*> options{&ticket};
+        ui.tick(options,trace);
+        auto& display=ui.display;
+        assert(display.current.size()==1&&display.pending.size()==1);
+        assert(display.current.front().observation==first&&display.pending.front().observation==first);
+        const auto panelGeneration=display.panel.nextGeneration();
+        const auto copiedRow=display.pending.front();
+
+        const LocationSnapshot located{trace.now+1,0x60000,425};
+        const ObservationSnapshot second{trace.now+1,first.token(),first.generation(),located};
+        ticket.observation=second;
+        ++trace.now;
+        ui.tick(options,trace);
+        assert(copiedRow.observation==first&&copiedRow.samePresentation(display.pending.front()));
+        assert(display.current.front().observation==second&&display.pending.front().observation==second);
+        assert(display.pending.front().observation.location()->entityGeneration()==3);
+        assert(display.panel.nextGeneration()==panelGeneration&&display.visible(first.token()));
+        std::cout<<"PASS immutable capture identity through ticket, current row and HUD snapshot\n";
+    }
     // Only fake creation/removal. Inspect the same native queue, ID table and text as production.
     static void check(Live& live,std::vector<Live::Ticket*>& options){
         auto line=options.front()->line;
@@ -41,6 +77,7 @@ struct FakeUI {
         cue::Trace log;log.open("build/subtitle_trace",100);assert(log.f);log.event("candidate",line);
         // Keep the observed NPC token through the meter and both manager states.
         put(m+12,0u);
+        observation(*options.front(),P(mem));
         level::running=true;
         live.trace.now=live.states.at(5).last;
         live.applyLevels(options);
@@ -514,7 +551,7 @@ void FakeUI::lyrics(B* mem){
     put(fmt,length);put(fmt+8,H(48000));fmt[28]=11;fmt[29]=2;
     put(banks+8,P(resource));put(resource+0x30,P(header));put(resource+0x40,P(stream));
     put(header,0x54414441u);header[6]=0x25;put(header+8,2u);put(stream+4,49522517u);
-    auto& slot=live.slots[control];
+    auto& slot=live.radio.slots[control];
     slot.queried=true;
     auto& r=slot.data;
     level::running=true;
@@ -632,7 +669,7 @@ static Frame frame(const char* hex,U i,U h,U n,U r,U z){
 }
 static void checkRejectedSpeech(Live& live,Frame npc){
     auto reject=[&](Frame f){
-        assert(!live.catalog.lookup(Live::key(f,false)));
+        assert(!live.catalog.lookup(live_radio::key(f,false)));
         std::vector<Live::Ticket*> opts;
         live.states.erase(5);
         live.observe(5,f,false,18,{},opts);
@@ -657,7 +694,7 @@ static void checkRejectedSpeech(Live& live,Frame npc){
         auto& id=npc.id;
         memcpy(id.dir.bytes.data(),k.dir,sizeof k.dir);
         id.ord=H(k.ordinal);id.stream=k.stream;id.length=k.samples;id.rate=H(k.rate);id.size=k.extent;
-        assert(Live::key(npc,false)==k);
+        assert(live_radio::key(npc,false)==k);
         reject(npc);
         std::cout<<"PASS advancing speech with unknown and shared police/NPC keys\n";
         return;
@@ -780,23 +817,23 @@ static void checkNodeReads(){
             assert(size<=4096&&addr/4096==(addr+size-1)/4096);
             if(failBatch)return false;
         }
-        return Live::readBytes(addr,out,size);
+        return live_pool::readBytes(addr,out,size);
     };
-    auto sample=[&](Live::NodeWindow& w,U index){
+    auto sample=[&](live_pool::NodeWindow& w,U index){
         Block<512> node;
         assert(w.get(pool,bits,types,index,node,reader)&&node.bytes[511]==index+1);
     };
-    Live::NodeWindow first;
+    live_pool::NodeWindow first;
     for(U j=0;j<8;j++)sample(first,j);
     assert(calls<8);
-    Live::NodeWindow fallback;failBatch=true;calls=0;
+    live_pool::NodeWindow fallback;failBatch=true;calls=0;
     sample(fallback,0);assert(calls==2);
-    Live::NodeWindow boundary;failBatch=false;types.bytes[1]=2;calls=0;
+    live_pool::NodeWindow boundary;failBatch=false;types.bytes[1]=2;calls=0;
     sample(boundary,0);assert(calls==1&&boundary.end==1);
     types.bytes[1]=0;bits.bytes[0]=1;
-    Live::NodeWindow sparse;sample(sparse,0);assert(sparse.end==1);
+    live_pool::NodeWindow sparse;sample(sparse,0);assert(sparse.end==1);
     bits.bytes[0]=255;poolData.bytes[511]=99;
-    Live::NodeWindow next;
+    live_pool::NodeWindow next;
     Block<512> node;
     assert(next.get(pool,bits,types,0,node,reader)&&node.bytes[511]==99);
     std::cout<<"PASS adjacent source reads, page limits, sparse masks, fallback and fresh snapshots\n";
@@ -825,23 +862,23 @@ static void checkStations(){
     };
     subtitles_test::setHost(&api);
     mgrPtr=0;
-    test.stations();
+    test.radio.stations();
     assert(!test.failures&&!test.resolveStation(65535).station&&!test.failures);
     assert(!test.resolveStation(26).station&&test.failures==1);
     mgrPtr=P(&mgr);
     assert(!test.resolveStation(26).station&&test.failures==1);
-    test.stations();
-    assert(!test.manager);
+    test.radio.stations();
+    assert(!test.radio.manager);
     assert(test.resolveStation(26).track==0xb339be6c&&test.resolveStation(26).ms==2500);
     assert(test.resolveStation(13).track==0x586b12c3&&calls==6);
     assert(!test.resolveStation(65535).station);
-    put(b,8,H(26));test.stations();
-    assert(!test.manager&&!test.resolveStation(26).station&&calls==6);
-    assert(test.manager==mgrPtr);
+    put(b,8,H(26));test.radio.stations();
+    assert(!test.radio.manager&&!test.resolveStation(26).station&&calls==6);
+    assert(test.radio.manager==mgrPtr);
     std::cout<<"PASS deferred station table, first request, failed snapshot and next scan invalidation\n";
-    put(b,8,H(13));put(a,0x638,0.f);test.stations();assert(!test.resolveStation(26).station);
+    put(b,8,H(13));put(a,0x638,0.f);test.radio.stations();assert(!test.resolveStation(26).station);
     put(b,8,H(27));assert(!test.resolveStation(13).station&&calls==6);
-    put(mgr,0x840,257u);test.stations();assert(!test.resolveStation(27).station);
+    put(mgr,0x840,257u);test.radio.stations();assert(!test.resolveStation(27).station);
     subtitles_test::setHost(nullptr);
     std::cout<<"PASS simultaneous independent station clocks, no car calls, zero activity, ambiguity and reuse\n";
 }
@@ -893,8 +930,13 @@ static void checkLiveHost(){
     assert(first.order=="21133QI"&&second.order.empty());
     live.tick("build",0,120);
     assert(first.order=="21133QII"&&second.order=="Q");
+    const auto secondOrder=second.order;
+    Live next;
+    assert(next.catalog.open("build/catalog.bin"));
+    next.tick("build",0,120);
+    assert(live.sessionGeneration&&next.sessionGeneration==live.sessionGeneration+1);
     subtitles_test::setHost(saved);
-    std::cout<<"PASS live host calls "<<first.order<<" / "<<second.order<<"\n";
+    std::cout<<"PASS live host calls "<<first.order<<" / "<<secondOrder<<"\n";
 }
 static void worldReplay(Live& live,const char* file){
     std::ifstream in(file);assert(in);
@@ -906,7 +948,7 @@ static void worldReplay(Live& live,const char* file){
           ctrl>>station>>activity){
         f.id.clip=gen;live.trace.now=f.ms;
         Live::Radio r{};
-        if(Live::receiverActive(std::bit_cast<float>(activity))){
+        if(live_radio::receiverActive(std::bit_cast<float>(activity))){
             r={station,0,ctrl};++active;
         }else ++inactive;
         std::vector<NativeDialogue::Ticket*> opts;
@@ -1006,10 +1048,11 @@ int main(int argc,char** argv){
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);
     std::vector<NativeDialogue::Ticket*> opts;
     checkRejectedSpeech(live,npc);
+    live.sessionGeneration=7;
     for(auto f:{npc,police,radio}){
         Live::Radio r{101,201,18};opts.clear();
-        auto e=live.catalog.lookup(Live::key(f,false));assert(e);
-        auto key=Live::key(f,false);key.extent++;assert(!live.catalog.lookup(key));
+        auto e=live.catalog.lookup(live_radio::key(f,false));assert(e);
+        auto key=live_radio::key(f,false);key.extent++;assert(!live.catalog.lookup(key));
         f.sample=f.id.rate/5;f.total=f.sample;
         live.observe(5,f,false,18,r,opts);assert(opts.empty());
         f.ms+=40;f.sample+=1000;f.total+=1000;
@@ -1017,6 +1060,7 @@ int main(int argc,char** argv){
         f.ms+=40;f.sample+=1000;f.total+=1000;f.head=2000;
         live.observe(5,f,false,18,r,opts);assert(opts.size()==1);
         auto& line=opts.front()->line;
+        assert(opts.front()->observation.observedMs()==f.ms);
         std::cout<<line.id<<" "<<line.text<<std::endl;
         assert(line.kind==(f.id.ord==957?1:f.id.ord==307?0:2));
         if(line.kind==1){
@@ -1035,6 +1079,7 @@ int main(int argc,char** argv){
             assert(opts.size()==1&&opts[0]->line.token==token);
             f.id.clip=12345;f.ms+=40;opts.clear();live.observe(5,f,false,18,r,opts);
             assert(!live.states[5].ticket.line.token&&opts.empty());
+            assert(!live.states[5].ticket.observation.token());
         }
         cue::Choice ignored;
         if(e->kind==0){
@@ -1099,7 +1144,7 @@ int main(int argc,char** argv){
     ++r.track;run(153);assert(opts.empty());--r.track;
     run(153);assert(opts.empty());r.station=44;
     run(153);assert(opts.empty());
-    assert(!Live::receiverActive(0)&&!Live::receiverActive(-1)&&Live::receiverActive(.05f));
+    assert(!live_radio::receiverActive(0)&&!live_radio::receiverActive(-1)&&live_radio::receiverActive(.05f));
     r={0x48548c26,0,153};run(153);
     f.sample-=1920; // No track and no sample advance since the clock switch.
     run(153);assert(opts.empty());

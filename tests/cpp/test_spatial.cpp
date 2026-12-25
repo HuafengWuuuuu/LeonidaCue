@@ -357,7 +357,7 @@ int main(){
         put(v,0x18,obj+0x1000);put(obj,0x1000,B(4));put(v,0x126,H(i));
         put(v,0x108,0x10002u);put(n,0x68,0x10002u);put(n,0x60,P(42));put(n,0x70,P(43));
     }
-    auto read=[](P p,auto& v){return Live::read(p,v);};
+    auto read=[](P p,auto& v){return live_pool::read(p,v);};
     auto collect=[&](){Snapshot<decltype(read)> s{b,read,{31,0,0}};s.scan();return s;};
     auto s=collect();
     assert(s.ready&&s.pairs==2&&s.speakers==4&&!s.incomplete);
@@ -479,16 +479,22 @@ int main(){
     auto& source=live.states[2];
     source.monitor=100;source.prev.id=id;
     source.ticket.line.kind=1;source.ticket.line.token=77;source.ticket.quiet=true;
+    source.ticket.observation={95,77,4};
     cue::Entry music{};music.kind=3;
     auto& song=live.states[3];
     song.monitor=100;song.match=&music;song.station=111;song.control=7;
     song.ticket.line.token=78;song.ticket.line.kind=3;
     song.polled=song.advanced=100;song.meterBroadcast(100,.1f);live.leaders[1]=3;
-    auto& x=live.slots[7];x.object=station;x.address=station+0x800;x.data.station=111;
+    auto& x=live.radio.slots[7];x.object=station;x.address=station+0x800;x.data.station=111;
     put(x.address,0,station);
     assert(!fopen_s(&live.trace.f,"build/spatial-test.tsv","w+b"));
     std::vector<Live::Ticket*> options{&source.ticket,&song.ticket};
     live.observeSpatial({1,0},options);
+    const auto observation=source.ticket.observation;
+    const auto location=observation.location();
+    assert(observation.token()==77&&observation.generation()==4&&observation.observedMs()==95);
+    assert(location&&location->observedMs()==100&&location->entityHandle()==a.person&&
+           location->entityGeneration()==2&&location->distanceCm()==a.personal);
     live.chooseBroadcast(options);
     assert(source.ticket.quiet&&!song.ticket.quiet&&live.leaders[1]==3&&options.size()==2);
     auto written=live.trace.written;

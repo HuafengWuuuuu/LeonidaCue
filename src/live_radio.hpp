@@ -1,0 +1,103 @@
+#pragma once
+#include "live_pool.hpp"
+#include "cue.hpp"
+
+namespace lc::live_radio {
+using live_pool::read;
+struct Radio {
+    U station{},track{},control=NA,ms=NA,duration{};
+};
+inline bool receiverActive(float value){
+    // Aggregate receiver activity is a zero check only, never source dB.
+    return std::isfinite(value)&&value>0;
+}
+
+struct StationTable {
+    // Station control IDs belong to the station, independent of player state.
+    // Snapshot the table once per scan. Only query clocks for matched resources.
+    struct Slot { P object{},address{}; bool duplicate{},queried{}; Radio data{}; };
+    std::array<Slot,205> slots{};
+    P manager{};
+    bool pendingStations{};
+    // Invalidate even a failed snapshot every scan. No clocks cross a scan boundary.
+    void stations(){
+        pendingStations=true;manager=0;
+    }
+    void ensureStations(P base,U& failures){
+        if(!pendingStations)return;
+        pendingStations=false;slots.fill({});
+        P mgr{},vt{};U count{};
+        Block<0x800> table;
+        if(!read(base+0xab5cdf8,mgr)||!read(mgr,vt)||vt!=base+0x61da110||
+           !read(mgr+0x840,count)||!count||count>256||!read(mgr+0x40,table)){
+            ++failures;return;
+        }
+        manager=mgr;
+        for(U i=0;i<count;i++){
+            P st=table.at<P>(8*i);H id{};
+            if(!st||!read(st+8,id)||id>=slots.size())continue;
+            auto& x=slots[id];
+            if(x.object){x.duplicate=true;continue;}
+            x.object=st;x.address=mgr+0x40+8*i;
+        }
+    }
+    Radio resolveStation(P base,U& failures,U ctrl,auto one){
+        if(ctrl>=slots.size())return {};
+        ensureStations(base,failures);
+        auto& x=slots[ctrl];
+        if(!x.object||x.duplicate)return {};
+        if(x.queried)return x.data;
+        x.queried=true;
+        Block<0x640> st;
+        P check{},asset{};U station{};H id{};
+        if(!read(x.object,st)||st.at<H>(8)!=ctrl||
+           !receiverActive(st.at<float>(0x638))||
+           !(asset=st.at<P>(0x360))||!read(asset+8,station)||!station||station==NA)return {};
+        Radio r{station,one(0x82c12348be8ef532ull,{station}),ctrl};
+        if(r.track==NA)r.track=0;
+        if(r.track){
+            float t=std::bit_cast<float>(one(0x9f04fc8ddb7dc4caull,{station}));
+            float d=std::bit_cast<float>(one(0xbd161dcea2827a85ull,{station}));
+            if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
+        }
+        if(!read(base+0xab5cdf8,check)||check!=manager||!read(x.address,check)||check!=x.object||
+           !read(x.object+8,id)||id!=ctrl||!read(x.object+0x360,check)||check!=asset)return {};
+        return x.data=r;
+    }
+};
+
+inline bool stem(P banks,P node,P now,const Block<0x200>& n,Frame& f){
+    auto& id=f.id;
+    id.node=id.voice=node;id.bank=n.at<H>(0x68);id.ord=n.at<H>(0x6a);
+    id.clip=n.at<P>(0x70);id.decoder=n.at<P>(0x60);
+    id.length=n.at<U>(0xd8);id.rate=n.at<H>(0xbc);
+    f.channels=n.at<H>(0x78);f.sample=n.at<U>(0xac);
+    if(!id.clip||!id.decoder||id.bank>=32768||id.ord!=1||!id.rate||
+       !id.length||f.sample>=id.length||!f.channels||f.channels>2)return false;
+    Block<32> fmt;Block<24> refs;Block<16> header;U word{},index{};P resource{},clip{};
+    P bank=banks+P(id.bank)*0x868+8;
+    if(!read(id.clip,fmt)||fmt.at<B>(28)!=11||fmt.at<B>(29)!=f.channels||
+       fmt.at<H>(8)!=id.rate||fmt.at<U>(0)!=id.length||
+       !read(bank,id.resource)||!read(id.resource+0x30,refs)||!read(refs.at<P>(0),header)||
+       header.at<U>(0)!=0x54414441||header.at<B>(6)!=0x25||header.at<U>(8)!=2||
+       !read(refs.at<P>(16)+4,word)||!read(bank,resource)||resource!=id.resource||
+       !read(node+0x70,clip)||clip!=id.clip||!read(node+0x68,index)||index!=n.at<U>(0x68))return false;
+    id.stream=word&0x1fffffff;
+    f.enabled=f.source=true;f.ms=now;return true;
+}
+inline cue::Key key(const Frame& f,bool layered){
+    auto& id=f.id;cue::Key k{};
+    if(!layered)memcpy(k.dir,id.dir.bytes.data(),40);
+    k.ordinal=id.ord;k.stream=id.stream;k.samples=id.length;k.rate=id.rate;
+    k.extent=layered?f.channels:id.size;k.layout=layered?37:2;
+    return k;
+}
+
+inline U sourceClock(const Frame& f,bool layered){
+    // ADAT stems count interleaved samples, including both stereo channels.
+    return U(P(f.sample)*1000/(P(f.id.rate)*(layered?f.channels:1)));
+}
+inline bool usesStationClock(bool layered,const cue::Entry& entry,const Radio& r){
+    return layered&&entry.track&&r.track==entry.track&&r.ms!=NA;
+}
+}

@@ -1,10 +1,12 @@
 #pragma once
+#include "capture_snapshot.hpp"
 #include "hud.hpp"
 #include "cue.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace caption {
 struct CaptionRow {
@@ -15,7 +17,13 @@ struct CaptionRow {
     uint32_t rgb=0xffffff;
     std::string plain,next;
     uint32_t track{},station{},cue{};
+    capture::ObservationSnapshot observation;
     bool operator==(const CaptionRow&)const=default;
+    bool samePresentation(const CaptionRow& other)const{
+        return std::tie(token,until,kind,text,prefix,rgb,plain,next,track,station,cue)==
+            std::tie(other.token,other.until,other.kind,other.text,other.prefix,other.rgb,
+                     other.plain,other.next,other.track,other.station,other.cue);
+    }
 };
 
 inline std::string bodyText(const cue::Choice& c){
@@ -50,8 +58,10 @@ inline CaptionRow format(const cue::Choice& c,uint64_t until,char letter=0,bool 
     return row;
 }
 inline CaptionRow formatCurrent(const Layout& anchors,const cue::Choice& c,uint64_t until,char letter,
-                                bool includeSpeaker,bool showMusicTitle){
+                                bool includeSpeaker,bool showMusicTitle,
+                                const capture::ObservationSnapshot& observation={}){
     auto row=format(c,until,letter,includeSpeaker);
+    row.observation=observation;
     // Music uses a two-line custom/notification layout.  Keep the title
     // as the label run so it follows the lane alignment and uses the
     // music speaker color, while the lyric line remains white.

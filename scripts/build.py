@@ -43,7 +43,8 @@ def main() -> None:
                "/Isrc", "/Ithird_party/minhook/include", f"/I{vise}"]
     if not (args.plugin_only or args.release or args.test_only):
         for header in ("display_config.hpp", "display_panel.hpp", "display_text.hpp",
-                       "fonts.hpp", "song_titles.hpp"):
+                       "fonts.hpp", "song_titles.hpp", "capture_snapshot.hpp",
+                       "live_pool.hpp", "live_radio.hpp", "live_selection.hpp"):
             run_checked([cl, *options, "/TP", "/Zs", PROJECT_ROOT / "src" / header])
     objects: list[Path] = []
     for part in ("buffer", "hook", "trampoline", "hde/hde64"):

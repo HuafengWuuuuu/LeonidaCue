@@ -71,7 +71,7 @@ struct FakeUI {
             // Once the previous notice expires, no new candidate means no reading.
             const auto token=ticket.line.token;
             ++f.id.size;
-            assert(!live.catalog.lookup(Live::key(f,false)));
+            assert(!live.catalog.lookup(live_radio::key(f,false)));
             for(int i=0;i<120;++i){
                 f.ms=live.trace.now+=50;
                 f.sample+=2400;f.total+=2400;f.head+=4800;
