@@ -34,6 +34,29 @@ struct Model {
     caption::Anchor style;
     std::wstring note,diagnostics,fontLabel;
     bool operator==(const Model&)const=default;
+    // Only the panel texture and its controls are cached. The display draws
+    // the pointer and hover outline separately using the current mouse state.
+    bool sameVisual(const Model& other)const{
+        if(page!=other.page||note!=other.note)return false;
+        switch(page){
+            case Page::Levels:
+                if(selected!=other.selected||testing!=other.testing||
+                   showSpeaker!=other.showSpeaker||showTitle!=other.showTitle||
+                   threshold!=other.threshold||categories!=other.categories||
+                   filtered!=other.filtered||labels!=other.labels)return false;
+                for(int i=0;i<4;++i)if(reading(i)!=other.reading(i))return false;
+                return true;
+            case Page::Editor:
+                return selected==other.selected&&style==other.style&&fontLabel==other.fontLabel&&
+                       canUndo==other.canUndo&&canRedo==other.canRedo&&hasOriginals==other.hasOriginals;
+            case Page::Hidden: // The display skips Hidden; Painter would use the Tools fallback.
+            case Page::Tools:
+                return recording==other.recording&&capturing==other.capturing&&diagnostics==other.diagnostics;
+            case Page::Recording:
+                return true; // Only the note is painted.
+        }
+        return false;
+    }
 };
 struct Hit {
     Box area;
@@ -313,7 +336,7 @@ struct Surface {
     }
     bool draw(const caption::CanvasApi& api,const Model& model,Pointer cursor,Frame& frame){
         int h=height(model.page);
-        if(!id||model!=cached){
+        if(!id||!model.sameVisual(cached)){
             std::vector<uint8_t> pixels;
             if(!raster(model,pixels))return false;
             if(id&&height(cached.page)!=h){api.destroy(api.ctx,id);id=0;}
