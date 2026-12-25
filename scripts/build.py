@@ -41,6 +41,10 @@ def main() -> None:
             legacy.unlink()
     options = ["/nologo", "/EHsc", "/std:c++20", "/utf-8", "/O2", "/MT", "/W3",
                "/Isrc", "/Ithird_party/minhook/include", f"/I{vise}"]
+    if not (args.plugin_only or args.release or args.test_only):
+        for header in ("display_config.hpp", "display_panel.hpp", "display_text.hpp",
+                       "fonts.hpp", "song_titles.hpp"):
+            run_checked([cl, *options, "/TP", "/Zs", PROJECT_ROOT / "src" / header])
     objects: list[Path] = []
     for part in ("buffer", "hook", "trampoline", "hde/hde64"):
         object_path = output / f"mh_{Path(part).name}.obj"

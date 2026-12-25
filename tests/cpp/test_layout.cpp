@@ -1,6 +1,9 @@
 #include "layout_adapter.hpp"
+#include "display_panel.hpp"
 #include <cassert>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 using namespace lc;
 
 static vise_hud_fn hudCallback;
@@ -16,9 +19,60 @@ static void drawFrame(float vw=1920,float vh=1080){
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
 }
+static void testPreviewCommands(){
+    using namespace caption;
+    using enum menu::Page;
+    DisplayPanel panel;
+    static uint64_t now=1000;
+    auto clock=+[](){return now;};
+    menu::Model model;
+    model.page=Levels;
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    auto first=panel.snapshot(now);
+    assert(first.generation==1&&!panel.painted()&&!panel.deadline());
+    menu::Frame frame;
+    frame.page=Levels;
+    panel.completeFrame(first.generation,frame,true,first.model.page);
+    assert(panel.painted()&&panel.geometry().page==Levels);
+
+    model.page=Editor;
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    assert(!panel.painted()&&panel.deadline()==1150);
+    EditPreview edit{defaults,2};
+    edit.style[2].x=25;
+    panel.submit(PreviewCommand{panel.nextGeneration(),edit});
+    auto preview=panel.snapshot(now);
+    assert(preview.generation==3&&preview.edit.selected==2&&preview.edit.style[2].x==25);
+    panel.completeFrame(first.generation,frame,true,first.model.page);
+    assert(!panel.painted()&&panel.deadline()==1150&&panel.geometry().page==Levels);
+
+    now=1100;
+    ++model.threshold[2];
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    panel.submit(PreviewCommand{panel.nextGeneration(),menu::Pointer{.5f,.25f}});
+    panel.submit(PreviewCommand{preview.generation,EditPreview{}});
+    auto updated=panel.snapshot(now);
+    assert(updated.generation==5&&updated.edit.style==edit.style&&updated.edit.selected==2);
+    assert(updated.pointer.x==.5f&&updated.model.threshold[2]==1&&panel.deadline()==1150);
+    frame.page=Editor;
+    panel.completeFrame(preview.generation,frame,true,preview.model.page);
+    assert(panel.painted()&&!panel.deadline()&&panel.geometry().page==Editor);
+
+    panel.submit(PreviewCommand{panel.nextGeneration(),EditPreview{defaults,-1}});
+    auto restored=panel.snapshot(now);
+    assert(restored.generation==6&&restored.edit.selected==-1&&restored.edit.style==defaults);
+    model.page=Hidden;
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    model.page=Editor;
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    panel.completeFrame(restored.generation,frame,true,restored.model.page);
+    assert(!panel.painted()&&!panel.deadline()); // Same page reopened at a new generation.
+    std::cout<<"PASS ordered preview snapshots, page deadline and stale paint rejection\n";
+}
 int main(){
     _set_error_mode(_OUT_TO_STDERR);
     using namespace caption;
+    testPreviewCommands();
     {
         // The low-level hook may consume the down event before the async key
         // state changes. A drag must survive ticks without a second down.
@@ -702,6 +756,41 @@ int main(){
         fs::copy_file(resources/name,dir/L"fonts"/name);
     std::ofstream(dir/L"song-titles.tsv",std::ios::binary)<<"00000065\t歌曲一\n000000ca\tTrack B\n";
     auto& d=r.configure(root);
+    {
+        auto ini=dir/L"roundtrip.ini";
+        assert(DisplayConfig::writeConfig(ini,L"[Display]\r\nPolice=Notification\r\nNPCFont=12\r\nNPCScale=201\r\nRadioMaxWidthPct=65\r\nRadioOutline=3\r\nMusicOutline=60\r\nMusicOutlineTenths=17\r\nMusicTitle=0\r\n"));
+        CaptionDisplay saved;
+        saved.configure(ini);
+        assert(saved.anchors[0].notification&&!saved.anchors[0].custom&&!saved.showTitle);
+        assert(saved.anchors[1].scale==defaults[1].scale);
+        assert(saved.anchors[1].type.slot==(saved.fonts.faces[8].label.empty()?0:8));
+        assert(saved.anchors[2].widthBP==6500&&saved.anchors[2].type.outline==3.f);
+        assert(saved.anchors[3].type.outline==1.7f);
+        saved.labels[0]=saved.categories[2]=false;
+        assert(saved.save());
+        auto bytes=[&]{
+            std::ifstream stream(ini,std::ios::binary);
+            assert(stream);
+            return std::string(std::istreambuf_iterator<char>{stream},std::istreambuf_iterator<char>{});
+        };
+        const auto previous=bytes();
+        assert(previous.starts_with("[Display]\r\nPolice=NativeNotification\r\n"));
+        assert(previous.find("RadioWidthBP=6500\r\n")!=std::string::npos);
+        assert(previous.find("MusicOutline=17\r\nMusicOutlineTenths=17\r\n")!=std::string::npos);
+        assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nShowSpeaker=1\r\n"));
+        assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY));
+        saved.showTitle=true;
+        assert(!saved.save()&&bytes()==previous&&saved.showTitle);
+        auto temp=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+        assert(!fs::exists(temp));
+        assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_NORMAL));
+        CaptionDisplay reopened;
+        reopened.configure(ini);
+        assert(reopened.anchors==saved.anchors&&!reopened.showTitle);
+        assert(reopened.labels==saved.labels&&reopened.categories==saved.categories);
+        assert(fs::remove(ini));
+        std::cout<<"PASS Display.ini canonical bytes, legacy parsing and read-only save protection\n";
+    }
     {
         auto legacy=dir/L"old.ini";
         assert(CaptionDisplay::writeConfig(legacy,L"[Display]\r\nPolice=Custom\r\nNPCMaxWidthPct=19\r\nRadioMaxWidthPct=101\r\nMusicMaxWidthPct=0\r\n"));

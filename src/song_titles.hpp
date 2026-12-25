@@ -38,6 +38,15 @@ struct SongTitles {
             loaded=true;
         }
     }
+    std::string withTitle(uint32_t track,const std::string& text,bool separateLine)const{
+        auto it=names.find(track);
+        if(it==names.end())return text;
+        int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,it->second.data(),int(it->second.size()),nullptr,0,nullptr,nullptr);
+        if(n<=0)return text;
+        std::string title(n,'\0');
+        if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,it->second.data(),int(it->second.size()),title.data(),n,nullptr,nullptr))return text;
+        return title+(separateLine?"\n":": ")+text;
+    }
     size_t size()const{return names.size();}
     bool has(uint32_t track)const{return track&&names.find(track)!=names.end();}
 };
