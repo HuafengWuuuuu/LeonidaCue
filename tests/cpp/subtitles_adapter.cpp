@@ -14,7 +14,11 @@ Harness::~Harness()=default;
 
 void Harness::setTap(cue::EventTap* tap){runtime->live.trace.tap=tap;}
 void Harness::receipt(std::string_view message){
-    lc::Runtime::receipt(runtime.get(),{},lc::sv(message));
+    using Callbacks=lc::Runtime::Callbacks;
+    void* user=Callbacks::start(*runtime,lc::Runtime::Receipt);
+    lc::Runtime::receipt(user,{},lc::sv(message));
+    Callbacks::close(user);
+    Callbacks::retire(user);
 }
 void Harness::configure(const lc::fs::path& path){
     runtime->root=path;

@@ -3,6 +3,7 @@
 #include "spatial_adapter.hpp"
 #include <cassert>
 #include <iostream>
+#include <latch>
 using namespace lc;
 using namespace lc::spatial;
 static void put(P addr,U off,auto val){std::memcpy((void*)(addr+off),&val,sizeof val);}
@@ -197,11 +198,12 @@ static void checkPosition(P b,P node){
     put(ctx,0x10,Point{34,4,0});
     put(node,0,b+0x65f4e20);put(node,0x34,H(6));
     assert(pedpos::start(b)==2);
+    assert(pedpos::gate.start(b));
     auto& slot=pedpos::slots[2];
     pedpos::watch(2,100);
     auto binding=pedpos::Key{node,42,43,0x10002,6};
     pedpos::Sample sample;
-    pedpos::capture(b,ctx,work);
+    {auto lease=pedpos::gate.enter();pedpos::capture(b,ctx,work,lease);}
     auto now=slot.point.ms;
     assert(now&&pedpos::sample(2,100,binding,now,sample));
     assert(!pedpos::sample(2,100,binding,now+151,sample));
@@ -222,13 +224,13 @@ static void checkPosition(P b,P node){
     assert(other.ticket.quiet&&!s.ticket.quiet&&live.pedVote.current==100);
     pedpos::watch(2,101);
     assert(live.individual(2,s,method)==NA);
-    put(owner,0x232,H(7));pedpos::capture(b,ctx,work);
+    put(owner,0x232,H(7));{auto lease=pedpos::gate.enter();pedpos::capture(b,ctx,work,lease);}
     assert(slot.point.token==100);
     put(owner,0x232,H(6));put(ctx,0x10,Point{});
-    pedpos::capture(b,ctx,work);assert(slot.point.token==100);
+    {auto lease=pedpos::gate.enter();pedpos::capture(b,ctx,work,lease);}assert(slot.point.token==100);
     put(ctx,0x10,Point{NAN,0,0});
-    pedpos::capture(b,ctx,work);assert(slot.point.token==100);
-    pedpos::watch(2,0);
+    {auto lease=pedpos::gate.enter();pedpos::capture(b,ctx,work,lease);}assert(slot.point.token==100);
+    pedpos::watch(2,0);pedpos::stop();
 }
 static void distanceGate(){
     Live l;l.trace.now=4000;
@@ -417,10 +419,12 @@ int main(){
     put(obj,0,table);put(table,0x40,b+receiver::getter);
     assert(range().requested&&range().reason==receiver::Pending);
     assert(receiver::start(b)==2); // wrong signature
-    receiver::enabledTable=table;
+    assert(receiver::gate.start(table));
     assert(MH_Initialize()==MH_OK);
     void* getter=(void*)&fakeGetter;
-    assert(MH_CreateHook(getter,(void*)&receiver::observe,(void**)&receiver::original)==MH_OK);
+    void* trampoline{};
+    assert(MH_CreateHook(getter,(void*)&receiver::observe,&trampoline)==MH_OK);
+    receiver::original=reinterpret_cast<receiver::Getter>(trampoline);
     assert(MH_EnableHook(getter)==MH_OK);
     Point dst{};
     assert(fakeGetter(obj,P(&dst))==P(&dst)&&dst.x==33);
@@ -444,6 +448,23 @@ int main(){
     assert(range().reason==receiver::NoPosition&&range().distance==NA);
     receiver::original=[](P p,P out)->P{put(p,0x410,P(9));put(out,0,Point{77,0,0});return out;};
     receiver::observe(obj,P(&dst));assert(range().reason==receiver::Pending);
+    // Keep the original getter in flight across the bounded stop.
+    put(obj,0x410,P(1));
+    static std::latch entered(1),finish(1);
+    receiver::original=[](P,P out)->P{
+        entered.count_down();finish.wait();put(out,0,Point{77,0,0});return out;
+    };
+    std::thread late([&]{assert(receiver::observe(obj,P(&dst))==P(&dst));});
+    entered.wait();
+    receiver::stop();
+    assert(!receiver::gate.start(table));
+    finish.count_down();
+    late.join();
+    assert(dst.x==77&&receiver::gate.start(table));
+    assert(receiver::lookup(key,us()/1000,old)==receiver::Pending);
+    receiver::original=fakeGetter;
+    assert(receiver::observe(obj,P(&dst))==P(&dst)&&dst.x==33);
+    assert(receiver::lookup(key,us()/1000,old)==receiver::Native&&old.xyz[0]==33);
     receiver::stop();put(obj,0,vt+0x100);
     put(vt,0x140,b+0x54d6370);put(r+0x500,0x3f0,r+0x3f0);
     assert(range().distance==100);

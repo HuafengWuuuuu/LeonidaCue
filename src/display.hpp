@@ -4,6 +4,7 @@
 #include "fonts.hpp"
 #include "song_titles.hpp"
 #include "menu.hpp"
+#include "lifecycle_gate.hpp"
 #include <atomic>
 #include <mutex>
 #include <chrono>
@@ -131,7 +132,7 @@ public:
     }
     bool ready()const{
 #ifdef LC_TEST
-        if(!registered)return !failed;
+        if(!connected())return !failed;
 #endif
         const auto lastBeat=beat.load();
         return !failed&&lastBeat&&lastBeat+1000>=clockMs();
@@ -268,18 +269,18 @@ public:
         }
         panelModel=std::move(model);
         if(panelModel.page!=menu::Page::Hidden)hudIdle=false;
-        return registered&&ready()&&panelRetryUntil.load()<=clockMs();
+        return connected()&&ready()&&panelRetryUntil.load()<=clockMs();
     }
     menu::Frame geometry(menu::Pointer point){
         std::lock_guard guard(lock);
         pointer=point;
         return frame;
     }
-    bool interactive()const{return registered&&panelPainted.load()&&ready();}
+    bool interactive()const{return connected()&&panelPainted.load()&&ready();}
     bool pendingPage()const{
-        return registered&&ready()&&clockMs()<pageDeadline.load();
+        return connected()&&ready()&&clockMs()<pageDeadline.load();
     }
-    bool connected()const{return registered;}
+    bool connected()const{return hud.connected();}
     // Called by the script thread. The HUD thread only appends bounded
     // transitions, never writes files or calls into the recording subsystem.
     void drainHud(cue::Trace& trace){
@@ -321,7 +322,7 @@ public:
         pending=current;positions=anchors;
         hudIdle=false;
 #ifdef LC_TEST
-        if(!registered){
+        if(!connected()){
             painted.clear();for(auto& row:current)painted.push_back(row.token);
         }
 #endif
@@ -335,32 +336,38 @@ public:
         pending.clear();
     }
     bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
-        if(registered)return true;
+        if(connected())return true;
         if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||
            !host->register_hud||!host->unregister_hud||!api.valid())return false;
         // VISE 0.9.5 also reports overlay_draw=false when frame generation
         // compatibility disables the overlay. No HUD can show a warning then.
-        int32_t available=0;
-        if(host->query_capability&&
-           host->query_capability(host->ctx,{"overlay_draw",12},&available)==VISE_OK&&!available){
-            if(!overlayWarned&&host->log){
-                constexpr char reason[]="Leonida Cue: overlay_draw unavailable. Check VISE overlay and frame_gen_compat. Panel input disabled.";
-                host->log(host->ctx,VISE_LOG_WARN,{reason,sizeof(reason)-1});
-                overlayWarned=true;
+        return hud.attach(*this,[&](void* user,vise_handle_t* handle){
+            int32_t available=0;
+            if(host->query_capability&&
+               host->query_capability(host->ctx,{"overlay_draw",12},&available)==VISE_OK&&!available){
+                if(!overlayWarned&&host->log){
+                    constexpr char reason[]="Leonida Cue: overlay_draw unavailable. Check VISE overlay and frame_gen_compat. Panel input disabled.";
+                    host->log(host->ctx,VISE_LOG_WARN,{reason,sizeof(reason)-1});
+                    overlayWarned=true;
+                }
+                return false;
             }
-            return false;
-        }
-        canvas=api;
-        registered=host->register_hud(host->ctx,callback,this,&handle)==VISE_OK;
-        return registered;
+            canvas=api;
+            return host->register_hud(host->ctx,callback,user,handle)==VISE_OK;
+        });
     }
-    void disconnect(const vise_host_api_v1* host){
-        if(registered)host->unregister_hud(host->ctx,handle);
-        std::lock_guard guard(renderLock);
-        registered=false;failed=true;
+    void closeCallbacks(){hud.close();}
+    bool drainCallbacks(lc::ContextGate<CaptionDisplay>::Clock::time_point until){return hud.drain(until);}
+    bool disconnect(const vise_host_api_v1* host){
+        closeCallbacks();
+        if(!hud.drain(HudGate::deadline())||!hud.detach([&](vise_handle_t handle){
+            return host->unregister_hud(host->ctx,handle)==VISE_OK;
+        }))return false;
+        failed=true;
         for(auto& layer:layers)layer.clear(canvas);
         lyrics.clear(canvas);
         panelLayer.clear(canvas);
+        return true;
     }
 private:
     static constexpr const wchar_t* names[]={L"Police",L"NPC",L"Radio",L"Music"};
@@ -408,13 +415,13 @@ private:
     std::atomic<uint64_t> pageDeadline{};
     std::atomic<uint64_t> drawRetryUntil{};
     std::atomic<uint64_t> beat{};
-    bool registered{};
+    using HudGate=lc::ContextGate<CaptionDisplay>;
+    lc::ContextRegistration<CaptionDisplay,vise_handle_t> hud;
     bool overlayWarned{};
     // Writers wake the HUD under lock. Only a fully cleared frame can park it.
     std::atomic_bool hudIdle{};
-    vise_handle_t handle{};
     caption::CanvasApi canvas{};
-    std::mutex renderLock;
+    std::atomic_flag rendering{};
     std::array<caption::Layer,4> layers;
     caption::LyricGroup lyrics;
 
@@ -423,7 +430,14 @@ private:
     menu::Frame frame;
     menu::Pointer pointer;
     static void VISE_CALL callback(void* user,const vise_draw_api_v1* draw) noexcept{
-        auto& self=*static_cast<CaptionDisplay*>(user);
+        auto lease=HudGate::enter(user);
+        if(!lease)return;
+        auto& self=*lease;
+        if(self.rendering.test_and_set(std::memory_order_acquire))return;
+        struct RenderExit {
+            std::atomic_flag& flag;
+            ~RenderExit(){flag.clear(std::memory_order_release);}
+        } renderExit{self.rendering};
         try{
             if(self.drawRetryUntil.load()>clockMs())return;
             if(!draw||draw->size<offsetof(vise_draw_api_v1,measure_text)+sizeof(void*)||
@@ -432,7 +446,6 @@ private:
                draw->viewport_width>32768||draw->viewport_height>32768){
                 self.pageDeadline=0;self.panelPainted=false;return;
             }
-            std::lock_guard guard(self.renderLock);
             if(!self.failed)self.render(*draw);
             self.drawRetryUntil=0;
         }catch(...){self.pageDeadline=0;self.panelPainted=false;self.drawRetryUntil=clockMs()+250;}

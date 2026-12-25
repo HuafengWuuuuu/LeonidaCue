@@ -1,5 +1,6 @@
 #pragma once
 #include "observer.hpp"
+#include "lifecycle_gate.hpp"
 
 // The send callback is synchronous. Never retain samples, allocate, log,
 // call natives, or wait for a lock on the mixer thread.
@@ -152,20 +153,25 @@ constexpr int radioLane(U h,bool upstream=false){
     for(int i=0;i<8;++i)if(upstream?(h==monoRadio[i]||h==stereo[i]):h==dj[i])return i;
     return -1;
 }
+inline DecoupledGate gate;
 struct ReturnPower {
-    std::atomic<P> stamp{},data{};
-    void publish(U tick,P mixer,float power){
-        if(!(power>=0)||!std::isfinite(power))return;
-        P old=data.load(std::memory_order_relaxed);
-        if(U(old>>32)==tick&&stamp.load(std::memory_order_relaxed)==mixer&&
-           std::bit_cast<float>(U(old))>=power)return;
-        stamp.store(mixer,std::memory_order_relaxed);
-        data.store((P(tick)<<32)|bits(power),std::memory_order_release);
+    mutable std::atomic_flag busy{};
+    P generation{},stamp{};
+    U tick{};
+    float power=-1;
+    void publish(U observedTick,P mixer,float value,const DecoupledGate::Lease& lease){
+        if(!(value>=0)||!std::isfinite(value)||busy.test_and_set(std::memory_order_acquire))return;
+        if(lease.current()&&(generation!=lease.generation()||tick!=observedTick||stamp!=mixer||power<value)){
+            generation=lease.generation();tick=observedTick;stamp=mixer;power=value;
+        }
+        busy.clear(std::memory_order_release);
     }
-    float get(U tick,P mixer)const{
-        P r=data.load(std::memory_order_acquire);
-        return U(r>>32)==tick&&stamp.load(std::memory_order_relaxed)==mixer?
-            std::bit_cast<float>(U(r)):-1.f;
+    float get(U observedTick,P mixer)const{
+        if(busy.test_and_set(std::memory_order_acquire))return -1.f;
+        const auto version=gate.current();
+        const float value=(version&1)&&generation==version&&tick==observedTick&&stamp==mixer?power:-1.f;
+        busy.clear(std::memory_order_release);
+        return value;
     }
 };
 static_assert(std::atomic<P>::is_always_lock_free);
@@ -199,18 +205,20 @@ static_assert([]{
 }(),"Dynamic bus IDs must use distinct buckets");
 struct Relay {
     std::atomic_flag busy{};
-    P mixer{},bus{};
+    P generation{},mixer{},bus{};
     U tick{};
     int lane=-1;
-    void bind(P m,U t,P b,int v){
+    void bind(P m,U t,P b,int v,const DecoupledGate::Lease& lease){
         if(busy.test_and_set(std::memory_order_acquire))return;
-        if(mixer==m&&tick==t&&bus==b&&lane!=v)v=-1;
-        mixer=m;tick=t;bus=b;lane=v;
+        if(lease.current()){
+            if(generation==lease.generation()&&mixer==m&&tick==t&&bus==b&&lane!=v)v=-1;
+            generation=lease.generation();mixer=m;tick=t;bus=b;lane=v;
+        }
         busy.clear(std::memory_order_release);
     }
-    int resolve(P m,U t,P b){
+    int resolve(P m,U t,P b,const DecoupledGate::Lease& lease){
         if(busy.test_and_set(std::memory_order_acquire))return -1;
-        int v=mixer==m&&tick==t&&bus==b?lane:-1;
+        int v=lease.current()&&generation==lease.generation()&&mixer==m&&tick==t&&bus==b?lane:-1;
         busy.clear(std::memory_order_release);
         return v;
     }
@@ -239,7 +247,7 @@ struct alignas(64) Watch {
     std::atomic_flag busy{};
     std::atomic<P> until{};
     Binding id{};
-    P token{};
+    P generation{},token{};
     Batch batch{};
     Pending pending[24]{};
     U used{};
@@ -257,7 +265,8 @@ struct alignas(64) Watch {
         Batch result;
         if(busy.test_and_set(std::memory_order_acquire)){result.progress=1;return result;}
         U waiting=0;
-        if(id==wanted&&serial==token){
+        const auto version=gate.current();
+        if(generation==version&&id==wanted&&serial==token){
             if(batch.last<=now+20&&batch.last+100>=now)result=batch;
             result.progress=batch.progress;
             result.target=batch.target;
@@ -321,7 +330,7 @@ struct alignas(64) Watch {
             }
         }else result.progress=2;
         used=waiting;
-        id=wanted;token=serial;batch={};
+        generation=version;id=wanted;token=serial;batch={};
         until.store(now+100,std::memory_order_relaxed);
         busy.clear(std::memory_order_release);
         return result;
@@ -330,11 +339,13 @@ struct alignas(64) Watch {
 inline Watch watches[2048];
 inline std::atomic<U> faults{},skipped{};
 inline std::atomic<bool> running{};
-inline P image{};
+inline P image{}; // controller only; detours get the bound image from their lease
 using SendFn=void(*)(P,U,const float*,P,const float*,const float*);
-inline SendFn original{};
+inline std::atomic<SendFn> original{};
 inline RetainedObserver observer;
-inline void receiver(U index,P input,U n,const float* samples,P bus,const float* cur,const float* prev){
+inline void receiver(U index,P input,U n,const float* samples,P bus,const float* cur,const float* prev,
+                     const DecoupledGate::Lease& lease){
+    const P image=lease.payload();
     const P pool=image+0x9af29f8;
     U stride=at<U>(pool,12);
     if(index>=at<U>(pool,8)||stride<0x244||stride>65536)return;
@@ -355,7 +366,9 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
             U src=at<H>(node,0x4a+16*j);
             if(src<count&&at<U>(table+P(src)*0x820,0x810)==hash("scannerpos"))unclear=true;
         }
-        if(unclear)spatialGate::meter.update(m,t,[](auto& b){b.reject(spatialGate::Unsupported);});
+        if(unclear&&lease.current())spatialGate::meter.update(m,t,[&](auto& b){
+            if(lease.current())b.reject(spatialGate::Unsupported);
+        });
         return;
     }
     P mixer=at<P>(image,0xa924088);
@@ -386,21 +399,27 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
         const U reason=fromPos?spatialGate::checkPos(image,table,count,up):0;
         const float e=measured=samples?energy(samples,n,bus,cur,prev):-1;
         const bool valid=mono&&stable()&&e>=0;
-        spatialGate::meter.update(mixer,tick,[&](spatialGate::Block& b){
-            if(!valid){b.reject(spatialGate::Unsupported);return;}
-            if(speech){
-                if(target==hash("scannerfe")){if(e>0)b.reject(spatialGate::Front);}
-                else if(lane>=0&&n==1)b.link(up,bus,validDsp,shared);
-                else b.reject(spatialGate::SharedPos);
-            }else if(reason)b.reject(reason);
-            else if(toMix)b.receive(up,bus,samples,n,cur,prev);
-            else if(room)b.r.room=std::max(b.r.room,e);
-            else if(e>0)b.reject(spatialGate::OtherPath);
+        if(lease.current())spatialGate::meter.update(mixer,tick,[&](spatialGate::Block& b){
+            if(!lease.current())return;
+            __try{
+                if(!valid)b.reject(spatialGate::Unsupported);
+                else if(speech){
+                    if(target==hash("scannerfe")){if(e>0)b.reject(spatialGate::Front);}
+                    else if(lane>=0&&n==1)b.link(up,bus,validDsp,shared);
+                    else b.reject(spatialGate::SharedPos);
+                }else if(reason)b.reject(reason);
+                else if(toMix)b.receive(up,bus,samples,n,cur,prev);
+                else if(room)b.r.room=std::max(b.r.room,e);
+                else if(e>0)b.reject(spatialGate::OtherPath);
+            }__finally{
+                // The spatial meter acquired its flag before invoking us.
+                if(AbnormalTermination())spatialGate::meter.leave();
+            }
         });
     }
     if(room||bed){
         float power=(!samples||at<B>(bus,0x802))?0:measured>=0?measured:energy(samples,n,bus,cur,prev);
-        if(stable()&&power>=0)(room?scannerReverb:scannerBed)[tick%32].publish(tick,mixer,power);
+        if(stable()&&power>=0)(room?scannerReverb:scannerBed)[tick%32].publish(tick,mixer,power,lease);
         return;
     }
     if(!toMix&&!speech){
@@ -412,7 +431,7 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
            samples&&cur&&prev&&std::isfinite(*cur)&&std::isfinite(*prev)&&
            std::max(*cur,*prev)>1e-5f&&!at<B>(bus,0x802)&&!at<B>(bus,0x807)&&
            at<U>(bus,0x7f8)==1&&at<int>(bus,0x7e4)>=0&&at<P>(bus,0x670)&&stable())
-            relays[slot].bind(mixer,tick,bus,lane);
+            relays[slot].bind(mixer,tick,bus,lane,lease);
         return;
     }
     bool spatial=toMix&&origin==hash("scannerpos");
@@ -420,26 +439,28 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
     if(toMix&&!spatial&&lane<0){
         int slot=dynSlot(origin);
         if(slot<0||at<P>(node,0x40)!=1||at<U>(up,0x7d0)!=1||at<U>(up,0x7dc)!=1)return;
-        lane=relays[slot].resolve(mixer,tick,up);relayed=true;
+        lane=relays[slot].resolve(mixer,tick,up,lease);relayed=true;
     }
     if(lane<0&&!spatial)return;
     float power=(!samples||at<B>(bus,0x802))?0:measured>=0?measured:energy(samples,n,bus,cur,prev);
     if(!stable())return;
     if(spatial){
-        scannerPosOutput[tick%32].publish(tick,mixer,power);
+        scannerPosOutput[tick%32].publish(tick,mixer,power,lease);
         return;
     }
     if(relayed&&at<U>(up,0x7dc)!=1)return;
-    if(target==hash("scannerpos"))scannerPosIn[lane][tick%32].publish(tick,mixer,power);
-    if(target==hash("scannerfe"))scannerFEIn[lane][tick%32].publish(tick,mixer,power);
+    if(target==hash("scannerpos"))scannerPosIn[lane][tick%32].publish(tick,mixer,power,lease);
+    if(target==hash("scannerfe"))scannerFEIn[lane][tick%32].publish(tick,mixer,power,lease);
     auto& sink=speech?scanner:(relayed?dynamicReturns:returns);
-    sink[lane][tick%32].publish(tick,mixer,power);
+    sink[lane][tick%32].publish(tick,mixer,power,lease);
 }
 inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
-                    const float* current,const float* previous,P now){
+                    const float* current,const float* previous,P now,const DecoupledGate::Lease& lease){
+    const P image=lease.payload();
     Binding id=w.id;
     if(!id.node||w.until.load(std::memory_order_relaxed)<now)return;
     U target=at<U>(bus,0x810);
+    if(!lease.current())return;
     if(w.batch.progress<3){w.batch.progress=3;w.batch.target=target;}
     if(family(target)!=id.family)return;
     if(w.batch.progress<4){w.batch.progress=4;w.batch.target=target;}
@@ -449,7 +470,7 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
     if(index>=at<U>(pool,8)||at<P>(pool,0)+P(index)*at<U>(pool,12)!=id.node||
        lane>=4||buf>=0xffff||at<H>(id.node,8+2*lane)!=buf||
        at<P>(id.node,0)!=image+0x65f4e20||at<P>(id.node,0x60)!=id.decoder||
-       at<P>(id.node,0x70)!=id.clip||at<U>(id.node,0x68)!=id.bankOrd)return;
+       at<P>(id.node,0x70)!=id.clip||at<U>(id.node,0x68)!=id.bankOrd||!lease.current())return;
     // Here the native 4dccc25 gate is about to run. Unlike later polling,
     // null input or a closed bus proves zero contribution for this send.
     if(w.batch.progress<5){w.batch.progress=5;w.batch.target=target;}
@@ -464,14 +485,14 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
         U tick=at<U>(mixer,0x1548);
         if(at<P>(id.node,0x60)!=id.decoder||at<P>(id.node,0x70)!=id.clip||
            at<U>(id.node,0x68)!=id.bankOrd||at<H>(input,0x5f8)!=index||
-           at<U>(bus,0x810)!=target||at<U>(mixer,0x1548)!=tick)return;
+           at<U>(bus,0x810)!=target||at<U>(mixer,0x1548)!=tick||!lease.current())return;
         w.batch.progress=6;
         w.direct(mixer,tick,target,route,-1.f,now);
         return;
     }
     float value=(!samples||at<B>(bus,0x802))?0:energy(samples,n,bus,current,previous);
     if(at<P>(id.node,0x60)==id.decoder&&at<P>(id.node,0x70)==id.clip&&
-       at<U>(id.node,0x68)==id.bankOrd&&at<H>(input,0x5f8)==index)
+       at<U>(id.node,0x68)==id.bankOrd&&at<H>(input,0x5f8)==index&&lease.current())
     {
         int lane=speechLane(target);
 
@@ -482,7 +503,8 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
                 U tick=at<U>(mixer,0x1548),slot=at<U>(bus,0x7d4);
                 bool observePos=id.police&&value>0&&n==1&&slot<at<U>(mixer,0x14)&&
                     slot<4096&&at<P>(mixer,0x18)+P(slot)*0x820==bus&&
-                    at<U>(bus,0x7dc)>0&&spatialGate::meter.begin(mixer,tick);
+                    at<U>(bus,0x7dc)>0&&lease.current()&&spatialGate::meter.begin(mixer,tick);
+                if(!lease.current())return;
                 if(w.direct(mixer,tick,target,lane,value,now,observePos?bus:0)&&observePos)return;
                 if(id.police&&value>0)w.batch.spatialFallback|=1u<<(at<U>(bus,0x7dc)>1?
                     spatialGate::SharedDsp:spatialGate::Missing);
@@ -491,12 +513,14 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
         w.batch.add(value,target,now);
     }
 }
-inline void meter(P input,U n,const float* samples,P bus,const float* current,const float* previous){
+inline void meter(P input,U n,const float* samples,P bus,const float* current,const float* previous,
+                  const DecoupledGate::Lease& lease){
     Watch* volatile acquired=nullptr;
     __try{
         if(spatialGate::meter.active.load(std::memory_order_acquire)){
-            P m=at<P>(image,0xa924088);
-            if(m)spatialGate::meter.advance(m,at<U>(m,0x1548));
+            P m=at<P>(lease.payload(),0xa924088);
+            U tick=m?at<U>(m,0x1548):0;
+            if(m&&lease.current())spatialGate::meter.advance(m,tick);
         }
         U index=at<H>(input,0x5f8);
         if(index>=2048)return;
@@ -504,7 +528,7 @@ inline void meter(P input,U n,const float* samples,P bus,const float* current,co
         bool auxiliary=target==hash("spatial_reverb")||target==hash("bed channels");
         if(auxiliary||target==hash("sfx mix")||target==hash("scannerpos")||target==hash("scannerfe")||
            dynSlot(target)>=0||spatialGate::meter.active.load(std::memory_order_relaxed)){
-            receiver(index,input,n,samples,bus,current,previous);
+            receiver(index,input,n,samples,bus,current,previous,lease);
             if(auxiliary||target==hash("sfx mix"))return;
         }
         Watch& w=watches[index];
@@ -514,20 +538,24 @@ inline void meter(P input,U n,const float* samples,P bus,const float* current,co
         if(now>until){
             // Stop sampling the clock on every send for a reused slot. A
             // concurrent pull can renew the deadline, so never clear blindly.
-            w.until.compare_exchange_strong(until,0,std::memory_order_relaxed);
+            if(lease.current())w.until.compare_exchange_strong(until,0,std::memory_order_relaxed);
             return;
         }
-        if(w.busy.test_and_set(std::memory_order_acquire)){++skipped;return;}
+        if(w.busy.test_and_set(std::memory_order_acquire)){if(lease.current())++skipped;return;}
         acquired=&w;
-        observe(w,index,input,n,samples,bus,current,previous,now);
+        if(w.generation==lease.generation()&&lease.current())
+            observe(w,index,input,n,samples,bus,current,previous,now,lease);
     }__except(EXCEPTION_EXECUTE_HANDLER){
-        ++faults;running=false;
+        if(lease.current()){++faults;running=false;}
     }
     if(acquired)acquired->busy.clear(std::memory_order_release);
 }
 inline void onSend(P input,U n,const float* samples,P bus,const float* current,const float* previous){
-    if(running.load(std::memory_order_relaxed))meter(input,n,samples,bus,current,previous);
-    original(input,n,samples,bus,current,previous);
+    {
+        auto lease=gate.enter();
+        if(lease&&running.load(std::memory_order_relaxed))meter(input,n,samples,bus,current,previous,lease);
+    }
+    original.load(std::memory_order_acquire)(input,n,samples,bus,current,previous);
 }
 inline bool signatures(P base){
     auto matches=[&](U offset,std::initializer_list<B> expected){
@@ -545,22 +573,35 @@ inline U start(P base){
     void* addr=(void*)(base+0x4dccc10);
     if(observer.address){
         if(image!=base||faults.load()||!observer.resume(addr))return 2;
-        running=true;
-        return 0;
+    }else{
+        HMODULE pinned{};
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+             reinterpret_cast<LPCWSTR>(&onSend),&pinned))return 3;
+        if(MH_Initialize()!=MH_OK)return 4;
+        void* trampoline{};
+        if(MH_CreateHook(addr,(void*)&onSend,&trampoline)!=MH_OK){MH_Uninitialize();return 5;}
+        original.store(reinterpret_cast<SendFn>(trampoline),std::memory_order_release);
+        image=base;
+        observer.address=addr;
+        observer.stopped=true;
+        if(!observer.resume(addr))return 6;
     }
-    HMODULE pinned{};
-    // Keep code and the original trampoline alive even if shutdown races an audio callback.
-    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
-         reinterpret_cast<LPCWSTR>(&onSend),&pinned))return 3;
-    if(MH_Initialize()!=MH_OK)return 4;
-    image=base;
-    if(MH_CreateHook(addr,(void*)&onSend,(void**)&original)!=MH_OK){MH_Uninitialize();return 5;}
-    if(MH_EnableHook(addr)!=MH_OK){MH_Uninitialize();return 6;}
-    observer.address=addr;running=true;return 0;
+    if(!gate.restart(base,[]{
+        // No observation can still hold the meter flags when a new
+        // generation opens. The script thread is the sole reader here.
+        auto& spatial=spatialGate::meter;
+        spatial.active=0;spatial.stamp=0;spatial.collision=false;
+        spatial.block.reset(0,0);
+        for(auto& slot:spatial.done)slot.value={};
+        running=true;
+    })){observer.stop();return 2;}
+    return 0;
 }
 inline void stop(){
+    gate.close();
     running=false;
     observer.stop();
+    gate.drain();
 }
 struct Decision {
     P token{},began{},last{},low{};

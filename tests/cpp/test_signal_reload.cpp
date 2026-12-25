@@ -108,14 +108,15 @@ int wmain(int argc,wchar_t** argv){
     assert(argc==4);
     const int mode=_wtoi(argv[1]);
     static vise_tick_fn tick;
+    static void* tickUser;
     static int notices,clears;
     static bool queried;
     static void* mem=VirtualAlloc(nullptr,184995840,MEM_RESERVE,PAGE_READWRITE);
     assert(mem);
     vise_host_api_v1 api{};
     api.size=sizeof api;api.abi_major=VISE_ABI_MAJOR;api.abi_minor=VISE_ABI_MINOR;
-    api.register_tick=[](void*,vise_tick_fn fn,void*,vise_handle_t* token){
-        assert(!tick);tick=fn;*token={42,1};return VISE_OK;
+    api.register_tick=[](void*,vise_tick_fn fn,void* user,vise_handle_t* token){
+        assert(!tick&&user);tick=fn;tickUser=user;*token={42,1};return VISE_OK;
     };
     api.unregister_tick=[](void*,vise_handle_t token){
         assert(tick&&token.id==42);tick=nullptr;return VISE_OK;
@@ -154,7 +155,7 @@ int wmain(int argc,wchar_t** argv){
         copy.probe(0,mode);
         assert(copy.init(&api,&info)==VISE_OK&&tick);
         copy.probe(1,mode);
-        tick(nullptr,.016);assert(queried);
+        tick(tickUser,.016);assert(queried);
         copy.probe(2,mode);assert(notices==2&&clears==2);
     };
     Copy first(argv[2]);run(first);

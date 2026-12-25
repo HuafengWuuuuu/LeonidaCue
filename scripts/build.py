@@ -55,7 +55,7 @@ def main() -> None:
     else:
         units = ["bridge", "test_spatial", "test_level", "test_capture",
                  "test_subtitles", "test_voice", "test_priority", "test_mix",
-                 "test_runner", "test_layout"]
+                 "test_runner", "test_layout", "test_lifecycle"]
     for unit in units:
         source = PROJECT_ROOT / ("src/bridge.cpp" if unit == "bridge" else f"tests/cpp/{unit}.cpp")
         if unit == "bridge":

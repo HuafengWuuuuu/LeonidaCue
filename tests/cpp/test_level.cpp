@@ -10,8 +10,18 @@ using namespace lc::level;
 static void put(P addr,U off,auto val){std::memcpy((void*)(addr+off),&val,sizeof val);}
 static U calls;
 static P got[6];
+static void meter(P input,U n,const float* samples,P bus,const float* current,const float* previous){
+    auto lease=level::gate.enter();
+    assert(lease);
+    level::meter(input,n,samples,bus,current,previous,lease);
+}
 __declspec(noinline) static void fakeSend(P input,U n,const float* x,P bus,const float* a,const float* b){
     ++calls;got[0]=input;got[1]=n;got[2]=P(x);got[3]=bus;got[4]=P(a);got[5]=P(b);
+}
+static void publish(ReturnPower& slot,U tick,P mixer,float power){
+    auto lease=level::gate.enter();
+    assert(lease);
+    slot.publish(tick,mixer,power,lease);
 }
 static void checkEnergy(){
     for(auto [name,expected]:{std::pair{"sfx mix",hash("sfx mix")},{"spatial_reverb",hash("spatial_reverb")},
@@ -127,7 +137,9 @@ static void checkPolicy(){
 static void checkIntegration(){
     assert(!signatures(0));
     assert(MH_Initialize()==MH_OK);
-    assert(MH_CreateHook((void*)&fakeSend,(void*)&onSend,(void**)&original)==MH_OK);
+    void* trampoline{};
+    assert(MH_CreateHook((void*)&fakeSend,(void*)&onSend,&trampoline)==MH_OK);
+    original=reinterpret_cast<SendFn>(trampoline);
     assert(MH_EnableHook((void*)&fakeSend)==MH_OK);
     SendFn volatile dispatch=fakeSend;
     Block<0x300> nodes[5];
@@ -154,6 +166,7 @@ static void checkIntegration(){
     Block<0x600> input;
     P in=P(&input);
     put(in,0x5f4,7u);
+    assert(gate.start(image));
     running=true;
     put(in,0x5f8,H(4));
     auto& watch=watches[4];
@@ -203,12 +216,13 @@ static void checkIntegration(){
     };
     assert(speech().count);
     for(int reload=0;reload<3;++reload){
-        running=false;local.stop();local.stop();
+        gate.close();running=false;local.stop();local.stop();
+        assert(gate.drain());
         assert(local.stopped&&!local.resume(nullptr));
         assert(!speech().count);
         assert(local.resume((void*)&fakeSend)&&!local.stopped);
         assert(!local.resume(local.address));
-        running=true;
+        assert(gate.start(image));running=true;
         assert(speech().count);
     }
     // Start the four-source scenario with fresh bindings and deadlines.
@@ -308,7 +322,7 @@ static void checkIntegration(){
     assert(audit.scannerOut>0&&audit.scannerOut<1e-6&&audit.scannerIn==.01f&&audit.power==.01f);
     police.direct(m,9,0x789db58e,4,.01f,now);
     assert(police.pull(who,12,now).scannerOut<0);
-    scanner[4][9].publish(9,m,.00001f);
+    publish(scanner[4][9],9,m,.00001f);
     auto delayed=police.pull(who,12,now+21);
     assert(delayed.scannerIn==.01f&&delayed.scannerOut==.00001f&&!delayed.count);
     assert(police.pull(who,12,now+22).scannerOut<0);
@@ -342,7 +356,7 @@ static void checkIntegration(){
     assert(std::abs(returnPower-.00015625f)<1e-8f&&dynamicReturns[3][25].get(25,m)<0);
     test.direct(m,25,hash("radiodjsc_4"),4,-1,now);
     auto pair=test.pull(id,11,now);assert(pair.viaDynamic&&pair.power==returnPower);
-    returns[4][25].publish(25,m,.02f);test.direct(m,25,hash("radiodjsc_4"),4,-1,now);
+    publish(returns[4][25],25,m,.02f);test.direct(m,25,hash("radiodjsc_4"),4,-1,now);
     pair=test.pull(id,11,now);assert(!pair.viaDynamic&&pair.power==.02f);
     first(26);assert(last(26,2)<0); // shared bus
     assert(last(27)<0); // no link on this tick
@@ -370,9 +384,9 @@ static void checkIntegration(){
     // Loudest scanner input and loudest spatial output are on different ticks.
     for(U tick:{34u,35u}){
         float send=tick==34?.1f:.01f;
-        scanner[4][tick%32].publish(tick,m,send);
-        scannerPosIn[4][tick%32].publish(tick,m,send);
-        scannerPosOutput[tick%32].publish(tick,m,tick==34?.001f:.006f);
+        publish(scanner[4][tick%32],tick,m,send);
+        publish(scannerPosIn[4][tick%32],tick,m,send);
+        publish(scannerPosOutput[tick%32],tick,m,tick==34?.001f:.006f);
         police.direct(m,tick,hash("spchdsp_4"),4,.5f,now);
     }
     auto peak=police.pull(who,12,now+20);
@@ -433,7 +447,7 @@ static void checkIntegration(){
     live.thresholds[0].change(-35);verify(.001f,0,false,-66);
     live.thresholds[0].change(0,false,true);
     std::cout<<"PASS spatial scanner return gate, FE, multi-input, ramp boundary, room, missing and other sends\n";
-    assert(!faults.load());VirtualFree((void*)image,0,MEM_RELEASE);
+    assert(!faults.load());gate.close();assert(gate.drain());VirtualFree((void*)image,0,MEM_RELEASE);
     running=false;sample();for(auto t:options)assert(!t->quiet);
     local.stop();
     dispatch(in,3,x,bus,g,g);assert(calls==beforeChecks+13);
@@ -441,6 +455,7 @@ static void checkIntegration(){
     std::cout<<"PASS local send callback, all 4 kinds, simultaneous levels, reuse, bypass and unchanged forwarding\n";
 }
 static void checkMusic(){
+    assert(level::gate.start(1));
     Live live;
     cue::Entry track{};track.kind=3;
     auto& a=live.states[0];auto& b=live.states[1];
@@ -497,14 +512,14 @@ static void checkMusic(){
     assert(identify({},3).receiverOnly()&&identify({},2).receiverOnly()&&!identify({},1).receiverOnly());
     for(U i=0;i<3;i++){
         float x=i==2?.00001f:.0631f,rx=i==1?.000001f:.00158f;
-        returns[0][i].publish(i,8,rx);w.direct(8,i,1,0,x,1500);
+        publish(returns[0][i],i,8,rx);w.direct(8,i,1,0,x,1500);
         auto batch=w.pull(id,33,1500);
         level::Decision d;
         assert(d.allow(1,1500,batch,music,true)==(i!=1));
     }
     // Only the return matters even when the upstream levels are reversed.
-    returns[0][6].publish(6,8,.000001f);
-    returns[0][7].publish(7,8,.1f);
+    publish(returns[0][6],6,8,.000001f);
+    publish(returns[0][7],7,8,.1f);
     w.direct(8,6,1,0,.1f,1510);w.direct(8,7,1,0,.000001f,1510);
     auto split=w.pull(id,33,1510);
     assert(split.power==.1f);
@@ -522,20 +537,21 @@ static void checkMusic(){
     assert(live.levels[3]==-10);
     w.direct(8,8,1,0,-1,1510);
     assert(!w.pull(song,33,1510).count);
-    returns[1][8].publish(8,8,.5f);
-    returns[0][8].publish(8,9,.5f);
+    publish(returns[1][8],8,8,.5f);
+    publish(returns[0][8],8,9,.5f);
     assert(!w.pull(song,33,1520).count);
-    returns[0][8].publish(8,8,.02f);
+    publish(returns[0][8],8,8,.02f);
     assert(w.pull(song,33,1530).power==.02f);
     assert(!w.pull(song,33,1531).count);
     w.direct(8,9,1,0,-1,1530);
     assert(!w.pull(song,33,1530).count);
-    returns[0][9].publish(9,8,.1f);
+    publish(returns[0][9],9,8,.1f);
     assert(!w.pull(song,34,1540).count&&!w.pull(song,34,1541).count);
     w.direct(8,10,1,0,-1,1541);
     assert(!w.pull(song,34,1545).count);
-    returns[0][10].publish(10,8,.1f);
+    publish(returns[0][10],10,8,.1f);
     assert(!w.pull(song,34,1642).count);
+    level::gate.close();
     std::cout<<"PASS radio and music receiver only, delayed pairing, isolation and expiry\n";
 }
 static void checkBriefProbe(){

@@ -7,7 +7,7 @@ static vise_hud_fn hudCallback;
 static void* hudUser;
 static int uploads,draws,created,destroyed;
 static int rejectDraw,rejectUpload;
-static bool failLeft;
+static bool failLeft,reenterDraw;
 static int canvasW,canvasH;
 static std::vector<uint8_t> uploaded;
 static caption::Box lastBox;
@@ -578,7 +578,12 @@ int main(){
         hudCallback=fn;hudUser=user;*out={42,1};return VISE_OK;
     };
     host.unregister_hud=[](void*,vise_handle_t id){
-        assert(id.id==42);hudCallback=nullptr;return VISE_OK;
+        assert(id.id==42);
+        const int before=draws;
+        drawFrame();
+        assert(draws==before);
+        hudCallback=nullptr;
+        return VISE_OK;
     };
     CanvasApi api{};api.size=sizeof api;
     api.create=[](void*,uint32_t w,uint32_t h){
@@ -594,6 +599,11 @@ int main(){
     };
     api.draw=[](void*,uint32_t,float x,float y,float w,float h,float,float,float,float){
         ++draws;lastBox={x,y,w,h};
+        if(std::exchange(reenterDraw,false)){
+            const int before=draws;
+            drawFrame();
+            assert(draws==before);
+        }
         if(rejectDraw){--rejectDraw;return 0;}
         return int(!failLeft||x>=200);
     };
@@ -798,6 +808,7 @@ int main(){
     assert(d.connect(&host,api)); // already registered, no duplicate subscription
     for(int i=0;i<120;++i)drawFrame();
     assert(d.ready()&&!draws);
+    reenterDraw=true;
     {
         assert(d.showTitle&&d.titleTableLoaded()&&d.titleCount()==2&&d.titles.names.at(101)==L"歌曲一");
         cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
@@ -1533,7 +1544,10 @@ int main(){
         d.clear();drawFrame();
         std::cout<<"PASS four overlapping anchors separated using wrapped heights, including song title and lyrics\n";
     }
-    d.disconnect(&host);assert(!hudCallback&&created==destroyed);
+    const auto lateHud=hudCallback;
+    const auto lateUser=hudUser;
+    assert(!reenterDraw&&d.disconnect(&host)&&!hudCallback&&created==destroyed);
+    lateHud(lateUser,nullptr);
     assert(foregroundHits&&clipHits&&packetHits&&failedLowCalls>=2);
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";
     d.fonts.clear();reload.fonts.clear();

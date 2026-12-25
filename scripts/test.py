@@ -34,9 +34,11 @@ def main() -> None:
                                          str(BUILD_DIR / "emulator"), str(BUILD_DIR / "ui-test"), env.get("PYTHONPATH", "")])
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     run([sys.executable, "-m", "unittest", "discover", "-s", str(PROJECT_ROOT / "tests/python")], env=env)
-    for unit in ("test_level", "test_spatial", "test_mix", "test_priority", "test_subtitles", "test_voice", "test_layout"):
+    for unit in ("test_level", "test_spatial", "test_mix", "test_priority", "test_subtitles", "test_voice",
+                 "test_layout", "test_lifecycle"):
         run([str(BUILD_DIR / f"{unit}.exe")])
     run([str(BUILD_DIR / "test_runner.exe"), str(BUILD_DIR / "LeonidaAudioBridge.asi")])
+    run([str(BUILD_DIR / "test_runner.exe"), str(BUILD_DIR / "LeonidaAudioBridge.asi"), "timeout"])
     run([sys.executable, str(PROJECT_ROOT / "tests/launcher.py"), "--build-dir", str(BUILD_DIR)])
     if args.installer:
         config = load_config()

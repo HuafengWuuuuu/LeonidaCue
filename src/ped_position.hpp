@@ -2,6 +2,7 @@
 #include <intrin.h>
 #include "spatial.hpp"
 #include "observer.hpp"
+#include "lifecycle_gate.hpp"
 
 // The spatial mixer already selected the parameter block (possibly inherited)
 // and adjusted the point. Observe that result, never call the mixer ourselves.
@@ -21,26 +22,37 @@ struct Sample {
 };
 struct Cell {
     std::atomic<P> wanted{};
+    std::atomic<P> wantedGeneration{};
     std::atomic_flag busy{};
+    P generation{};
     Sample point{};
 };
 inline std::array<Cell,2048> slots;
+inline DecoupledGate gate;
 inline std::atomic<P> image{};
 inline std::atomic<U> faults{};
 inline RetainedObserver observer;
-inline P (*original)(P,P,P,P);
+using Mixer=P(*)(P,P,P,P);
+inline std::atomic<Mixer> original{};
 constexpr U target=0x4dad4b0, caller=0x148193b;
 inline void watch(U j,P token){
-    if(j<slots.size())slots[j].wanted.store(token,std::memory_order_release);
+    if(j>=slots.size())return;
+    auto& slot=slots[j];
+    slot.wanted.store(token,std::memory_order_release);
+    slot.wantedGeneration.store(gate.current(),std::memory_order_release);
 }
 inline bool sample(U j,P token,const Key& binding,P now,Sample& result){
     if(j>=slots.size()||!token)return false;
+    const auto generation=gate.current();
+    if(!(generation&1))return false;
     auto& slot=slots[j];
-    if(slot.wanted.load(std::memory_order_acquire)!=token||
+    if(slot.wantedGeneration.load(std::memory_order_acquire)!=generation||
+       slot.wanted.load(std::memory_order_acquire)!=token||
        slot.busy.test_and_set(std::memory_order_acquire))return false;
+    const bool current=slot.generation==generation;
     result=slot.point;
     slot.busy.clear(std::memory_order_release);
-    return result.token==token&&result.identity==binding&&result.ms&&
+    return current&&gate.current()==generation&&result.token==token&&result.identity==binding&&result.ms&&
         result.ms<=now&&now-result.ms<=150;
 }
 template<class T> inline T get(P p,U offset){
@@ -49,12 +61,13 @@ template<class T> inline T get(P p,U offset){
 // Called only for the verified direct call at 1481936. No locks held while
 // inspecting game objects. The association is with the playing node, not
 // with the higher level speech request (which uses +126 instead of +21c).
-inline bool readPoint(P base,P ctx,P work,U& j,Sample& out) noexcept {
+inline bool readPoint(P base,P ctx,P work,P generation,U& j,Sample& out,bool& fault) noexcept {
     __try {
         P owner=get<P>(ctx,0x6d8); // [rbp+aa8], ctx = rbp+3d0
         if(!owner||!work||get<P>(owner,0x100)!=work)return false;
         j=get<H>(owner,0x21c);
-        if(j>=slots.size())return false;
+        if(j>=slots.size()||slots[j].wantedGeneration.load(std::memory_order_acquire)!=generation)
+            return false;
         out.token=slots[j].wanted.load(std::memory_order_acquire);
         if(!out.token)return false;
         P table=base+0x9af29f8;
@@ -72,23 +85,35 @@ inline bool readPoint(P base,P ctx,P work,U& j,Sample& out) noexcept {
            get<U>(n,0x68)!=k.bankOrd||get<H>(n,0x34)!=k.control)return false;
         out.position=p;
         return true;
-    }__except(EXCEPTION_EXECUTE_HANDLER){++faults;image=0;return false;}
+    }__except(EXCEPTION_EXECUTE_HANDLER){fault=true;return false;}
 }
-inline void capture(P base,P ctx,P work){
+inline void capture(P base,P ctx,P work,const DecoupledGate::Lease& lease){
     Sample point{};
     U j{};
-    if(!readPoint(base,ctx,work,j,point))return;
+    bool fault=false;
+    if(!readPoint(base,ctx,work,lease.generation(),j,point,fault)){
+        if(fault&&lease.current()){++faults;image=0;}
+        return;
+    }
     point.ms=us()/1000;
     auto& slot=slots[j];
     if(slot.busy.test_and_set(std::memory_order_acquire))return;
-    if(slot.wanted.load(std::memory_order_relaxed)==point.token&&slot.point.ms<=point.ms)
+    if(lease.current()&&slot.wantedGeneration.load(std::memory_order_acquire)==lease.generation()&&
+       slot.wanted.load(std::memory_order_relaxed)==point.token&&
+       (slot.generation!=lease.generation()||slot.point.ms<=point.ms)){
+        slot.generation=lease.generation();
         slot.point=point;
+    }
     slot.busy.clear(std::memory_order_release);
 }
 __declspec(noinline) inline P observe(P mixer,P ctx,P work,P fourth){
-    P base=image.load(std::memory_order_acquire);
-    if(base&&P(_ReturnAddress())==base+caller)capture(base,ctx,work);
-    return original(mixer,ctx,work,fourth);
+    {
+        auto lease=gate.enter();
+        P base=lease.payload();
+        if(base&&P(_ReturnAddress())==base+caller&&image.load(std::memory_order_relaxed)==base)
+            capture(base,ctx,work,lease);
+    }
+    return original.load(std::memory_order_acquire)(mixer,ctx,work,fourth);
 }
 // Uses the same pinned module and MinHook lifetime as the level observer.
 inline U start(P base){
@@ -107,15 +132,21 @@ inline U start(P base){
     if(observer.address){
         if(!observer.resume(fn))return 1;
     }else{
-        if(MH_CreateHook(fn,(void*)&observe,(void**)&original)!=MH_OK)return 3;
-        if(MH_EnableHook(fn)!=MH_OK){MH_RemoveHook(fn);return 4;}
+        void* trampoline{};
+        if(MH_CreateHook(fn,(void*)&observe,&trampoline)!=MH_OK)return 3;
+        original.store(reinterpret_cast<Mixer>(trampoline),std::memory_order_release);
         observer.address=fn;
+        observer.stopped=true;
+        if(!observer.resume(fn))return 4;
     }
     image.store(base,std::memory_order_release);
+    if(!gate.restart(base)){image=0;observer.stop();return 1;}
     return 0;
 }
 inline void stop(){
-    image.store(0,std::memory_order_release);
+    gate.close();
     observer.stop();
+    gate.drain();
+    image.store(0,std::memory_order_release);
 }
 } // namespace lc::pedpos
