@@ -11,6 +11,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     BriefProbe brief;
     std::unique_ptr<NativeDialogue> ui;
     Meters meters{};
+    P mixInactiveAt{};
     live_radio::StationTable radio;
     std::filesystem::path levelsPath;
     void configureLevels(const std::filesystem::path& file){
@@ -257,7 +258,10 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         options.push_back(&t);
         trace.event("hud_read_gap",t.line);
     }
+    template<class MixProbe=Mix>
     void scan(std::vector<Ticket*>& options){
+        // A scan without consumers makes earlier diagnostic samples stale.
+        if(!trace.f&&!trace.tap)mixInactiveAt=trace.now;
         live_pool::PoolSnapshot snapshot;
         auto reader=[](P addr,auto& v){return read(addr,v);};
         if(!snapshot.load(base)){
@@ -265,7 +269,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             for(auto& [index,s]:states)recoverReadMiss(s,options);
             return;
         }
-        Mix mix;bool sampled=false;live_pool::NodeWindow nodes;
+        MixProbe mix;bool sampled=false;live_pool::NodeWindow nodes;
         const auto& [pool,bits,types,banks]=snapshot;
         auto active=snapshot.active();
         U j;
@@ -308,10 +312,10 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             }
             auto before=options.size();
             ++reads;observe(j,f,layered,ctrl,{},options);
-            if(options.size()!=before&&options.back()->line.kind==0){
+            if(options.size()!=before&&options.back()->line.kind==0&&(trace.f||trace.tap)){
                 auto& state=states[j];
                 auto& line=options.back()->line;
-                if(trace.now-state.mixed>=40||state.measuredToken!=line.token){
+                if(state.mixed<mixInactiveAt||trace.now-state.mixed>=40||state.measuredToken!=line.token){
                     state.mixed=trace.now;state.measuredToken=line.token;
                     if(!sampled)sampled=mix.begin(base,reader);
                     if(!sampled){trace.event("route_unknown",line,j);continue;}
