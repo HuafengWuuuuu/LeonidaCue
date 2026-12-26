@@ -64,6 +64,8 @@ public:
               const lc::overhead::Routing* routing=nullptr){
         const dialogue::Events events(trace);
         const bool overheadOnly=display.anchors[1].overheadOnly();
+        if(!display.overheadAvailable())routing=nullptr;
+        const auto blocksBar=[&](uint64_t token){return routing&&routing->blocksBar(token);};
         if(overheadOnly)heldPed.clear();
         if(!native_.ready(events)){display.clearOverhead();return;}
         if(!native_.hasOwner()&&options.empty()&&heldPed.empty()&&!custom_.hasPedestrians()&&
@@ -75,15 +77,17 @@ public:
         if(labelManager!=s.manager){labels={};labelManager=s.manager;}
         if(heldManager&&heldManager!=s.manager)clearOutputs(events);
         if(native_.resetForManager(s.manager,events))clearOutputs(events);
-        custom_.observe(s.manager,[&](const Ticket& p){confirmPed(events.now(),p,s.manager);});
+        auto confirmBar=[&](const Ticket& p){
+            if(!blocksBar(p.line.token))confirmPed(events.now(),p,s.manager);
+        };
+        custom_.observe(s.manager,confirmBar);
         // Head slots have their own current binding. A bar lease from an
         // earlier frame cannot reappear after that binding is hidden or lost.
         std::erase_if(heldPed,[&](auto& p){
-            return !display.enabled(1)||p.deadline<=events.now()||(routing&&routing->blocksBar(p.line.token));
+            return !display.enabled(1)||p.deadline<=events.now()||blocksBar(p.line.token);
         });
         if(!native_.observe(s,events,[&](const std::vector<Ticket>& pedestrians){
-            const auto now=events.now();
-            for(const auto& p:pedestrians)confirmPed(now,p,s.manager);
+            for(const auto& p:pedestrians)confirmBar(p);
         })){
             clearOutputs(events);return;
         }
@@ -141,8 +145,7 @@ public:
         for(auto p:render){
             const auto& c=p->line;
             const auto* slot=routing&&c.kind==1?routing->slot(c.token):nullptr;
-            if(c.kind==1&&!slot&&(overheadOnly||(routing&&routing->blocksBar(c.token))))continue;
-            if(slot&&!customKind(1))continue;
+            if(c.kind==1&&!slot&&(overheadOnly||blocksBar(c.token)))continue;
             auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
             if(c.kind==3)
                 events.emit("title_stage",c,uint32_t(display.titleCount()),display.showTitle?1:0);
@@ -154,7 +157,7 @@ public:
                 originals,nextLines,events,
                 [&]{return presenting(c.token);},
                 [&]{return customKind(c.kind)&&display.anchors[c.kind].rolling;},
-                [&]{return display.notification(c.kind);},
+                [&]{return !slot&&display.notification(c.kind);},
                 [&]{return notifications_.presenting(c.token);},
                 [&](uint64_t until){return notifications_.continues(c,until,events.now());});};
             const auto end=[&]{

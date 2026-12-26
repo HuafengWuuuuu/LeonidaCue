@@ -59,6 +59,7 @@ public:
         return !failed&&lastBeat&&lastBeat+1000>=clockMs();
     }
     unsigned available()const{return ready()?15u&~failedLanes.load():0u;}
+    bool overheadAvailable()const{return ready();}
     bool custom(unsigned kind)const{return enabled(kind)&&anchors[kind].custom&&(available()&(1u<<kind));}
     bool notification(unsigned kind)const{return enabled(kind)&&!anchors[kind].custom&&anchors[kind].notification;}
     bool native(unsigned kind)const{return enabled(kind)&&!anchors[kind].custom&&!anchors[kind].notification;}
@@ -295,8 +296,9 @@ private:
     std::atomic_flag rendering{};
     unsigned fontRevision{},renderedFontRevision{};
     std::array<caption::Layer,4> layers;
-    std::array<caption::Layer,3> overheadLayers;
-    std::array<caption::OverheadMotion,3> overheadMotion;
+    static constexpr size_t overheadLimit=lc::overhead::slotLimit;
+    std::array<caption::Layer,overheadLimit> overheadLayers;
+    std::array<caption::OverheadMotion,overheadLimit> overheadMotion;
     uint64_t overheadRevision{};
     bool overheadLayersActive{};
     void clearOverheadLayers(){
@@ -316,16 +318,17 @@ private:
         ++overheadRevision;
     }
 
-    std::array<uint64_t,3> paintOverhead(const vise_draw_api_v1& draw,const Anchor& style,
+    std::array<uint64_t,overheadLimit> paintOverhead(const vise_draw_api_v1& draw,const Anchor& style,
                                          uint64_t now,std::span<const caption::OverheadRow> overheadRows,
                                          std::vector<caption::Box>& occupied,
-                                         const std::array<caption::Timing,3>& timing,bool smooth){
+                                         std::array<caption::Timing,overheadLimit>& timing,bool smooth){
         overheadLayersActive=true;
-        std::array<uint64_t,3> shown{};
+        std::array<uint64_t,overheadLimit> shown{};
         const size_t count=std::min(overheadRows.size(),overheadLayers.size());
         const size_t none=overheadLayers.size();
-        std::array<size_t,3> indices{none,none,none};
-        std::array<bool,3> used{};
+        std::array<size_t,overheadLimit> indices;
+        indices.fill(none);
+        std::array<bool,overheadLimit> used{};
         // Reserve existing textures before filling free layers. Distance can
         // reorder the rows without changing their glyphs or motion history.
         for(size_t i=0;i<count;++i){
@@ -352,8 +355,12 @@ private:
             line->opacity=style.opacity;
             auto& motion=overheadMotion[index];
             motion.sample(slot,draw.viewport_width,draw.viewport_height);
+            timing[i].start=std::max(timing[i].start,motion.start);
+            if(smooth&&slot.fadeUntil)timing[i].until=std::min(timing[i].until,slot.fadeUntil);
+            const float alpha=smooth?timing[i].overheadAlpha(now):1.f;
+            if(alpha<=0)continue;
             if(overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,slot.distanceCm,occupied,
-                                                   smooth?timing[i].alpha(now):1.f))shown[i]=slot.token;
+                                                   alpha,now))shown[i]=slot.token;
         }
         for(size_t i=0;i<none;++i)if(!used[i]){
             overheadLayers[i].clear(canvas);
@@ -398,7 +405,7 @@ private:
         bool panelOk=false,emptyFrame=false,smooth=false,resetFonts=false;
         uint64_t pendingOverheadRevision{};
         std::vector<caption::Timing> rowTiming;
-        std::array<caption::Timing,3> overheadTiming{};
+        std::array<caption::Timing,overheadLimit> overheadTiming{};
         std::array<unsigned,4> revisions{};
         menu::Frame geometry{draw.viewport_width,draw.viewport_height};
         {
@@ -516,11 +523,18 @@ private:
                 draw.draw_rect(draw.ctx,x-4,box.y+box.h/2-6,8,12,.3f,.9f,1,1,2);
             }
         }
-        std::array<uint64_t,3> shownOverhead{};
-        if(!overheadRows.empty()&&focus<0&&style[1].custom&&style[1].overhead){
+        std::array<uint64_t,overheadLimit> shownOverhead{};
+        if(!overheadRows.empty()&&focus<0&&style[1].overhead){
             // Bar layout is complete. Its backdrop extends three pixels.
             for(auto& box:occupied){box.x-=3;box.w+=6;}
-            shownOverhead=paintOverhead(draw,style[1],now,overheadRows,occupied,overheadTiming,smooth);
+            auto headStyle=style[1];
+            if(!headStyle.custom){
+                // GDI selects a built-in fallback family for the default typeface.
+                headStyle.type={};
+                headStyle.widthBP=0;
+                headStyle.backdrop=45;
+            }
+            shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth);
         }else clearOverheadLayers();
         if(model.page!=menu::Page::Hidden){
             try{

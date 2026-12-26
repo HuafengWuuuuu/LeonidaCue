@@ -12,6 +12,13 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     std::unique_ptr<NativeDialogue> ui;
     overhead::Tracker overheadTracker;
     bool overheadActive{};
+    struct OverheadActor {
+        P token{},generation{};
+        U poolId{};
+        P ped{};
+        Handle handle;
+    };
+    std::unordered_map<U,OverheadActor> overheadActors;
     Meters meters{};
     P mixInactiveAt{};
     live_radio::StationTable radio;
@@ -417,7 +424,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     bool lookupChecked{},lookupReady{};
     bool nearbyActors(Handle player,P start,auto& snap,
                       const std::vector<std::pair<U,Source*>>& unlinked,
-                      std::vector<spatial::Member>& active){
+                      const std::vector<std::pair<U,Source*>>& linked,
+                      std::vector<spatial::Member>& active,std::vector<Handle>* handles){
         if(!snap.ready||!snap.player.valid()||us()-start>=3000)return false;
         if(!lookupChecked){
             lookupChecked=true;
@@ -443,17 +451,18 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             spatial::Member speaker{};
             // Scan every handle for competitors on the target slot. Bank and
             // ordinal are checked by independent() after it checks uniqueness.
-            if(!snap.participant(ped,speaker)||
-               std::none_of(unlinked.begin(),unlinked.end(),[&](const auto& source){
-                   return source.first==speaker.link.node;
-               }))continue;
+            const auto matches=[&](const auto& source){return source.first==speaker.link.node;};
+            if(!snap.participant(ped,speaker)||(std::none_of(unlinked.begin(),unlinked.end(),matches)&&
+                                              std::none_of(linked.begin(),linked.end(),matches)))continue;
             if(us()-start>=3000)return false;
             if(one(0xd1f0e9882bd42914ull,{h.a,h.b})!=1||us()-start>=3000||
                one(0xd225b15a307e896eull,{h.a,h.b})!=1||us()-start>=3000||
                one(0xa05c61368d6f8dcaull,{h.a,h.b})!=1)continue;
             spatial::Member verified{};
-            if(snap.participant(ped,verified)&&verified==speaker&&us()-start<3000&&resolvePed(base,h)==ped)
+            if(snap.participant(ped,verified)&&verified==speaker&&us()-start<3000&&resolvePed(base,h)==ped){
                 active.push_back(verified);
+                if(handles)handles->push_back(h);
+            }
         }
         return us()-start<3000;
     }
@@ -494,6 +503,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         };
         spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
         std::vector<std::pair<U,Source*>> unlinked;
+        std::vector<std::pair<U,Source*>> linkedOverhead;
         if(npc){
             listener=pos;listenerAt=trace.now;
             snap.scan();
@@ -516,9 +526,11 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 setLocation(s.ticket,located?std::optional{capture::LocationSnapshot{
                     trace.now,result.person,result.personal}}:std::nullopt);
                 if(overheadEnabled){
+                    overheadActors.erase(j);
                     s.overheadToken=s.ticket.line.token;
                     s.overheadPool=(!strcmp(result.status,"npc_unique")||!strcmp(result.status,"npc_no_pair"))
                         ?result.person:NA;
+                    if(s.overheadPool!=NA)linkedOverhead.emplace_back(j,&s);
                 }
                 if((overheadEnabled||(!s.ticket.named&&!s.ticket.actor))&&
                    (!strcmp(result.status,"npc_unlinked")||!strcmp(result.status,"npc_partial")))
@@ -557,15 +569,33 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         // Extra identity work is last so it cannot crowd out any
         // conversation matches. Unlinked speakers remain ungrouped.
         std::vector<spatial::Member> active;
-        if(!unlinked.empty()&&nearbyActors(player,start,snap,unlinked,active)){
+        std::vector<Handle> handles;
+        auto remember=[&](U node,const Source& source,U poolId){
+            auto member=std::find_if(active.begin(),active.end(),[&](const auto& m){
+                return m.link.node==node&&m.id==poolId;
+            });
+            if(member==active.end())return;
+            const auto& t=source.ticket;
+            overheadActors[node]={t.line.token,t.observation.generation(),poolId,member->ped,
+                                  handles[member-active.begin()]};
+        };
+        if((!unlinked.empty()||!linkedOverhead.empty())&&
+           nearbyActors(player,start,snap,unlinked,linkedOverhead,active,overheadEnabled?&handles:nullptr)){
             for(auto [node,source]:unlinked){
                 const P actor=snap.independent(active,node,source->prev.id);
-                if(overheadEnabled&&actor)source->overheadPool=U(actor-1);
+                if(overheadEnabled&&actor){
+                    source->overheadPool=U(actor-1);
+                    remember(node,*source,U(actor-1));
+                }
                 if(!source->ticket.named&&!source->ticket.actor&&actor){
                     source->ticket.actor=actor;
                     setLocation(source->ticket,capture::LocationSnapshot{trace.now,U(actor-1),NA});
                     trace.event("npc_actor",source->ticket.line,node,actor);
                 }
+            }
+            for(auto [node,source]:linkedOverhead){
+                if(snap.independent(active,node,source->prev.id)==P(source->overheadPool)+1)
+                    remember(node,*source,source->overheadPool);
             }
         }
         trace.event("spatial_us",{},(npc?1:0)|(broadcast?2:0),us()-start);
@@ -590,8 +620,18 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         }
         const auto pos=listenerAt&&now-listenerAt<=250?listener:spatial::Point{NAN,0,0};
         auto reader=[](P address,auto& value){return read<Bucket::OverheadWorld>(address,value);};
+        const cue::Choice unused{};
         overheadTracker.update({true,style.overheadDistance,1.f,style.overheadOnly()},now,sessionGeneration,
-                               candidates,pos,api,base,reader);
+            candidates,pos,api,[&](const overhead::CandidateInput& line){
+                return overhead_probe::actorPosition(base,{unused,line.poolId,line.node,line.playback},reader);
+            },[&](const overhead::CandidateInput& line,P ped){
+                const auto found=overheadActors.find(line.node);
+                if(found==overheadActors.end())return Handle{};
+                const auto& actor=found->second;
+                if(actor.token!=line.token||actor.generation!=line.generation||actor.poolId!=line.poolId||
+                   actor.ped!=ped||resolvePed(base,actor.handle)!=ped)return Handle{};
+                return actor.handle;
+            });
         routing.slots=overheadTracker.snapshots();
         for(const auto& input:candidates)
             if(overheadTracker.placement(input)==overhead::Placement::Hidden)routing.hidden.push_back(input.token);
@@ -655,7 +695,11 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         {
             StageTimer timer(Selection);
             for(auto it=states.begin();it!=states.end();)
-                if(now-it->second.last>600){pedpos::watch(it->first,0);it=states.erase(it);}else ++it;
+                if(now-it->second.last>600){
+                    pedpos::watch(it->first,0);
+                    overheadActors.erase(it->first);
+                    it=states.erase(it);
+                }else ++it;
             if(!subject.a){
                 ui->clearPed(trace);
                 focus={};leaders={NA,NA};
@@ -663,7 +707,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             }
         }
         const auto& npcStyle=ui->display.anchors[1];
-        const bool overheadEnabled=subject.a&&npcStyle.custom&&npcStyle.overhead&&liveHost();
+        const bool overheadEnabled=subject.a&&npcStyle.overhead&&liveHost()&&ui->display.overheadAvailable();
         applyLevels(options,subject,overheadEnabled);
         if(overheadEnabled){
             const auto routing=[&]{
@@ -677,6 +721,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             if(overheadActive){
                 StageTimer timer(Overhead);
                 overheadTracker.clear();
+                overheadActors.clear();
                 overheadActive=false;
                 for(auto& [node,s]:states)s.overheadToken=0;
                 ui->display.clearOverhead();

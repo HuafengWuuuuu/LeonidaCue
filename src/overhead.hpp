@@ -9,12 +9,15 @@
 #include <vector>
 
 namespace lc::overhead {
+inline constexpr size_t slotLimit=4;
+
 struct SlotSnapshot {
     P token{},generation{},observedMs{};
     U cue{},poolId{};
     float sx{},sy{};
     U distanceCm{};
     bool visible{};
+    P motionEpoch{},fadeUntil{};
     bool operator==(const SlotSnapshot&)const=default;
 };
 struct CandidateInput {
@@ -26,7 +29,7 @@ struct CandidateInput {
 enum class Placement { Overhead, FallbackBar, Hidden };
 
 struct Routing {
-    std::array<SlotSnapshot,3> slots{};
+    std::array<SlotSnapshot,slotLimit> slots{};
     std::vector<P> hidden;
     const SlotSnapshot* slot(P token)const{
         for(const auto& s:slots)if(s.visible&&s.token==token)return &s;
@@ -39,7 +42,7 @@ struct Routing {
 
 class Tracker {
     using Point=spatial::Point;
-    static constexpr size_t limit=3;
+    static constexpr size_t limit=slotLimit;
     static constexpr P losLifetime=100,initialClearDelay=150,restoreClearDelay=250;
     static constexpr P visibilityGrace=400,minRemaining=400;
     static constexpr U cameraMoveCm=30,entityJumpCm=200;
@@ -55,6 +58,7 @@ class Tracker {
         Phase phase=Phase::Initial;
         bool seen{},shownOnce{},suppressBar{};
         P lastLos{};
+        P motionEpoch{};
         std::optional<Point> lastOrigin;
         std::optional<Los> los;
         std::optional<P> clearSince,blockedSince,offscreenSince;
@@ -77,6 +81,7 @@ class Tracker {
         U distanceCm{};
         float sx{},sy{};
         bool inScreen{};
+        P ped{};
     };
 
     std::unordered_map<P,Line> lines_;
@@ -148,7 +153,7 @@ public:
     // position, including lines that fail the bar's loudness filter. The
     // position callback must revalidate pool identity and current playback.
     void update(Settings settings,P now,P generation,std::span<const CandidateInput> candidates,
-                Point listener,const vise_host_api_v1& api,auto position){
+                Point listener,const vise_host_api_v1& api,auto position,auto handle){
         slots_={};visible_=0;
         overheadOnly_=settings.overheadOnly;
         for(auto& [token,line]:lines_){line.seen=false;line.suppressBar=false;}
@@ -177,16 +182,20 @@ public:
                 line.invalidate();
                 continue;
             }
-            const auto origin=position(line.input);
-            const U cm=origin&&origin->valid()?listener.cm(*origin):NA;
+            const auto actor=position(line.input);
+            const U cm=actor&&actor->origin.valid()?listener.cm(actor->origin):NA;
             if(cm>maxCm){
                 line.phase=Phase::Locked;
                 line.invalidate();
                 continue;
             }
-            if(line.lastOrigin&&origin->cm(*line.lastOrigin)>=entityJumpCm)line.invalidate();
+            const auto origin=actor->origin;
+            if(line.lastOrigin&&origin.cm(*line.lastOrigin)>=entityJumpCm){
+                line.invalidate();
+                ++line.motionEpoch;
+            }
             line.lastOrigin=origin;
-            Point head=*origin;
+            Point head=origin;
             head.z+=settings.headOffsetZ;
             if(!head.valid()){line.invalidate();continue;}
             // At most one line per entity. Equal distances are stable by
@@ -209,13 +218,14 @@ public:
             if(count==limit){targets.back().line->invalidate();--end;}
             else ++count;
             std::move_backward(at,end,end+1);
-            *at={&line,*origin,head,cm};
+            *at={&line,origin,head,cm,0,0,false,actor->ped};
         }
         if(!count)return;
         const auto view=camera(api);
         Target* due=nullptr;
         for(auto& t:std::span(targets).first(count)){
             auto& line=*t.line;
+            if(const auto head=overhead_probe::head(api,handle(line.input,t.ped)))t.head=*head;
             t.inScreen=project(api,t);
             if(!t.inScreen){
                 line.invalidate();
@@ -246,7 +256,7 @@ public:
                 line.blockedSince.reset();
                 line.obstructed();
                 if(active){
-                    if(!line.offscreenSince)line.offscreenSince=now;
+                    if(!line.offscreenSince){line.offscreenSince=now;++line.motionEpoch;}
                     if(now-*line.offscreenSince>=visibilityGrace)line.withdraw(overheadOnly_);
                     else line.suppressBar=true;
                 }
@@ -278,17 +288,17 @@ public:
             }
             line.shownOnce=true;
             slots_[visible_++]={input.token,input.generation,now,input.cue,input.poolId,
-                                t.sx,t.sy,t.distanceCm,true};
+                                t.sx,t.sy,t.distanceCm,true,line.motionEpoch,
+                                line.blockedSince?*line.blockedSince+visibilityGrace:0};
         }
     }
 
-    // Reuse the mode-16 forward/reverse pool lookup and playback checks.
     void update(Settings settings,P now,P generation,std::span<const CandidateInput> candidates,
-                Point listener,const vise_host_api_v1& api,P base,auto& read){
-        const cue::Choice unused{};
+                Point listener,const vise_host_api_v1& api,auto position){
         update(settings,now,generation,candidates,listener,api,[&](const CandidateInput& line){
-            return overhead_probe::world(base,{unused,line.poolId,line.node,line.playback},read);
-        });
+            const auto origin=position(line);
+            return origin?std::optional{overhead_probe::ActorPosition{*origin}}:std::nullopt;
+        },[](const CandidateInput&,P){return Handle{};});
     }
 };
 }

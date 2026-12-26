@@ -104,7 +104,12 @@ inline std::optional<Target> candidate(const LiveState& live,auto visible){
     return {};
 }
 
-inline std::optional<spatial::Point> world(P base,const Target& target,auto read){
+struct ActorPosition {
+    spatial::Point origin;
+    P ped{};
+};
+
+inline std::optional<ActorPosition> actorPosition(P base,const Target& target,auto read){
     spatial::Snapshot<decltype(read)> snap{base,read,{}};
     if(!read(base+0xabb6918,snap.pool)||!snap.pool||
        !read(snap.pool,snap.entities)||!snap.entities||
@@ -120,7 +125,22 @@ inline std::optional<spatial::Point> world(P base,const Target& target,auto read
        !snap.same(snap.pool+8,snap.stride)||!snap.same(snap.pool+0x28,snap.flags)||
        !snap.same(snap.pool+0x30,snap.mask)||snap.entity(target.poolId)!=ped)return {};
     const auto p=pos.world();
-    return p.valid()?std::optional{p}:std::nullopt;
+    return p.valid()?std::optional{ActorPosition{p,ped}}:std::nullopt;
+}
+
+inline std::optional<spatial::Point> world(P base,const Target& target,auto read){
+    const auto position=actorPosition(base,target,read);
+    return position?std::optional{position->origin}:std::nullopt;
+}
+
+inline std::optional<spatial::Point> head(const vise_host_api_v1& api,Handle ped){
+    if(!ped.a||invoke(api,exists,{ped.a,ped.b}).boolean()!=True)return {};
+    const auto call=invoke(api,bone,{ped.a,ped.b,31086,0,0});
+    if(call.result(2)!=True)return {};
+    auto point=call.vector();
+    if(!useful(point))return {};
+    point.z+=.28f;
+    return point.valid()?std::optional{point}:std::nullopt;
 }
 
 class Probe {
