@@ -50,7 +50,17 @@ void exercise(){
  CaptureRuntime rt;assert(!rt.toggle(true,false)&&!rt.toggle(true,true));
  for(int i=0;i<4;i++)assert(!rt.toggle(false,true)&&rt.toggle(true,true)&&!rt.toggle(true,true));
  vise_target_image_info_v1 t{sizeof t};assert(!rt.supported(t));
- t.base_address=0x140000000;t.image_size=184995840;t.coff_timestamp=0x6af783d4;t.build=sv("1.0.2.1");assert(rt.supported(t));t.build=sv("1.0.2.2");assert(!rt.supported(t));
+ t.base_address=0x140000000;t.image_size=184995840;t.coff_timestamp=0x6af783d4;t.build=sv("1.0.2.1");
+ assert(rt.supported(t));
+ t.image_size=190074880;assert(rt.supported(t));
+ t.image_size=184995839;assert(!rt.supported(t));
+ t.image_size=1ull<<30;assert(rt.supported(t));
+ ++t.image_size;assert(!rt.supported(t));
+ t.image_size=190074880;
+ t.coff_timestamp=0x6af783d5;assert(!rt.supported(t));
+ t.coff_timestamp=0x6af783d4;
+ t.build=sv("1.0.2.2");assert(!rt.supported(t));
+ t.build=sv("1.0.2.1");t.base_address=0;assert(!rt.supported(t));
  Probe p;std::unique_ptr<FrameData> f(new FrameData);
  f->init(25);p.page=f.get();p.domain=Nodes;p.deadline=us()+500000;
  constexpr P base=0x140000000;p.base=base;

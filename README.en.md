@@ -25,7 +25,16 @@ The four categories are filtered independently and can appear together.
 
 ### 1. VISE prerequisite
 
-Requires **VISE 0.7.1 or later** and its Luau plugin. If both are already installed, skip to step 2. Otherwise, download the Windows x64 Runner Bundle from [VISE Releases](https://github.com/letilav0/VISE/releases/latest), extract it, run `Install-VISE.cmd`, then choose **Install / Update VISE** and follow the prompts to select your launcher directory.
+- **Hosted launchers** (VODKA, LMB 0.8.x, and others) require **VISE 0.7.1 or later**. Version 1.0.1 or later is recommended.
+  - **Tested on device** — Native subtitles, native notifications, and custom layout all work on VODKA and LMB 0.8.1.
+  - **Not exhaustively tested** — Other Hosted launchers, including earlier LMB 0.6.x/0.7.x, Bogdy, and ReVictory, have yet to be individually verified.
+- **Native launchers** (LMB 0.9.x, Darner Native, Hustler, CoinTosser, and others) require **VISE 1.0.0 or later**. Version 1.0.1 or later is recommended. Older VISE versions cannot recognize Native images with extended PE sections.
+  - **Tested on device**
+    - **Darner Native** (`v2026.12.25.01` + VISE 1.0.1) supports native subtitles, native notifications, and custom layout.
+    - **LMB 0.9.1** (+ VISE 1.0.1) supports native subtitles and custom layout. An upstream compatibility limitation makes native notification mode temporarily unavailable pending an upstream update.
+  - **Not exhaustively tested** — Other Native launchers, including CoinTosser, LarpSandwich Native, and Coroq / Kelvaroq, have yet to be individually verified. Please report any issues.
+
+Both launcher types require the VISE Luau plugin. If the prerequisites are installed, skip to step 2. Otherwise, download the Windows x64 Runner Bundle from [VISE Releases](https://github.com/letilav0/VISE/releases/latest), extract it, run `Install-VISE.cmd`, then choose **Install / Update VISE** and follow the prompts to select your launcher directory.
 
 ### 2. Installer
 
@@ -54,6 +63,7 @@ Close the game and launcher before running the installer. **Update / repair** ke
 
 ## Frequently asked questions
 
+- **Why is native notification mode unavailable on LMB 0.9.x?** An upstream compatibility limitation between LMB 0.9.x and VISE makes native notification mode temporarily unavailable pending an upstream update. In the meantime, use **native subtitles** or **custom layout**. Native notification mode works on **Darner Native** and **Hosted launchers** such as VODKA and LMB 0.8.x.
 - **Why do some sounds have no subtitles?** The audio may be missing from the catalog, may not have matched, may be below the volume threshold or may be preempted by the game's own subtitles. Move the category slider left in **Content and filtering** to lower its threshold.
 - **What if the panel won't open or no subtitles appear?** Check VISE, Luau and the selected installation directory. If `vise.log` reports `Leonida Cue: overlay_draw unavailable`, check the VISE overlay settings. If the panel opens, check the catalog and mapping status. Run **Update / repair** if needed.
 - **Do I need a separate subtitle download?** Both the installer and the manual package include the bilingual subtitle catalog.
