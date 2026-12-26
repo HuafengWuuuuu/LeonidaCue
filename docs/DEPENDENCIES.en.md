@@ -10,7 +10,7 @@
 
 ## Data and tools
 
-- [GTAVI LocalizationPlus Translations v1.3.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.3.0) supplies Simplified Chinese translations, original text and timings. Both packages include the same bilingual `catalog.bin` and its `catalog.version` checksum file. The upstream archive and intermediate databases stay local. See [third-party notices](../THIRD_PARTY_NOTICES.en.md) for licensing details.
+- [GTAVI LocalizationPlus Translations v1.4.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.4.0) supplies Simplified Chinese translations, original text and timings. Both packages include the same bilingual `catalog.bin` and its `catalog.version` checksum file. The upstream archive and intermediate databases stay local. See [third-party notices](../THIRD_PARTY_NOTICES.en.md) for licensing details.
 - Development builds, source exports and installer tests use the Python 3.11+ standard library. Additional dependencies are only for offline analysis and tests. Capstone inspects instructions, Unicorn tests synthetic objects and Lupa checks the panel. See [development dependencies](../requirements-dev.txt) for versions.
 
 

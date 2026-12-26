@@ -164,7 +164,7 @@ internal sealed partial class Catalog {
             if(foundSongs.TryGetValue(t.id,out st))Link(t.asset,null,1,t.wave,st.samples,st.rate,st.channels,37,t.id);
         }
         Log("Playback keys "+String.Join(", ",counts));
-        Check(counts[0]==1114650 && counts[1]==34552 && counts[2]==6157 && counts[3]==1588,"Unrecognized playback key set");
+        Check(counts[0]==1114650 && counts[1]==34552 && counts[2]==6157 && counts[3]==1598,"Unrecognized playback key set");
     }
     static bool Matches(Track track,Stem stem) {
         return Math.Abs(1000.0*stem.samples/stem.rate/stem.channels-track.ms)<=1.1;
