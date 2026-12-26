@@ -591,7 +591,9 @@ static void checkOverheadProbe(){
         return hasPosition?std::optional{origin}:std::nullopt;
     };
     cue::Trace trace;
-    assert(tmpfile_s(&trace.f)==0&&trace.f);
+    FILE* traceFile{};
+    assert(tmpfile_s(&traceFile)==0&&traceFile);
+    trace.f=traceFile;
     trace.tap=&tap;
     auto run=[&](P now,bool testMode=true){
         trace.now=now;
@@ -1205,7 +1207,9 @@ int main(){
     song.polled=song.advanced=100;song.meterBroadcast(100,.1f);live.leaders[1]=3;
     auto& x=live.radio.slots[7];x.object=station;x.address=station+0x800;x.data.station=111;
     put(x.address,0,station);
-    assert(!fopen_s(&live.trace.f,"build/spatial-test.tsv","w+b"));
+    FILE* traceFile{};
+    assert(!fopen_s(&traceFile,"build/spatial-test.tsv","w+b"));
+    live.trace.f=traceFile;
     std::vector<Live::Ticket*> options{&source.ticket,&song.ticket};
     live.observeSpatial({1,0},options);
     const auto observation=source.ticket.observation;

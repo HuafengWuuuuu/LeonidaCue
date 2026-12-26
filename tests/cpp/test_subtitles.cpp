@@ -6,6 +6,155 @@
 #include <iostream>
 #include <type_traits>
 using namespace lc;
+
+namespace cue {
+struct TraceTestAccess {
+    static bool asynchronous(const Trace& t){return t.async&&t.async->worker.joinable();}
+    static size_t capacity(){return Trace::Async::capacity;}
+    static bool drained(const Trace& t){return t.async->head.load()==t.async->tail.load();}
+    static void startWithReadOnlyFile(Trace& t,FILE* file){
+        t.f=file;
+        t.async=std::unique_ptr<Trace::Async>(new Trace::Async);
+        t.async->worker=std::thread([&t,file]{t.writeAsync(file,*t.async);});
+    }
+};
+}
+
+static void openTemporaryTrace(cue::Trace& trace){
+    FILE* file{};
+    assert(!tmpfile_s(&file));
+    trace.f=file;
+}
+
+static void traceWriter(){
+    using Access=cue::TraceTestAccess;
+    const auto root=fs::path("build/trace_writer")/
+                    (std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+    auto paths=[](const fs::path& dir){
+        std::vector<fs::path> files;
+        for(const auto& file:fs::directory_iterator(dir))files.push_back(file.path());
+        return files;
+    };
+    auto bytes=[](const fs::path& file){
+        std::ifstream stream(file,std::ios::binary);
+        assert(stream);
+        return std::string(std::istreambuf_iterator<char>(stream),{});
+    };
+    auto only=[&](const fs::path& dir){
+        auto files=paths(dir);
+        assert(files.size()==1);
+        return bytes(files.front());
+    };
+    auto waitFor=[](auto ready){
+        const auto until=GetTickCount64()+5000;
+        while(!ready()&&GetTickCount64()<until)Sleep(1);
+        return ready();
+    };
+    auto rows=[](cue::Trace& trace){
+        cue::Choice c;
+        c.kind=3;c.id="试听-asset";c.cue=12;c.position=14;c.start=10;c.end=20;
+        c.station=0x1a;c.track=0xfe2b;
+        for(U i=0;i<64;++i){
+            trace.now=1000+i;
+            c.token=0x1'0000'0000+i;
+            const auto what="event_"+std::to_string(i);
+            trace.event(what.c_str(),c,11,0x2'0000'0000+i);
+        }
+    };
+    // Keep the test deterministic when launched from a synchronous session.
+    const auto length=GetEnvironmentVariableW(L"LC_DIAG_SYNC",nullptr,0);
+    std::wstring saved(length,L'\0');
+    if(length){
+        assert(GetEnvironmentVariableW(L"LC_DIAG_SYNC",saved.data(),length)<length);
+        assert(SetEnvironmentVariableW(L"LC_DIAG_SYNC",nullptr));
+    }
+    cue::Trace trace;
+    trace.event("disabled");
+    assert(!trace.f&&!Access::asynchronous(trace)&&!trace.dropped());
+    trace.open(root/"sync",1000,true);
+    assert(trace.f&&!Access::asynchronous(trace));
+    rows(trace);
+    assert(ftell(trace.f)>0&&!trace.dropped());
+    trace.close();
+    const auto expected=only(root/"sync");
+    assert(expected.find("0\tevent_0\t4294967296\t3\t试听-asset\t12\t14\t10\t20\t0000001a\t0000fe2b\t11\t8589934592\n")
+           !=std::string::npos);
+
+    trace.open(root/"async",1000);
+    assert(trace.f&&Access::asynchronous(trace));
+    rows(trace);
+    trace.close();
+    trace.close();
+    assert(!trace.f&&!Access::asynchronous(trace));
+    assert(only(root/"async")==expected);
+    {
+        cue::Trace reload;
+        reload.open(root/"reload",1000);
+        rows(reload);
+        reload.open(root/"reload",1000); // Drain the previous session before opening.
+        assert(reload.f&&Access::asynchronous(reload));
+        rows(reload);
+    }
+    const auto reloaded=paths(root/"reload");
+    assert(reloaded.size()==2);
+    for(const auto& file:reloaded)assert(bytes(file)==expected);
+
+    trace.open(root/"pressure",1000);
+    FILE* file=trace.f;
+    assert(file&&Access::asynchronous(trace));
+    const auto capacity=Access::capacity();
+    _lock_file(file);
+    std::atomic_bool produced{};
+    std::thread producer([&]{
+        for(P i=0;i<capacity+17;++i)trace.event("burst",{},0,i);
+        produced=true;
+    });
+    const auto nonblocking=waitFor([&]{return produced.load();});
+    const auto dropped=trace.dropped();
+    _unlock_file(file);
+    producer.join();
+    assert(nonblocking&&dropped==17);
+    assert(waitFor([&]{return Access::drained(trace);}));
+    const std::string burstPrefix="0\tburst\t0\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t";
+    size_t burstSize=expected.find('\n')+1;
+    for(P i=0;i<capacity;++i)burstSize+=burstPrefix.size()+std::to_string(i).size()+1;
+    assert(waitFor([&]{const long offset=ftell(file);return offset>=0&&size_t(offset)>burstSize;}));
+    trace.event("recovered",{},0,999);
+    trace.close();
+    assert(trace.dropped()==17);
+    std::istringstream stream(only(root/"pressure"));
+    std::string row;
+    assert(std::getline(stream,row)&&row.starts_with("ms\tevent"));
+    P burst=0,reported=0,recovered=0;
+    while(std::getline(stream,row)){
+        const auto value=std::stoull(row.substr(row.rfind('\t')+1));
+        assert(std::count(row.begin(),row.end(),'\t')==12);
+        if(row.starts_with("0\tburst\t"))assert(value==burst++);
+        else if(row.starts_with("0\ttrace_dropped\t"))reported+=value;
+        else {
+            assert(row.starts_with("0\trecovered\t")&&value==999&&burst==capacity);
+            ++recovered;
+        }
+    }
+    assert(burst==capacity&&reported==17&&recovered==1);
+
+    assert(SetEnvironmentVariableW(L"LC_DIAG_SYNC",L"1"));
+    trace.open(root/"fallback",1000);
+    assert(trace.f&&!Access::asynchronous(trace)&&!trace.dropped());
+    rows(trace);
+    trace.close();
+    assert(only(root/"fallback")==expected);
+    assert(SetEnvironmentVariableW(L"LC_DIAG_SYNC",length?saved.c_str():nullptr));
+
+    FILE* readOnly{};
+    assert(!_wfopen_s(&readOnly,paths(root/"sync").front().c_str(),L"rb"));
+    Access::startWithReadOnlyFile(trace,readOnly);
+    assert(waitFor([&]{return !trace.f;}));
+    trace.close();
+    assert(!Access::asynchronous(trace));
+    fs::remove_all(root);
+    std::cout<<"PASS Trace FIFO, TSV parity, drain, re-open, nonblocking overload, sync modes and write failure\n";
+}
 struct FakeUI {
     static void lyrics(B* mem);
     static void channels(B* mem,B* manager){
@@ -884,7 +1033,7 @@ static std::vector<cue::Choice> policeMix(const Frame& police,U mode,bool switch
 
     PoliceMixTap tap;
     auto consumers=[&](U mask){
-        if((mask&1)&&!live.trace.f)assert(!tmpfile_s(&live.trace.f));
+        if((mask&1)&&!live.trace.f)openTemporaryTrace(live.trace);
         if(!(mask&1)&&live.trace.f){fclose(live.trace.f);live.trace.f=nullptr;}
         live.trace.tap=(mask&2)?&tap:nullptr;
     };
@@ -1208,7 +1357,7 @@ static void checkStationStats(){
         Block<16> assetA{},assetB{};
         Live live;
         live.base=P(&mgrPtr)-0xab5cdf8;
-        if(mode==1)assert(!tmpfile_s(&live.trace.f));
+        if(mode==1)openTemporaryTrace(live.trace);
         if(mode==2)live.trace.tap=&tap;
         auto put=[](auto& obj,U offset,auto value){
             memcpy(obj.bytes.data()+offset,&value,sizeof value);
@@ -1376,7 +1525,7 @@ static void checkReadAndTickProfile(){
         live.initialized=true;
         live.ui=std::make_unique<NativeDialogue>(&api);
         live.overheadActive=true;
-        if(mode==1)assert(!tmpfile_s(&live.trace.f));
+        if(mode==1)openTemporaryTrace(live.trace);
         if(mode==2)live.trace.tap=&tap;
         const P before=clock;
         live.tick("build",0,4980);
@@ -1509,6 +1658,11 @@ static void worldReplay(Live& live,const char* file){
 }
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
+    if(argc==2&&std::string_view(argv[1])=="trace-writer"){
+        traceWriter();
+        return 0;
+    }
+    if(argc==1)traceWriter();
     if((argc==3 && std::string_view(argv[1])=="setup") || (argc==4 && std::string_view(argv[1])=="run")){
         struct Target {bool available=true,supported=false;} target;
         vise_host_api_v1 api{};

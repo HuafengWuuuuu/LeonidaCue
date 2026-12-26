@@ -229,6 +229,30 @@ struct Runtime {
  std::atomic_bool stopping{},deferredStop{};
  CaptionDisplay* callbackDisplay{};
  Live live;
+ // The callback owner can be retained when unregister or drain fails.
+ // Close the diagnostic writer as soon as its last producer leaves.
+ static constexpr unsigned TraceStopping=1u<<31;
+ std::atomic<unsigned> traceUsers{};
+ struct TraceUse {
+  Runtime& runtime;
+  bool active{},allowed=true;
+  explicit TraceUse(Runtime& r):runtime(r){
+   if(!r.testMode)return;
+   auto users=r.traceUsers.load();
+   do{
+    if(users&TraceStopping){allowed=false;return;}
+   }while(!r.traceUsers.compare_exchange_weak(users,users+1));
+   active=true;
+  }
+  ~TraceUse(){
+   if(active&&runtime.traceUsers.fetch_sub(1)==(TraceStopping|1))
+    runtime.live.trace.close();
+  }
+  TraceUse(const TraceUse&)=delete;
+ };
+ void stopTrace(){
+  if(testMode&&!traceUsers.fetch_or(TraceStopping))live.trace.close();
+ }
  overhead_probe::Probe overheadProbe;
  std::unique_ptr<calibration::Recorder> rec;
  bool audioActive{};
@@ -279,6 +303,8 @@ struct Runtime {
  static void VISE_CALL receipt(void* user,vise_str_view_t,vise_str_view_t payload) noexcept{
   auto lease=Callbacks::enter(user,Receipt);
   if(!lease)return;
+  TraceUse traceUse(*lease);
+  if(!traceUse.allowed)return;
   try{lease->receive(payload);}catch(...){}
  }
  void receive(vise_str_view_t payload){
@@ -904,6 +930,8 @@ static void VISE_CALL sample(void* user,double) noexcept{
   ~TickExit(){owner.leaveTick();}
  } tickExit{*lease};
  if(lease->stopping)return;
+ Runtime::TraceUse traceUse(*lease);
+ if(!traceUse.allowed)return;
  try{lease->tick();}
  catch(...){if(lease->session){lease->session->error=6;lease->session->stop=true;}}
 }
@@ -914,6 +942,7 @@ static bool shutdownRequested;
 static void finishShutdown(const vise_host_api_v1* api) noexcept{
  bool safe=false;
  try{safe=!rt||rt->disconnectCallbacks(api);}catch(...){}
+ if(rt)rt->stopTrace();
  if(safe){delete rt;rt=nullptr;}
  std::lock_guard lock(lifecycleMutex);
  pluginState=safe?PluginState::Idle:PluginState::Retained;
