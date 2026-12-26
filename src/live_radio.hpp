@@ -19,18 +19,48 @@ struct StationTable {
     std::array<Slot,205> slots{};
     P manager{};
     bool pendingStations{};
+    struct Stats {
+        U builds{},built{},slotsFilled{};
+        U resolves{},cached{},first{};
+        U native0{},native1{},native3{};
+        U outOfRange{},empty{},duplicate{},inactive{},invalid{};
+        P tableUs{},resolveUs{};
+        bool operator==(const Stats&) const=default;
+    } stats;
+
+    void reportStats(cue::Trace& trace){
+        if(!stats.builds&&!stats.resolves)return;
+        const auto s=stats;
+        stats={};
+        if(!trace.f&&!trace.tap)return;
+        // Each event uses the existing handle/value columns, in that order.
+        trace.event("radio_table_builds",{},s.builds,s.built);
+        trace.event("radio_table_stats",{},s.slotsFilled,s.tableUs);
+        trace.event("radio_resolve_stats",{},s.resolves,s.resolveUs);
+        trace.event("radio_resolve_cache",{},s.cached,s.first);
+        trace.event("radio_resolve_native_0_1",{},s.native0,s.native1);
+        trace.event("radio_resolve_native_3",{},s.native3);
+        trace.event("radio_resolve_range_empty",{},s.outOfRange,s.empty);
+        trace.event("radio_resolve_duplicate_inactive",{},s.duplicate,s.inactive);
+        trace.event("radio_resolve_invalid",{},s.invalid);
+    }
     // Invalidate even a failed snapshot every scan. No clocks cross a scan boundary.
     void stations(){
         pendingStations=true;manager=0;
     }
+    template<bool Diagnose=false>
     void ensureStations(P base,U& failures){
         if(!pendingStations)return;
+        P began{};
+        if constexpr(Diagnose){began=us();++stats.builds;}
         pendingStations=false;slots.fill({});
         P mgr{},vt{};U count{};
         Block<0x800> table;
         if(!read(base+0xab5cdf8,mgr)||!read(mgr,vt)||vt!=base+0x61da110||
            !read(mgr+0x840,count)||!count||count>256||!read(mgr+0x40,table)){
-            ++failures;return;
+            ++failures;
+            if constexpr(Diagnose)stats.tableUs+=us()-began;
+            return;
         }
         manager=mgr;
         for(U i=0;i<count;i++){
@@ -39,30 +69,51 @@ struct StationTable {
             auto& x=slots[id];
             if(x.object){x.duplicate=true;continue;}
             x.object=st;x.address=mgr+0x40+8*i;
+            if constexpr(Diagnose)++stats.slotsFilled;
         }
+        if constexpr(Diagnose){++stats.built;stats.tableUs+=us()-began;}
     }
+    template<bool Diagnose=false>
     Radio resolveStation(P base,U& failures,U ctrl,auto one){
-        if(ctrl>=slots.size())return {};
-        ensureStations(base,failures);
+        // Resolver time includes any lazy snapshot it triggers.
+        P began{};
+        if constexpr(Diagnose){began=us();++stats.resolves;}
+        auto finish=[&](Radio result,U Stats::*native,U Stats::*reason=nullptr){
+            if constexpr(Diagnose){
+                ++(stats.*native);
+                if(reason)++(stats.*reason);
+                stats.resolveUs+=us()-began;
+            }
+            return result;
+        };
+        if(ctrl>=slots.size())return finish({},&Stats::native0,&Stats::outOfRange);
+        ensureStations<Diagnose>(base,failures);
         auto& x=slots[ctrl];
-        if(!x.object||x.duplicate)return {};
-        if(x.queried)return x.data;
+        if(!x.object||x.duplicate)
+            return finish({},&Stats::native0,Diagnose&&x.object?&Stats::duplicate:&Stats::empty);
+        if(x.queried)return finish(x.data,&Stats::native0,&Stats::cached);
         x.queried=true;
+        if constexpr(Diagnose)++stats.first;
         Block<0x640> st;
         P check{},asset{};U station{};H id{};
+        bool inactive{};
         if(!read(x.object,st)||st.at<H>(8)!=ctrl||
-           !receiverActive(st.at<float>(0x638))||
-           !(asset=st.at<P>(0x360))||!read(asset+8,station)||!station||station==NA)return {};
+           (inactive=!receiverActive(st.at<float>(0x638)))||
+           !(asset=st.at<P>(0x360))||!read(asset+8,station)||!station||station==NA)
+            return finish({},&Stats::native0,Diagnose&&inactive?&Stats::inactive:&Stats::invalid);
         Radio r{station,one(0x82c12348be8ef532ull,{station}),ctrl};
+        auto native=&Stats::native1;
         if(r.track==NA)r.track=0;
         if(r.track){
             float t=std::bit_cast<float>(one(0x9f04fc8ddb7dc4caull,{station}));
             float d=std::bit_cast<float>(one(0xbd161dcea2827a85ull,{station}));
+            if constexpr(Diagnose)native=&Stats::native3;
             if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
         }
         if(!read(base+0xab5cdf8,check)||check!=manager||!read(x.address,check)||check!=x.object||
-           !read(x.object+8,id)||id!=ctrl||!read(x.object+0x360,check)||check!=asset)return {};
-        return x.data=r;
+           !read(x.object+8,id)||id!=ctrl||!read(x.object+0x360,check)||check!=asset)
+            return finish({},native,&Stats::invalid);
+        return finish(x.data=r,native);
     }
 };
 
