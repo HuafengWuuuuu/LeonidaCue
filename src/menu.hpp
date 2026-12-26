@@ -9,7 +9,8 @@ namespace menu {
 using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
     Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner,Speaker,
-    FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity,MusicNotes};
+    FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity,MusicNotes,
+    Overhead,OverheadDistance};
 enum class Page {Hidden,Levels,Editor,Tools,Recording};
 struct Model {
     Page page{};
@@ -236,6 +237,13 @@ struct Painter {
                         text(301,474,107,34,L"下句不透明度",muted,15);
                         slide(406,491,115,a.nextOpacity/100.f,Action::NextOpacity);
                         text(524,474,60,34,std::format(L"{}%",a.nextOpacity),white,15,2);
+                    }
+                }else if(m.selected==1){
+                    button(438,436,146,a.overhead?L"头顶字幕  开":L"头顶字幕  关",Action::Overhead,0,a.overhead);
+                    if(a.overhead){
+                        text(16,474,90,34,L"头顶距离",muted,15);
+                        slide(105,491,124,(a.overheadDistance-5)/35.f,Action::OverheadDistance);
+                        text(230,474,60,34,std::format(L"{}m",a.overheadDistance),white,15,2);
                     }
                 }
             }else{

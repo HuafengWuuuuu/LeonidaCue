@@ -1787,6 +1787,87 @@ int main(){
     }
     press(Speaker);assert(d.showSpeaker);
     {
+        const auto original=d.anchors;
+        const auto config=dir/L"Display.ini";
+        const auto legacy=dir/L"overhead-legacy.ini";
+        auto iniValue=[](const fs::path& file,const wchar_t* key,int missing=-1){
+            return GetPrivateProfileIntW(L"Display",key,missing,file.c_str());
+        };
+        CaptionDisplay loaded;
+        assert(DisplayConfig::writeConfig(legacy,L"[Display]\r\nNPC=Custom\r\nNPCScale=110\r\n"));
+        loaded.configure(legacy);
+        assert(loaded.anchors[1].custom&&loaded.anchors[1].scale==110);
+        assert(!loaded.anchors[1].overhead&&loaded.anchors[1].overheadDistance==15);
+        for(auto value:{4,41}){
+            assert(DisplayConfig::writeConfig(legacy,L"[Display]\r\nNPCOverhead=2\r\nNPCOverheadDistance="+
+                                              std::to_wstring(value)+L"\r\n"));
+            loaded.configure(legacy);
+            assert(!loaded.anchors[1].overhead&&loaded.anchors[1].overheadDistance==15);
+        }
+        fs::remove(legacy);
+
+        auto control=[](const menu::Frame& frame,menu::Action action){
+            return std::find_if(frame.controls.begin(),frame.controls.end(),[&](auto hit){return hit.action==action;});
+        };
+        auto has=[&](menu::Action action){
+            const auto frame=refresh();return control(frame,action)!=frame.controls.end();
+        };
+        press(Layout);
+        for(int i:{0,2,3}){
+            press(Select,i);press(Mode,2);
+            assert(!has(Overhead)&&!has(OverheadDistance));
+        }
+        press(Select,1);press(Mode,0);
+        assert(!has(Overhead)&&!has(OverheadDistance));
+        press(Mode,2);
+        assert(has(Overhead)&&!has(OverheadDistance));
+        const auto off=r.panelModel("ready");
+        press(Overhead);
+        const auto on=r.panelModel("ready");
+        assert(d.anchors[1].overhead&&has(OverheadDistance)&&!on.sameVisual(off));
+        auto otherDistance=on;++otherDistance.style.overheadDistance;
+        assert(!on.sameVisual(otherDistance));
+        press(Undo);assert(!d.anchors[1].overhead&&!has(OverheadDistance));
+        press(Redo);assert(d.anchors[1].overhead&&has(OverheadDistance));
+        press(OverheadDistance,0,0.f);assert(d.anchors[1].overheadDistance==5);
+        press(OverheadDistance,0,1.f);assert(d.anchors[1].overheadDistance==40);
+        press(Undo);assert(d.anchors[1].overheadDistance==5);
+        press(Redo);assert(d.anchors[1].overheadDistance==40);
+
+        const auto frame=refresh();
+        const auto slider=control(frame,OverheadDistance);
+        assert(slider!=frame.controls.end());
+        const auto box=slider->area;
+        for(const auto& hit:frame.controls)if(&hit!=&*slider){
+            const auto o=hit.area;
+            assert(box.x+box.w<=o.x||o.x+o.w<=box.x||box.y+box.h<=o.y||o.y+o.h<=box.y);
+        }
+        const float y=box.y+box.h/2;
+        assert(frame.hit(box.x+box.w/2,y,1).action==OverheadDistance);
+        r.pointer(frame,box.x+box.w*.25f,y,true);
+        assert(d.anchors[1].overheadDistance==14);
+        r.pointer(frame,box.x+box.w*.75f,y,true);
+        r.pointer(frame,box.x+box.w*.75f,y,false);
+        assert(d.anchors[1].overheadDistance==31);
+        press(Undo);assert(d.anchors[1].overheadDistance==40);
+        press(Redo);assert(d.anchors[1].overheadDistance==31);
+
+        press(Cancel);assert(d.anchors==original);
+        press(Layout);press(Select,1);press(Mode,2);press(Overhead);press(OverheadDistance,0,.75f);press(Save);
+        const auto saved=d.anchors[1];
+        assert(iniValue(config,L"NPCOverhead")==1&&iniValue(config,L"NPCOverheadDistance")==31);
+        for(auto key:{L"PoliceOverhead",L"PoliceOverheadDistance",L"RadioOverhead",L"RadioOverheadDistance",
+                      L"MusicOverhead",L"MusicOverheadDistance"})assert(iniValue(config,key)==UINT(-1));
+        loaded.configure(config);assert(loaded.anchors[1]==saved);
+        press(Layout);press(Select,1);press(Reset);
+        assert(!d.anchors[1].overhead&&d.anchors[1].overheadDistance==15&&d.anchors[1].custom);
+        press(Undo);assert(d.anchors[1]==saved);
+        press(Redo);assert(!d.anchors[1].overhead&&d.anchors[1].overheadDistance==15);
+        press(Cancel);assert(d.anchors[1]==saved);
+        d.anchors=original;d.preview(-1);assert(d.save());
+        std::cout<<"PASS NPC overhead config defaults, scoped controls, distance drag, history, reset and persistence\n";
+    }
+    {
         auto original=d.anchors;
         press(Layout);press(Select,3);press(Mode,2);
         press(Opacity,0,.35f);press(Backdrop,0,.8f);
