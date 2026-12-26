@@ -20,7 +20,7 @@ const vise_host_api_v1* liveHost() noexcept{return host;}
 #include "hotkey.hpp"
 #include "bootstrap.hpp"
 #include "calibration.hpp"
-#include "overhead_probe.hpp"
+#include "overhead.hpp"
 namespace lc {
 struct Collector:Probe {
  Handle player{},car{},previousCar{};
@@ -518,6 +518,7 @@ struct Runtime {
     case Align:a.mode(2);a.align=i;break;
     case Bilingual:a.bilingual=!a.bilingual;break;
     case Rolling:if(live.selected==3)a.rolling=!a.rolling;break;
+    case Overhead:if(live.selected==1&&a.custom)a.overhead=!a.overhead;break;
     case MusicNotes:if(layout.active&&live.selected==3)layout.showNotes=!layout.showNotes;break;
     case CenterX:a.x=50;a.xFine=0;a.align=1;break;
     case AutoWidth:
@@ -565,7 +566,7 @@ struct Runtime {
    if(layout.active){
     if(action==Mode||action==Align||action==Reset||action==FaceStep||action==Weight||
        action==Outline||action==InkColor||action==AutoWidth||action==CenterX||action==Rolling||
-       action==Bilingual||action==MusicNotes)layout.remember(live.selected,mouse.original,a,previousNotes);
+       action==Bilingual||action==MusicNotes||action==Overhead)layout.remember(live.selected,mouse.original,a,previousNotes);
     d.preview(live.selected);
    }
   }
@@ -598,6 +599,9 @@ struct Runtime {
     case Opacity:a.opacity=int(std::round(fraction*100));break;
     case NextScale:a.nextScale=50+int(std::round(fraction*100));break;
     case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
+    case OverheadDistance:
+     if(live.selected==1&&a.custom&&a.overhead)a.overheadDistance=5+int(std::round(fraction*35));
+     break;
     case WidthLeft:case WidthRight:{
      if(!dx){a=mouse.original;break;}
      float left=area.x,right=left+area.w;

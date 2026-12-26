@@ -46,7 +46,7 @@ def main() -> None:
                        "fonts.hpp", "song_titles.hpp", "lifecycle_gate.hpp", "capture_snapshot.hpp",
                        "live_pool.hpp", "live_radio.hpp", "live_selection.hpp",
                        "dialogue_events.hpp", "dialogue_policy.hpp", "output_native.hpp",
-                       "output_notification.hpp", "output_custom.hpp", "overhead_probe.hpp"):
+                       "output_notification.hpp", "output_custom.hpp", "overhead_probe.hpp", "overhead.hpp"):
             run_checked([cl, *options, "/TP", "/Zs", PROJECT_ROOT / "src" / header])
     objects: list[Path] = []
     for part in ("buffer", "hook", "trampoline", "hde/hde64"):

@@ -43,6 +43,8 @@ struct Anchor {
     int widthBP{},xFine{};
     int opacity=100,nextScale=80,nextOpacity=65;
     bool bilingual{},rolling{};
+    bool overhead{};
+    int overheadDistance=15;
     int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
     int manualWidth(float vw)const{
         return std::clamp(int(std::round(vw*widthBP/10000.f)),48,int(vw));
