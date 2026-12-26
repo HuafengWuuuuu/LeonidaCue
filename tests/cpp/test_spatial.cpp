@@ -1,5 +1,6 @@
 #define LC_TEST
 #include "live.hpp"
+#include "overhead_probe.hpp"
 #include "spatial_adapter.hpp"
 #include <cassert>
 #include <iostream>
@@ -478,7 +479,164 @@ static void checkIndependentCrowd(P image,P manager,P entities,P flags,P raw,Ide
     Live::testResolvePed=nullptr;
     spatial_test::setHost(nullptr);
 }
+static void checkOverheadProbe(){
+    using namespace overhead_probe;
+    struct Tap : cue::EventTap {
+        struct Event {std::string name;P token;U handle;P value;};
+        std::vector<Event> events;
+        void push(const char* name,const cue::Choice& c,U handle,P value,P)override{
+            events.push_back({name,c.token,handle,value});
+        }
+        const Event& get(std::string_view name)const{
+            auto it=std::find_if(events.begin(),events.end(),[&](const auto& e){return e.name==name;});
+            assert(it!=events.end());return *it;
+        }
+    } tap;
+    struct Native {
+        std::vector<P> calls;
+        bool failPlayer{},shortCamera{},invalidBone{},blocked{};
+        U projection=1;
+    } native;
+    constexpr Point origin{-12.5f,42.25f,-3.f},head{-11.f,41.f,2.f},cam{16.f,80.f,4.f};
+    vise_host_api_v1 api{};
+    api.ctx=&native;
+    api.invoke_native=[](void* opaque,P hash,vise_native_ctx_v1* call)->vise_status_t{
+        auto& n=*static_cast<Native*>(opaque);
+        n.calls.push_back(hash);
+        assert(call->size==sizeof *call&&call->flags==0);
+        auto arg=call->args;
+        call->return_count=1;
+        switch(hash){
+        case playerId:
+            assert(!call->arg_count);
+            if(n.failPlayer)return VISE_ERR_UNAVAILABLE;
+            call->return_count=2;call->returns[0]=0x123456789ull;call->returns[1]=0x23456789aull;
+            break;
+        case exists:
+            assert(call->arg_count==2&&arg[0]==0x123456789ull&&arg[1]==0x23456789aull);
+            call->returns[0]=1;
+            break;
+        case screen: {
+            assert(call->arg_count==4&&arg[2]&&arg[3]&&arg[2]!=arg[3]);
+            auto worldPoint=Point{std::bit_cast<float>(U(arg[0])),std::bit_cast<float>(U(arg[0]>>32)),
+                                  std::bit_cast<float>(U(arg[1]))};
+            assert(worldPoint.z==2.f?(worldPoint.x==-11.f&&worldPoint.y==41.f):
+                   (worldPoint.x==-12.5f&&worldPoint.y==42.25f&&worldPoint.z==-3.f));
+            auto sx=reinterpret_cast<float*>(arg[2]),sy=reinterpret_cast<float*>(arg[3]);
+            assert(std::isnan(*sx)&&std::isnan(*sy)&&arg[1]>>32==0);
+            // 1.0.2.1 writes (-1,-1) for unprojectable and off-screen points.
+            *sx=n.projection==0?-1.f:n.projection==2?1.25f:.25f;
+            *sy=n.projection==0?-1.f:.75f;
+            call->returns[0]=n.projection!=0;
+            break;
+        }
+        case losCoord:
+            assert(call->arg_count==6&&arg[0]==0x123456789ull&&arg[1]==0x23456789aull);
+            assert(std::bit_cast<float>(U(arg[2]))==-12.5f&&std::bit_cast<float>(U(arg[2]>>32))==42.25f&&
+                   arg[3]==std::bit_cast<U>(-3.f)&&!arg[4]&&!arg[5]);
+            call->returns[0]=!n.blocked;
+            break;
+        case camera:
+            assert(!call->arg_count);
+            call->return_count=n.shortCamera?1u:2u;
+            call->returns[0]=xy(16.f,80.f);call->returns[1]=std::bit_cast<U>(4.f);
+            break;
+        case bone:
+            assert(call->arg_count==5&&arg[0]==0x123456789ull&&arg[1]==0x23456789aull&&
+                   arg[2]==31086&&!arg[3]&&!arg[4]);
+            call->return_count=2;
+            if(!n.invalidBone){call->returns[0]=xy(-11.f,41.f);call->returns[1]=std::bit_cast<U>(2.f);}
+            break;
+        default: assert(false);
+        }
+        return VISE_OK;
+    };
+    overhead_probe::Probe probe;
+    Live::Source source;
+    source.ticket.line.token=17;source.ticket.line.kind=1;
+    constexpr U poolId=0x60002;
+    bool hasTarget=true,hasPosition=true;
+    U finds=0,positions=0;
+    auto find=[&]()->std::optional<Target>{
+        ++finds;
+        if(!hasTarget)return {};
+        return Target{source.ticket.line,poolId,2,source.prev.id};
+    };
+    auto position=[&](const Target&)->std::optional<Point>{
+        ++positions;
+        return hasPosition?std::optional{origin}:std::nullopt;
+    };
+    cue::Trace trace;
+    assert(tmpfile_s(&trace.f)==0&&trace.f);
+    trace.tap=&tap;
+    auto run=[&](P now,bool testMode=true){
+        trace.now=now;
+        probe.sample(testMode,now,trace,api,find,position);
+    };
+    run(1000,false);
+    assert(native.calls.empty()&&tap.events.empty()&&!finds&&!positions&&ftell(trace.f)==0);
+    run(1000);
+    assert((native.calls==std::vector<P>{playerId,exists,screen,losCoord,camera,bone,screen}));
+    auto checkPoint=[&](const char* name,Point p){
+        const auto& e=tap.get(name);
+        assert(e.token==17&&std::bit_cast<float>(e.handle)==p.z&&
+               std::bit_cast<float>(U(e.value))==p.x&&std::bit_cast<float>(U(e.value>>32))==p.y);
+    };
+    checkPoint("t05_probe_npc_origin",origin);
+    checkPoint("t05_probe_player_head",head);
+    checkPoint("t05_probe_camera_xyz",cam);
+    checkPoint("t05_probe_npc_xy",{.25f,.75f,0});
+    assert(tap.get("t05_probe_skip").handle==NoNpcScriptHandle&&tap.get("t05_probe_skip").value==poolId);
+    assert(tap.get("t05_probe_los_coord").handle==True&&tap.get("t05_probe_npc_screen").handle==True);
+    rewind(trace.f);
+    char row[512];
+    std::string tsv;
+    while(fgets(row,sizeof row,trace.f))tsv+=row;
+    assert(tsv.find("1000\tt05_probe_npc_origin\t17\t1\t")!=std::string::npos);
+    assert(tsv.find("1000\tt05_probe_los_coord\t17\t1\t")!=std::string::npos);
+    assert(fseek(trace.f,0,SEEK_END)==0);
+    native.calls.clear();tap.events.clear();
+    run(1249);
+    assert(native.calls.empty()&&tap.events.empty()&&finds==1&&positions==1);
+
+    native.projection=0;native.blocked=true;native.shortCamera=true;native.invalidBone=true;
+    run(1250);
+    assert((native.calls==std::vector<P>{playerId,exists,screen,losCoord,camera,bone}));
+    assert(tap.get("t05_probe_npc_screen").handle==False&&tap.get("t05_probe_los_coord").handle==False);
+    checkPoint("t05_probe_npc_xy",{-1.f,-1.f,0});
+    assert(tap.get("t05_probe_camera").handle==BadCount&&tap.get("t05_probe_player_bone").handle==BadValue);
+    native.calls.clear();tap.events.clear();
+    native.projection=2;
+    run(1500);
+    assert(tap.get("t05_probe_npc_screen").handle==Outside);
+    checkPoint("t05_probe_npc_xy",{1.25f,.75f,0});
+
+    native.calls.clear();tap.events.clear();
+    native.failPlayer=true;
+    run(1750);
+    assert((native.calls==std::vector<P>{playerId}));
+    assert(tap.get("t05_probe_player").handle==HostError&&
+           tap.get("t05_probe_player").value>>32==VISE_ERR_UNAVAILABLE&&
+           tap.get("t05_probe_skip").handle==NoPlayer);
+    native.calls.clear();tap.events.clear();
+    native.failPlayer=false;hasPosition=false;
+    run(2000);
+    assert((native.calls==std::vector<P>{playerId,exists})&&tap.get("t05_probe_skip").handle==StalePosition);
+    native.calls.clear();tap.events.clear();
+    hasTarget=false;
+    run(2250);run(2500);
+    assert(native.calls.empty()&&tap.events.size()==1&&tap.get("t05_probe_skip").handle==NoTarget);
+    fclose(trace.f);trace.f=nullptr;
+    run(2750); // EventTap alone enables the probe.
+    trace.tap=nullptr;
+    const U before=finds;
+    run(3000);
+    assert(finds==before&&native.calls.empty());
+    std::cout<<"PASS T05 mode, actual TSV, packed native arguments, projection, LOS and throttling\n";
+}
+
 int main(){
+    checkOverheadProbe();
     distanceGate();
     checkSoloRows();checkNearest();checkTurnTaking();checkConversationGap();
     // Fake image only. Exercise the exact read-only code used in production.
@@ -540,6 +698,34 @@ int main(){
         assert(example.ticket.actor==P(single.id)+1);
     }
     assert(a.slot==0&&a.distance==300&&a.person==0x40002&&!strcmp(a.status,"npc_unique"));
+    {
+        using namespace overhead_probe;
+        Live live;
+        live.trace.now=1000;live.sessionGeneration=6;live.roster[0].id=43;
+        auto& source=live.states[2];
+        auto& ticket=source.ticket;
+        source.prev.id=id;source.monitor=1000;
+        ticket.line.kind=1;ticket.line.token=17;ticket.line.end=2000;
+        ticket.observation={1000,17,6,capture::LocationSnapshot{1000,a.person,a.personal}};
+        live.noteGroup(source,a);
+        auto find=[&](bool visible=true){return candidate(live,[&](P token){return visible&&token==17;});};
+        assert(!find(false));
+        ticket.line.kind=0;assert(!find());ticket.line.kind=1;
+        ticket.quiet=true;assert(!find());ticket.quiet=false;
+        source.silentRun=true;assert(!find());source.silentRun=false;
+        source.partyAt=1001;assert(!find());source.partyAt=1000;
+        source.monitor=999;assert(!find());source.monitor=1000;
+        ticket.observation={1000,17,5,capture::LocationSnapshot{1000,a.person,a.personal}};
+        assert(!find());
+        ticket.observation={1000,17,6,capture::LocationSnapshot{1000,a.person,a.personal}};
+        const auto target=find();
+        assert(target&&target->node==2&&target->poolId==a.person);
+        const auto p=world(b,*target,read);
+        assert(p&&p->x==36.f&&p->y==0&&p->z==0);
+        put(flags,8,0x60001u);assert(!world(b,*target,read));put(flags,8,0x40001u);
+        put(node+0x400,0x70,P(44));assert(!world(b,*target,read));put(node+0x400,0x70,P(43));
+        std::cout<<"PASS T05 visible unique candidate, entity generation and current speech validation\n";
+    }
     assert(s.nearest[15]==700);
     put(sounds,0x6210,999u);
     assert(!strcmp(s.match(2,id).status,"npc_changed"));
