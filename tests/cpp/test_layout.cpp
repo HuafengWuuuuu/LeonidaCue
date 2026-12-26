@@ -19,6 +19,53 @@ static void drawFrame(float vw=1920,float vh=1080){
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
 }
+static void testSongTitleCache(const std::filesystem::path& dir){
+    caption::SongTitles titles;
+    const auto first=dir/L"song-titles.tsv";
+    const auto second=dir/L"song-titles-next.tsv";
+    const auto empty=dir/L"song-titles-empty.tsv";
+    const auto invalid=dir/L"song-titles-invalid.tsv";
+    std::ofstream(second,std::ios::binary)<<"00000065\t新歌名 🎵\n";
+    std::ofstream(empty,std::ios::binary).close();
+    std::ofstream(invalid,std::ios::binary)<<"00000065\tUncommitted\n000000ca\t\xff\n";
+
+    titles.load(first);
+    assert(titles.loaded&&titles.size()==2&&titles.has(101)&&titles.has(202));
+    assert(titles.withTitle(101,"first",true)=="歌曲一\nfirst");
+    assert(titles.withTitle(101,"second",false)=="歌曲一: second");
+    assert(titles.withTitle(303,"lyric",true)=="lyric");
+    assert(titles.withTitle(0,"lyric",false)=="lyric");
+    assert(titles.withTitle(202,"lyric",false)=="Track B: lyric");
+    assert(titles.withTitle(101,"lyric",false)=="歌曲一: lyric");
+
+    titles.load(second);
+    assert(titles.loaded&&titles.size()==1&&!titles.has(202));
+    assert(titles.withTitle(101,"lyric",true)=="新歌名 🎵\nlyric");
+    titles.load(empty);
+    assert(titles.loaded&&titles.size()==0&&titles.withTitle(101,"lyric",false)=="lyric");
+    titles.load(second);
+    assert(titles.withTitle(101,"lyric",false)=="新歌名 🎵: lyric");
+    titles.load(invalid);
+    assert(!titles.loaded&&titles.size()==0&&titles.withTitle(101,"lyric",false)=="lyric");
+    titles.load(second);
+    assert(titles.withTitle(101,"lyric",false)=="新歌名 🎵: lyric");
+    titles.load(dir/L"song-titles-missing.tsv");
+    assert(!titles.loaded&&titles.size()==0&&titles.withTitle(101,"lyric",false)=="lyric");
+
+    caption::SongTitles manual;
+    manual.names={{101,L"手动 🎵"}};
+    assert(manual.withTitle(101,"lyric",false)=="手动 🎵: lyric");
+    manual.names.at(101)=L"新版 🎵";
+    assert(manual.withTitle(101,"lyric",true)=="新版 🎵\nlyric");
+    manual.names.at(101)=std::wstring(1,static_cast<wchar_t>(0xd800));
+    assert(manual.withTitle(101,"lyric",false)=="lyric");
+    manual.names.clear();
+    assert(manual.withTitle(101,"lyric",true)=="lyric");
+    assert(std::filesystem::remove(second));
+    assert(std::filesystem::remove(empty));
+    assert(std::filesystem::remove(invalid));
+    std::cout<<"PASS song title formats, reload invalidation and public names fallback\n";
+}
 static void testPanelTextureCache(){
     using namespace menu;
     struct Canvas {
@@ -868,6 +915,7 @@ int main(){
     for(auto name:fontFiles)if(fs::is_regular_file(resources/name))
         fs::copy_file(resources/name,dir/L"fonts"/name);
     std::ofstream(dir/L"song-titles.tsv",std::ios::binary)<<"00000065\t歌曲一\n000000ca\tTrack B\n";
+    testSongTitleCache(dir);
     auto& d=r.configure(root);
     {
         auto ini=dir/L"roundtrip.ini";
