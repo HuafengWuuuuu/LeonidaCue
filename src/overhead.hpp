@@ -40,8 +40,9 @@ struct Routing {
 class Tracker {
     using Point=spatial::Point;
     static constexpr size_t limit=3;
-    static constexpr P losLifetime=100,clearDelay=150,minRemaining=400;
-    static constexpr U entityJumpCm=200;
+    static constexpr P losLifetime=100,initialClearDelay=150,restoreClearDelay=250;
+    static constexpr P visibilityGrace=400,minRemaining=400;
+    static constexpr U cameraMoveCm=30,entityJumpCm=200;
 
     enum class Phase { Initial, Waiting, Restored, Locked };
     struct Los {
@@ -52,18 +53,22 @@ class Tracker {
     struct Line {
         CandidateInput input;
         Phase phase=Phase::Initial;
-        bool seen{};
+        bool seen{},shownOnce{},suppressBar{};
         P lastLos{};
         std::optional<Point> lastOrigin;
         std::optional<Los> los;
-        std::optional<P> clearSince;
+        std::optional<P> clearSince,blockedSince,offscreenSince;
 
         void invalidate(){
             los.reset();clearSince.reset();
         }
         void obstructed(){
             clearSince.reset();
-            phase=phase==Phase::Restored?Phase::Locked:Phase::Waiting;
+            if(!shownOnce)phase=Phase::Waiting;
+        }
+        void withdraw(bool overheadOnly){
+            clearSince.reset();blockedSince.reset();offscreenSince.reset();
+            phase=overheadOnly&&phase!=Phase::Restored?Phase::Waiting:Phase::Locked;
         }
     };
     struct Target {
@@ -78,6 +83,7 @@ class Tracker {
     std::array<SlotSnapshot,limit> slots_{};
     size_t visible_{};
     P losOrder_{};
+    bool overheadOnly_{};
 
     static bool sameBinding(const CandidateInput& a,const CandidateInput& b){
         return a.generation==b.generation&&a.cue==b.cue&&a.poolId==b.poolId&&
@@ -97,25 +103,30 @@ class Tracker {
         const auto call=invoke(api,screen,{xy(t.head.x,t.head.y),std::bit_cast<U>(t.head.z),P(&t.sx),P(&t.sy)});
         return call.boolean()==True&&t.sx>=0&&t.sx<=1&&t.sy>=0&&t.sy<=1;
     }
-    static std::optional<bool> clearLos(const vise_host_api_v1& api,Point head){
+    static std::optional<bool> clearLos(const vise_host_api_v1& api,Point head,float highZ){
         using namespace overhead_probe;
         const auto player=invoke(api,playerId);
         if(player.result(2)!=True||!player.ctx.returns[0])return {};
         const auto a=player.ctx.returns[0],b=player.ctx.returns[1];
         if(invoke(api,exists,{a,b}).boolean()!=True)return {};
-        const auto result=invoke(api,losCoord,{a,b,xy(head.x,head.y),std::bit_cast<U>(head.z),0,0}).boolean();
-        if(result!=True&&result!=False)return {};
-        return result==True;
+        auto probe=[&](float z){
+            return invoke(api,losCoord,{a,b,xy(head.x,head.y),std::bit_cast<U>(z),0,0}).boolean();
+        };
+        const auto result=probe(head.z);
+        if(result==False)return probe(highZ)==True;
+        if(result==True)return true;
+        return {};
     }
 
 public:
     void clear(){
-        lines_.clear();slots_={};visible_=0;losOrder_=0;
+        lines_.clear();slots_={};visible_=0;losOrder_=0;overheadOnly_=false;
     }
     struct Settings {
         bool enabled{};
         int distance=15;
         float headOffsetZ=1.f;
+        bool overheadOnly{};
     };
 
     // A returned snapshot is a value copy in nearest-first order. Only the
@@ -127,9 +138,10 @@ public:
             if(it!=lines_.end()&&sameBinding(it->second.input,input)){
                 for(size_t i=0;i<visible_;++i)
                     if(slots_[i].token==input.token)return Placement::Overhead;
+                if(it->second.suppressBar)return Placement::Hidden;
             }
         }
-        return input.barEligible?Placement::FallbackBar:Placement::Hidden;
+        return input.barEligible&&!overheadOnly_?Placement::FallbackBar:Placement::Hidden;
     }
 
     // Supply the complete set of current NPC lines and the current listener
@@ -138,7 +150,8 @@ public:
     void update(Settings settings,P now,P generation,std::span<const CandidateInput> candidates,
                 Point listener,const vise_host_api_v1& api,auto position){
         slots_={};visible_=0;
-        for(auto& [token,line]:lines_)line.seen=false;
+        overheadOnly_=settings.overheadOnly;
+        for(auto& [token,line]:lines_){line.seen=false;line.suppressBar=false;}
         for(const auto& input:candidates){
             if(!input.token||input.deadlineMs<=now)continue;
             auto it=lines_.find(input.token);
@@ -205,17 +218,16 @@ public:
             auto& line=*t.line;
             t.inScreen=project(api,t);
             if(!t.inScreen){
-                line.invalidate();line.obstructed();
+                line.invalidate();
                 continue;
             }
             if(!view){line.invalidate();continue;}
             if(line.los){
                 const auto& last=*line.los;
-                const auto p=last.camera;
                 if(now<last.at||t.origin.cm(last.origin)>=entityJumpCm)line.invalidate();
                 else{
                     if(now-last.at>losLifetime)line.clearSince.reset();
-                    if(view->x!=p.x||view->y!=p.y||view->z!=p.z)line.los.reset();
+                    if(view->cm(last.camera)>=cameraMoveCm)line.los.reset();
                 }
             }
             if((!line.los||now-line.los->at>=losLifetime)&&(!due||line.lastLos<due->line->lastLos))due=&t;
@@ -223,23 +235,48 @@ public:
         if(due){
             auto& line=*due->line;
             line.lastLos=++losOrder_;
-            const auto clear=clearLos(api,due->head);
+            const auto clear=clearLos(api,due->head,due->origin.z+1.45f);
             if(clear)line.los=Los{now,*view,due->origin,*clear};
             else line.invalidate();
         }
         for(const auto& t:std::span(targets).first(count)){
             auto& line=*t.line;
-            if(!t.inScreen||!line.los||now-line.los->at>=losLifetime){
+            const bool active=line.shownOnce&&line.phase!=Phase::Waiting;
+            if(!t.inScreen){
+                line.blockedSince.reset();
+                line.obstructed();
+                if(active){
+                    if(!line.offscreenSince)line.offscreenSince=now;
+                    if(now-*line.offscreenSince>=visibilityGrace)line.withdraw(overheadOnly_);
+                    else line.suppressBar=true;
+                }
+                continue;
+            }
+            const bool fresh=line.los&&now-line.los->at<losLifetime;
+            if(fresh&&line.los->clear){
+                line.blockedSince.reset();line.offscreenSince.reset();
+            }else if(line.offscreenSince){
+                // Returning to the viewport also requires a clear LOS.
+                if(now-*line.offscreenSince>=visibilityGrace)line.withdraw(overheadOnly_);
+                else line.suppressBar=true;
+                continue;
+            }else if(line.blockedSince||(line.los&&!line.los->clear)){
+                line.obstructed();
+                if(!active)continue;
+                if(!line.blockedSince)line.blockedSince=now;
+                if(now-*line.blockedSince>=visibilityGrace){line.withdraw(overheadOnly_);continue;}
+            }else if(!line.los||(!fresh&&!active)){
                 line.clearSince.reset();
                 continue;
             }
-            if(!line.los->clear){line.obstructed();continue;}
             const auto& input=line.input;
             if(line.phase==Phase::Waiting){
                 if(!line.clearSince)line.clearSince=now;
-                if(now-*line.clearSince<clearDelay||input.deadlineMs-now<minRemaining)continue;
-                line.phase=Phase::Restored;
+                const P delay=line.shownOnce?restoreClearDelay:initialClearDelay;
+                if(now-*line.clearSince<delay||input.deadlineMs-now<minRemaining)continue;
+                line.phase=line.shownOnce?Phase::Restored:Phase::Initial;
             }
+            line.shownOnce=true;
             slots_[visible_++]={input.token,input.generation,now,input.cue,input.poolId,
                                 t.sx,t.sy,t.distanceCm,true};
         }

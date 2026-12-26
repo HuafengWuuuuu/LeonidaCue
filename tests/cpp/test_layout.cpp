@@ -1797,12 +1797,13 @@ int main(){
         assert(DisplayConfig::writeConfig(legacy,L"[Display]\r\nNPC=Custom\r\nNPCScale=110\r\n"));
         loaded.configure(legacy);
         assert(loaded.anchors[1].custom&&loaded.anchors[1].scale==110);
-        assert(!loaded.anchors[1].overhead&&loaded.anchors[1].overheadDistance==15);
-        for(auto value:{4,41}){
-            assert(DisplayConfig::writeConfig(legacy,L"[Display]\r\nNPCOverhead=2\r\nNPCOverheadDistance="+
-                                              std::to_wstring(value)+L"\r\n"));
+        assert(!loaded.anchors[1].overhead&&loaded.anchors[1].overheadDistance==15&&loaded.anchors[1].overheadScale==100);
+        for(int mode:{0,1,2,3}){
+            assert(DisplayConfig::writeConfig(legacy,L"[Display]\r\nNPCOverhead="+std::to_wstring(mode)+
+                L"\r\nNPCOverheadDistance=41\r\nNPCOverheadScale="+std::to_wstring(mode%2?201:49)+L"\r\n"));
             loaded.configure(legacy);
-            assert(!loaded.anchors[1].overhead&&loaded.anchors[1].overheadDistance==15);
+            assert(loaded.anchors[1].overhead==(mode==3?0:mode)&&loaded.anchors[1].overheadDistance==15&&
+                   loaded.anchors[1].overheadScale==100);
         }
         fs::remove(legacy);
 
@@ -1815,20 +1816,27 @@ int main(){
         press(Layout);
         for(int i:{0,2,3}){
             press(Select,i);press(Mode,2);
-            assert(!has(Overhead)&&!has(OverheadDistance));
+            assert(!has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
         }
         press(Select,1);press(Mode,0);
-        assert(!has(Overhead)&&!has(OverheadDistance));
+        assert(!has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
         press(Mode,2);
-        assert(has(Overhead)&&!has(OverheadDistance));
+        assert(has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
         const auto off=r.panelModel("ready");
         press(Overhead);
         const auto on=r.panelModel("ready");
-        assert(d.anchors[1].overhead&&has(OverheadDistance)&&!on.sameVisual(off));
+        assert(d.anchors[1].overhead==1&&has(OverheadDistance)&&has(OverheadScale)&&!on.sameVisual(off));
         auto otherDistance=on;++otherDistance.style.overheadDistance;
         assert(!on.sameVisual(otherDistance));
         press(Undo);assert(!d.anchors[1].overhead&&!has(OverheadDistance));
-        press(Redo);assert(d.anchors[1].overhead&&has(OverheadDistance));
+        press(Redo);assert(d.anchors[1].overhead==1&&has(OverheadDistance));
+        press(Overhead);assert(d.anchors[1].overhead==2&&has(OverheadScale));
+        press(Overhead);assert(d.anchors[1].overhead==0&&!has(OverheadScale));
+        press(Undo);assert(d.anchors[1].overhead==2);
+        press(OverheadScale,0,0.f);assert(d.anchors[1].overheadScale==50);
+        press(OverheadScale,0,1.f);assert(d.anchors[1].overheadScale==200);
+        press(Undo);assert(d.anchors[1].overheadScale==50);
+        press(Redo);assert(d.anchors[1].overheadScale==200);
         press(OverheadDistance,0,0.f);assert(d.anchors[1].overheadDistance==5);
         press(OverheadDistance,0,1.f);assert(d.anchors[1].overheadDistance==40);
         press(Undo);assert(d.anchors[1].overheadDistance==5);
@@ -1853,16 +1861,19 @@ int main(){
         press(Redo);assert(d.anchors[1].overheadDistance==31);
 
         press(Cancel);assert(d.anchors==original);
-        press(Layout);press(Select,1);press(Mode,2);press(Overhead);press(OverheadDistance,0,.75f);press(Save);
+        press(Layout);press(Select,1);press(Mode,2);press(Overhead);press(Overhead);
+        press(OverheadDistance,0,.75f);press(OverheadScale,0,.5f);press(Save);
         const auto saved=d.anchors[1];
-        assert(iniValue(config,L"NPCOverhead")==1&&iniValue(config,L"NPCOverheadDistance")==31);
+        assert(iniValue(config,L"NPCOverhead")==2&&iniValue(config,L"NPCOverheadDistance")==31&&
+               iniValue(config,L"NPCOverheadScale")==125);
         for(auto key:{L"PoliceOverhead",L"PoliceOverheadDistance",L"RadioOverhead",L"RadioOverheadDistance",
-                      L"MusicOverhead",L"MusicOverheadDistance"})assert(iniValue(config,key)==UINT(-1));
+                      L"MusicOverhead",L"MusicOverheadDistance",L"PoliceOverheadScale",L"RadioOverheadScale",
+                      L"MusicOverheadScale"})assert(iniValue(config,key)==UINT(-1));
         loaded.configure(config);assert(loaded.anchors[1]==saved);
         press(Layout);press(Select,1);press(Reset);
-        assert(!d.anchors[1].overhead&&d.anchors[1].overheadDistance==15&&d.anchors[1].custom);
+        assert(!d.anchors[1].overhead&&d.anchors[1].overheadDistance==15&&d.anchors[1].overheadScale==100&&d.anchors[1].custom);
         press(Undo);assert(d.anchors[1]==saved);
-        press(Redo);assert(!d.anchors[1].overhead&&d.anchors[1].overheadDistance==15);
+        press(Redo);assert(!d.anchors[1].overhead&&d.anchors[1].overheadDistance==15&&d.anchors[1].overheadScale==100);
         press(Cancel);assert(d.anchors[1]==saved);
         d.anchors=original;d.preview(-1);assert(d.save());
         std::cout<<"PASS NPC overhead config defaults, scoped controls, distance drag, history, reset and persistence\n";
@@ -2226,7 +2237,7 @@ int main(){
         display.configure(ini);
         assert(display.connect(&host,api));
         auto configure=[](CaptionDisplay& d){
-            auto& a=d.anchors[1];a.custom=a.overhead=a.bilingual=true;a.backdrop=50;a.y=50;
+            auto& a=d.anchors[1];a.custom=a.bilingual=true;a.overhead=1;a.backdrop=50;a.y=50;
         };
         configure(display);
         const auto now=CaptionDisplay::clockMs();
@@ -2258,6 +2269,7 @@ int main(){
             return caption::OverheadRow{row(token),{token,1,now,1,pool,.5f,.54f,distance,true}};
         };
         auto nearest=head(501,10,100),middle=head(502,11,200),farthest=head(503,12,300);
+        middle.row.text="文字\nCaption";farthest.row.text="对白\nCaption";
         display.publish({row(500)},now,nullptr,false,{nearest,middle,farthest});
         frame();
         assert(boxes.size()==4&&display.visible(500)&&display.visible(501)&&display.visible(502)&&display.visible(503));
@@ -2273,6 +2285,16 @@ int main(){
             for(size_t j=0;j<i;++j)assert(!overlap(box,boxes[j]));
         }
         assert(movedHorizontally);
+        nearest.slot.sx=.25f;middle.slot.sx=.5f;farthest.slot.sx=.75f;
+        nearest.slot.sy=middle.slot.sy=farthest.slot.sy=.33f;
+        display.publish({row(500)},now,nullptr,false,{nearest,middle,farthest});
+        frame();
+        assert(boxes.size()==4);
+        const int rankedCreates=created,rankedUploads=uploads;
+        nearest.slot.distanceCm=1400;
+        display.publish({row(500)},now,nullptr,false,{middle,farthest,nearest});
+        frame();
+        assert(boxes.size()==4&&created==rankedCreates&&uploads==rankedUploads);
         assert(!overheadBox(640,360,80,40,vw,vh,{{0,0,vw,vh}}));
         assert(!overheadBox(-1,360,80,40,vw,vh,{}));
         display.preview(1);frame();
@@ -2283,7 +2305,8 @@ int main(){
         assert(!display.hasRows()&&!display.visible(501));
         const DWORD afterBar=countGdi();
 
-        nearest.slot.sy=.5f;
+        nearest.slot.sx=nearest.slot.sy=.5f;
+        nearest.slot.distanceCm=100;
         auto publishHead=[&]{display.publish({},now,nullptr,false,{nearest});frame();assert(boxes.size()==1);};
         publishHead();
         const auto initial=boxes.front();
@@ -2301,9 +2324,22 @@ int main(){
         nearest.slot.sx=.7f;++nearest.slot.generation;nearest.slot.observedMs+=20;publishHead();
         assert(boxes.front().x==std::round(vw*.7f-initial.w/2));
         nearest.slot.sx=.65f;nearest.slot.token=nearest.row.token=504;nearest.slot.observedMs+=20;
-        nearest.slot.distanceCm=1400;publishHead();
+        nearest.slot.distanceCm=600;publishHead();
         assert(boxes.front().x==std::round(vw*.65f-initial.w/2)&&boxes.front().h==initial.h&&uploads==warm);
         assert(display.visible(504)&&!display.visible(501)&&countGdi()==afterBar+3);
+        const auto nearDraw=lastBox;
+        const auto nearBox=boxes.front();
+        const int warmCreates=created;
+        auto close=[](float a,float b){return std::abs(a-b)<.001f;};
+        for(auto [distance,scale]:{std::pair{601u,1.f-.35f/900}, {1050u,.825f}, {1500u,.65f}, {2000u,.65f}}){
+            nearest.slot.distanceCm=distance;publishHead();
+            const auto box=boxes.front();
+            assert(close(lastBox.w,nearDraw.w*scale)&&close(lastBox.h,nearDraw.h*scale));
+            assert(close(lastBox.x-box.x,3*scale)&&lastBox.y==box.y);
+            assert(close(box.w,nearBox.w*scale)&&close(box.h,nearBox.h*scale));
+            assert(std::abs(box.x+box.w/2-vw*.65f)<=.5f&&std::abs(box.y+box.h-vh*.5f+6)<=.5f);
+            assert(uploads==warm&&created==warmCreates);
+        }
         display.configure(ini);configure(display);
         // Publish a new observation to submit the restored style draft.
         nearest.slot.observedMs+=20;publishHead();
@@ -2330,6 +2366,47 @@ int main(){
         assert(display.disconnect(&host)&&!hudCallback&&created==destroyed&&countGdi()==baseline);
         std::cout<<"PASS T05 pending clear, reentrant host draw, stale confirmation and drained disconnect\n";
         std::cout<<"PASS T05 three independent HUD layers, 2D bar avoidance, preview, smoothing and GDI cleanup\n";
+    }
+    {
+        caption::Layer layer;
+        caption::Anchor style;
+        style.scale=50;style.overheadScale=150;style.overheadDistance=10;style.widthBP=6000;
+        vise_draw_api_v1 hud{};hud.viewport_width=3840;hud.viewport_height=2160;
+        OverheadMotion motion;motion.x=1920;motion.y=1080;
+        const caption::Line text{1,std::wstring(24,L'字')};
+        std::vector<Box> drawn,occupied;
+        auto tiled=api;tiled.ctx=&drawn;
+        tiled.draw=[](void* ctx,uint32_t,float x,float y,float w,float h,float,float,float,float){
+            static_cast<std::vector<Box>*>(ctx)->push_back({x,y,w,h});return 1;
+        };
+        auto paint=[&](uint32_t distance){
+            drawn.clear();occupied.clear();
+            assert(layer.paintOverhead(tiled,hud,style,text,motion,distance,occupied));
+            assert(drawn.size()==2&&occupied.size()==1);
+        };
+        paint(600);
+        assert(layer.pixels==81);
+        const auto nearTiles=drawn;
+        const auto nearBox=occupied.front();
+        const int warmCreates=created,warmUploads=uploads;
+        style.scale=200;
+        paint(1000);
+        assert(layer.pixels==81&&created==warmCreates&&uploads==warmUploads);
+        for(size_t i=0;i<nearTiles.size();++i){
+            assert(std::abs(drawn[i].w-nearTiles[i].w*.65f)<.001f&&std::abs(drawn[i].h-nearTiles[i].h*.65f)<.001f);
+            assert(std::abs((drawn[i].x-drawn[0].x)-(nearTiles[i].x-nearTiles[0].x)*.65f)<.001f);
+        }
+        assert(std::abs(occupied.front().w-nearBox.w*.65f)<.001f);
+        style.overheadDistance=6;
+        paint(601);
+        assert(drawn[0].w==nearTiles[0].w&&drawn[0].h==nearTiles[0].h);
+        assert(created==warmCreates&&uploads==warmUploads);
+        style.overheadScale=125;
+        paint(600);
+        assert(layer.pixels==68&&uploads>warmUploads);
+        layer.clear(tiled);
+        assert(created==destroyed);
+        std::cout<<"PASS T05 independent base size and proportional tiled GPU draws without texture uploads\n";
     }
     assert(foregroundHits&&clipHits&&packetHits&&failedLowCalls>=2);
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";

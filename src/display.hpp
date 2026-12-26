@@ -38,6 +38,10 @@ public:
                       const capture::ObservationSnapshot& observation={})const{
         return caption::formatCurrent(anchors,c,until,letter,speaker(c.kind),showTitle&&enabled(3),observation,showNotes);
     }
+    Row formatOverhead(const cue::Choice& c,uint64_t until,
+                       const capture::ObservationSnapshot& observation)const{
+        return caption::formatCurrent(anchors,c,until,0,false,false,observation);
+    }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
     static caption::Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
         return caption::example(kind,includeSpeaker,showMusicNotes);
@@ -124,12 +128,13 @@ public:
     void publish(std::vector<Row> rows,uint64_t now,const std::unordered_set<std::string>* originals=nullptr,
                  bool lyricsResolved=false,std::vector<caption::OverheadRow> overhead={},
                  const lc::overhead::Routing* routing=nullptr){
-        std::erase_if(rows,[&](const Row& row){return row.until<=now;});
+        const bool overheadOnly=anchors[1].overheadOnly();
+        std::erase_if(rows,[&](const Row& row){return row.until<=now||(overheadOnly&&row.kind==1);});
         // A delayed or temporarily incomplete script snapshot must not make a
         // sentence disappear before its own deadline. An exact original
         // subtitle, a mode switch or a replacement is an explicit change.
         for(const auto& old:current){
-            if(old.kind==1&&routing&&routing->blocksBar(old.token))continue;
+            if(old.kind==1&&(overheadOnly||(routing&&routing->blocksBar(old.token))))continue;
             // A completed selection already includes any short lyric hold
             // authorized by the source clock and receiver gate.
             if(old.kind==3&&lyricsResolved)continue;
@@ -296,25 +301,41 @@ private:
                                          std::vector<caption::Box>& occupied){
         overheadLayersActive=true;
         std::array<uint64_t,3> shown{};
-        const auto previous=overheadMotion;
-        overheadMotion={};
-        for(size_t i=0;i<overheadLayers.size();++i){
-            auto& layer=overheadLayers[i];
-            if(i>=overheadRows.size()||overheadRows[i].row.until<=now){
-                layer.clear(canvas);
-                continue;
+        const size_t count=std::min(overheadRows.size(),overheadLayers.size());
+        const size_t none=overheadLayers.size();
+        std::array<size_t,3> indices{none,none,none};
+        std::array<bool,3> used{};
+        // Reserve existing textures before filling free layers. Distance can
+        // reorder the rows without changing their glyphs or motion history.
+        for(size_t i=0;i<count;++i){
+            if(overheadRows[i].row.until<=now)continue;
+            const auto& slot=overheadRows[i].slot;
+            for(size_t j=0;j<none;++j){
+                const auto& prior=overheadMotion[j];
+                if(!used[j]&&prior.token==slot.token&&prior.generation==slot.generation&&prior.poolId==slot.poolId){
+                    indices[i]=j;used[j]=true;break;
+                }
             }
+        }
+        for(size_t i=0;i<count;++i){
             const auto& entry=overheadRows[i];
+            if(entry.row.until<=now)continue;
             const auto& slot=entry.slot;
             auto line=caption::toLine(entry.row);
-            if(!line){layer.clear(canvas);continue;}
+            if(!line)continue;
+            auto index=indices[i];
+            if(index==none){
+                index=std::find(used.begin(),used.end(),false)-used.begin();
+                used[index]=true;
+            }
             line->opacity=style.opacity;
-            auto& motion=overheadMotion[i];
-            for(const auto& prior:previous)
-                if(prior.token==slot.token&&prior.generation==slot.generation&&prior.poolId==slot.poolId)
-                    motion=prior;
+            auto& motion=overheadMotion[index];
             motion.sample(slot,draw.viewport_width,draw.viewport_height);
-            if(layer.paintOverhead(canvas,draw,style,*line,motion,occupied))shown[i]=slot.token;
+            if(overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,slot.distanceCm,occupied))shown[i]=slot.token;
+        }
+        for(size_t i=0;i<none;++i)if(!used[i]){
+            overheadLayers[i].clear(canvas);
+            overheadMotion[i]={};
         }
         return shown;
     }
@@ -404,8 +425,10 @@ private:
                 }
                 lines[i].push_back(std::move(line));
             }
-        }else for(auto& row:rows)
+        }else for(auto& row:rows){
+            if(row.kind==1&&style[1].overheadOnly())continue;
             if(auto line=caption::toLine(row))lines[row.kind].push_back(std::move(*line));
+        }
         if(lines[3].size()!=1||!style[3].custom||!style[3].rolling)lyrics.stop();
         // Draw the selected lane last, without manufacturing any playback tickets.
         std::vector<caption::Box> occupied;

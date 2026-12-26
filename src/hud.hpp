@@ -45,8 +45,8 @@ struct Anchor {
     int widthBP{},xFine{};
     int opacity=100,nextScale=80,nextOpacity=65;
     bool bilingual{},rolling{};
-    bool overhead{};
-    int overheadDistance=15;
+    int overhead=0,overheadDistance=15,overheadScale=100;
+    bool overheadOnly()const{return custom&&overhead==2;}
     int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
     int manualWidth(float vw)const{
         return std::clamp(int(std::round(vw*widthBP/10000.f)),48,int(vw));
@@ -619,9 +619,10 @@ struct Layer {
         return true;
     }
     bool paintOverhead(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
-                       const Line& line,const OverheadMotion& motion,std::vector<Box>& occupied){
+                       const Line& line,const OverheadMotion& motion,uint32_t distanceCm,
+                       std::vector<Box>& occupied){
         const int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
-        const int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
+        const int px=std::clamp(int(std::round(vh*a.overheadScale/4000.f)),12,108);
         const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
         auto refresh=[&]{return upload(api,{line},px,limit,justify,vh/2,vh,vw/2,vw,a.type,false);};
         if(!id||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||screen!=vh||viewport!=vw||
@@ -629,15 +630,20 @@ struct Layer {
             if(!refresh()){clear(api);return false;}
         }
         const int pad=a.backdrop?3:0;
-        const auto box=overheadBox(motion.x,motion.y,float(width+2*pad),float(height),float(vw),float(vh),occupied);
+        const int maxDistanceM=std::clamp(a.overheadDistance,5,40);
+        const float t=distanceCm>600&&maxDistanceM>6
+            ?std::clamp(float(distanceCm-600)/(maxDistanceM*100-600),0.f,1.f):0.f;
+        const float distScale=std::lerp(1.f,.65f,t);
+        const auto box=overheadBox(motion.x,motion.y,(width+2*pad)*distScale,height*distScale,
+                                   float(vw),float(vh),occupied);
         if(!box)return false;
         if(hud.draw_rect&&pad)
-            hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f,4);
+            hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f,4*distScale);
         auto draw=[&]{
             for(int start=0;start<width;start+=1024){
                 auto target=start?tiles[start/1024-1]:id;
-                if(!api.draw(api.ctx,target,box->x+pad+start,box->y,float(std::min(1024,capacityW-start)),
-                             float(capacityH),1,1,1,1))return false;
+                if(!api.draw(api.ctx,target,box->x+(pad+start)*distScale,box->y,
+                             std::min(1024,capacityW-start)*distScale,capacityH*distScale,1,1,1,1))return false;
             }
             return true;
         };

@@ -518,7 +518,7 @@ struct Runtime {
     case Align:a.mode(2);a.align=i;break;
     case Bilingual:a.bilingual=!a.bilingual;break;
     case Rolling:if(live.selected==3)a.rolling=!a.rolling;break;
-    case Overhead:if(live.selected==1&&a.custom)a.overhead=!a.overhead;break;
+    case Overhead:if(live.selected==1&&a.custom)a.overhead=(a.overhead+1)%3;break;
     case MusicNotes:if(layout.active&&live.selected==3)layout.showNotes=!layout.showNotes;break;
     case CenterX:a.x=50;a.xFine=0;a.align=1;break;
     case AutoWidth:
@@ -601,6 +601,9 @@ struct Runtime {
     case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
     case OverheadDistance:
      if(live.selected==1&&a.custom&&a.overhead)a.overheadDistance=5+int(std::round(fraction*35));
+     break;
+    case OverheadScale:
+     if(live.selected==1&&a.custom&&a.overhead)a.overheadScale=50+int(std::round(fraction*150));
      break;
     case WidthLeft:case WidthRight:{
      if(!dx){a=mouse.original;break;}
