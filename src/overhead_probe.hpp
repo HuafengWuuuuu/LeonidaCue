@@ -30,7 +30,7 @@ struct Call {
     U elapsed;
     Result result(U count)const{
         if(status!=VISE_OK)return HostError;
-        return ctx.return_count==count?True:BadCount;
+        return ctx.return_count>=count?True:BadCount;
     }
     Result boolean()const{
         auto r=result(1);
