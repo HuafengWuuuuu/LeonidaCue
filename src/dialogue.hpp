@@ -36,9 +36,9 @@ private:
         return std::any_of(heldPed.begin(),heldPed.end(),[&](auto& p){return p.line.token==token;});
     }
 
-    void confirmPed(uint64_t now,const Ticket& p,uintptr_t manager){
+    void confirmPed(uint64_t now,const Ticket& p,uintptr_t manager,size_t barLimit){
         if(display.anchors[1].overheadOnly()||!display.enabled(1)||!p.deadline||now>=p.deadline||
-           holding(p.line.token)||heldPed.size()>=pedLimit)return;
+           holding(p.line.token)||heldPed.size()>=barLimit)return;
         heldPed.push_back(p);
         heldManager=manager;
     }
@@ -66,6 +66,10 @@ public:
         const bool overheadOnly=display.anchors[1].overheadOnly();
         if(!display.overheadAvailable())routing=nullptr;
         const auto blocksBar=[&](uint64_t token){return routing&&routing->blocksBar(token);};
+        // The tracker assigns head slots before the bar can claim its share.
+        const size_t headCount=routing?std::count_if(routing->slots.begin(),routing->slots.end(),
+                                                    [](const auto& slot){return slot.visible;}):0;
+        const size_t barLimit=pedLimit-headCount;
         if(overheadOnly)heldPed.clear();
         if(!native_.ready(events)){display.clearOverhead();return;}
         if(!native_.hasOwner()&&options.empty()&&heldPed.empty()&&!custom_.hasPedestrians()&&
@@ -77,15 +81,20 @@ public:
         if(labelManager!=s.manager){labels={};labelManager=s.manager;}
         if(heldManager&&heldManager!=s.manager)clearOutputs(events);
         if(native_.resetForManager(s.manager,events))clearOutputs(events);
-        auto confirmBar=[&](const Ticket& p){
-            if(!blocksBar(p.line.token))confirmPed(events.now(),p,s.manager);
-        };
-        custom_.observe(s.manager,confirmBar);
         // Head slots have their own current binding. A bar lease from an
         // earlier frame cannot reappear after that binding is hidden or lost.
-        std::erase_if(heldPed,[&](auto& p){
+        const auto expiredOrRouted=[&](const Ticket& p){
             return !display.enabled(1)||p.deadline<=events.now()||blocksBar(p.line.token);
-        });
+        };
+        if(headCount){
+            std::erase_if(heldPed,expiredOrRouted);
+            if(heldPed.size()>barLimit)heldPed.resize(barLimit);
+        }
+        auto confirmBar=[&](const Ticket& p){
+            if(!blocksBar(p.line.token))confirmPed(events.now(),p,s.manager,barLimit);
+        };
+        custom_.observe(s.manager,confirmBar);
+        std::erase_if(heldPed,expiredOrRouted);
         if(!native_.observe(s,events,[&](const std::vector<Ticket>& pedestrians){
             for(const auto& p:pedestrians)confirmBar(p);
         })){
@@ -175,7 +184,7 @@ public:
                 if(*admitting!=p->party){titleSkip("title_skip_party");continue;}
                 auto occupied=std::count_if(nextPed.begin(),nextPed.end(),
                     [&](const Ticket& q){return q.party==p->party;});
-                if(nextPed.size()>=pedLimit||size_t(occupied)>=partyLimit){
+                if(nextPed.size()>=barLimit||size_t(occupied)>=partyLimit){
                     if(!p->waiting)events.emit("npc_limit",c);
                     p->waiting=true;titleSkip("title_skip_npc_limit");continue;
                 }
@@ -231,15 +240,26 @@ public:
         // previous snapshot active: defer that token until the next retry.
         notifications_.syncNotifications(std::move(noticeRows),options,originals,events,
                                          [&](unsigned kind){return display.notification(kind);});
+        // An older HUD snapshot can retain omitted rows through their deadline.
+        // While heads occupy slots, retain only the bar rows admitted this tick.
+        std::array<uint64_t,pedLimit> barTokens{};
+        lc::overhead::Routing retention;
+        if(headCount){
+            size_t count=0;
+            for(const auto& p:nextPed)
+                if(!notifications_.presenting(p.line.token))barTokens[count++]=p.line.token;
+            retention.retainedBar=std::span(barTokens).first(count);
+        }
         custom_.publish(std::move(overlay),events.now(),originals,lyricsResolved,
-                        [&](uint64_t token){return notifications_.presenting(token);},std::move(overhead),routing);
+                        [&](uint64_t token){return notifications_.presenting(token);},std::move(overhead),
+                        headCount?&retention:routing);
         for(auto p:options)if(p->line.kind>=2&&notifications_.presenting(p->line.token))p->noticeSent=true;
         if(display.notification(1)){
             // Reserve the NPC slots for successfully dispatched toasts, even
             // if their source vanishes. Dispatch alone does not prove visibility.
             std::erase_if(nextPed,[&](const auto& p){return !notifications_.presenting(p.line.token);});
             const auto now=events.now();
-            for(const auto& p:nextPed)confirmPed(now,p,s.manager);
+            for(const auto& p:nextPed)confirmPed(now,p,s.manager,barLimit);
             nextPed.clear();
         }
         std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});

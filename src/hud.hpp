@@ -72,6 +72,7 @@ struct OverheadMotion {
     float x{},y{},vx{},vy{},sampleX{},sampleY{},viewport{},screen{};
 
     void sample(const auto& slot,float vw,float vh){
+        constexpr float deadZone=6.f,minSpeed=.12f,smoothingMs=100.f;
         const float sx=slot.sx*vw,sy=slot.sy*vh;
         const bool sameActor=token==slot.token&&generation==slot.generation&&poolId==slot.poolId;
         if(!sameActor)start=slot.observedMs;
@@ -81,13 +82,13 @@ struct OverheadMotion {
         if(!continuous){x=sx;y=sy;vx=vy=0;}
         else if(slot.observedMs!=at){
             const float dt=float(slot.observedMs-at);
-            const float dx=sx-sampleX,dy=sy-sampleY,speed=std::hypot(dx,dy)/dt;
+            const float dx=sx-sampleX,dy=sy-sampleY,distance=std::hypot(dx,dy),speed=distance/dt;
             // At most one viewport diagonal per second, including camera pans.
             const float cap=std::hypot(vw,vh)/1000.f;
-            const float gain=std::hypot(dx,dy)>=2.f?cap/std::max(cap,speed)/dt:0.f;
+            const float gain=distance>=deadZone&&speed>minSpeed?cap/std::max(cap,speed)/dt:0.f;
             vx=dx*gain;vy=dy*gain;
-            if(std::hypot(sx-x,sy-y)>=2.f){
-                const float alpha=1.f-std::exp(-dt/65.f);
+            if(std::hypot(sx-x,sy-y)>=deadZone){
+                const float alpha=1.f-std::exp(-dt/smoothingMs);
                 x+=(sx-x)*alpha;y+=(sy-y)*alpha;
             }
         }
@@ -96,8 +97,8 @@ struct OverheadMotion {
     }
     std::pair<float,float> predict(uint64_t now)const{
         const float ms=now>at?float(std::min(now-at,uint64_t{30})):0.f;
-        if(!ms)return {x,y};
-        return {std::clamp(x+vx*ms,0.f,viewport),std::clamp(y+vy*ms,0.f,screen)};
+        return {std::round(std::clamp(x+vx*ms,0.f,viewport)),
+                std::round(std::clamp(y+vy*ms,0.f,screen))};
     }
 };
 

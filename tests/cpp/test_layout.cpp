@@ -2556,7 +2556,7 @@ int main(){
         caption::Anchor style;
         style.scale=50;style.overheadScale=150;style.overheadDistance=10;style.widthBP=6000;
         vise_draw_api_v1 hud{};hud.viewport_width=3840;hud.viewport_height=2160;
-        OverheadMotion motion;motion.x=1920;motion.y=700;
+        OverheadMotion motion;motion.x=1920;motion.y=700;motion.viewport=3840;motion.screen=2160;
         caption::Line text{1,std::wstring(24,L'字')};
         std::vector<Box> drawn,occupied;
         auto tiled=api;tiled.ctx=&drawn;
@@ -2614,20 +2614,50 @@ int main(){
         lc::overhead::SlotSnapshot slot{1,1,1000,1,1,.3f,.3f,800,true};
         motion.sample(slot,1000,800);
         assert(!motion.vx&&!motion.vy&&motion.predict(1030).first==motion.x);
-        slot.observedMs=1020;slot.sx+=.001f;
+        slot.observedMs=1020;slot.sx=.305f;
         motion.sample(slot,1000,800);
         assert(!motion.vx&&!motion.vy&&motion.x==300.f);
-        slot.observedMs=1040;slot.sx+=.05f;slot.sy+=.01f;
+        slot.observedMs=1120;slot.sx=.316f;
+        motion.sample(slot,1000,800);
+        assert(!motion.vx&&!motion.vy); // 11 px in 100 ms
+        assert(std::abs(motion.x-(300.f+16.f*(1.f-std::exp(-1.f))))<.001f);
+        const auto still=motion.predict(1120);
+        assert(still.first==310.f&&still.second==240.f&&motion.predict(1150)==still);
+        slot.observedMs=1140;slot.sx=.366f;slot.sy=.31f;
         motion.sample(slot,1000,800);
         assert(motion.vx>0&&motion.vy>0&&std::hypot(motion.vx,motion.vy)<=1.281f);
-        assert(motion.predict(1050).first>motion.x&&motion.predict(1070)==motion.predict(1100));
-        ++slot.motionEpoch;slot.observedMs=1060;slot.sx=.37f;
+        const auto ahead=motion.predict(1170);
+        assert(ahead.first==std::round(motion.x+30.f*motion.vx)&&
+               ahead.second==std::round(motion.y+30.f*motion.vy)&&
+               ahead.first>motion.predict(1150).first&&ahead==motion.predict(1200));
+        slot.observedMs=1160;
+        motion.sample(slot,1000,800);
+        assert(!motion.vx&&!motion.vy&&motion.predict(1160)==motion.predict(1190));
+        ++slot.motionEpoch;slot.observedMs=1180;slot.sx=.37f;
         motion.sample(slot,1000,800);
         assert(!motion.vx&&!motion.vy&&motion.x==370.f);
-        slot.observedMs=1080;slot.sx=.9f;
+        slot.observedMs=1200;slot.sx=.9f;
         motion.sample(slot,1000,800);
         assert(!motion.vx&&!motion.vy&&motion.x==900.f);
-        std::cout<<"PASS T05 2px dead zone, capped 30ms prediction and jump resets\n";
+        OverheadMotion boundary;
+        slot.observedMs=1250;slot.sx=0.f;slot.sy=0.f;
+        boundary.sample(slot,1000,800);
+        slot.observedMs=1300;slot.sx=.006f;
+        boundary.sample(slot,1000,800);
+        assert(boundary.x>0.f&&boundary.vx==0.f); // Exactly 6 px and 120 px/s.
+        for(const auto [sx,sy]:{std::pair{-.10f,.4f},{1.10f,.4f},{.3f,-.05f},{.3f,1.08f}}){
+            OverheadMotion edge;
+            slot.sx=sx;slot.sy=sy;
+            edge.sample(slot,1000,800);
+            const auto [x,y]=edge.predict(slot.observedMs);
+            const auto box=overheadBox(x,y,100,40,1000,800,{});
+            assert(box);
+            if(sx<0)assert(box->x==6.f);
+            if(sx>1)assert(box->x+box->w==994.f);
+            if(sy<0)assert(box->y==6.f);
+            if(sy>1)assert(box->y==std::floor(800.f*.86f-40.f-6.f));
+        }
+        std::cout<<"PASS T05 6px dead zone, 100ms smoothing, speed gate, rounded 30ms prediction and edge placement\n";
     }
     assert(foregroundHits&&clipHits&&packetHits&&failedLowCalls>=2);
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";
