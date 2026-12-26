@@ -9,13 +9,13 @@ namespace menu {
 using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
     Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner,Speaker,
-    FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity};
+    FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity,MusicNotes};
 enum class Page {Hidden,Levels,Editor,Tools,Recording};
 struct Model {
     Page page{};
     int selected{};
     bool testing{},capturing{},recording{},mouse{},canUndo{},canRedo{};
-    bool showSpeaker{true},showTitle{true},hasOriginals{};
+    bool showSpeaker{true},showTitle{true},showNotes{true},hasOriginals{};
     std::array<int,4> threshold{},level{};
     std::array<bool,4> categories{},filtered{};
     int filterCount()const{return int(std::count(filtered.begin(),filtered.end(),true));}
@@ -48,7 +48,8 @@ struct Model {
                 return true;
             case Page::Editor:
                 return selected==other.selected&&style==other.style&&fontLabel==other.fontLabel&&
-                       canUndo==other.canUndo&&canRedo==other.canRedo&&hasOriginals==other.hasOriginals;
+                       canUndo==other.canUndo&&canRedo==other.canRedo&&hasOriginals==other.hasOriginals&&
+                       (selected!=3||showNotes==other.showNotes);
             case Page::Hidden: // The display skips Hidden; Painter would use the Tools fallback.
             case Page::Tools:
                 return recording==other.recording&&capturing==other.capturing&&diagnostics==other.diagnostics;
@@ -247,6 +248,7 @@ struct Painter {
             if(m.canRedo)button(86,540,64,L"重做",Action::Redo);
             else text(86,540,64,34,L"重做",muted,15,1);
             button(156,540,94,L"重置本类",Action::Reset);
+            if(m.selected==3)button(258,540,132,m.showNotes?L"歌词音符  开":L"歌词音符  关",Action::MusicNotes,3,m.showNotes);
             button(398,540,68,L"取消",Action::Cancel);
             button(472,540,112,L"保存布局",Action::Save,0,true);
         }else if(m.page==Page::Levels){

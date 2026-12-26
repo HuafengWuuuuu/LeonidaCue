@@ -11,6 +11,7 @@ namespace caption {
 struct DisplayConfig {
     Layout anchors=caption::defaults; // script thread only
     bool showSpeaker=true,showTitle=true;
+    bool showNotes=true;
     std::array<bool,4> categories{true,true,true,true};
     std::array<bool,3> labels{true,true,true};
     bool enabled(unsigned kind)const{return kind<categories.size()&&categories[kind];}
@@ -37,6 +38,7 @@ struct DisplayConfig {
         }
         text+=L"FontSlots=custom9\r\n";
         text+=showTitle?L"MusicTitle=1\r\n":L"MusicTitle=0\r\n";
+        text+=showNotes?L"MusicNotes=1\r\n":L"MusicNotes=0\r\n";
         text+=L"ShowSpeaker=";
         text+=showSpeaker?L"1\r\n":L"0\r\n";
         return writeConfig(path,text);
@@ -59,6 +61,7 @@ protected:
     void readConfig(const Fonts& fonts){
         const auto& file=path;
         showTitle=GetPrivateProfileIntW(L"Display",L"MusicTitle",1,file.c_str())!=0;
+        showNotes=GetPrivateProfileIntW(L"Display",L"MusicNotes",1,file.c_str())!=0;
         for(int i=0;i<4;i++){
             wchar_t value[20]{};
             std::wstring name(names[i]);

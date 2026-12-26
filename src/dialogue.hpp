@@ -163,7 +163,7 @@ public:
             if(line.kind==3){
                 const bool titleHit=display.hasSongTitle(line.track);
                 events.emit("title_reached",line,display.titleTableLoaded()?1:0,titleHit?1:0);
-                const auto before=line.text.size();
+                const auto before=display.showNotes?line.text.size():caption::withoutMusicNotes(line.text).size();
                 line.text=display.songText(line);
                 if(display.titleTableLoaded()){
                     const bool applied=line.text.size()!=before;
