@@ -1,4 +1,4 @@
-Leonida Cue 0.8.60 · Manual installation
+Leonida Cue 0.8.70 · Manual installation
 
 Requires VISE 0.7.1 or later with the Luau plugin.
 Close the game and launcher first. In File Explorer, enable View → Show →
