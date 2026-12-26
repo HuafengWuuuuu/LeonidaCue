@@ -333,9 +333,12 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     P nextRange{},nextGroupId{};
     // Same handle lookup used by the game's speech-context native (1.0.2.1).
     // Run only on the script tick. No new hook and no guessed voice/position join.
+#ifdef LC_TEST
+    static inline P(*testResolvePed)(P,const Handle&){};
+#endif
     static P resolvePed(P image,const Handle& handle){
 #ifdef LC_TEST
-        return 0;
+        return testResolvePed?testResolvePed(image,handle):0;
 #else
         using Lookup=P(*)(const Handle*);
         __try{return reinterpret_cast<Lookup>(image+0x4372d0)(&handle);}
@@ -343,7 +346,9 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
 #endif
     }
     bool lookupChecked{},lookupReady{};
-    bool nearbyActors(Handle player,P start,auto& snap,std::vector<spatial::Member>& active){
+    bool nearbyActors(Handle player,P start,auto& snap,
+                      const std::vector<std::pair<U,Source*>>& unlinked,
+                      std::vector<spatial::Member>& active){
         if(!snap.ready||!snap.player.valid()||us()-start>=3000)return false;
         if(!lookupChecked){
             lookupChecked=true;
@@ -364,12 +369,23 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         for(size_t i=0;i<count;++i){
             if(us()-start>=3000)return false;
             auto h=peds[i];
-            if(!h.a||h==player||one(0xd1f0e9882bd42914ull,{h.a,h.b})!=1||
-               one(0xd225b15a307e896eull,{h.a,h.b})!=1||
-               one(0xa05c61368d6f8dcaull,{h.a,h.b})!=1)continue;
+            auto prior=peds.begin()+i;
+            if(!h.a||h==player||std::find(peds.begin(),prior,h)!=prior)continue;
             P ped=resolvePed(base,h);
             spatial::Member speaker{};
-            if(snap.participant(ped,speaker)&&resolvePed(base,h)==ped)active.push_back(speaker);
+            // Scan every handle for competitors on the target slot. Bank and
+            // ordinal are checked by independent() after it checks uniqueness.
+            if(!snap.participant(ped,speaker)||
+               std::none_of(unlinked.begin(),unlinked.end(),[&](const auto& source){
+                   return source.first==speaker.link.node;
+               }))continue;
+            if(us()-start>=3000)return false;
+            if(one(0xd1f0e9882bd42914ull,{h.a,h.b})!=1||us()-start>=3000||
+               one(0xd225b15a307e896eull,{h.a,h.b})!=1||us()-start>=3000||
+               one(0xa05c61368d6f8dcaull,{h.a,h.b})!=1)continue;
+            spatial::Member verified{};
+            if(snap.participant(ped,verified)&&verified==speaker&&us()-start<3000&&resolvePed(base,h)==ped)
+                active.push_back(verified);
         }
         return us()-start<3000;
     }
@@ -464,7 +480,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         // Extra identity work is last so it cannot crowd out any
         // conversation matches. Unlinked speakers remain ungrouped.
         std::vector<spatial::Member> active;
-        if(!unlinked.empty()&&nearbyActors(player,start,snap,active)){
+        if(!unlinked.empty()&&nearbyActors(player,start,snap,unlinked,active)){
             for(auto [node,source]:unlinked){
                 source->ticket.actor=snap.independent(active,node,source->prev.id);
                 if(source->ticket.actor){

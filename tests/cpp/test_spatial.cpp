@@ -321,6 +321,163 @@ static void distanceGate(){
     level::running=false;
     std::cout<<"PASS distance curve, sole speaker, group and receiver binding, stale data, near/far and release\n";
 }
+static void checkIndependentCrowd(P image,P manager,P entities,P flags,P raw,Identity id){
+    struct Crowd {
+        P header[5]{0,0,128};
+        std::array<Handle,128> peds{};
+    } crowd;
+    static_assert(offsetof(Crowd,peds)==40);
+    struct Native {
+        Crowd* crowd{};
+        std::array<P,128> resolved{};
+        std::array<bool,128> speaking{};
+        std::array<std::array<U,3>,128> calls{};
+        U lists{},lookups{};
+        P changeAddress{},changeGeneration{},changeSpeech{};
+        bool expire{};
+    } native{&crowd};
+    for(U i=0;i<crowd.peds.size();++i){
+        crowd.peds[i]={P(i)+2,23};
+        native.resolved[i]=entities+i*0x200;
+        put(flags,4*i,0x40001u);
+    }
+    for(U index:{1u,2u,3u,4u})native.speaking[index]=true;
+    put(manager+0x14d0,8,0u);
+    put(manager+0x14d0+15*0x420,8,0u);
+    vise_host_api_v1 api{};
+    api.ctx=&native;
+    api.invoke_native=[](void* ctx,P hash,vise_native_ctx_v1* c)->vise_status_t{
+        auto& n=*static_cast<Native*>(ctx);
+        c->return_count=1;
+        if(hash==0x6c660bb25792a0f9ull){
+            c->return_count=2;c->returns[0]=bits(31.f);c->returns[1]=0;
+        }else if(hash==0x8173b594dc070a03ull){
+            ++n.lists;
+            put(c->args[2],0,P(n.crowd));
+        }else{
+            assert(c->args[0]>=2&&c->args[0]<130&&c->args[1]==23);
+            U index=U(c->args[0]-2);
+            if(hash==0xd1f0e9882bd42914ull){
+                ++n.calls[index][0];c->returns[0]=1;
+            }else if(hash==0xd225b15a307e896eull){
+                ++n.calls[index][1];c->returns[0]=1;
+            }else{
+                assert(hash==0xa05c61368d6f8dcaull);
+                ++n.calls[index][2];c->returns[0]=n.speaking[index];
+                if(index==2){
+                    if(n.changeAddress)n.resolved[index]=n.changeAddress;
+                    if(n.changeGeneration)put(n.changeGeneration,0,0x60001u);
+                    if(n.changeSpeech)put(n.changeSpeech,0,H(3));
+                    if(n.expire)Sleep(5);
+                }
+            }
+        }
+        return VISE_OK;
+    };
+    Live::testResolvePed=[](P,const Handle& handle)->P{
+        auto& n=*static_cast<Native*>(liveHost()->ctx);
+        assert(handle.a>=2&&handle.a<130&&handle.b==23);
+        ++n.lookups;
+        return n.resolved[size_t(handle.a-2)];
+    };
+    spatial_test::setHost(&api);
+    Live live;live.base=image;live.trace.now=100;
+    constexpr std::array<B,22> lookupSignature={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,
+        0x53,0x48,0x83,0xec,0x38,0x48,0x83,0x39,0,0x0f,0x84,0x3f,1,0};
+    put(image,0x4372d0,lookupSignature);
+    std::vector<Live::Ticket*> options;
+    auto add=[&](U slot,Identity identity){
+        auto& source=live.states[slot];
+        source.prev.id=identity;
+        source.ticket.line.kind=1;source.ticket.line.token=70+slot;
+        source.ticket.observation={95,70+slot,4};
+        options.push_back(&source.ticket);
+    };
+    add(2,id);
+    bool exactCounts=true,fullCoverage=true;
+    auto check=[&](const char* scenario,std::initializer_list<P> expected,
+                    std::initializer_list<U> candidates,U firstDistance=NA){
+        native.calls={};native.lists=native.lookups=0;
+        for(auto& [slot,source]:live.states)source.monitor=live.trace.now;
+        live.observeSpatial({1,0},options);
+        U calls=0,wanted=0;
+        for(U index=0;index<native.calls.size();++index){
+            bool target=std::find(candidates.begin(),candidates.end(),index)!=candidates.end();
+            for(U n:native.calls[index]){
+                calls+=n;wanted+=target;
+                exactCounts&=n==U(target);
+            }
+        }
+        std::cout<<"CROWD "<<scenario<<" state_queries="<<calls<<" expected="<<wanted
+                 <<" list_queries="<<native.lists<<" handle_lookups="<<native.lookups<<std::endl;
+        assert(native.lists==1&&options.size()==expected.size());
+        size_t i=0;
+        for(P actor:expected){
+            const auto& ticket=*options[i++];
+            const auto& observation=ticket.observation;
+            const auto location=observation.location();
+            assert(ticket.actor==actor&&observation.token()==ticket.line.token&&
+                   observation.generation()==4&&observation.observedMs()==95);
+            assert(bool(location)==bool(actor));
+            if(actor)assert(location->observedMs()==live.trace.now&&location->entityHandle()==actor-1&&
+                             location->entityGeneration()==((actor-1)>>17)&&
+                             location->distanceCm()==(i==1?firstDistance:NA));
+        }
+        live.trace.now+=125;
+    };
+    check("first",{0x40003},{2});
+    fullCoverage&=native.lookups==129;
+    check("refresh",{0x40003},{2});
+    fullCoverage&=native.lookups==129;
+    put(raw+0x800,0x126,H(2));
+    check("new-same-slot-competitor",{0},{2,4});
+    put(raw+0x800,0x108,0x10004u);
+    check("competitor-different-bank",{0},{2,4});
+    put(raw+0x800,0x108,0x10002u);
+    native.speaking[2]=false;
+    check("stopped-and-replaced",{0x40005},{2,4});
+    native.resolved[2]=0;
+    put(flags,16,0x60001u);
+    check("replacement-new-generation",{0x60005},{4});
+    native.resolved[4]=0;
+    check("lost",{0},{});
+    native.resolved[2]=entities+0x400;native.speaking[2]=true;
+    native.resolved[4]=entities+0x800;
+    put(raw+0x800,0x126,H(4));
+    id.node+=0x200;add(3,id);
+    check("two-targets",{0x40003,0x40004},{2,3});
+    put(raw+0x800,0x126,H(2));
+    check("conflict-and-independent",{0,0x40004},{2,3,4});
+    assert(exactCounts);
+    assert(fullCoverage);
+
+    put(raw+0x800,0x126,H(4));
+    crowd.peds[125]=crowd.peds[2];crowd.peds[126]={1,0};crowd.peds[127]={};
+    check("duplicate-player-invalid",{0x40003,0x40004},{2,3});
+    assert(native.lookups==127);
+    native.changeAddress=entities+0x800;
+    check("handle-replaced-during-query",{0,0x40004},{2,3});
+    native.changeAddress=0;native.resolved[2]=entities+0x400;
+    native.changeGeneration=flags+8;
+    check("generation-changed-during-query",{0,0x40004},{2,3});
+    native.changeGeneration=0;put(flags,8,0x40001u);
+    native.changeSpeech=raw+0x400+0x126;
+    check("speech-changed-during-query",{0,0x40004},{2,3});
+    native.changeSpeech=0;put(raw+0x400,0x126,H(2));
+    native.expire=true;
+    check("budget-exhausted",{0,0},{2});
+    native.expire=false;
+    put(manager+0x14d0,8,3u);
+    check("joined-conversation",{0x40003,0x40004},{3},500);
+    assert(live.grouped(live.states.at(2)));
+    put(manager+0x14d0,8,0u);
+    native.resolved[2]=0;put(raw+0x800,0x126,H(2));
+    check("left-conversation-new-actor",{0x60005,0x40004},{3,4});
+    assert(!live.grouped(live.states.at(2)));
+    assert(exactCounts);
+    Live::testResolvePed=nullptr;
+    spatial_test::setHost(nullptr);
+}
 int main(){
     distanceGate();
     checkSoloRows();checkNearest();checkTurnTaking();checkConversationGap();
@@ -505,6 +662,7 @@ int main(){
     assert(fread(lines,1,sizeof(lines)-1,live.trace.f)==written);
     assert(strstr(lines,"npc_unique\t77\t1")&&strstr(lines,"range_lead\t78\t3"));
     spatial_test::setHost(nullptr);
+    checkIndependentCrowd(b,root,entities,flags,raw,id);
     VirtualFree((void*)b,0,MEM_RELEASE);
     std::cout<<"PASS native party join, stale handles, conflict, receiver selection and unknown positions\n";
 }
