@@ -2,196 +2,76 @@
 
 **简体中文** · [English](README.en.md)
 
-为《Grand Theft Auto VI》补充简体中文字幕，让你在自由探索雷奥奈达州时，也能看懂街边的闲聊、警察的无线电通讯、电台节目以及歌曲里的歌词。
-
-按 `=` 打开设置，为四类字幕分别选择**原生字幕、原生通知或自定义布局**。自定义布局还支持双语字幕和滚动歌词。
+为《Grand Theft Auto VI》的路人对话、警务语音、电台节目和歌曲歌词补充简体中文字幕。每类都可选择**原生字幕、原生通知或自定义**，自定义支持双语字幕和滚动歌词。
 
 [**下载安装器**](https://github.com/HuafengWuuuuu/LeonidaCue/releases) · [反馈问题](https://github.com/HuafengWuuuuu/LeonidaCue/issues) · [字幕库项目](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations)
 
-![电台歌曲与中文字幕效果，歌名和歌词显示在画面右侧](docs/screenshots/radio-lyrics-latest.webp)
+![白昼街景中同时显示警务无线电字幕和双语滚动歌词](docs/screenshots/radio-lyrics-latest.webp)
 
-## 字幕显示规则
+## 字幕类别
 
-四类字幕独立判断，可以同时显示。
+四类字幕独立筛选，可以同时显示。
 
-| 字幕类别 | 同时显示数量 | 显示规则 |
-|---|---|---|
-| 路人对话 | 最多 6 条 | 当前对话组最多 3 条，保留上一组尚未结束的对白 |
-| 警务语音 | 支持多条 | 独立判断每条符合条件的警务语音，无单独固定条数上限 |
-| 电台节目 | 最多 1 条 | 多个节目同时播放时，优先选择距离较近、声音较清晰的节目 |
-| 歌曲歌词 | 最多 1 首 | 跟随当前歌曲进度，滚动歌词可预告下一句 |
+| 类别 | 显示规则 |
+|---|---|
+| 路人对话 | 优先显示附近的对话组。支持头顶字幕，与常规字幕栏共用最多 6 条的槽位，三种显示模式均可开启。 |
+| 警务语音 | 逐条判断无线电和其他警务语音，符合条件的多条语音可同时显示。 |
+| 电台节目 | 同时显示一路节目，优先选择距离较近、声音较清晰的音源。 |
+| 歌曲歌词 | 跟随一首歌的播放进度，自定义模式可滚动显示并预告下一句。 |
 
-### 路人对话
-
-优先显示附近一组路人的对白，短暂停顿时会等待同组的人接话。无法分组时，最多同时显示 3 名路人的对白。走近另一组时，上一组已显示的台词可保留到原句结束。
-
-### 电台与歌曲
-
-电台节目和歌曲分别选择音源，因此可以同时显示不同电台的新闻和歌词。短暂的音量变化不会立即切换音源。当前内容结束、持续过轻或另一音源持续明显更近时，才会重新选择。
-
-![驾车时电台节目和歌词同时显示，电台名称用蓝色标出，歌词带有音符标记](docs/screenshots/radio-and-lyrics.webp)
-
-> 上述数量按独立字幕计算，长句自动换行仍算一条。实际可见条数还取决于游戏字幕或通知区的可用空间、音源状态、文字长度及去重规则。
+![路人头顶显示无背景对白字幕，画面同时显示双语歌词](docs/screenshots/overhead-subtitles-latest.webp)
 
 ## 安装
 
-### 第一步　安装 VISE 前置
+### 1. VISE 前置
 
-> 需要 **VISE 0.7.1 及以上版本**。已安装符合要求的 VISE 和 Luau 插件可直接跳到第二步。
+需要 **VISE 0.7.1 或更新版本**及其 Luau 插件。已装好前置可直接进入第二步。否则从 [VISE Releases](https://github.com/letilav0/VISE/releases/latest) 下载 Windows x64 Runner Bundle，完整解压后运行 `Install-VISE.cmd`，选择 **Install / Update VISE** 并按提示选择启动器目录。
 
-1. 前往 [VISE Releases](https://github.com/letilav0/VISE/releases/latest) 下载 `VISE-Runner-Bundle-*-windows-x64.zip`。
-2. 完整解压，双击运行 `Install-VISE.cmd`。
-3. 输入 `1`，选择 **Install / Update VISE**。
-4. 根据提示选择对应的启动器目录，完成安装。
+### 2. 安装器
 
-完整包包含 Luau 插件。VODKA 选择 `vodka.exe` 所在目录，LARP 选择含 `larp.exe` 的 `bin` 目录。安装后应能看到 `vise_core.dll`、`plugins` 和 `profiles`。
+1. 退出游戏和启动器。从 [Releases](https://github.com/HuafengWuuuuu/LeonidaCue/releases) 下载并运行 `LeonidaInstaller.exe`。
+2. 确认自动识别的 VISE 目录。也可将实际使用的 `vise_core.dll` 拖入安装器。
+3. 可通过「新增」导入最多 8 款自定义 `.ttf` 或 `.ttc` 字体，随后在字体下拉列表中选择并预览。面板快捷键默认为主键盘的 `=`，点击按键即可修改。
+4. 点击「立即安装」或「更新 / 修复」。
 
-如果按键后面板没有出现，请在 `vise.log` 中搜索 `Leonida Cue: overlay_draw unavailable`。这条提示表示 VISE 没有提供绘制面板的 HUD 接口，插件会保留游戏输入。VISE 0.9.5 的 `frame_gen_compat = safe` 等模式会关闭这个接口。请先核对 VISE 的叠加层设置和启动日志。打开本插件的面板无需先按 Insert。
+![安装器窗口，包含 VISE 路径、字体下拉预览和面板快捷键](docs/screenshots/installer-latest.webp)
 
-### 第二步　安装 Leonida Cue Native
-
-1. 退出游戏和启动器。
-2. 前往 [Releases](https://github.com/HuafengWuuuuu/LeonidaCue/releases/latest) 下载 `LeonidaInstaller.exe`。
-3. 双击运行安装器，确认自动识别的安装位置。
-4. 默认快捷键是主键盘上的 `=`。如需改键，点击「面板快捷键」右侧的按键，直接按下单键或组合键（如 `F11`、`Ctrl+F11`、`Alt+M`）。按 Esc 取消录入，点击「恢复默认」改回 `=`。
-5. 点击「安装」或「更新或修复」保存，确认完成提示中显示的快捷键。
-
-安装器根据 `vise_core.dll` 定位目录，也可以把该文件拖入窗口。请确认选中了实际使用的 VISE，并在启动前核对版本、Luau 插件和游戏配置。
-
-### 手动安装
-
-如果安装器无法运行，也可以使用 Releases 中的手动安装包。解压后先看根目录的[手动安装说明.txt](docs/manual-install.txt)，其中包含字幕库位置、快捷键和自定义字体教程。
-
-1. 退出游戏和启动器。
-2. 解压 `LeonidaCue-*-manual.zip`。
-3. 将解压后的 `plugins/LeonidaAudioBridge.asi`、`plugins/LeonidaCue` 和 `scripts/diagnostic.luau` 复制到 VISE 目录中对应的 `plugins` 和 `scripts` 文件夹。
-4. 确认 `plugins/LeonidaCue` 中包含 `catalog.bin`、`catalog.version`、`song-titles.tsv` 和 `fonts/NotoSansSC-Regular.otf`。
-
-手动升级前先备份 Mod，保留 `LeonidaCue.ini`、`Display.ini`、`Levels.ini` 和 `fonts/Custom1.ttf` 至 `Custom8.ttf`。请成对更新 `catalog.bin` 和 `catalog.version`。
+**手动安装**可下载同一发布页的 `LeonidaCue-*-manual.zip`，解压后按[手动安装说明](docs/manual-install.txt)将文件复制到 VISE 对应的 `plugins` 和 `scripts` 目录。
 
 ## 游戏内设置
 
-按主键盘上的 `=` 或自定义快捷键开关设置面板。使用组合键时先按住修饰键，再按主键。
+按 `=` 或自定义快捷键打开设置面板。在左侧选择类别，再在顶部选择显示方式。
 
-在 LMB 中，若字幕面板提示「已让出鼠标」，请先关闭启动器的设置界面。确认游戏视角已恢复后再操作字幕面板。也可以按字幕快捷键关闭面板。切换页面时请松开鼠标，再点击新页面上的按钮。
+- **内容与过滤**可按类别开关字幕、调节轻声过滤、设置说话人或歌名。路人页可选「头顶+原栏」或「仅头顶」，音乐页可在自定义模式开启滚动歌词。
+- **外观与布局**可调整自定义字幕的位置、字体和背景，并切换「仅中文」或「中文与原文」。完成后点击「保存」。
+- **通用**集中控制轻声过滤、全局显示说话人和自定义字幕平滑动效。
 
-![字幕设置面板，可分别调整四类字幕的阈值和显示开关](docs/screenshots/settings-panel-latest.webp)
-
-### 字幕显示方式
-
-1. 点击「编辑字幕布局」，选择要调整的类别。
-2. 选择「原生字幕」「原生通知」或「自定义」。可以逐类设置，互不影响。
-3. 点击「保存布局」。
-
-| 显示方式 | 显示效果 | 适合的场景 |
-|---|---|---|
-| 原生字幕 | 沿用游戏自带的字幕样式和位置 | 想让路人对白和原版字幕风格一致 |
-| 原生通知 | 使用游戏通知区和默认通知颜色 | 想把警频或电台节目与对白分开看 |
-| 自定义 | 可调整位置、宽度、字号、颜色和背景 | 分区显示、双语字幕或滚动歌词 |
-
-![字幕布局编辑器，支持对齐、字号、字体和颜色预览](docs/screenshots/layout-editor-latest.webp)
-
-### 自定义字幕
-
-- **双语字幕**　路人对白、警频、电台节目和歌词都可单独设置。选「自定义」，把「仅中文」切换为「中文与原文」，再点「保存布局」。中文在上，原文在下。原生字幕和原生通知仅显示中文。
-- **位置和宽度**　拖动框内移动，拖动四角调字号，拖动左右边缘调整行宽，长句会自动换行。打开「自动宽度」恢复按内容调整。「水平居中」保留原来的高度。
-- **样式**　文字不透明度和背景强度可分开调。编辑时可撤销和重做。播放时字幕会尽量错开，不改变保存的位置。
-
-### 歌名和滚动歌词
-
-- **歌名**　「音乐」一行的「歌名」默认开启。原生字幕把歌名放在说话人位置，原生通知和自定义字幕把歌名单列在歌词上方。缺少歌名时仍显示歌词。
-- **滚动歌词**　仅在「音乐」的自定义布局中可用，默认关闭。开启后，间奏保留当前句、下句和已开启的歌名。换句时下句上移，旧句淡出。下句字号和不透明度可单独调节，双语同步滚动。末句可保留到曲目结束，切歌、换台或停播时清除。
-
-### 字体
-
-默认字体为 Noto Sans SC。可分别预览字体、字重、正文颜色和描边。「样式应用到全部」只复制这四项，保留各类的位置、字号和显示方式。
-
-在安装器中点击「导入字体」，选择最多 8 款 TTF 或 TTC 字体，再安装或更新。字体只保存在 `plugins/LeonidaCue/fonts`，卸载时保留。
-
-### 说话人显示
-
-在设置面板中，点击路人、警务或电台旁的「说话人」按钮，单独设置该类字幕是否显示说话人。底部的「全局说话人」按钮可以统一开关。设置会自动保存，对三种显示方式同时生效。
-
-关闭后，Mod 添加的路人编号、警务称呼和电台名称会隐藏，保留台词正文。歌词和游戏自带的字幕不受影响。
-
-### 轻声过滤
-
-- **向左拖，字幕更多。** 听得到轻声对白却经常看不到字幕时，试着把「路人」滑杆往左拖。
-- **向右拖，字幕更少。** 远处的声音也频繁出字幕时，把对应滑杆往右拖。
-
-每类单独调整，松手自动保存。选中一行再点「重置本类」可恢复该类的默认位置。「声音太小」表示音量低于滑杆设定，「音量达标」表示达到设定。字幕还需匹配到对应内容。「未测到音量」表示暂时没有音量数据，「当前静音」表示测到静音。
-
-顶部「轻声过滤」控制四类声音的筛选。「部分开启」表示只有部分行在过滤，点一下即可全部开启。标为「过滤已关」的行会保留滑杆位置，重新开启后生效。每行的「字幕」开关单独决定是否显示该类字幕。
-
-对于能够获取距离信息的音源，Mod 还会根据实际距离动态调整显示条件。
-
-响度判断依据游戏内部的音量数据，调整 Windows 系统音量不会改变字幕过滤结果。
+![游戏内半透明字幕设置面板](docs/screenshots/settings-panel-latest.webp)
 
 ## 更新、卸载与回滚
 
-退出游戏和启动器后，打开安装器点击「检查更新」。确认下载后，安装器会校验大小和 SHA-256 并重启。选好 VISE 目录，再点「更新或修复」。离线时可用本地安装器安装或回滚。
-
-| 操作 | 说明 |
-|---|---|
-| 更新或修复 | 更新 Mod，修复缺失或损坏的资源，保留个人设置 |
-| 卸载 | 移除 Mod、字幕资源及映射表，保留个人设置和诊断数据 |
-| 回滚 | 恢复至上一次安装、更新或卸载之前的状态 |
-
-安装器会在启动器目录下的 `.leonida-install` 中保留回滚所需的备份文件。
-
-## 工作原理
-
-Mod 通过 VISE 读取游戏中的音频和播放进度，在内置映射表中查找对应台词，再结合音量和距离选择要显示的字幕。
+退出游戏和启动器后运行安装器。「更新 / 修复」会保留个人设置，「卸载」移除 Mod 和字幕资源并保留设置，「回滚备份」恢复上一次安装、更新或卸载前的状态。更新时可从发布页重新下载安装器。
 
 ## 常见问题
 
-### 为什么有些声音没有字幕？
+- **为什么有些声音没有字幕？** 可能尚未收录、未匹配、低于过滤阈值，或游戏原生字幕优先显示。可在「内容与过滤」中把该类滑杆向左拖，降低门槛。
+- **面板打不开或没有字幕怎么办？** 检查 VISE、Luau 和所选安装目录。如果 `vise.log` 中出现 `Leonida Cue: overlay_draw unavailable`，检查 VISE 的叠加层设置。面板能打开时可查看字幕库和映射表状态，必要时运行「更新 / 修复」。
+- **需要另下字幕库吗？** 安装器和手动包都内置双语字幕库。
 
-可能是当前音频尚未被字幕库收录、无法准确对应字幕资源、音量低于显示阈值，或受到游戏原生字幕优先级的影响。
-
-### 为什么附近有很多人说话，却只显示一部分？
-
-Mod 会优先选择附近的对话组，避免多个无关对话同时占满屏幕。可以在设置面板中把「路人」滑杆稍微往左拖。
-
-### 为什么偶尔会出现听不清的声音对应的字幕？
-
-游戏内部的音源音量与实际听感可能存在差异。例如，车辆、爆炸或其他环境声音可能遮盖正在播放的对白。可以根据个人习惯调整响度阈值。
-
-### 进入游戏后没有字幕怎么办？
-
-1. 按 `=` 或自定义快捷键，确认设置面板能够正常打开。
-2. 检查字幕资源和映射表状态。
-3. 确认游戏版本及前置插件符合要求。
-4. 退出游戏，重新运行安装器并选择「更新或修复」。
-
-### 需要另下字幕库吗？
-
-安装器和手动包使用同一份字幕库，中文与原文保存在同一个 `catalog.bin` 里。旧版中文库、缺少原文或两行相同时，只显示中文。
-
-## 隐私与数据
-
-字幕匹配和显示均在本机完成。诊断采集由「测试模式」控制，默认关闭。
+字幕匹配和显示在本机完成，测试模式的诊断采集默认关闭。
 
 ## 鸣谢
 
-特别感谢以下项目及所有参与汉化和开发的贡献者。
-
-- [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.3.0) — 提供 v1.3.0 简体中文译文、时间轴和曲目资料。
-- [VISE](https://github.com/letilav0/VISE) — 提供插件运行环境、游戏原生接口及界面绘制支持。
-- [MinHook](https://github.com/TsudaKageyu/minhook) — 提供游戏内部音频处理观察所需的底层支持。
-- [Google Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC) — 提供默认字幕字体。
+- [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.4.0) — 提供 v1.4.0 的简体中文译文、原文和时间轴。
+- [LeonidaSub](https://github.com/Rakanrkk/LeonidaSub) — 本项目在字幕展示与路人头顶字幕等功能实现中参考了该项目的相关思路。
+- [VISE](https://github.com/letilav0/VISE) 提供插件运行环境和绘制接口。
+- [MinHook](https://github.com/TsudaKageyu/minhook) 提供观察游戏音频处理的底层支持。
+- [Google Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC) 是默认字幕字体。
 
 ## 开发与贡献
 
-欢迎提交问题反馈、功能建议和代码贡献。
-
-- [构建与测试指南](docs/BUILD.md)
-- [贡献指南](CONTRIBUTING.md)
-- [行为准则](CODE_OF_CONDUCT.md)
-- [安全问题报告](SECURITY.md)
+[构建与测试指南](docs/BUILD.md) · [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全问题报告](SECURITY.md)
 
 ## 开源协议
 
-本项目源代码和文档采用 [MIT License](LICENSE) 发布。
-
-第三方依赖、字幕译文、游戏文件及启动器遵循各自的许可协议，详见[第三方声明](THIRD_PARTY_NOTICES.md)及[字幕库许可](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.3.0/LICENSE-TRANSLATIONS.md)。
+本项目源代码和文档采用 [MIT License](LICENSE)。第三方依赖和字幕译文等遵循各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)及[字幕库许可](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.4.0/LICENSE-TRANSLATIONS.md)。
