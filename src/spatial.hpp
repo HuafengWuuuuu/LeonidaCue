@@ -90,22 +90,34 @@ template<class Reader> struct Snapshot {
         P t{},desc{},items{},size{},obj{},vt{},extension{},links{},storage{},array{},bits{};
         U step{},nbytes{},required{},state{};
         H idx{},count{};B enabled{};
-        if((key&0x3e0000)!=0x60000||!rd(base+0xabbeecc,step)||step<=9||step>4096||
-           !rd(base+0xabbeed8,t)||!t||!rd(base+0xabbeee8,desc)||!desc||
+        if((key&0x3e0000)!=0x60000)return false;
+        auto tables=voice::pageFields<0x24>(base+0xabbeecc,rd);
+        if(!tables.template get<0>(step)||step<=9||step>4096||
+           !tables.template get<0xc>(t)||!t||!tables.template get<0x1c>(desc)||!desc||
            !rd(t+2*(P(key&0x1ffff)*step+9),idx))return false;
         if(idx==0xffff)return true;
-        if(!rd(desc+0x90,items)||!items||!rd(desc+0x98,size)||size<0x68||size>65536||
+        auto descriptor=voice::pageFields<16>(desc+0x90,rd);
+        if(!descriptor.template get<0>(items)||!items||!descriptor.template get<8>(size)||size<0x68||size>65536||
            !rd(items+idx*size+0x60,obj))return false;
         if(!obj)return true;
         if(!rd(obj,vt)||!vt||!same(vt+0x160,base+0x504c120))return false;
         extension=obj+0x130;
-        if(!rd(extension+0x46,enabled)||!rd(extension+0x20,count)||count>512)return false;
+        auto ext=voice::pageFields<0x2f>(extension+0x18,rd);
+        if(!ext.template get<0x2e>(enabled)||!ext.template get<8>(count)||count>512)return false;
         if(!(enabled&8)||!count)return true;
-        if(!rd(extension+0x18,links)||!links)return false;
+        if(!ext.template get<0>(links)||!links)return false;
+        P linkRecords[64];
+        const size_t linkBytes=count*sizeof(P);
+        bool batched=false;
+        if constexpr(requires{rd(links,linkRecords,linkBytes);}){
+            if(count>1&&count<=64&&voice::samePage(links,linkBytes))
+                batched=rd(links,linkRecords,linkBytes);
+        }
         U lo=0,hi=count;
         while(lo<hi){
             U mid=(lo+hi)/2,hash{};
-            if(!rd(links+8*mid,hash))return false;
+            if(batched)hash=U(linkRecords[mid]);
+            else if(!rd(links+8*mid,hash))return false;
             if(hash<0xe41402ca)lo=mid+1;else hi=mid;
         }
         if(lo==count)return true;
@@ -113,9 +125,12 @@ template<class Reader> struct Snapshot {
         if(!rd(links+8*lo,record))return false;
         if(U(record)!=0xe41402ca)return true;
         idx=H(record>>32);
-        if(!rd(base+0x758fc30,storage)||!storage||!rd(storage,array)||!array||
-           !rd(storage+8,nbytes)||nbytes<8||nbytes>65536||!rd(storage+0x28,bits)||!bits||
-           !rd(storage+0x30,required)||!rd(bits+4*U(idx),state)||(state&required)!=required||
+        if(!rd(base+0x758fc30,storage)||!storage)return false;
+        auto store=voice::pageFields<0x34>(storage,rd);
+        if(!store.template get<0>(array)||!array||
+           !store.template get<8>(nbytes)||nbytes<8||nbytes>65536||
+           !store.template get<0x28>(bits)||!bits||
+           !store.template get<0x30>(required)||!rd(bits+4*U(idx),state)||(state&required)!=required||
            !rd(array+P(idx)*nbytes,out))return false;
         if(out)out+=0x68;
         return true;
@@ -124,9 +139,10 @@ template<class Reader> struct Snapshot {
         P comp{},list{};H count{};
         if(!component(key,comp))return gap(4);
         if(!comp)return true;
-        if(!rd(comp+0x18,count)||count>32)return gap(8);
+        auto fields=voice::pageFields<10>(comp+0x10,rd);
+        if(!fields.template get<8>(count)||count>32)return gap(8);
         if(!count)return true;
-        if(!rd(comp+0x10,list)||!list)return gap(8);
+        if(!fields.template get<0>(list)||!list)return gap(8);
         // Only the direct fast predicate of 51dc740. Ambiguous slow paths
         // cannot contribute a verified link.
         B prefer{};
@@ -149,7 +165,9 @@ template<class Reader> struct Snapshot {
         out.voice=sound(out.handle);
         if(!out.voice)return gap(64);
         if(!rd(out.voice+0x18,type)||!type||!same(type,B(4)))return gap(128);
-        if(!rd(out.voice+0x126,out.node)||out.node>=2048||!rd(out.voice+0x108,out.bankOrd))return gap(256);
+        auto voiceFields=voice::pageFields<0x20>(out.voice+0x108,rd);
+        if(!voiceFields.template get<0x1e>(out.node)||out.node>=2048||
+           !voiceFields.template get<0>(out.bankOrd))return gap(256);
         return true;
     }
     // Receiver virtual +40. Only the transformed path uses an observed result.
@@ -166,7 +184,8 @@ template<class Reader> struct Snapshot {
                 if(vt!=base+rx::table){detail.reason=rx::Unknown;return NA;}
                 detail.requested=true;
                 rx::Key key{r,station,transform,0,0,state};
-                if(!rd(r+0x338,key.a)||!rd(r+0x340,key.b))return NA;
+                auto handles=voice::pageFields<16>(r+0x338,rd);
+                if(!handles.template get<0>(key.a)||!handles.template get<8>(key.b))return NA;
                 rx::Sample sample;
                 detail.reason=rx::lookup(key,us()/1000,sample);
                 if(detail.reason!=rx::Native)return NA;
@@ -198,9 +217,10 @@ template<class Reader> struct Snapshot {
     }
     Range range(P station,U control)const{
         Range out;P list{};U size{};
-        if(!station||!same(station+8,H(control))||!rd(station+0x350,size)||
-           !rd(station+0x354,out.total)||out.total>size||out.total>64||
-           !rd(station+0x358,list)||!list)return {NA,0,1};
+        if(!station||!same(station+8,H(control)))return {NA,0,1};
+        auto fields=voice::pageFields<16>(station+0x350,rd);
+        if(!fields.template get<0>(size)||!fields.template get<4>(out.total)||out.total>size||out.total>64||
+           !fields.template get<8>(list)||!list)return {NA,0,1};
         out.reason=receiver::NoSignal;
         receiver::Code error=receiver::NoSignal;
         for(U i=0;i<out.total;i++){
@@ -234,9 +254,11 @@ template<class Reader> struct Snapshot {
     }
     void scan(){
         nearest.fill(NA);
-        if(!rd(base+0x9dc5c30,manager)||!manager||!rd(base+0xabb6918,pool)||!pool||
-           !rd(pool,entities)||!entities||!rd(pool+8,stride)||stride<0xa0||stride>0x100000||
-           !rd(pool+0x28,flags)||!flags||!rd(pool+0x30,mask))return;
+        if(!rd(base+0x9dc5c30,manager)||!manager||!rd(base+0xabb6918,pool)||!pool)return;
+        auto fields=voice::pageFields<0x34>(pool,rd);
+        if(!fields.template get<0>(entities)||!entities||
+           !fields.template get<8>(stride)||stride<0xa0||stride>0x100000||
+           !fields.template get<0x28>(flags)||!flags||!fields.template get<0x30>(mask))return;
         for(U i=0;i<16;i++){
             auto& g=groups[i];
             if(!party(i,g)){issues|=1;++incomplete;continue;}
@@ -249,8 +271,9 @@ template<class Reader> struct Snapshot {
                 if(id==0x1ffff)continue;
                 P p=entity(id);
                 Packed pos{};U key{};
-                if(!p||std::find(g.ids.begin(),g.ids.begin()+k,id)!=g.ids.begin()+k||
-                   !rd(p+0x70,pos)||!rd(p+0x9c,key)){valid=false;continue;}
+                if(!p||std::find(g.ids.begin(),g.ids.begin()+k,id)!=g.ids.begin()+k){valid=false;continue;}
+                auto ped=voice::pageFields<0x30>(p+0x70,rd);
+                if(!ped.template get<0>(pos)||!ped.template get<0x2c>(key)){valid=false;continue;}
                 if(!pos.world().valid()){valid=false;continue;}
                 ++count;
                 nearest[i]=std::min(nearest[i],player.cm(pos.world()));

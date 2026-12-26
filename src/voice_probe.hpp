@@ -22,6 +22,26 @@ template<size_t N> struct Block {
     }
     bool operator==(const Block&) const = default;
 };
+inline bool samePage(P address,size_t size){
+    return size<=4096-address%4096;
+}
+// Batch fields of the same object. A failed batch or page boundary leaves
+// each field on its original read path, in the caller's validation order.
+template<size_t N,class Reader> struct PageFields {
+    P address;
+    Reader& read;
+    Block<N> block;
+    bool loaded=samePage(address,N)&&read(address,block);
+    template<size_t Offset,class T> bool get(T& value)const{
+        static_assert(Offset+sizeof(T)<=N);
+        if(!loaded)return read(address+Offset,value);
+        value=block.template at<T>(Offset);
+        return true;
+    }
+};
+template<size_t N,class Reader> auto pageFields(P address,Reader& read){
+    return PageFields<N,Reader>{address,read,{}};
+}
 struct Identity {
     P node{},group{},voice{},clip{},decoder{},cursor{},resource{};
     U origin{},capacity{},length{},size{},stream{};
@@ -145,8 +165,23 @@ bool standalone(P base,P banks,P node,P now,const Block<0x200>& n,Reader& read,F
     U num=header.at<U>(8),word{},first{};
     P table=refs.at<P>(16);
     Block<20> tail;
-    if(!table||num<=id.ord||num>32768||header.at<U>(12)<32+4*num||
-       !read(table+4*id.ord,word)||!read(table,first)||!read(table+4*num-4,tail))return false;
+    if(!table||num<=id.ord||num>32768||header.at<U>(12)<32+4*num)return false;
+    // The first two stream words and the existing tail read are contiguous
+    // for one- and two-entry directories.
+    Block<24> pair;
+    if(num==1&&samePage(table,sizeof tail)&&read(table,tail)){
+        first=word=tail.at<U>(0);
+    }else if(num==2&&samePage(table,sizeof pair)&&read(table,pair)){
+        word=pair.at<U>(4*id.ord);
+        first=pair.at<U>(0);
+        std::memcpy(tail.bytes.data(),pair.bytes.data()+4,sizeof tail);
+    }else if(num>2&&id.ord==1){
+        auto words=pageFields<8>(table,read);
+        if(!words.template get<4>(word)||!words.template get<0>(first)||
+           !read(table+4*num-4,tail))return false;
+    }else if(!read(table+4*id.ord,word)||!read(table,first)||!read(table+4*num-4,tail)){
+        return false;
+    }
     id.stream=word&0x1fffffff;
     std::memcpy(id.dir.bytes.data(),header.bytes.data(),16);
     std::memcpy(id.dir.bytes.data()+16,&first,4);

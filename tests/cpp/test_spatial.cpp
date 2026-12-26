@@ -1035,13 +1035,60 @@ int main(){
         put(v,0x18,obj+0x1000);put(obj,0x1000,B(4));put(v,0x126,H(i));
         put(v,0x108,0x10002u);put(n,0x68,0x10002u);put(n,0x60,P(42));put(n,0x70,P(43));
     }
-    auto read=[](P p,auto& v){return live_pool::read(p,v);};
+    // Use a longer sorted link table for a measurable local search.
+    const P firstObj=b+0xa2000,links=firstObj+0x200;
+    put(firstObj,0x150,H(8));
+    for(U i=0;i<8;++i)put(links,8*i,i==7?P(0x1e41402ca):P(i));
+    bool scalar=false;
+    auto read=[&](P p,auto& v,size_t len=0){
+        const size_t size=len?len:sizeof v;
+        if(scalar&&(len||size==0x24||size==0x2f||size==0x34||size==10||size==0x20||
+                   size==0x30||(p==desc+0x90&&size==16)))return false;
+        return live_pool::readBytes<live_pool::Bucket::Spatial>(p,&v,size);
+    };
     auto collect=[&](){Snapshot<decltype(read)> s{b,read,{31,0,0}};s.scan();return s;};
     auto s=collect();
     assert(s.ready&&s.pairs==2&&s.speakers==4&&!s.incomplete);
     Identity id{};id.bank=2;id.ord=1;id.node=node+0x400;id.decoder=42;id.clip=43;
     auto a=s.match(2,id);
     assert(a.personal==500);
+    {
+        auto profile=[&](bool singles){
+            scalar=singles;live_pool::ReadProfile reads;
+            live_pool::ReadScope scope(&reads);
+            const auto snapshot=collect();
+            assert(snapshot.ready&&snapshot.groups==s.groups&&snapshot.members==s.members&&
+                   snapshot.nearest==s.nearest&&snapshot.issues==s.issues);
+            const auto& totals=reads.buckets[size_t(live_pool::Bucket::Spatial)];
+            assert(!totals.failures);
+            return totals.calls;
+        };
+        const P before=profile(true),after=profile(false);
+        assert(after+40<=before);
+        std::cout<<"PASS Spatial RPM calls, scalar "<<before<<", same-page "<<after<<"\n";
+    }
+    {
+        const P comp=firstObj+0x368;
+        std::latch reached(1),changed(1);
+        std::thread replacement([&]{
+            reached.wait();
+            put(comp,0x18,H(2));
+            changed.count_down();
+        });
+        bool sawItem=false;
+        auto changing=[&](P p,auto& v,size_t len=0){
+            if(p==firstObj+0x7ac){sawItem=true;reached.count_down();changed.wait();}
+            return read(p,v,len);
+        };
+        Snapshot<decltype(changing)> check{b,changing,{31,0,0}};
+        Speech link{};
+        const bool accepted=check.speech(0x60001,link);
+        if(!sawItem)reached.count_down();
+        replacement.join();
+        assert(sawItem&&!accepted&&check.issues==8&&!link.request);
+        put(comp,0x18,H(1));
+        std::cout<<"PASS Spatial same() rejects count change after the initial batch\n";
+    }
     {
         Member single{},other{};
         assert(s.participant(entities+0x400,single)&&single.id==a.person);

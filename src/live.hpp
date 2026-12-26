@@ -364,7 +364,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 continue;
             }
             U ctrl=n.at<H>(0x34);Frame f{};
-            bool layered=ctrl<radio.slots.size()&&n.at<H>(0x6a)==1&&live_radio::stem(banks,node,trace.now,n,f);
+            bool layered=ctrl<radio.slots.size()&&n.at<H>(0x6a)==1&&live_radio::stem(banks,node,trace.now,n,reader,f);
             if(!layered){
                 f={};
                 if(n.at<H>(0x78)!=1||!standalone(base,banks,node,trace.now,n,reader,f)){
@@ -489,7 +489,9 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         spatial::Point pos{std::bit_cast<float>(U(xyz.a)),std::bit_cast<float>(U(xyz.a>>32)),
                            std::bit_cast<float>(U(xyz.b))};
         if(!pos.valid()||(!xyz.a&&!U(xyz.b)))pos.x=NAN;
-        auto reader=[&](P addr,auto& value){return us()-start<3000&&read<Bucket::Spatial>(addr,value);};
+        auto reader=[&](P addr,auto& value,size_t size=0){
+            return us()-start<3000&&live_pool::readBytes<Bucket::Spatial>(addr,&value,size?size:sizeof value);
+        };
         spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
         std::vector<std::pair<U,Source*>> unlinked;
         if(npc){
