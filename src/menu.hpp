@@ -239,21 +239,22 @@ struct Painter {
                         slide(406,491,115,a.nextOpacity/100.f,Action::NextOpacity);
                         text(524,474,60,34,std::format(L"{}%",a.nextOpacity),white,15,2);
                     }
-                }else if(m.selected==1){
-                    const wchar_t* label=a.overhead==2?L"仅头顶字幕":a.overhead==1?L"头顶+原栏":L"头顶字幕  关";
-                    button(438,436,146,label,Action::Overhead,0,a.overhead>0);
-                    if(a.overhead>0){
-                        text(16,474,90,34,L"头顶距离",muted,15);
-                        slide(105,491,124,(a.overheadDistance-5)/35.f,Action::OverheadDistance);
-                        text(230,474,60,34,std::format(L"{}m",a.overheadDistance),white,15,2);
-                        text(301,474,107,34,L"头顶字号",muted,15);
-                        slide(406,491,115,(a.overheadScale-50)/150.f,Action::OverheadScale);
-                        text(524,474,60,34,std::format(L"{}%",a.overheadScale),white,15,2);
-                    }
                 }
             }else{
                 text(16,310,568,38,L"当前使用游戏原生字体",white,18,1,true);
                 text(16,350,568,32,L"选择「自定义」后，可单独设置本类字幕的字体、字重、颜色和描边。",muted,15,1);
+            }
+            if(m.selected==1){
+                const wchar_t* label=a.overhead==2?L"仅头顶字幕":a.overhead==1?L"头顶+原栏":L"头顶字幕  关";
+                button(438,436,146,label,Action::Overhead,0,a.overhead>0);
+                if(a.overhead>0){
+                    text(16,474,90,34,L"头顶距离",muted,15);
+                    slide(105,491,124,(a.overheadDistance-5)/35.f,Action::OverheadDistance);
+                    text(230,474,60,34,std::format(L"{}m",a.overheadDistance),white,15,2);
+                    text(301,474,107,34,L"头顶字号",muted,15);
+                    slide(406,491,115,(a.overheadScale-50)/150.f,Action::OverheadScale);
+                    text(524,474,60,34,std::format(L"{}%",a.overheadScale),white,15,2);
+                }
             }
             text(16,506,a.custom?424.f:568.f,30,m.note.empty()?(a.custom&&a.bilingual&&!m.hasOriginals?L"当前字幕库仅含中文，请更新字幕库":a.custom?L"拖动左右边调宽，四角调字号，框内移动。长句自动换行。":L"原生显示方式保留游戏内样式"):m.note,muted,14);
             if(a.custom)button(448,504,136,m.smoothMotion?L"平滑动效  开":L"平滑动效  关",Action::SmoothMotion,0,m.smoothMotion);

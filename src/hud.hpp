@@ -46,7 +46,7 @@ struct Anchor {
     int opacity=100,nextScale=80,nextOpacity=65;
     bool bilingual{},rolling{};
     int overhead=0,overheadDistance=15,overheadScale=100;
-    bool overheadOnly()const{return custom&&overhead==2;}
+    bool overheadOnly()const{return overhead==2;}
     int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
     int manualWidth(float vw)const{
         return std::clamp(int(std::round(vw*widthBP/10000.f)),48,int(vw));
@@ -67,22 +67,37 @@ using Layout=std::array<Anchor,4>;
 inline constexpr Layout defaults{{{false,50,28},{false,50,45},{false,50,61},{false,50,74}}};
 struct Box {float x{},y{},w{},h{};};
 struct OverheadMotion {
-    uint64_t token{},generation{},at{};
+    uint64_t token{},generation{},at{},epoch{},start{};
     uint32_t poolId{};
-    float x{},y{},sampleX{},sampleY{},viewport{},screen{};
+    float x{},y{},vx{},vy{},sampleX{},sampleY{},viewport{},screen{};
 
     void sample(const auto& slot,float vw,float vh){
         const float sx=slot.sx*vw,sy=slot.sy*vh;
-        const bool continuous=token==slot.token&&generation==slot.generation&&poolId==slot.poolId&&
+        const bool sameActor=token==slot.token&&generation==slot.generation&&poolId==slot.poolId;
+        if(!sameActor)start=slot.observedMs;
+        const bool continuous=sameActor&&epoch==slot.motionEpoch&&
             viewport==vw&&screen==vh&&slot.observedMs>=at&&slot.observedMs-at<=250&&
             std::hypot((sx-sampleX)/vw,(sy-sampleY)/vh)<=.2f;
-        if(!continuous){x=sx;y=sy;}
-        else if(slot.observedMs!=at&&std::hypot(sx-x,sy-y)>=2.f){
-            const float alpha=1.f-std::exp(-float(slot.observedMs-at)/65.f);
-            x+=(sx-x)*alpha;y+=(sy-y)*alpha;
+        if(!continuous){x=sx;y=sy;vx=vy=0;}
+        else if(slot.observedMs!=at){
+            const float dt=float(slot.observedMs-at);
+            const float dx=sx-sampleX,dy=sy-sampleY,speed=std::hypot(dx,dy)/dt;
+            // At most one viewport diagonal per second, including camera pans.
+            const float cap=std::hypot(vw,vh)/1000.f;
+            const float gain=std::hypot(dx,dy)>=2.f?cap/std::max(cap,speed)/dt:0.f;
+            vx=dx*gain;vy=dy*gain;
+            if(std::hypot(sx-x,sy-y)>=2.f){
+                const float alpha=1.f-std::exp(-dt/65.f);
+                x+=(sx-x)*alpha;y+=(sy-y)*alpha;
+            }
         }
-        token=slot.token;generation=slot.generation;poolId=slot.poolId;at=slot.observedMs;
+        token=slot.token;generation=slot.generation;poolId=slot.poolId;at=slot.observedMs;epoch=slot.motionEpoch;
         sampleX=sx;sampleY=sy;viewport=vw;screen=vh;
+    }
+    std::pair<float,float> predict(uint64_t now)const{
+        const float ms=now>at?float(std::min(now-at,uint64_t{30})):0.f;
+        if(!ms)return {x,y};
+        return {std::clamp(x+vx*ms,0.f,viewport),std::clamp(y+vy*ms,0.f,screen)};
     }
 };
 
@@ -93,17 +108,22 @@ inline std::optional<Box> overheadBox(float x,float y,float w,float h,float vw,f
     const float left=std::round(std::clamp(x-w/2,inset,vw-w-inset));
     const float top=std::round(std::clamp(y-h-gap,inset,vh-h-inset));
     const float dx=std::round(std::min(w+gap,96.f)),dy=std::round(std::min(h+gap,64.f));
+    const Box reticle{vw*.45f,vh*.44f,vw*.10f,vh*.12f};
+    const Box bottom{0,vh*.86f,vw,vh*.14f};
     std::optional<Box> result;
     float best=std::numeric_limits<float>::infinity();
-    for(float oy:{0.f,-dy,dy,-2*dy})for(float ox:{0.f,-dx,dx}){
-        const Box box{left+ox,top+oy,w,h};
+    for(float yy:{top,top-dy,top+dy,top-2*dy,std::floor(reticle.y-h-gap),
+                  std::ceil(reticle.y+reticle.h+gap),std::floor(bottom.y-h-gap)})
+    for(float xx:{left,left-dx,left+dx,std::floor(reticle.x-w-gap),std::ceil(reticle.x+reticle.w+gap)}){
+        const Box box{xx,yy,w,h};
         if(box.x<inset||box.y<inset||box.x+w>vw-inset||box.y+h>vh-inset)continue;
-        const float cost=ox*ox+oy*oy;
+        const float ox=xx-left,oy=yy-top,cost=ox*ox+oy*oy;
         if(cost>=best)continue;
-        if(std::any_of(occupied.begin(),occupied.end(),[&](const Box& other){
+        const auto overlaps=[&](const Box& other){
             return box.x<other.x+other.w+gap&&other.x<box.x+w+gap&&
                    box.y<other.y+other.h+gap&&other.y<box.y+h+gap;
-        }))continue;
+        };
+        if(overlaps(reticle)||overlaps(bottom)||std::any_of(occupied.begin(),occupied.end(),overlaps))continue;
         result=box;best=cost;
     }
     return result;
@@ -529,6 +549,15 @@ struct Timing {
         if(age<fadeInMs)return std::lerp(readable,1.f,float(age)/fadeInMs);
         return std::clamp(float(until-now)/fadeOutMs,firstFrame?readable:0.f,1.f);
     }
+    float overheadAlpha(uint64_t now)const{
+        if(now>=until)return 0;
+        const auto duration=until>start?until-start:1;
+        const auto age=now>start?now-start:0;
+        const auto ease=[](float t){t=std::min(t,1.f);return t*t*(3-2*t);};
+        const auto half=std::max(uint64_t{1},duration/2);
+        return std::lerp(.65f,1.f,ease(float(age)/std::min(half,uint64_t{140})))*
+               ease(float(until-now)/std::min(half,fadeOutMs));
+    }
 };
 
 struct Layer : Texture {
@@ -713,7 +742,7 @@ struct Layer : Texture {
     }
     bool paintOverhead(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                        const Line& line,const OverheadMotion& motion,uint32_t distanceCm,
-                       std::vector<Box>& occupied,float motionAlpha=1){
+                       std::vector<Box>& occupied,float motionAlpha=1,uint64_t now=0){
         const int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
         const int px=std::clamp(int(std::round(vh*a.overheadScale/4000.f)),12,108);
         const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
@@ -727,13 +756,16 @@ struct Layer : Texture {
         const float t=distanceCm>600&&maxDistanceM>6
             ?std::clamp(float(distanceCm-600)/(maxDistanceM*100-600),0.f,1.f):0.f;
         const float distScale=std::lerp(1.f,.65f,t);
-        const auto box=overheadBox(motion.x,motion.y,(width+2*pad)*distScale,height*distScale,
+        const float distanceRatio=float(distanceCm)/(maxDistanceM*100);
+        const float alpha=motionAlpha*std::lerp(1.f,.45f,std::clamp((distanceRatio-.75f)*4,0.f,1.f));
+        const auto [x,y]=motion.predict(now);
+        const auto box=overheadBox(x,y,(width+2*pad)*distScale,height*distScale,
                                    float(vw),float(vh),occupied);
         if(!box)return false;
         if(hud.draw_rect&&pad)
-            hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f*motionAlpha,4*distScale);
+            hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f*alpha,4*distScale);
         auto draw=[&]{
-            return Texture::draw(api,width,box->x+pad*distScale,box->y,line.opacity*.01f*motionAlpha,
+            return Texture::draw(api,width,box->x+pad*distScale,box->y,line.opacity*.01f*alpha,
                                  distScale,distScale);
         };
         if(!draw()){

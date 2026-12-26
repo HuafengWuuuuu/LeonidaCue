@@ -1935,8 +1935,17 @@ int main(){
             press(Select,i);press(Mode,2);
             assert(!has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
         }
-        press(Select,1);press(Mode,0);
-        assert(!has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
+        press(Select,1);
+        for(int mode:{0,1}){
+            press(Mode,mode);
+            assert(has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
+            press(Overhead);assert(has(OverheadDistance)&&has(OverheadScale));
+            press(OverheadDistance,0,.75f);press(OverheadScale,0,.5f);
+            assert(d.anchors[1].overheadDistance==31&&d.anchors[1].overheadScale==125);
+            press(Undo);press(Undo);
+            press(Overhead);assert(d.anchors[1].overheadOnly());
+            press(Overhead);assert(!has(OverheadScale));
+        }
         press(Mode,2);
         assert(has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
         const auto off=r.panelModel("ready");
@@ -2434,11 +2443,12 @@ int main(){
         auto head=[&](uint64_t token,uint32_t pool,uint32_t distance){
             return caption::OverheadRow{row(token),{token,1,now,1,pool,.5f,.54f,distance,true}};
         };
-        auto nearest=head(501,10,100),middle=head(502,11,200),farthest=head(503,12,300);
-        middle.row.text="文字\nCaption";farthest.row.text="对白\nCaption";
-        display.publish({row(500)},now,nullptr,false,{nearest,middle,farthest});
+        auto nearest=head(501,10,100),middle=head(502,11,200),third=head(503,12,300),farthest=head(505,13,400);
+        middle.row.text="文字\nCaption";third.row.text="对白\nCaption";farthest.row.text="交谈\nCaption";
+        display.publish({row(500)},now,nullptr,false,{nearest,middle,third,farthest});
         frame();
-        assert(boxes.size()==4&&display.visible(500)&&display.visible(501)&&display.visible(502)&&display.visible(503));
+        assert(boxes.size()==5&&display.visible(500)&&display.visible(501)&&display.visible(502)&&
+               display.visible(503)&&display.visible(505));
         const auto bar=boxes.front();
         auto overlap=[](Box a,Box b){
             return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
@@ -2447,20 +2457,21 @@ int main(){
         for(size_t i=1;i<boxes.size();++i){
             const auto box=boxes[i];
             assert(box.x>=6&&box.y>=6&&box.x+box.w<=vw-6&&box.y+box.h<=vh-6);
+            assert(!overlap(box,{vw*.45f,vh*.44f,vw*.10f,vh*.12f})&&box.y+box.h<=vh*.86f);
             movedHorizontally|=box.x!=boxes[1].x;
             for(size_t j=0;j<i;++j)assert(!overlap(box,boxes[j]));
         }
         assert(movedHorizontally);
-        nearest.slot.sx=.25f;middle.slot.sx=.5f;farthest.slot.sx=.75f;
-        nearest.slot.sy=middle.slot.sy=farthest.slot.sy=.33f;
-        display.publish({row(500)},now,nullptr,false,{nearest,middle,farthest});
+        nearest.slot.sx=.25f;middle.slot.sx=.5f;third.slot.sx=.75f;farthest.slot.sx=.85f;
+        nearest.slot.sy=middle.slot.sy=third.slot.sy=.33f;farthest.slot.sy=.98f;
+        display.publish({row(500)},now,nullptr,false,{nearest,middle,third,farthest});
         frame();
-        assert(boxes.size()==4);
+        assert(boxes.size()==5&&boxes.back().y+boxes.back().h<=vh*.86f);
         const int rankedCreates=created,rankedUploads=uploads;
         nearest.slot.distanceCm=1400;
-        display.publish({row(500)},now,nullptr,false,{middle,farthest,nearest});
+        display.publish({row(500)},now,nullptr,false,{middle,third,farthest,nearest});
         frame();
-        assert(boxes.size()==4&&created==rankedCreates&&uploads==rankedUploads);
+        assert(boxes.size()==5&&created==rankedCreates&&uploads==rankedUploads);
         assert(!overheadBox(640,360,80,40,vw,vh,{{0,0,vw,vh}}));
         assert(!overheadBox(-1,360,80,40,vw,vh,{}));
         display.preview(1);frame();
@@ -2471,7 +2482,7 @@ int main(){
         assert(!display.hasRows()&&!display.visible(501));
         const DWORD afterBar=countGdi();
 
-        nearest.slot.sx=nearest.slot.sy=.5f;
+        nearest.slot.sx=.5f;nearest.slot.sy=.3f;
         nearest.slot.distanceCm=100;
         auto publishHead=[&]{display.publish({},now,nullptr,false,{nearest});frame();assert(boxes.size()==1);};
         publishHead();
@@ -2503,7 +2514,7 @@ int main(){
             assert(close(lastBox.w,nearDraw.w*scale)&&close(lastBox.h,nearDraw.h*scale));
             assert(close(lastBox.x-box.x,3*scale)&&lastBox.y==box.y);
             assert(close(box.w,nearBox.w*scale)&&close(box.h,nearBox.h*scale));
-            assert(std::abs(box.x+box.w/2-vw*.65f)<=.5f&&std::abs(box.y+box.h-vh*.5f+6)<=.5f);
+            assert(std::abs(box.x+box.w/2-vw*.65f)<=.5f&&std::abs(box.y+box.h-vh*.3f+6)<=.5f);
             assert(uploads==warm&&created==warmCreates);
         }
         display.configure(ini);configure(display);
@@ -2525,20 +2536,27 @@ int main(){
         frame();
         assert(boxes.empty()&&destroyed==beforeDestroy+1&&countGdi()==baseline);
 
+        for(int mode:{0,1}){
+            auto& style=display.anchors[1];
+            style.mode(mode);style.backdrop=0;
+            publishHead();
+            assert(display.visible(504)&&boxes.front().w>0);
+            display.clear();frame();
+        }
         publishHead();
         beforeDestroy=destroyed;
         display.publish({},now);
         assert(!display.visible(504)&&destroyed==beforeDestroy);
         assert(display.disconnect(&host)&&!hudCallback&&created==destroyed&&countGdi()==baseline);
         std::cout<<"PASS T05 pending clear, reentrant host draw, stale confirmation and drained disconnect\n";
-        std::cout<<"PASS T05 three independent HUD layers, 2D bar avoidance, preview, smoothing and GDI cleanup\n";
+        std::cout<<"PASS T05 four independent HUD layers, fixed HUD avoidance, preview, smoothing and GDI cleanup\n";
     }
     {
         caption::Layer layer;
         caption::Anchor style;
         style.scale=50;style.overheadScale=150;style.overheadDistance=10;style.widthBP=6000;
         vise_draw_api_v1 hud{};hud.viewport_width=3840;hud.viewport_height=2160;
-        OverheadMotion motion;motion.x=1920;motion.y=1080;
+        OverheadMotion motion;motion.x=1920;motion.y=700;
         caption::Line text{1,std::wstring(24,L'字')};
         std::vector<Box> drawn,occupied;
         auto tiled=api;tiled.ctx=&drawn;
@@ -2547,9 +2565,9 @@ int main(){
             drawnAlpha.push_back(alpha);
             static_cast<std::vector<Box>*>(ctx)->push_back({x,y,w,h});return 1;
         };
-        auto paint=[&](uint32_t distance){
+        auto paint=[&](uint32_t distance,float alpha=1.f){
             drawn.clear();occupied.clear();drawnAlpha.clear();
-            assert(layer.paintOverhead(tiled,hud,style,text,motion,distance,occupied));
+            assert(layer.paintOverhead(tiled,hud,style,text,motion,distance,occupied,alpha));
             assert(drawn.size()==2&&occupied.size()==1);
         };
         paint(600);
@@ -2565,12 +2583,22 @@ int main(){
             assert(std::abs((drawn[i].x-drawn[0].x)-(nearTiles[i].x-nearTiles[0].x)*.65f)<.001f);
         }
         assert(std::abs(occupied.front().w-nearBox.w*.65f)<.001f);
+        const caption::Timing timing{1,1000,2000};
+        assert(timing.overheadAlpha(1000)==.65f&&timing.overheadAlpha(1070)>.65f&&
+               timing.overheadAlpha(1140)==1.f&&timing.overheadAlpha(1900)==1.f&&
+               timing.overheadAlpha(1950)==.5f&&timing.overheadAlpha(2000)==0.f);
+        text.opacity=80;
+        for(auto [distance,alpha]:{std::pair{750u,1.f},{875u,.725f},{1000u,.45f}}){
+            paint(distance,timing.overheadAlpha(1950));
+            for(float applied:drawnAlpha)assert(std::abs(applied-alpha*.8f*.5f)<.0001f);
+            assert(created==warmCreates&&uploads==warmUploads);
+        }
         style.overheadDistance=6;
         paint(601);
         assert(drawn[0].w==nearTiles[0].w&&drawn[0].h==nearTiles[0].h);
         assert(created==warmCreates&&uploads==warmUploads);
         for(int opacity:{60,0,100}){
-            text.opacity=opacity;paint(600);
+            text.opacity=opacity;paint(450);
             assert(created==warmCreates&&uploads==warmUploads);
             for(float alpha:drawnAlpha)assert(std::abs(alpha-opacity/100.f)<.0001f);
         }
@@ -2580,6 +2608,26 @@ int main(){
         layer.clear(tiled);
         assert(created==destroyed);
         std::cout<<"PASS T05 independent base size and proportional tiled GPU draws without texture uploads\n";
+    }
+    {
+        OverheadMotion motion;
+        lc::overhead::SlotSnapshot slot{1,1,1000,1,1,.3f,.3f,800,true};
+        motion.sample(slot,1000,800);
+        assert(!motion.vx&&!motion.vy&&motion.predict(1030).first==motion.x);
+        slot.observedMs=1020;slot.sx+=.001f;
+        motion.sample(slot,1000,800);
+        assert(!motion.vx&&!motion.vy&&motion.x==300.f);
+        slot.observedMs=1040;slot.sx+=.05f;slot.sy+=.01f;
+        motion.sample(slot,1000,800);
+        assert(motion.vx>0&&motion.vy>0&&std::hypot(motion.vx,motion.vy)<=1.281f);
+        assert(motion.predict(1050).first>motion.x&&motion.predict(1070)==motion.predict(1100));
+        ++slot.motionEpoch;slot.observedMs=1060;slot.sx=.37f;
+        motion.sample(slot,1000,800);
+        assert(!motion.vx&&!motion.vy&&motion.x==370.f);
+        slot.observedMs=1080;slot.sx=.9f;
+        motion.sample(slot,1000,800);
+        assert(!motion.vx&&!motion.vy&&motion.x==900.f);
+        std::cout<<"PASS T05 2px dead zone, capped 30ms prediction and jump resets\n";
     }
     assert(foregroundHits&&clipHits&&packetHits&&failedLowCalls>=2);
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";

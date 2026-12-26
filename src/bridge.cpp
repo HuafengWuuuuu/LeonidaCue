@@ -547,7 +547,7 @@ struct Runtime {
     case Align:a.mode(2);a.align=i;break;
     case Bilingual:a.bilingual=!a.bilingual;break;
     case Rolling:if(live.selected==3)a.rolling=!a.rolling;break;
-    case Overhead:if(live.selected==1&&a.custom)a.overhead=(a.overhead+1)%3;break;
+    case Overhead:if(live.selected==1)a.overhead=(a.overhead+1)%3;break;
     case MusicNotes:if(layout.active&&live.selected==3)layout.options.showNotes=!layout.options.showNotes;break;
     case SmoothMotion:if(layout.active&&a.custom)layout.options.smoothMotion=!layout.options.smoothMotion;break;
     case CenterX:a.x=50;a.xFine=0;a.align=1;break;
@@ -632,10 +632,10 @@ struct Runtime {
     case NextScale:a.nextScale=50+int(std::round(fraction*100));break;
     case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
     case OverheadDistance:
-     if(live.selected==1&&a.custom&&a.overhead)a.overheadDistance=5+int(std::round(fraction*35));
+     if(live.selected==1&&a.overhead)a.overheadDistance=5+int(std::round(fraction*35));
      break;
     case OverheadScale:
-     if(live.selected==1&&a.custom&&a.overhead)a.overheadScale=50+int(std::round(fraction*150));
+     if(live.selected==1&&a.overhead)a.overheadScale=50+int(std::round(fraction*150));
      break;
     case WidthLeft:case WidthRight:{
      if(!dx){a=mouse.original;break;}
@@ -891,7 +891,8 @@ struct Runtime {
   process(now,capture);
   if(panel!=old&&!panel)status(now,"off");
   else if((panel||rec)&&!session&&now>=notify)status(now,hide>now?(displayError?"error":"saved"):"ready");
-  if(testMode&&valid&&(live.trace.f||live.trace.tap))overheadProbe.tick(live,image.base_address,now,*host);
+  if(testMode&&valid&&!(live.overheadActive&&live.lastScan==now)&&(live.trace.f||live.trace.tap))
+   overheadProbe.tick(live,image.base_address,now,*host);
  }
  void process(P now,bool edge){
   if(!testMode)return;
