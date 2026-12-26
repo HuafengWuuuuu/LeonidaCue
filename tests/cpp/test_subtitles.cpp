@@ -1182,6 +1182,141 @@ static void checkStations(){
     subtitles_test::setHost(nullptr);
     std::cout<<"PASS simultaneous independent station clocks, no car calls, zero activity, ambiguity and reuse\n";
 }
+static void checkStationStats(){
+    using Stats=live_radio::StationTable::Stats;
+    using Event=std::tuple<std::string,U,P>;
+    struct Tap : cue::EventTap {
+        std::vector<Event> events;
+        void push(const char* name,const cue::Choice&,U handle,P value,P) override {
+            if(std::string_view(name).starts_with("radio_"))events.emplace_back(name,handle,value);
+        }
+    };
+    constexpr P track=0x82c12348be8ef532ull;
+    constexpr P clock=0x9f04fc8ddb7dc4caull;
+    constexpr P duration=0xbd161dcea2827a85ull;
+    struct Host {
+        std::vector<std::pair<P,P>> calls;
+        P* manager{};
+        bool invalidate{};
+    };
+    using Result=std::tuple<U,U,U,U,U>;
+    for(U mode:{0u,1u,2u}){
+        Tap tap;
+        P mgrPtr{};
+        Block<0x850> mgr{};
+        Block<0x640> a{},b{};
+        Block<16> assetA{},assetB{};
+        Live live;
+        live.base=P(&mgrPtr)-0xab5cdf8;
+        if(mode==1)assert(!tmpfile_s(&live.trace.f));
+        if(mode==2)live.trace.tap=&tap;
+        auto put=[](auto& obj,U offset,auto value){
+            memcpy(obj.bytes.data()+offset,&value,sizeof value);
+        };
+        put(mgr,0,live.base+0x61da110);put(mgr,0x840,2u);
+        put(mgr,0x40,P(&a));put(mgr,0x48,P(&b));
+        put(a,8,H(26));put(b,8,H(13));
+        put(a,0x360,P(&assetA));put(b,0x360,P(&assetB));
+        put(a,0x638,1.f);put(b,0x638,1.f);
+        put(assetA,8,1u);put(assetB,8,2u);
+        Host host{{},&mgrPtr};
+        vise_host_api_v1 api{};
+        api.ctx=&host;
+        api.invoke_native=[](void* ctx,P hash,vise_native_ctx_v1* c)->vise_status_t{
+            c->return_count=1;
+            if(hash==0x6f9a64f38e2b40a7ull){c->returns[0]=1;return VISE_OK;}
+            auto& host=*static_cast<Host*>(ctx);
+            assert(c->arg_count==1);
+            host.calls.emplace_back(hash,c->args[0]);
+            if(hash==track){
+                if(host.invalidate)*host.manager=0;
+                c->returns[0]=c->args[0]==1?3:NA;
+            }else if(hash==clock)c->returns[0]=bits(2.5f);
+            else {assert(hash==duration);c->returns[0]=bits(100.f);}
+            return VISE_OK;
+        };
+        api.target_image=[](void*,vise_target_image_info_v1*){return VISE_ERR_UNAVAILABLE;};
+        subtitles_test::setHost(&api);
+        live.initialized=true;
+        live.ui=std::make_unique<NativeDialogue>(&api);
+        std::vector<Result> results;
+        auto resolve=[&](U control){
+            const auto r=live.resolveStation(control);
+            results.emplace_back(r.station,r.track,r.control,r.ms,r.duration);
+        };
+        live.radio.stations();
+        resolve(65535);resolve(26); // Bounds check leaves the snapshot pending.
+        mgrPtr=P(&mgr);resolve(26); // A failed snapshot is retried next scan.
+        live.radio.stations();
+        resolve(26);resolve(26);
+        resolve(13);resolve(13);
+        put(b,8,H(26));
+        live.radio.stations();
+        resolve(26);
+        put(b,8,H(13));put(a,0x638,0.f);
+        live.radio.stations();
+        resolve(26);resolve(26);
+        host.invalidate=true;
+        resolve(13);resolve(13); // Revalidation fails after the native call.
+        host.invalidate=false;
+        mgrPtr=P(&mgr);put(a,0x638,1.f);put(a,0x360,P(1));
+        live.radio.stations();
+        resolve(26);
+        const std::vector<std::pair<P,P>> nativeCalls{
+            {track,1},{clock,1},{duration,1},{track,2},{track,2}
+        };
+        assert(host.calls==nativeCalls&&live.failures==1);
+        const Result absent{0,0,NA,NA,0},playing{1,3,26,2500,100000},unknown{2,0,13,NA,0};
+        const std::vector<Result> expected{
+            absent,absent,absent,playing,playing,unknown,unknown,
+            absent,absent,absent,absent,absent,absent
+        };
+        assert(results==expected);
+        const auto s=live.radio.stats;
+        const std::vector<Event> rows{
+            {"radio_table_builds",5,4},{"radio_table_stats",7,s.tableUs},
+            {"radio_resolve_stats",13,s.resolveUs},{"radio_resolve_cache",4,5},
+            {"radio_resolve_native_0_1",10,2},{"radio_resolve_native_3",1,0},
+            {"radio_resolve_range_empty",1,2},{"radio_resolve_duplicate_inactive",1,1},
+            {"radio_resolve_invalid",2,0}
+        };
+        if(mode){
+            assert(s==(Stats{5,4,7,13,4,5,10,2,1,1,2,1,1,2,s.tableUs,s.resolveUs}));
+            assert(s.tableUs>0&&s.resolveUs>=s.tableUs);
+        }else assert(s==Stats{});
+        auto fileRows=[&](){
+            std::vector<std::string> lines;
+            rewind(live.trace.f);
+            char row[512];
+            while(fgets(row,sizeof row,live.trace.f)){
+                std::string_view data(row);
+                if(data.substr(data.find('\t')+1).starts_with("radio_"))lines.emplace_back(row);
+            }
+            assert(!fseek(live.trace.f,0,SEEK_END));
+            return lines;
+        };
+        live.tick("build",0,4980);
+        assert(tap.events.empty()&&live.radio.stats==s);
+        if(live.trace.f)assert(fileRows().empty());
+        live.tick("build",0,5000);
+        assert(live.summary==5000&&live.radio.stats==Stats{});
+        live.tick("build",0,10000);
+        assert(live.summary==10000&&live.radio.stats==Stats{});
+        if(mode==2)assert(tap.events==rows);
+        if(live.trace.f){
+            const auto actual=fileRows();
+            assert(actual.size()==rows.size());
+            for(size_t i=0;i<rows.size();++i){
+                const auto& [name,handle,value]=rows[i];
+                assert(actual[i].starts_with("5000\t"+name+"\t"));
+                assert(actual[i].ends_with("\t"+std::to_string(handle)+"\t"+std::to_string(value)+"\n"));
+            }
+        }
+        assert(host.calls==nativeCalls);
+        subtitles_test::setHost(nullptr);
+    }
+    std::cout<<"PASS radio table and resolver window counts, native order and output with file, tap and no diagnostics\n";
+}
 static void checkLiveHost(){
     static_assert(sizeof(Handle)==16&&alignof(Handle)==8&&offsetof(Handle,b)==8);
     struct Calls {
@@ -1341,7 +1476,7 @@ int main(int argc,char** argv){
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay.txt");return 0;}
-    checkNodeReads();checkStations();checkLiveHost();
+    checkNodeReads();checkStations();checkStationStats();checkLiveHost();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);

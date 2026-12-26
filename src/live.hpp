@@ -54,7 +54,10 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     }
     static U one(P hash,std::initializer_list<P> args={}){return U(query(hash,args).a);}
 
-    Radio resolveStation(U ctrl){return radio.resolveStation(base,failures,ctrl,one);}
+    Radio resolveStation(U ctrl){
+        if(trace.f||trace.tap)return radio.resolveStation<true>(base,failures,ctrl,one);
+        return radio.resolveStation(base,failures,ctrl,one);
+    }
     void applyLevels(std::vector<Ticket*>& options,Handle player={}){
         std::vector<GroupLog> groupLogs;
         if(player.a)observeSpatial(player,options,&groupLogs);
@@ -459,7 +462,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 if(s.monitor!=trace.now&&std::find(options.begin(),options.end(),&s.ticket)==options.end())continue;
                 spatial::Range r{NA,0,1};
                 if(s.control<radio.slots.size()){
-                    radio.ensureStations(base,failures);
+                    if(trace.f||trace.tap)radio.ensureStations<true>(base,failures);
+                    else radio.ensureStations(base,failures);
                     auto& x=radio.slots[s.control];
                     if(!x.duplicate&&x.data.station==s.station&&x.object&&snap.same(x.address,x.object)){
                         r=snap.range(x.object,s.control);
@@ -554,6 +558,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             if(diagnostics)trace.event("meter_state",{},level::running.load()?1u:0u,hookStatus);
             trace.event("scans_us",{},scans,cost);trace.event("peak_us",{},failures,peak);
             trace.event("sources_matched",{},reads,hits);trace.event("advances_lines",{},progress,lines);
+            radio.reportStats(trace);
             scans=reads=hits=progress=lines=failures=0;peak=cost=0;summary=now;
         }
     }
