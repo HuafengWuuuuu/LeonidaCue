@@ -229,7 +229,6 @@ struct FakeUI {
             {
                 NativeDialogue titled(&api);titled.native_.base_=P(mem);
                 titled.display.anchors[3].notification=true;
-                titled.display.showTitle=true;
                 const auto titlesPath=std::filesystem::path("build")/"subtitle_trace"/"notice-song-titles.tsv";
                 std::ofstream(titlesPath,std::ios::binary)<<"00000065\t歌名\n";
                 titled.display.titles.load(titlesPath);
@@ -239,27 +238,41 @@ struct FakeUI {
                 cue::Trace clock;clock.now=1000;
                 NativeDialogue::Ticket song{};
                 song.line.kind=3;song.line.token=151;song.line.track=101;song.line.end=1000;
-                song.line.text="歌词";
+                song.line.text="♪ 歌词 ♪";song.line.plain="歌词";
+                song.line.original="current";song.line.next="下一句";song.line.nextOriginal="next";
                 std::vector<NativeDialogue::Ticket*> opts{&song};
-                titled.tick(opts,clock);
-                assert(packets.size()==1&&titled.notifications_.presenting(151));
-                assert(packets.back().find("\\n")==std::string::npos);
-                assert(packets.back().find("\"text\":\"歌名: 歌词\"")!=std::string::npos);
-
-                titled.display.showTitle=false;
-                titled.tick(opts,clock);
-                assert(packets.size()==2&&packets.back().find("\"text\":\"歌词\"")!=std::string::npos);
-                assert(packets.back().find("\\n")==std::string::npos);
-
-                titled.display.showTitle=true;
-                titled.display.anchors[3].mode(2);
-                titled.tick(opts,clock);
-                assert(packets.size()==3&&packets.back()=="{\"items\":[]}");
-                assert(titled.display.current.size()==1&&titled.display.current.front().token==151);
-                assert(titled.display.current.front().text=="歌名\n歌词");
-                assert(titled.display.current.front().prefix==std::string("歌名").size());
+                for(int mode:{1,2})for(bool showTitle:{false,true})for(bool showNotes:{false,true}){
+                    titled.display.anchors[3].mode(mode);
+                    titled.display.anchors[3].bilingual=mode==2;
+                    titled.display.anchors[3].rolling=mode==2;
+                    titled.display.showTitle=showTitle;
+                    titled.display.showNotes=showNotes;
+                    const std::string lyric=showNotes?"♪ 歌词 ♪":"歌词";
+                    const auto before=packets.size();
+                    titled.tick(opts,clock);
+                    if(mode==1){
+                        const auto expected=(showTitle?"歌名: ":"")+lyric;
+                        assert(packets.size()==before+1&&titled.notifications_.presenting(151));
+                        assert(packets.back().find("\\n")==std::string::npos);
+                        assert(packets.back().find("\"text\":\""+expected+"\"")!=std::string::npos);
+                    }else{
+                        assert(packets.size()==5&&packets.back()=="{\"items\":[]}");
+                        assert(titled.display.current.size()==1);
+                        const auto& row=titled.display.current.front();
+                        assert(row.token==151&&row.text==(showTitle?"歌名\n":"")+lyric+"\ncurrent");
+                        assert(row.prefix==(showTitle?std::string("歌名").size():0));
+                        assert(row.next==(showNotes?"♪ 下一句 ♪\nnext":"下一句\nnext"));
+                    }
+                    NativeDialogue native(nullptr);native.native_.base_=P(mem);
+                    native.display.showTitle=showTitle;native.display.showNotes=showNotes;
+                    native.display.titles=titled.display.titles;
+                    auto nativeSong=song;
+                    std::vector<NativeDialogue::Ticket*> nativeOpts{&nativeSong};
+                    native.tick(nativeOpts,clock);
+                    assert(native.native_.own_&&native.native_.own_->text==(showTitle?"歌名: ":"")+lyric);
+                }
                 packets.clear();
-                std::cout<<"PASS song title uses one notification line and two custom HUD lines\n";
+                std::cout<<"PASS music title and notes matrix across native subtitles, notifications and bilingual rolling HUD\n";
             }
             NativeDialogue notices(&api);notices.native_.base_=P(mem);
             notices.display.anchors[2].notification=notices.display.anchors[3].notification=true;

@@ -179,6 +179,8 @@ static void testPanelTextureCache(){
     model.canRedo=true;repaint(0);
     model.note.clear();repaint(0);
     model.hasOriginals=true;repaint(0);
+    model.showNotes=false;repaint(0);
+    model.showNotes=true;repaint(0);
     model.page=Page::Tools;repaint(1);
     model.diagnostics=L"Diagnostics";repaint(0);
     model.capturing=true;repaint(0);
@@ -1134,7 +1136,7 @@ int main(){
         assert(DisplayConfig::writeConfig(ini,L"[Display]\r\nPolice=Notification\r\nNPCFont=12\r\nNPCScale=201\r\nRadioMaxWidthPct=65\r\nRadioOutline=3\r\nMusicOutline=60\r\nMusicOutlineTenths=17\r\nMusicTitle=0\r\n"));
         CaptionDisplay saved;
         saved.configure(ini);
-        assert(saved.anchors[0].notification&&!saved.anchors[0].custom&&!saved.showTitle);
+        assert(saved.anchors[0].notification&&!saved.anchors[0].custom&&!saved.showTitle&&saved.showNotes);
         assert(saved.anchors[1].scale==defaults[1].scale);
         assert(saved.anchors[1].type.slot==(saved.fonts.faces[8].label.empty()?0:8));
         assert(saved.anchors[2].widthBP==6500&&saved.anchors[2].type.outline==3.f);
@@ -1150,17 +1152,19 @@ int main(){
         assert(previous.starts_with("[Display]\r\nPolice=NativeNotification\r\n"));
         assert(previous.find("RadioWidthBP=6500\r\n")!=std::string::npos);
         assert(previous.find("MusicOutline=17\r\nMusicOutlineTenths=17\r\n")!=std::string::npos);
-        assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nShowSpeaker=1\r\n"));
+        assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nShowSpeaker=1\r\n"));
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY));
-        saved.showTitle=true;
-        assert(!saved.save()&&bytes()==previous&&saved.showTitle);
+        saved.showTitle=true;saved.showNotes=false;
+        assert(!saved.save()&&bytes()==previous&&saved.showTitle&&!saved.showNotes);
         auto temp=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
         assert(!fs::exists(temp));
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_NORMAL));
         CaptionDisplay reopened;
         reopened.configure(ini);
-        assert(reopened.anchors==saved.anchors&&!reopened.showTitle);
+        assert(reopened.anchors==saved.anchors&&!reopened.showTitle&&reopened.showNotes);
         assert(reopened.labels==saved.labels&&reopened.categories==saved.categories);
+        assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nShowSpeaker=1\r\n"));
+        reopened.configure(ini);assert(reopened.showTitle&&!reopened.showNotes);
         assert(fs::remove(ini));
         std::cout<<"PASS Display.ini canonical bytes, legacy parsing and read-only save protection\n";
     }
@@ -1272,19 +1276,24 @@ int main(){
     assert(d.ready()&&!draws);
     reenterDraw=true;
     {
-        assert(d.showTitle&&d.titleTableLoaded()&&d.titleCount()==2&&d.titles.names.at(101)==L"歌曲一");
+        assert(d.showTitle&&d.showNotes&&d.titleTableLoaded()&&d.titleCount()==2&&d.titles.names.at(101)==L"歌曲一");
         cue::Choice song{};song.kind=3;song.track=101;song.text="♪ lyric ♪";
         d.anchors[3].custom=true;
         assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
         auto titledSong=song;
         titledSong.text=d.songText(titledSong);
         auto titled=d.formatCurrent(titledSong,5600);
-        assert(titled.text=="歌曲一\nlyric"&&titled.prefix==std::string("歌曲一").size()&&
+        assert(titled.text=="歌曲一\n♪ lyric ♪"&&titled.prefix==std::string("歌曲一").size()&&
                titled.rgb==0x82f1e7);
         titledSong.original="one";titledSong.next="下一句";titledSong.nextOriginal="two";
         d.anchors[3].rolling=d.anchors[3].bilingual=true;
         auto pair=d.formatCurrent(titledSong,5600);
+        assert(pair.text=="歌曲一\n♪ lyric ♪\none"&&pair.next=="♪ 下一句 ♪\ntwo");
+        d.showNotes=false;
+        pair=d.formatCurrent(titledSong,5600);
         assert(pair.text=="歌曲一\nlyric\none"&&pair.next=="下一句\ntwo");
+        d.showNotes=true;titledSong.next="♪ 下一句 ♪";
+        assert(d.formatCurrent(titledSong,5600).next=="♪ 下一句 ♪\ntwo");
         d.anchors[3].rolling=d.anchors[3].bilingual=false;
         d.anchors[3].custom=false;d.anchors[3].notification=true;
         assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
@@ -1700,8 +1709,11 @@ int main(){
     for(unsigned i=0;i<4;++i){
         auto withLabel=CaptionDisplay::example(i,true);
         auto hidden=CaptionDisplay::example(i,false);
-        if(i==3)assert(withLabel.prefix==4&&withLabel.rgb==0x82f1e7&&
-                       withLabel.text.starts_with(L"歌曲名称\n")&&hidden==withLabel);
+        if(i==3){
+            assert(withLabel.prefix==4&&withLabel.rgb==0x82f1e7&&hidden==withLabel);
+            assert(withLabel.text==L"歌曲名称\n♪ 沿着海岸一路向南 ♪");
+            assert(CaptionDisplay::example(i,true,false).text==L"歌曲名称\n沿着海岸一路向南");
+        }
         else assert(withLabel.prefix&&hidden.prefix==0&&hidden.text==withLabel.text.substr(withLabel.prefix+1));
     }
     {
@@ -1862,6 +1874,58 @@ int main(){
         assert(restored.w==active.w&&restored.h==active.h&&d.visible(77));
         d.clear();d.anchors=original;d.preview(-1);assert(d.save());
         std::cout<<"PASS four width settings, scaled control bounds, preview, reset, undo, redo, save, reload and live cancellation\n";
+    }
+    {
+        const auto original=d.anchors;
+        auto notes=[&]{return r.panelModel("ready").showNotes;};
+        auto storedNotes=[&]{return GetPrivateProfileIntW(L"Display",L"MusicNotes",2,(dir/L"Display.ini").c_str());};
+        assert(d.showNotes&&storedNotes()==1);
+        press(Layout);press(Select,3);
+        for(int mode:{0,1,2}){
+            press(Mode,mode);
+            auto frame=refresh();
+            int buttons=0;
+            for(auto& hit:frame.controls)if(hit.action==MusicNotes){
+                auto b=hit.area;
+                assert(hit.index==3&&b.w>0&&b.h>0);
+                assert(frame.hit(b.x+b.w/2,b.y+b.h/2,3).action==MusicNotes);
+                for(auto& other:frame.controls)if(&other!=&hit){
+                    auto o=other.area;
+                    assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
+                }
+                ++buttons;
+            }
+            assert(buttons==1);
+            press(MusicNotes,3);assert(!notes()&&d.showNotes&&storedNotes()==1);
+            press(Undo);assert(notes());
+            press(Redo);assert(!notes());
+            press(MusicNotes,3);assert(notes());
+        }
+        press(MusicNotes,3);press(Scale,0,.75f);
+        const auto changed=d.anchors[3];
+        press(Reset);assert(notes()&&d.anchors[3].scale==defaults[3].scale);
+        press(Undo);assert(!notes()&&d.anchors[3]==changed);
+        press(Undo);assert(!notes()&&d.anchors[3].scale==defaults[3].scale);
+        press(Undo);assert(notes());
+        press(Redo);assert(!notes());
+        press(Select,2);
+        for(auto& hit:refresh().controls)assert(hit.action!=MusicNotes);
+        press(Reset);assert(!notes());
+        press(Cancel);assert(d.showNotes&&d.anchors==original&&storedNotes()==1);
+
+        press(Layout);press(Select,3);press(MusicNotes,3);
+        auto lock=lockFile(L"Display.ini");
+        press(Save);assert(!r.panel&&r.layout.suspended&&d.showNotes&&storedNotes()==1);
+        CloseHandle(lock);togglePanel();
+        assert(!notes()&&d.showNotes);
+        press(Undo);assert(notes());
+        press(Redo);press(Save);
+        assert(!d.showNotes&&storedNotes()==0);
+        press(Layout);press(Reset);assert(notes()&&!d.showNotes);
+        press(Cancel);assert(!d.showNotes&&storedNotes()==0);
+        press(Layout);press(Reset);press(Save);
+        assert(d.showNotes&&d.anchors==original&&storedNotes()==1);
+        std::cout<<"PASS music notes editor hit boxes, mixed history, cancel, failed save retry and persistence\n";
     }
     press(Layout);press(Select,1);press(Mode,1);
     assert(d.anchors[1].notification&&!d.anchors[1].custom);

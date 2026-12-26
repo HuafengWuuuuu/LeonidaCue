@@ -443,7 +443,7 @@ struct Runtime {
  bool recordClick{},captureClick{};
  void beginEdit(){
   auto& d=live.ui->display;
-  layout={};layout.original=d.anchors;layout.active=true;toolsOpen=false;
+  layout={};layout.original=d.anchors;layout.showNotes=d.showNotes;layout.active=true;toolsOpen=false;
   d.preview(live.selected);notify=0;
  }
  void finishEdit(bool discard=false){
@@ -452,7 +452,10 @@ struct Runtime {
   if(discard)d.anchors=layout.original;
   layout.active=false;d.preview(-1);notify=0;
   if(discard){layout.message=2;return;}
+  const bool savedNotes=d.showNotes;
+  d.showNotes=layout.showNotes;
   if(d.save()){layout.message=1;return;}
+  d.showNotes=savedNotes;
   // Keep the draft and its undo history until the next explicit open.
   // A failed write must never keep input captured or retry every tick.
   layout.message=3;layout.suspended=true;panel=false;mouse.release();
@@ -500,6 +503,7 @@ struct Runtime {
    notify=0;
    if(action==Select||action==Threshold||action==Text||action==Corner||action==Category||action==Label||action==SongTitle)live.selected=i;
    auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
+   const bool previousNotes=layout.showNotes;
    switch(action){
     case Close:closePanel();return;
     case Layout:beginEdit();break;
@@ -512,6 +516,7 @@ struct Runtime {
     case Align:a.mode(2);a.align=i;break;
     case Bilingual:a.bilingual=!a.bilingual;break;
     case Rolling:if(live.selected==3)a.rolling=!a.rolling;break;
+    case MusicNotes:if(layout.active&&live.selected==3)layout.showNotes=!layout.showNotes;break;
     case CenterX:a.x=50;a.xFine=0;a.align=1;break;
     case AutoWidth:
      if(a.widthBP)a.widthBP=0;
@@ -524,7 +529,11 @@ struct Runtime {
     case InkColor:a.type.ink=i;break;
     case ApplyType:layout.applyType(d.anchors,live.selected);break;
     case Reset:
-     if(layout.active){bool custom=a.custom,notification=a.notification;a=caption::defaults[live.selected];a.mode(custom?2:notification?1:0);d.fonts.select(a.type,0);}
+     if(layout.active){
+      bool custom=a.custom,notification=a.notification;
+      a=caption::defaults[live.selected];a.mode(custom?2:notification?1:0);d.fonts.select(a.type,0);
+      if(live.selected==3)layout.showNotes=true;
+     }
      else setLimit(live.thresholds[live.selected].db,false,true);
      break;
     case Speaker:case Category:case Label:case SongTitle:{
@@ -553,7 +562,8 @@ struct Runtime {
    }
    if(layout.active){
     if(action==Mode||action==Align||action==Reset||action==FaceStep||action==Weight||
-       action==Outline||action==InkColor||action==AutoWidth||action==CenterX||action==Rolling||action==Bilingual)layout.remember(live.selected,mouse.original,a);
+       action==Outline||action==InkColor||action==AutoWidth||action==CenterX||action==Rolling||
+       action==Bilingual||action==MusicNotes)layout.remember(live.selected,mouse.original,a,previousNotes);
     d.preview(live.selected);
    }
   }
@@ -681,6 +691,7 @@ struct Runtime {
   m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns();
   m.showSpeaker=live.ui->display.showSpeaker;
   m.showTitle=live.ui->display.showTitle;
+  m.showNotes=layout.active?layout.showNotes:live.ui->display.showNotes;
   m.categories=live.ui->display.categories;
   for(unsigned i=0;i<3;++i)m.labels[i]=live.ui->display.speaker(i);
   for(int i=0;i<4;++i)m.filtered[i]=live.thresholds[i].enabled;

@@ -600,7 +600,17 @@ static void checkSongTitle(){
     d.showTitle=false;assert(d.songText(song)==song.text);
     d.showTitle=true;song.track=303;
     assert(d.songText(song)==song.text);
-    std::cout<<"PASS song title direct track lookup and opt-out\n";
+    d.showNotes=false;
+    assert(d.songText(song)=="lyric");
+    d.showTitle=false;
+    for(const std::string incomplete:{"♪", "♪ lyric", "lyric ♪", "♪ ♪"}){
+        song.text=incomplete;
+        assert(d.songText(song)==incomplete);
+    }
+    song.text="♪  ♪";assert(d.songText(song).empty());
+    song.text="♪ lyric ♪";d.categories[3]=false;assert(d.songText(song)==song.text);
+    d.categories[3]=true;song.kind=2;assert(d.songText(song)==song.text);
+    std::cout<<"PASS song title direct lookup, notes opt-out and exact wrapper boundaries\n";
 }
 
 static void checkBroadcastFocus(U kind){

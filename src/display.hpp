@@ -24,8 +24,10 @@ public:
     bool hasSongTitle(uint32_t track)const{return titles.has(track);}
     std::string songText(const cue::Choice& c)const{
         // The admitted cue already identifies the track, including across a receiver gap.
-        if(c.kind!=3||!showTitle||!enabled(3))return c.text;
-        return titles.withTitle(c.track,c.text,anchors[3].custom);
+        if(c.kind!=3||!enabled(3))return c.text;
+        auto lyric=showNotes?c.text:std::string(caption::withoutMusicNotes(c.text));
+        if(!showTitle)return lyric;
+        return titles.withTitle(c.track,lyric,anchors[3].custom);
     }
     static Row format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
         return caption::format(c,until,letter,includeSpeaker);
@@ -33,10 +35,12 @@ public:
     static std::string bodyText(const cue::Choice& c){return caption::bodyText(c);}
     Row formatCurrent(const cue::Choice& c,uint64_t until,char letter=0,
                       const capture::ObservationSnapshot& observation={})const{
-        return caption::formatCurrent(anchors,c,until,letter,speaker(c.kind),showTitle&&enabled(3),observation);
+        return caption::formatCurrent(anchors,c,until,letter,speaker(c.kind),showTitle&&enabled(3),observation,showNotes);
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
-    static caption::Line example(unsigned kind,bool includeSpeaker){return caption::example(kind,includeSpeaker);}
+    static caption::Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
+        return caption::example(kind,includeSpeaker,showMusicNotes);
+    }
     static uint64_t clockMs(){
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -305,13 +309,16 @@ private:
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
             for(int i=0;i<4;++i){
-                auto line=example(i,i==3||(model.showSpeaker&&model.labels[i]));
+                auto line=example(i,i==3||(model.showSpeaker&&model.labels[i]),model.showNotes);
                 if(i==3&&!model.showTitle){line.text.erase(0,line.prefix+1);line.prefix=0;}
                 if(style[i].bilingual){
                     static constexpr const wchar_t* sample[]={L"Any units nearby?",L"Beach tonight?",L"Coming up next",L"South along the coast"};
                     line.text+=L"\n";line.text+=sample[i];
                 }
-                if(i==3&&style[i].rolling)line.next=style[i].bilingual?L"沿途亮起灯光\nThe lights come on":L"沿途亮起灯光";
+                if(i==3&&style[i].rolling){
+                    line.next=model.showNotes?L"♪ 沿途亮起灯光 ♪":L"沿途亮起灯光";
+                    if(style[i].bilingual)line.next+=L"\nThe lights come on";
+                }
                 lines[i].push_back(std::move(line));
             }
         }else for(auto& row:rows){

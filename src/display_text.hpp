@@ -57,9 +57,24 @@ inline CaptionRow format(const cue::Choice& c,uint64_t until,char letter=0,bool 
     else row.rgb=0xff8985;
     return row;
 }
+inline constexpr std::string_view musicNoteStart="♪ ",musicNoteEnd=" ♪";
+inline bool hasMusicNotes(std::string_view text){
+    return text.size()>=musicNoteStart.size()+musicNoteEnd.size()&&
+        text.starts_with(musicNoteStart)&&text.ends_with(musicNoteEnd);
+}
+inline std::string_view withoutMusicNotes(std::string_view text){
+    if(!hasMusicNotes(text))return text;
+    text.remove_prefix(musicNoteStart.size());
+    text.remove_suffix(musicNoteEnd.size());
+    return text;
+}
+inline std::string withMusicNotes(const std::string& text){
+    if(text.empty()||hasMusicNotes(text))return text;
+    return "♪ "+text+" ♪";
+}
 inline CaptionRow formatCurrent(const Layout& anchors,const cue::Choice& c,uint64_t until,char letter,
                                 bool includeSpeaker,bool showMusicTitle,
-                                const capture::ObservationSnapshot& observation={}){
+                                const capture::ObservationSnapshot& observation={},bool showMusicNotes=true){
     auto row=format(c,until,letter,includeSpeaker);
     row.observation=observation;
     // Only the custom HUD uses a two-line music title layout. The title
@@ -74,14 +89,15 @@ inline CaptionRow formatCurrent(const Layout& anchors,const cue::Choice& c,uint6
         const auto& style=anchors[c.kind];
         if(c.kind==3){
             row.track=c.track;row.station=c.station;row.cue=c.cue;
-            // Strip only LC's wrapper. Keep the title and source punctuation intact.
-            auto start=row.prefix?row.prefix+1:0;
-            std::string_view lyric(row.text);lyric.remove_prefix(start);
-            if(lyric.starts_with("♪ ")&&lyric.ends_with(" ♪")&&lyric.size()>=8){
-                row.text.resize(row.text.size()-4);row.text.erase(start,4);
+            if(!showMusicNotes){
+                auto start=row.prefix?row.prefix+1:0;
+                if(hasMusicNotes(std::string_view(row.text).substr(start))){
+                    row.text.resize(row.text.size()-musicNoteEnd.size());
+                    row.text.erase(start,musicNoteStart.size());
+                }
             }
             if(style.rolling&&!c.next.empty()){
-                row.next=c.next;
+                row.next=showMusicNotes?withMusicNotes(c.next):std::string(withoutMusicNotes(c.next));
                 if(style.bilingual&&!c.nextOriginal.empty()&&c.nextOriginal!=c.next)row.next+="\n"+c.nextOriginal;
             }
         }
@@ -89,13 +105,14 @@ inline CaptionRow formatCurrent(const Layout& anchors,const cue::Choice& c,uint6
     }
     return row;
 }
-inline Line example(unsigned kind,bool includeSpeaker){
+inline Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
     static const caption::Line samples[]{
         {0,L"调度中心: 附近有巡逻车吗？",5,0xffd16a},
         {0,L"路人 A: 晚上一起去海边吗？",5,0x71ddff},
         {0,L"电台: 接下来请欣赏",3,0x82f1e7},
         {0,L"歌曲名称\n沿着海岸一路向南",4,0x82f1e7}};
     auto line=samples[kind];
+    if(kind==3&&showMusicNotes)line.text=L"歌曲名称\n♪ 沿着海岸一路向南 ♪";
     // Music titles are part of the lyric presentation and remain visible
     // even when the three dialogue speaker labels are hidden.
     if(!includeSpeaker&&line.prefix&&kind!=3){
