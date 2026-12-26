@@ -37,7 +37,8 @@ private:
     }
 
     void confirmPed(uint64_t now,const Ticket& p,uintptr_t manager){
-        if(!display.enabled(1)||!p.deadline||now>=p.deadline||holding(p.line.token)||heldPed.size()>=pedLimit)return;
+        if(display.anchors[1].overheadOnly()||!display.enabled(1)||!p.deadline||now>=p.deadline||
+           holding(p.line.token)||heldPed.size()>=pedLimit)return;
         heldPed.push_back(p);
         heldManager=manager;
     }
@@ -62,6 +63,8 @@ public:
     void tick(std::vector<Ticket*>& options,cue::Trace& trace,bool lyricsResolved=false,
               const lc::overhead::Routing* routing=nullptr){
         const dialogue::Events events(trace);
+        const bool overheadOnly=display.anchors[1].overheadOnly();
+        if(overheadOnly)heldPed.clear();
         if(!native_.ready(events)){display.clearOverhead();return;}
         if(!native_.hasOwner()&&options.empty()&&heldPed.empty()&&!custom_.hasPedestrians()&&
            notifications_.empty()&&!custom_.hasRows()){
@@ -138,7 +141,7 @@ public:
         for(auto p:render){
             const auto& c=p->line;
             const auto* slot=routing&&c.kind==1?routing->slot(c.token):nullptr;
-            if(routing&&c.kind==1&&!slot&&routing->blocksBar(c.token))continue;
+            if(c.kind==1&&!slot&&(overheadOnly||(routing&&routing->blocksBar(c.token))))continue;
             if(slot&&!customKind(1))continue;
             auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
             if(c.kind==3)

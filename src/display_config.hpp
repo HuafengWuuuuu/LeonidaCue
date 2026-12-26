@@ -31,6 +31,7 @@ struct DisplayConfig {
             put(L"TextOpacity",a.opacity);put(L"Bilingual",a.bilingual);
             if(i==1){
                 put(L"Overhead",a.overhead);put(L"OverheadDistance",a.overheadDistance);
+                put(L"OverheadScale",a.overheadScale);
             }
             if(i==3){
                 put(L"Rolling",a.rolling);put(L"NextScale",a.nextScale);put(L"NextOpacity",a.nextOpacity);
@@ -87,9 +88,11 @@ protected:
             read(L"TextOpacity",a.opacity,0,100);
             int dual=0;read(L"Bilingual",dual,0,1);a.bilingual=dual!=0;
             if(i==1){
-                int overhead=0;read(L"Overhead",overhead,0,1);a.overhead=overhead!=0;
+                a.overhead=0;read(L"Overhead",a.overhead,0,2);
                 a.overheadDistance=caption::defaults[1].overheadDistance;
                 read(L"OverheadDistance",a.overheadDistance,5,40);
+                a.overheadScale=caption::defaults[1].overheadScale;
+                read(L"OverheadScale",a.overheadScale,50,200);
             }
             if(i==3){
                 int roll=0;read(L"Rolling",roll,0,1);a.rolling=roll!=0;

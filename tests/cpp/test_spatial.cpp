@@ -13,6 +13,19 @@ struct FakeUI {
     static bool bar(const NativeDialogue& ui,P token){
         return std::any_of(ui.display.current.begin(),ui.display.current.end(),[&](auto& row){return row.token==token;});
     }
+    static void checkPedText(const NativeDialogue& ui,P token,bool overhead,std::string_view body){
+        if(overhead){
+            for(const auto& entry:ui.display.pendingOverhead)if(entry.row.token==token){
+                assert(!entry.row.prefix&&entry.row.text==body);return;
+            }
+        }else{
+            for(const auto& row:ui.display.current)if(row.token==token){
+                assert(row.prefix&&row.text.starts_with("路人 A:")&&row.text.ends_with(body));return;
+            }
+        }
+        assert(false);
+    }
+    static size_t held(const NativeDialogue& ui){return ui.heldPed.size();}
 };
 __declspec(noinline) static P fakeGetter(P object,P out){
     put(out,0,Point{33,0,0});
@@ -654,10 +667,10 @@ static void checkOverheadProbe(){
 struct OverheadHost {
     vise_host_api_v1 api{};
     std::vector<P> calls;
-    std::vector<float> projected,checked;
+    std::vector<float> projected,checked,losZ;
     Point view{1,2,3};
     float headOffset=1;
-    bool blocked{},outside{},badPlayer{},badLos{},centered{};
+    bool blocked{},clearHigh{},outside{},badPlayer{},badLos{},centered{};
     vise_hud_fn hud{};
     void* hudUser{};
 
@@ -691,18 +704,21 @@ struct OverheadHost {
                 *reinterpret_cast<float*>(a[2])=h.outside?1.1f:h.centered?.5f:0.f;
                 *reinterpret_cast<float*>(a[3])=h.centered?.5f:1.f;
                 break;
-            case losCoord:
-                assert(ctx->arg_count==6&&a[0]==0x1234&&a[1]==0x5678&&
-                       a[3]==std::bit_cast<U>(h.headOffset)&&!a[4]&&!a[5]);
+            case losCoord:{
+                const float z=std::bit_cast<float>(U(a[3]));
+                assert(ctx->arg_count==6&&a[0]==0x1234&&a[1]==0x5678&&!a[4]&&!a[5]);
+                assert(z==h.headOffset||z==1.45f);
                 h.checked.push_back(std::bit_cast<float>(U(a[2])));
-                ctx->returns[0]=!h.blocked;ctx->return_count=h.badLos?0:3;
+                h.losZ.push_back(z);
+                ctx->returns[0]=!h.blocked||(h.clearHigh&&z==1.45f);ctx->return_count=h.badLos?0:3;
                 break;
+            }
             default:assert(false);
             }
             return VISE_OK;
         };
     }
-    void reset(){calls.clear();projected.clear();checked.clear();}
+    void reset(){calls.clear();projected.clear();checked.clear();losZ.clear();}
 };
 
 static overhead::CandidateInput overheadLine(P token,U poolId,bool loud=false){
@@ -723,7 +739,8 @@ static void checkOverheadBudget(){
             ++reads;
             return std::optional{Point{float(line.poolId),0,0}};
         });
-        assert(h.projected.size()<=3&&h.checked.size()<=1);
+        assert(h.projected.size()<=3&&h.checked.size()<=2);
+        if(h.checked.size()==2)assert(h.checked[0]==h.checked[1]);
     };
     tick(990);
     assert(h.calls.empty()&&!reads&&tracker.placement(lines[1])==Hidden&&tracker.placement(lines[0])==FallbackBar);
@@ -744,14 +761,17 @@ static void checkOverheadBudget(){
     tick(1100);assert((h.checked==std::vector<float>{9}));
     tick(1110);assert((h.checked==std::vector<float>{11}));
     tick(1120);assert((h.checked==std::vector<float>{12}));
-    // Camera displacement invalidates all cached clear results in this tick.
-    h.view.x+=.125f;
-    tick(1121);assert((h.checked==std::vector<float>{9}));
+    h.view.x+=.29f;
+    tick(1121);assert(h.checked.empty()&&tracker.snapshots()[2].visible);
+    h.view.x+=.01f;
+    tick(1122);assert((h.checked==std::vector<float>{9}));
     assert(tracker.snapshots()[0].visible&&!tracker.snapshots()[1].visible);
-    tick(1122);assert((h.checked==std::vector<float>{11}));
-    tick(1123);assert((h.checked==std::vector<float>{12}));
-    tick(1124,7);assert(h.calls.empty()&&!tracker.snapshots()[0].visible&&first[2].visible);
-    tick(1125);assert(h.calls.empty()&&!tracker.snapshots()[0].visible);
+    tick(1123);assert((h.checked==std::vector<float>{11}));
+    h.blocked=h.clearHigh=true;
+    tick(1124);assert((h.checked==std::vector<float>{12,12})&&(h.losZ==std::vector<float>{2.f,1.45f}));
+    assert(tracker.placement(lines[3])==Overhead);
+    tick(1125,7);assert(h.calls.empty()&&!tracker.snapshots()[0].visible&&first[2].visible);
+    tick(1126);assert(h.calls.empty()&&!tracker.snapshots()[0].visible);
 }
 
 static void checkOverheadTransitions(){
@@ -774,69 +794,116 @@ static void checkOverheadTransitions(){
     assert(tick(1002)==Hidden&&h.calls.empty());
     line=overheadLine(11,8,true);
     assert(tick(1010)==Overhead);
-    origin=Point{10,0,0};h.blocked=true;
-    assert(tick(1020)==FallbackBar&&(h.checked==std::vector<float>{10})); // Entity jump discards fresh cache.
+    h.blocked=true;
+    assert(tick(1109)==Overhead&&h.checked.empty());
+    assert(tick(1110)==Overhead&&(h.losZ==std::vector<float>{1.f,1.45f}));
+    assert(tick(1509)==Overhead);
+    assert(tick(1510)==FallbackBar);
     h.blocked=false;
-    assert(tick(1119)==FallbackBar&&h.checked.empty()); // Blocked results are cached too.
-    assert(tick(1120)==FallbackBar&&!h.checked.empty());
-    assert(tick(1219)==FallbackBar);
-    assert(tick(1220)==FallbackBar&&!h.checked.empty());
-    line.deadlineMs=1670;
-    assert(tick(1269)==FallbackBar);
-    assert(tick(1270)==Overhead); // 150 ms clear, exactly 400 ms left.
-    h.outside=true;
-    assert(tick(1271)==FallbackBar&&h.checked.empty());
-    h.outside=false;
-    assert(tick(1272)==FallbackBar&&h.calls.empty()); // A second interruption is final.
+    assert(tick(1511)==FallbackBar&&h.calls.empty());
 
-    line=overheadLine(12,8);line.deadlineMs=1950;h.outside=true;
-    assert(tick(1300)==Hidden&&h.checked.empty());
-    h.outside=false;
-    assert(tick(1310)==Hidden);
-    assert(tick(1410)==Hidden);
+    line=overheadLine(12,8,true);
+    assert(tick(1520)==Overhead);
     h.outside=true;
-    assert(tick(1459)==Hidden);
+    assert(tick(1530)==Hidden&&h.checked.empty());
+    assert(tick(1929)==Hidden);
     h.outside=false;
-    assert(tick(1460)==Hidden);
-    assert(tick(1550)==Hidden); // First uninterrupted window was broken.
-    assert(tick(1560)==Hidden);
-    assert(tick(1610)==Hidden); // 150 ms clear, only 340 ms remaining.
+    assert(tick(1929)==Overhead);
+    h.outside=true;
+    assert(tick(1930)==Hidden);
+    assert(tick(2329)==Hidden);
+    assert(tick(2330)==FallbackBar);
+    h.outside=false;
+    assert(tick(2331)==FallbackBar&&h.calls.empty());
 
     line=overheadLine(13,8,true);
-    assert(tick(1700)==Overhead);
+    assert(tick(2400)==Overhead);
     line.detached=true;
-    assert(tick(1701)==FallbackBar&&h.calls.empty());
+    assert(tick(2401)==FallbackBar&&h.calls.empty());
     line.detached=false;
-    assert(tick(1702)==FallbackBar&&h.calls.empty());
+    assert(tick(2402)==FallbackBar&&h.calls.empty());
     line=overheadLine(14,8,true);
-    assert(tick(1710)==Overhead);
-    assert(tick(1711,false)==FallbackBar&&h.calls.empty());
-    assert(tick(1712)==FallbackBar&&h.calls.empty());
-    line=overheadLine(15,8);tick(1720);
+    assert(tick(2410)==Overhead);
+    assert(tick(2411,false)==FallbackBar&&h.calls.empty());
+    assert(tick(2412)==FallbackBar&&h.calls.empty());
+    line=overheadLine(15,8);tick(2420);
     origin.reset();
-    assert(tick(1721)==Hidden&&h.calls.empty());
+    assert(tick(2421)==Hidden&&h.calls.empty());
     origin=Point{8,0,0};
-    assert(tick(1722)==Hidden&&h.calls.empty());
-    line=overheadLine(16,8);assert(tick(1730)==Overhead);
+    assert(tick(2422)==Hidden&&h.calls.empty());
+    line=overheadLine(16,8);assert(tick(2430)==Overhead);
     ++line.playback.clip;
-    assert(tick(1731)==Hidden&&h.calls.empty());
+    assert(tick(2431)==Hidden&&h.calls.empty());
     --line.playback.clip;
-    assert(tick(1732)==Hidden&&h.calls.empty());
+    assert(tick(2432)==Hidden&&h.calls.empty());
 
     line=overheadLine(17,8,true);h.badPlayer=true;
-    assert(tick(1740)==FallbackBar&&h.checked.empty());
+    assert(tick(2440)==FallbackBar&&h.checked.empty());
     h.badPlayer=false;h.badLos=true;
-    assert(tick(1741)==FallbackBar&&!h.checked.empty());
+    assert(tick(2441)==FallbackBar&&!h.checked.empty());
     h.badLos=false;
-    assert(tick(1742)==Overhead);
-    line.deadlineMs=1743;
-    assert(tick(1743)==FallbackBar&&h.calls.empty());
+    assert(tick(2442)==Overhead);
+    line.deadlineMs=2443;
+    assert(tick(2443)==FallbackBar&&h.calls.empty());
     line=overheadLine(18,8,true);
-    assert(tick(1750)==Overhead);
+    assert(tick(2450)==Overhead);
     origin=Point{9.5f,0,0};
-    assert(tick(1751)==Overhead&&h.checked.empty());
+    assert(tick(2451)==Overhead&&h.checked.empty());
     origin=Point{7.2f,0,0};h.blocked=true;
-    assert(tick(1752)==FallbackBar&&(h.checked==std::vector<float>{7.2f}));
+    assert(tick(2452)==Overhead&&(h.checked==std::vector<float>{7.2f,7.2f}));
+}
+
+static void checkOverheadOnly(){
+    using namespace overhead;
+    using enum Placement;
+    OverheadHost h;
+    Tracker tracker;
+    auto line=overheadLine(1,8,true);
+    std::optional<Point> origin=Point{8,0,0};
+    auto tick=[&](P now){
+        tracker.update({true,15,1.f,true},now,6,std::span(&line,1),{},h.api,[&](auto&){return origin;});
+        return tracker.placement(line);
+    };
+    assert(tick(100)==Overhead);
+    h.blocked=true;
+    assert(tick(200)==Overhead);
+    h.blocked=false;
+    assert(tick(300)==Overhead); // A clear sample resets the occlusion grace.
+    h.blocked=true;
+    assert(tick(400)==Overhead&&tick(799)==Overhead&&tick(800)==Hidden);
+    h.blocked=false;
+    assert(tick(899)==Hidden&&tick(900)==Hidden&&tick(1000)==Hidden);
+    h.outside=true;
+    assert(tick(1010)==Hidden); // Break the first recovery window.
+    h.outside=false;
+    assert(tick(1020)==Hidden&&tick(1120)==Hidden&&tick(1220)==Hidden);
+    line.deadlineMs=1670;
+    assert(tick(1269)==Hidden&&tick(1270)==Overhead);
+    h.outside=true;
+    assert(tick(1271)==Hidden&&tick(1670)==Hidden);
+    // Use a longer deadline to exercise exhaustion of the one recovery.
+    tracker.clear();line.deadlineMs=4000;h.outside=false;
+    assert(tick(1700)==Overhead);
+    h.outside=true;
+    assert(tick(1701)==Hidden&&tick(2100)==Hidden&&tick(2101)==Hidden);
+    h.outside=false;
+    assert(tick(2102)==Hidden&&tick(2202)==Hidden&&tick(2302)==Hidden&&tick(2352)==Overhead);
+    h.outside=true;
+    assert(tick(2353)==Hidden&&tick(2753)==Hidden);
+    h.outside=false;
+    assert(tick(2754)==Hidden&&tick(2854)==Hidden&&tick(2954)==Hidden&&tick(3004)==Hidden);
+    auto unbound=overheadLine(2,0,true);
+    assert(tracker.placement(unbound)==Hidden);
+    line=overheadLine(3,8,true);
+    assert(tick(3100)==Overhead);
+    origin=Point{16,0,0};
+    assert(tick(3101)==Hidden);
+    line=overheadLine(4,8,true);origin.reset();
+    assert(tick(3102)==Hidden);
+    line=overheadLine(5,8,true);origin=Point{8,0,0};
+    assert(tick(3110)==Overhead);
+    line.detached=true;
+    assert(tick(3111)==Hidden);
 }
 
 static void checkOverheadRouting(P image,P node){
@@ -865,7 +932,9 @@ static void checkOverheadRouting(P image,P node){
     live.ui=std::make_unique<NativeDialogue>(&host.api);
     auto& ui=*live.ui;
     FakeUI::bind(ui,image);
-    ui.display.anchors[1].custom=ui.display.anchors[1].overhead=ui.display.anchors[1].bilingual=true;
+    ui.display.anchors[1].custom=ui.display.anchors[1].bilingual=true;
+    ui.display.anchors[1].overhead=1;
+    ui.display.showSpeaker=ui.display.labels[1]=true;
     assert(ui.display.connect(&host.api,canvas));
     vise_draw_api_v1 draw{};
     draw.size=sizeof draw;draw.viewport_width=1920;draw.viewport_height=1080;
@@ -878,14 +947,15 @@ static void checkOverheadRouting(P image,P node){
         s.prev.id.bank=2;s.prev.id.ord=1;s.prev.id.node=node+i*0x200;s.prev.id.decoder=42;s.prev.id.clip=43;
         s.overheadPool=0x40000+i;s.overheadToken=i;s.partyAt=now;
         t.quiet=i==3;t.line.kind=1;t.line.token=i;t.line.cue=i;t.line.end=4000;
-        t.line.id=t.line.text=t.line.plain=i==2?"响亮":"轻声";
+        t.actor=i;t.line.id=t.line.plain=i==2?"响亮":"轻声";
+        t.line.text="~HC_0x12345678~路人:~s~"+t.line.plain;
         t.line.original=i==2?"Loud":"Soft";
         t.observation={now,i,6,{}};
         options.push_back(&t);
     }
     auto tick=[&](P elapsed){
         live.listenerAt=live.trace.now=now+elapsed;
-        for(auto& [index,s]:live.states)s.monitor=live.trace.now;
+        for(auto& [index,s]:live.states)s.monitor=s.partyAt=live.trace.now;
         auto routing=live.routeOverhead(options,host.api);
         ui.tick(options,live.trace,true,&routing);
         host.hud(host.hudUser,&draw);
@@ -899,14 +969,25 @@ static void checkOverheadRouting(P image,P node){
     auto routing=tick(40);
     assert(routing.slot(2)&&routing.slot(3)&&options[1]->quiet);
     assert(ui.confirmed(2)&&ui.confirmed(3)&&!FakeUI::bar(ui,2)&&!FakeUI::bar(ui,3));
+    FakeUI::checkPedText(ui,2,true,"响亮\nLoud");
     host.blocked=true;
     tick(120);
     routing=tick(140);
+    assert(routing.slot(2)&&routing.slot(3)&&!FakeUI::bar(ui,2));
+    tick(520);
+    routing=tick(540);
     assert(!routing.slot(2)&&!routing.slot(3)&&routing.blocksBar(3)&&!routing.blocksBar(2));
     assert(ui.confirmed(2)&&FakeUI::bar(ui,2)&&!ui.presenting(3)&&!ui.display.visible(3));
+    FakeUI::checkPedText(ui,2,false,"响亮\nLoud");
     host.outside=true;
-    routing=tick(160);
-    assert(FakeUI::bar(ui,2)&&!ui.presenting(3));
+    tick(560);
+    assert(FakeUI::bar(ui,2)&&!ui.presenting(3)&&FakeUI::held(ui)==1);
+    ui.display.anchors[1].overhead=2;
+    live.states[2].overheadPool=NA;
+    routing=tick(580);
+    assert(routing.blocksBar(2)&&!ui.presenting(2)&&!FakeUI::held(ui)&&!FakeUI::bar(ui,2));
+    ui.tick(options,live.trace,true); // No script routing is available.
+    assert(!FakeUI::bar(ui,2)&&!FakeUI::held(ui));
     ui.clearPed(live.trace);
     host.hud(host.hudUser,&draw);
     assert(!ui.display.hasRows()&&!ui.display.visible(2)&&!ui.display.visible(3));
@@ -916,7 +997,7 @@ static void checkOverheadRouting(P image,P node){
 }
 
 int main(){
-    checkOverheadBudget();checkOverheadTransitions();
+    checkOverheadBudget();checkOverheadTransitions();checkOverheadOnly();
     std::cout<<"PASS T05 tracker distance, visibility, native budget, cache, recovery and placement\n";
     checkOverheadProbe();
     distanceGate();

@@ -42,7 +42,7 @@ public:
     void stageOverhead(std::vector<caption::OverheadRow>& rows,const Choice& line,const Ticket& ticket,
                        const Events& events,const lc::overhead::SlotSnapshot& slot){
         if(!presenting(line.token))events.emit("hud_submit",line,uint32_t(ticket.letter),ticket.deadline-events.now());
-        rows.push_back({display_.formatCurrent(line,ticket.deadline,ticket.letter,ticket.observation),slot});
+        rows.push_back({display_.formatOverhead(line,ticket.deadline,ticket.observation),slot});
     }
 
     void setManager(uintptr_t manager) { manager_=manager; }

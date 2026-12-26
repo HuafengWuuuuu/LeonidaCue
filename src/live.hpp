@@ -570,6 +570,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     }
     overhead::Routing routeOverhead(const std::vector<Ticket*>& options,const vise_host_api_v1& api){
         overhead::Routing routing;
+        const auto& style=ui->display.anchors[1];
         std::vector<overhead::CandidateInput> candidates;
         const auto now=trace.now;
         for(auto& [node,s]:states){
@@ -577,7 +578,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             if(!activePed(t,now)||std::find(options.begin(),options.end(),&t)==options.end())continue;
             const bool barEligible=selectable(t,now);
             if(s.overheadToken!=t.line.token||s.overheadPool==NA||now-s.partyAt>250){
-                if(!barEligible)routing.hidden.push_back(t.line.token);
+                if(style.overheadOnly()||!barEligible)routing.hidden.push_back(t.line.token);
                 continue;
             }
             const auto deadline=now+(t.line.end-t.line.position);
@@ -587,7 +588,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         }
         const auto pos=listenerAt&&now-listenerAt<=250?listener:spatial::Point{NAN,0,0};
         auto reader=[](P address,auto& value){return read<Bucket::OverheadWorld>(address,value);};
-        overheadTracker.update({true,ui->display.anchors[1].overheadDistance},now,sessionGeneration,
+        overheadTracker.update({true,style.overheadDistance,1.f,style.overheadOnly()},now,sessionGeneration,
                                candidates,pos,api,base,reader);
         routing.slots=overheadTracker.snapshots();
         for(const auto& input:candidates)
