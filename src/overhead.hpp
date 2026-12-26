@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <vector>
 
 namespace lc::overhead {
 struct SlotSnapshot {
@@ -14,6 +15,7 @@ struct SlotSnapshot {
     float sx{},sy{};
     U distanceCm{};
     bool visible{};
+    bool operator==(const SlotSnapshot&)const=default;
 };
 struct CandidateInput {
     P token{},generation{},deadlineMs{};
@@ -22,6 +24,18 @@ struct CandidateInput {
     bool barEligible{},detached{};
 };
 enum class Placement { Overhead, FallbackBar, Hidden };
+
+struct Routing {
+    std::array<SlotSnapshot,3> slots{};
+    std::vector<P> hidden;
+    const SlotSnapshot* slot(P token)const{
+        for(const auto& s:slots)if(s.visible&&s.token==token)return &s;
+        return nullptr;
+    }
+    bool blocksBar(P token)const{
+        return slot(token)||std::find(hidden.begin(),hidden.end(),token)!=hidden.end();
+    }
+};
 
 class Tracker {
     using Point=spatial::Point;
@@ -95,6 +109,9 @@ class Tracker {
     }
 
 public:
+    void clear(){
+        lines_.clear();slots_={};visible_=0;losOrder_=0;
+    }
     struct Settings {
         bool enabled{};
         int distance=15;

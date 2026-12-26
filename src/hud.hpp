@@ -7,7 +7,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,6 +66,48 @@ struct Anchor {
 using Layout=std::array<Anchor,4>;
 inline constexpr Layout defaults{{{false,50,28},{false,50,45},{false,50,61},{false,50,74}}};
 struct Box {float x{},y{},w{},h{};};
+struct OverheadMotion {
+    uint64_t token{},generation{},at{};
+    uint32_t poolId{};
+    float x{},y{},sampleX{},sampleY{},viewport{},screen{};
+
+    void sample(const auto& slot,float vw,float vh){
+        const float sx=slot.sx*vw,sy=slot.sy*vh;
+        const bool continuous=token==slot.token&&generation==slot.generation&&poolId==slot.poolId&&
+            viewport==vw&&screen==vh&&slot.observedMs>=at&&slot.observedMs-at<=250&&
+            std::hypot((sx-sampleX)/vw,(sy-sampleY)/vh)<=.2f;
+        if(!continuous){x=sx;y=sy;}
+        else if(slot.observedMs!=at&&std::hypot(sx-x,sy-y)>=2.f){
+            const float alpha=1.f-std::exp(-float(slot.observedMs-at)/65.f);
+            x+=(sx-x)*alpha;y+=(sy-y)*alpha;
+        }
+        token=slot.token;generation=slot.generation;poolId=slot.poolId;at=slot.observedMs;
+        sampleX=sx;sampleY=sy;viewport=vw;screen=vh;
+    }
+};
+
+inline std::optional<Box> overheadBox(float x,float y,float w,float h,float vw,float vh,
+                                      const std::vector<Box>& occupied){
+    constexpr float inset=6.f,gap=6.f;
+    if(x<0||x>vw||y<0||y>vh||w>vw-2*inset||h>vh-2*inset)return {};
+    const float left=std::round(std::clamp(x-w/2,inset,vw-w-inset));
+    const float top=std::round(std::clamp(y-h-gap,inset,vh-h-inset));
+    const float dx=std::round(std::min(w+gap,96.f)),dy=std::round(std::min(h+gap,64.f));
+    std::optional<Box> result;
+    float best=std::numeric_limits<float>::infinity();
+    for(float oy:{0.f,-dy,dy,-2*dy})for(float ox:{0.f,-dx,dx}){
+        const Box box{left+ox,top+oy,w,h};
+        if(box.x<inset||box.y<inset||box.x+w>vw-inset||box.y+h>vh-inset)continue;
+        const float cost=ox*ox+oy*oy;
+        if(cost>=best)continue;
+        if(std::any_of(occupied.begin(),occupied.end(),[&](const Box& other){
+            return box.x<other.x+other.w+gap&&other.x<box.x+w+gap&&
+                   box.y<other.y+other.h+gap&&other.y<box.y+h+gap;
+        }))continue;
+        result=box;best=cost;
+    }
+    return result;
+}
 inline Box place(const Anchor& a,float width,float height,float w,float h){
     float shrink=std::min({1.f,width/w,height/h});
     w*=shrink;h*=shrink;
@@ -467,7 +511,8 @@ struct Layer {
         clearTexture(api);
         invalidateFont();
     }
-    bool upload(const CanvasApi& api,const std::vector<Line>& lines,int px,int limit,int justify,int cy,int vh,int cx,int vw,const Typeface& type={}){
+    bool upload(const CanvasApi& api,const std::vector<Line>& lines,int px,int limit,int justify,int cy,int vh,int cx,int vw,
+                const Typeface& type={},bool fit=true){
         std::vector<std::shared_ptr<Image>> images(lines.size());
         std::vector<Seat> next;
         int w=0,h=0;
@@ -514,6 +559,7 @@ struct Layer {
                 h+=im.h;
             }
             if(!tooWide&&h<=room)break;
+            if(!fit)return false;
             // Preserve the usual 12px floor if possible. In a very narrow
             // column fit all rows together instead of dropping the lane.
             if(size<=.25f)return false;
@@ -570,6 +616,36 @@ struct Layer {
         capacityW=cw;capacityH=ch;
         cached=lines;rasters=std::move(images);rasterSize=size;seats=std::move(next);center=cy;screen=vh;anchorX=cx;viewport=vw;
         width=w;height=h;pixels=px;wrap=limit;align=justify;rendered=type;
+        return true;
+    }
+    bool paintOverhead(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
+                       const Line& line,const OverheadMotion& motion,std::vector<Box>& occupied){
+        const int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
+        const int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
+        const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
+        auto refresh=[&]{return upload(api,{line},px,limit,justify,vh/2,vh,vw/2,vw,a.type,false);};
+        if(!id||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||screen!=vh||viewport!=vw||
+           !line.samePixels(cached.front())){
+            if(!refresh()){clear(api);return false;}
+        }
+        const int pad=a.backdrop?3:0;
+        const auto box=overheadBox(motion.x,motion.y,float(width+2*pad),float(height),float(vw),float(vh),occupied);
+        if(!box)return false;
+        if(hud.draw_rect&&pad)
+            hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f,4);
+        auto draw=[&]{
+            for(int start=0;start<width;start+=1024){
+                auto target=start?tiles[start/1024-1]:id;
+                if(!api.draw(api.ctx,target,box->x+pad+start,box->y,float(std::min(1024,capacityW-start)),
+                             float(capacityH),1,1,1,1))return false;
+            }
+            return true;
+        };
+        if(!draw()){
+            clear(api);
+            if(!refresh()||!draw()){clear(api);return false;}
+        }
+        occupied.push_back(*box);
         return true;
     }
     bool keepsSeatPositions(const std::vector<Line>& lines)const{

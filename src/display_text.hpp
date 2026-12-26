@@ -2,6 +2,7 @@
 #include "capture_snapshot.hpp"
 #include "hud.hpp"
 #include "cue.hpp"
+#include "overhead.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -25,6 +26,30 @@ struct CaptionRow {
                      other.plain,other.next,other.track,other.station,other.cue);
     }
 };
+
+struct OverheadRow {
+    CaptionRow row;
+    lc::overhead::SlotSnapshot slot;
+    bool operator==(const OverheadRow&)const=default;
+};
+
+inline std::optional<Line> toLine(const CaptionRow& row){
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
+    if(n<=0)return {};
+    Line line{row.token,std::wstring(n,L'\0'),0,row.rgb};
+    if(!MultiByteToWideChar(CP_UTF8,0,row.text.data(),int(row.text.size()),line.text.data(),n))return {};
+    if(row.prefix&&row.prefix<=row.text.size())
+        line.prefix=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.prefix),nullptr,0);
+    line.track=row.track;line.station=row.station;line.cue=row.cue;
+    if(row.kind==3&&!row.next.empty()){
+        int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.next.data(),int(row.next.size()),nullptr,0);
+        if(length){
+            line.next.resize(length);
+            MultiByteToWideChar(CP_UTF8,0,row.next.data(),int(row.next.size()),line.next.data(),length);
+        }
+    }
+    return line;
+}
 
 inline std::string bodyText(const cue::Choice& c){
     if(c.kind==3)return c.text;

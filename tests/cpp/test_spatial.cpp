@@ -8,6 +8,12 @@
 using namespace lc;
 using namespace lc::spatial;
 static void put(P addr,U off,auto val){std::memcpy((void*)(addr+off),&val,sizeof val);}
+struct FakeUI {
+    static void bind(NativeDialogue& ui,P base){ui.native_.base_=base;}
+    static bool bar(const NativeDialogue& ui,P token){
+        return std::any_of(ui.display.current.begin(),ui.display.current.end(),[&](auto& row){return row.token==token;});
+    }
+};
 __declspec(noinline) static P fakeGetter(P object,P out){
     put(out,0,Point{33,0,0});
     return out;
@@ -651,7 +657,9 @@ struct OverheadHost {
     std::vector<float> projected,checked;
     Point view{1,2,3};
     float headOffset=1;
-    bool blocked{},outside{},badPlayer{},badLos{};
+    bool blocked{},outside{},badPlayer{},badLos{},centered{};
+    vise_hud_fn hud{};
+    void* hudUser{};
 
     OverheadHost(){
         using namespace overhead_probe;
@@ -680,8 +688,8 @@ struct OverheadHost {
             case screen:
                 assert(ctx->arg_count==4&&a[1]==std::bit_cast<U>(h.headOffset));
                 h.projected.push_back(std::bit_cast<float>(U(a[0])));
-                *reinterpret_cast<float*>(a[2])=h.outside?1.1f:0.f;
-                *reinterpret_cast<float*>(a[3])=1.f;
+                *reinterpret_cast<float*>(a[2])=h.outside?1.1f:h.centered?.5f:0.f;
+                *reinterpret_cast<float*>(a[3])=h.centered?.5f:1.f;
                 break;
             case losCoord:
                 assert(ctx->arg_count==6&&a[0]==0x1234&&a[1]==0x5678&&
@@ -831,6 +839,82 @@ static void checkOverheadTransitions(){
     assert(tick(1752)==FallbackBar&&(h.checked==std::vector<float>{7.2f}));
 }
 
+static void checkOverheadRouting(P image,P node){
+    std::array<B,0x118> manager{};
+    put(image,0xab7eca0,P(manager.data()));
+    OverheadHost host;
+    host.centered=true;
+    host.api.size=sizeof host.api;
+    host.api.register_hud=[](void* ctx,vise_hud_fn hud,void* user,vise_handle_t* id){
+        auto& host=*static_cast<OverheadHost*>(ctx);
+        host.hud=hud;host.hudUser=user;*id={1,1};return VISE_OK;
+    };
+    host.api.unregister_hud=[](void* ctx,vise_handle_t){
+        static_cast<OverheadHost*>(ctx)->hud=nullptr;return VISE_OK;
+    };
+    U textures{};
+    caption::CanvasApi canvas{};
+    canvas.size=sizeof canvas;
+    canvas.ctx=&textures;
+    canvas.create=[](void* ctx,U,U){return ++*static_cast<U*>(ctx);};
+    canvas.update=[](void*,U,const uint8_t*,size_t,U){return 1;};
+    canvas.draw=[](void*,U,float,float,float,float,float,float,float,float){return 1;};
+    canvas.destroy=[](void*,U){};
+    Live live;
+    live.base=image;live.sessionGeneration=6;live.listener={31,0,0};
+    live.ui=std::make_unique<NativeDialogue>(&host.api);
+    auto& ui=*live.ui;
+    FakeUI::bind(ui,image);
+    ui.display.anchors[1].custom=ui.display.anchors[1].overhead=ui.display.anchors[1].bilingual=true;
+    assert(ui.display.connect(&host.api,canvas));
+    vise_draw_api_v1 draw{};
+    draw.size=sizeof draw;draw.viewport_width=1920;draw.viewport_height=1080;
+    host.hud(host.hudUser,&draw); // Prime the availability heartbeat.
+    const auto now=CaptionDisplay::clockMs();
+    std::vector<Live::Ticket*> options;
+    for(U i:{2u,3u}){
+        auto& s=live.states[i];
+        auto& t=s.ticket;
+        s.prev.id.bank=2;s.prev.id.ord=1;s.prev.id.node=node+i*0x200;s.prev.id.decoder=42;s.prev.id.clip=43;
+        s.overheadPool=0x40000+i;s.overheadToken=i;s.partyAt=now;
+        t.quiet=i==3;t.line.kind=1;t.line.token=i;t.line.cue=i;t.line.end=4000;
+        t.line.id=t.line.text=t.line.plain=i==2?"响亮":"轻声";
+        t.line.original=i==2?"Loud":"Soft";
+        t.observation={now,i,6,{}};
+        options.push_back(&t);
+    }
+    auto tick=[&](P elapsed){
+        live.listenerAt=live.trace.now=now+elapsed;
+        for(auto& [index,s]:live.states)s.monitor=live.trace.now;
+        auto routing=live.routeOverhead(options,host.api);
+        ui.tick(options,live.trace,true,&routing);
+        host.hud(host.hudUser,&draw);
+        return routing;
+    };
+    // Seed a current bar row. Head admission must remove even this retained row.
+    ui.display.publish({ui.display.formatCurrent(options[0]->line,now+4000)},now);
+    host.hud(host.hudUser,&draw);
+    assert(FakeUI::bar(ui,2)&&ui.confirmed(2));
+    tick(20);
+    auto routing=tick(40);
+    assert(routing.slot(2)&&routing.slot(3)&&options[1]->quiet);
+    assert(ui.confirmed(2)&&ui.confirmed(3)&&!FakeUI::bar(ui,2)&&!FakeUI::bar(ui,3));
+    host.blocked=true;
+    tick(120);
+    routing=tick(140);
+    assert(!routing.slot(2)&&!routing.slot(3)&&routing.blocksBar(3)&&!routing.blocksBar(2));
+    assert(ui.confirmed(2)&&FakeUI::bar(ui,2)&&!ui.presenting(3)&&!ui.display.visible(3));
+    host.outside=true;
+    routing=tick(160);
+    assert(FakeUI::bar(ui,2)&&!ui.presenting(3));
+    ui.clearPed(live.trace);
+    host.hud(host.hudUser,&draw);
+    assert(!ui.display.hasRows()&&!ui.display.visible(2)&&!ui.display.visible(3));
+    assert(ui.display.disconnect(&host.api));
+    put(image,0xab7eca0,P{});
+    std::cout<<"PASS T05 Live bindings, quiet and loud HUD confirmation, exclusive bar routing and blocked fallback\n";
+}
+
 int main(){
     checkOverheadBudget();checkOverheadTransitions();
     std::cout<<"PASS T05 tracker distance, visibility, native budget, cache, recovery and placement\n";
@@ -935,6 +1019,7 @@ int main(){
         assert(tracker.placement(input)==overhead::Placement::Hidden);
         std::cout<<"PASS T05 visible unique candidate, entity generation and current speech validation\n";
     }
+    checkOverheadRouting(b,node);
     assert(s.nearest[15]==700);
     put(sounds,0x6210,999u);
     assert(!strcmp(s.match(2,id).status,"npc_changed"));
