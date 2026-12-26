@@ -125,46 +125,117 @@ struct Bitmap {
         }
         return fallback?fallback:count; // Even an unbroken word must advance.
     }
-    HDC dc=CreateCompatibleDC(nullptr);
-    HFONT font{};
-    HBITMAP image{};
+    static constexpr size_t maxFonts=16;
+    static constexpr size_t maxDibBytes=16*1024*1024;
+    struct Dib {
+        HBITMAP image{};
+        void* bits{};
+        int w{},h{},stride{}; // 32-bit pixels per row
+        ~Dib(){clear();}
+        void clear(){
+            if(image)DeleteObject(image);
+            image=nullptr;bits=nullptr;w=h=stride=0;
+        }
+        bool ensure(HDC dc,int width,int height){
+            if(image&&w>=width&&h>=height)return true;
+            const int wider=std::max(w,width),taller=std::max(h,height);
+            if(size_t(wider)*taller*sizeof(uint32_t)<=maxDibBytes){
+                width=wider;height=taller;
+            }
+            clear();
+            BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth=width;bi.bmiHeader.biHeight=-height;bi.bmiHeader.biPlanes=1;
+            bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
+            image=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
+            if(!image||!bits){clear();return false;}
+            w=stride=width;h=height;
+            return true;
+        }
+    } dib;
     bool tooWide{};
-    HGDIOBJ oldFont{},oldImage{};
-    ~Bitmap(){
-        if(oldImage)SelectObject(dc,oldImage);
-        if(oldFont)SelectObject(dc,oldFont);
-        if(image)DeleteObject(image);
-        if(font)DeleteObject(font);
+    Bitmap()=default;
+    Bitmap(const Bitmap&)=delete;
+    Bitmap& operator=(const Bitmap&)=delete;
+    ~Bitmap(){clear();}
+    void clear(){
+        // Selection guards restore the stock objects before this can run.
+        dib.clear();
+        for(auto& entry:fonts){
+            if(entry.font)DeleteObject(entry.font);
+            entry={};
+        }
         if(dc)DeleteDC(dc);
+        dc=nullptr;owner=0;nextFont=0;family={};tooWide=false;
     }
+private:
+    friend struct BitmapTest;
+    HDC dc{};
+    DWORD owner{};
+    // A family change clears the context, so entries only need the height
+    // within this requested family's fallback chain.
+    std::array<wchar_t,LF_FACESIZE> family{};
+    struct FontEntry {int height{};HFONT font{};};
+    std::array<FontEntry,maxFonts> fonts{};
+    size_t nextFont{};
+    struct Selection {
+        HDC dc;
+        HGDIOBJ old;
+        Selection(HDC target,HGDIOBJ object):dc(target),old(SelectObject(target,object)){}
+        ~Selection(){if(old)SelectObject(dc,old);}
+    };
+    HFONT findFont(int height){
+        for(const auto& entry:fonts)if(entry.font&&entry.height==height)return entry.font;
+        // Native mode delegates text to the game. For custom positions use a
+        // locally installed Chinese face, never the Latin-only HUD atlas.
+        for(auto name:{static_cast<const wchar_t*>(family.data()),L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans SC"}){
+            if(!*name)continue;
+            auto font=CreateFontW(-height,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,name);
+            if(!font)continue;
+            if(verified(font,name)){
+                auto& entry=fonts[nextFont];
+                if(entry.font)DeleteObject(entry.font);
+                entry={height,font};
+                nextFont=(nextFont+1)%fonts.size();
+                return font;
+            }
+            DeleteObject(font);
+        }
+        return nullptr;
+    }
+    bool verified(HFONT font,const wchar_t* name)const{
+        Selection selected(dc,font);
+        if(!selected.old)return false;
+        wchar_t actual[LF_FACESIZE]{};
+        GetTextFaceW(dc,LF_FACESIZE,actual);
+        // Missing fonts can silently resolve to an unrelated Chinese font.
+        bool exact=!_wcsicmp(name,actual)||
+            (!_wcsicmp(name,L"SimSun")&&!wcscmp(actual,L"宋体"))||
+            (!_wcsicmp(name,L"Microsoft YaHei UI")&&!wcscmp(actual,L"微软雅黑 UI"))||
+            (!_wcsicmp(name,L"Microsoft YaHei")&&!wcscmp(actual,L"微软雅黑"));
+        WORD glyphs[2]{};
+        return exact&&GetGlyphIndicesW(dc,L"路语",2,glyphs,GGI_MARK_NONEXISTING_GLYPHS)==2&&
+            glyphs[0]!=0xffff&&glyphs[1]!=0xffff;
+    }
+public:
     bool render(const std::wstring& text,float px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,
                 size_t prefix=0,uint32_t rgb=0xffffff,const Typeface& type={}){
-        if(!dc)return false;
+        tooWide=false;
+        if(limit<=0)return false;
+        const DWORD thread=GetCurrentThreadId();
+        if(dc&&(owner!=thread||family!=type.family))clear();
+        if(!dc){
+            dc=CreateCompatibleDC(nullptr);
+            if(!dc)return false;
+            owner=thread;family=type.family;
+        }
         const int ss=samples(px);
         const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
         const int pad=padding(radius);
-        if(limit<=0)return false;
-        // Native mode delegates text to the game. For custom positions use a
-        // locally installed Chinese face, never the Latin-only HUD atlas.
-        for(auto name:{type.family.data(),L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans SC"}){
-            if(!*name)continue;
-            font=CreateFontW(-int(ss*px),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-                OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,name);
-            if(!font)continue;
-            oldFont=SelectObject(dc,font);
-            wchar_t actual[LF_FACESIZE]{};
-            GetTextFaceW(dc,LF_FACESIZE,actual);
-            // Missing fonts can silently resolve to an unrelated Chinese font.
-            bool exact=!_wcsicmp(name,actual)||
-                (!_wcsicmp(name,L"SimSun")&&!wcscmp(actual,L"宋体"))||
-                (!_wcsicmp(name,L"Microsoft YaHei UI")&&!wcscmp(actual,L"微软雅黑 UI"))||
-                (!_wcsicmp(name,L"Microsoft YaHei")&&!wcscmp(actual,L"微软雅黑"));
-            WORD glyphs[2]{};
-            if(exact&&GetGlyphIndicesW(dc,L"路语",2,glyphs,GGI_MARK_NONEXISTING_GLYPHS)==2&&
-               glyphs[0]!=0xffff&&glyphs[1]!=0xffff)break;
-            SelectObject(dc,oldFont);oldFont=nullptr;DeleteObject(font);font=nullptr;
-        }
+        auto font=findFont(int(ss*px));
         if(!font)return false;
+        Selection selectedFont(dc,font);
+        if(!selectedFont.old)return false;
         // Measure once, then draw both runs on exactly the same baseline.
         // Wrap the whole sentence before splitting out the speaker's name.
         TEXTMETRICW metrics{};
@@ -193,14 +264,14 @@ struct Bitmap {
         h=int(runs.size())*lineHeight+2*pad;
         tooWide=longest>ss*limit;
         if(h>1024||tooWide)return false;
-        BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth=ss*w;bi.bmiHeader.biHeight=-ss*h;bi.bmiHeader.biPlanes=1;
-        bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
-        void* bits{};
-        image=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
-        if(!image||!bits)return false;
-        oldImage=SelectObject(dc,image);
-        RECT full{0,0,ss*w,ss*h};FillRect(dc,&full,(HBRUSH)GetStockObject(BLACK_BRUSH));
+        const int dibW=ss*w,dibH=ss*h;
+        Dib extra;
+        const bool oversized=size_t(dibW)*dibH*sizeof(uint32_t)>maxDibBytes;
+        auto& surface=oversized?extra:dib;
+        if(!surface.ensure(dc,dibW,dibH))return false;
+        Selection selectedImage(dc,surface.image);
+        if(!selectedImage.old)return false;
+        RECT full{0,0,dibW,dibH};FillRect(dc,&full,(HBRUSH)GetStockObject(BLACK_BRUSH));
         SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));
         int baseline=ss*pad;
         for(auto [at,n,advance]:runs){
@@ -221,15 +292,16 @@ struct Bitmap {
         GdiFlush();
         // Coverage is grayscale, not LCD subpixels. Keep a separate color
         // tag for the speaker. Reduce to a half-pixel grid before weighting.
-        auto src=static_cast<const uint32_t*>(bits);
+        auto src=static_cast<const uint32_t*>(surface.bits);
+        const int srcPitch=surface.stride;
         const int pitch=2*w;
         std::vector<uint16_t> grid(size_t(pitch)*2*h);
         for(int y=0;y<2*h;++y)for(int x=0;x<pitch;++x){
             unsigned sum;
             if(ss==4){
-                auto p=src+8*w*y+2*x;
-                sum=((p[0]&0xff00ff)+(p[1]&0xff00ff)+(p[4*w]&0xff00ff)+(p[4*w+1]&0xff00ff));
-            }else sum=(src[y*pitch+x]&0xff00ff)*4;
+                auto p=src+size_t(srcPitch)*2*y+2*x;
+                sum=((p[0]&0xff00ff)+(p[1]&0xff00ff)+(p[srcPitch]&0xff00ff)+(p[srcPitch+1]&0xff00ff));
+            }else sum=(src[size_t(srcPitch)*y+x]&0xff00ff)*4;
             grid[y*pitch+x]=uint16_t(((sum>>16)+2)/4+((sum&0xffff)?256:0));
         }
         // Expand Regular by up to half a pixel. Fractional coverage keeps
@@ -377,11 +449,21 @@ struct Layer {
     float rasterSize{};
     Typeface rendered;
     std::vector<Seat> seats;
-    void clear(const CanvasApi& api){
+    std::unique_ptr<Bitmap> bitmap;
+    void invalidateFont(){
+        bitmap.reset();
+        rasters.clear();
+        rasterSize=0;
+    }
+    void clearTexture(const CanvasApi& api){
         if(id)api.destroy(api.ctx,id);
         for(auto tile:tiles)api.destroy(api.ctx,tile);
         tiles.clear();
         id=0;capacityW=capacityH=0;cached.clear();rasters.clear();
+    }
+    void clear(const CanvasApi& api){
+        clearTexture(api);
+        invalidateFont();
     }
     bool upload(const CanvasApi& api,const std::vector<Line>& lines,int px,int limit,int justify,int cy,int vh,int cx,int vw,const Typeface& type={}){
         std::vector<std::shared_ptr<Image>> images(lines.size());
@@ -405,18 +487,16 @@ struct Layer {
                 if(!images[i]){
                     images[i]=std::make_shared<Image>();
                     auto& fresh=*images[i];
-                    Bitmap bitmap;
-                    if(!bitmap.render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type)){
-                        if(bitmap.tooWide){tooWide=true;break;}
+                    if(!bitmap)bitmap=std::make_unique<Bitmap>();
+                    if(!bitmap->render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type)){
+                        if(bitmap->tooWide){tooWide=true;break;}
                         if(fresh.h<=1024)return false;
                     }else{
                         fade(fresh,line.opacity);
                         if(!line.next.empty()){
                             Image below;
-                            Bitmap secondary;
-                            if(!secondary.render(line.next,std::max(.25f,size*line.nextScale/100.f),limit,justify,
+                            if(!bitmap->render(line.next,std::max(.25f,size*line.nextScale/100.f),limit,justify,
                                               below.w,below.h,below.data,0,0xffffff,type)){
-                                if(bitmap.tooWide){tooWide=true;break;}
                                 if(below.h<=1024)return false;
                                 fresh.h+=below.h;
                             }else if(fresh.h+below.h>room)fresh.h+=below.h;
@@ -464,7 +544,7 @@ struct Layer {
         // VISE accepts up to 1024 px per texture. Split AFTER shaping and
         // wrapping so a tile boundary never inserts a break or cuts a glyph.
         int count=(cw+1023)/1024;
-        if(grow)clear(api);
+        if(grow)clearTexture(api);
         for(int part=0;part<count;++part){
             int start=part*1024,span=std::min(1024,cw-start);
             uint32_t target=grow?api.create(api.ctx,span,ch):(part?tiles[part-1]:id);
@@ -520,7 +600,7 @@ struct Layer {
             });
         auto refresh=[&]{return upload(api,lines,px,limit,a.align,cy,int(vh),cx,int(vw),a.type);};
         const bool multiple=lines.size()>1;
-        bool needsUpload=!id||rendered!=a.type||px!=pixels||limit!=wrap||align!=a.align||
+        bool needsUpload=!id||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||align!=a.align||
             screen!=int(vh)||viewport!=int(vw)||(multiple&&(center!=cy||anchorX!=cx));
         if(!needsUpload&&lines!=cached){
             needsUpload=!std::equal(lines.begin(),lines.end(),cached.begin(),cached.end(),
@@ -587,6 +667,10 @@ struct LyricGroup {
     uint64_t started{};
     static constexpr int duration=340;
     void stop(){started=0;previous={};}
+    void invalidateFont(){
+        for(auto layer:{&title,&current,&upcoming,&departing})layer->invalidateFont();
+        viewport=0;
+    }
     void clear(const CanvasApi& api){
         for(auto layer:{&title,&current,&upcoming,&departing})layer->clear(api);
         stop();
@@ -615,6 +699,7 @@ struct LyricGroup {
         int cx=a.anchorX(float(vw)),cy=int(std::round(vh*a.y/100.f));
         int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
         int limit=a.textLimit(float(vw));
+        if(style.type.family!=a.type.family)invalidateFont();
         bool same=a==style&&viewport==vw&&screen==vh;
         if(!same||previous!=line){
             bool named=line.prefix&&line.prefix<line.text.size()&&line.text[line.prefix]==L'\n';

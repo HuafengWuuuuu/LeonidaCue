@@ -6,6 +6,18 @@
 #include <iterator>
 using namespace lc;
 
+namespace caption {
+struct BitmapTest {
+    static bool face(Bitmap& bitmap,int height,wchar_t (&actual)[LF_FACESIZE]){
+        for(const auto& entry:bitmap.fonts)if(entry.font&&entry.height==height){
+            Bitmap::Selection selected(bitmap.dc,entry.font);
+            return selected.old&&GetTextFaceW(bitmap.dc,LF_FACESIZE,actual)!=0;
+        }
+        return false;
+    }
+};
+}
+
 static vise_hud_fn hudCallback;
 static void* hudUser;
 static int uploads,draws,created,destroyed;
@@ -178,6 +190,113 @@ static void testPanelTextureCache(){
     fresh.clear(reference.api());
     std::cout<<"PASS panel cache keeps 60 same-band frames upload-free and matches fresh pixels and hits on repaint\n";
 }
+static void testRasterResources(){
+    using caption::Bitmap;
+    using caption::Typeface;
+    struct Sample {
+        std::wstring text;
+        float px;
+        int limit,align;
+        size_t prefix{};
+        Typeface type{};
+    };
+    auto compare=[](Bitmap& reused,const Sample& sample){
+        int w{},h{},freshW{},freshH{};
+        std::vector<uint8_t> pixels,fresh;
+        auto render=[&](Bitmap& bitmap,int& width,int& height,std::vector<uint8_t>& data){
+            return bitmap.render(sample.text,sample.px,sample.limit,sample.align,width,height,data,
+                                 sample.prefix,0x71ddff,sample.type);
+        };
+        assert(render(reused,w,h,pixels));
+        Bitmap reference;
+        assert(render(reference,freshW,freshH,fresh));
+        assert(w==freshW&&h==freshH&&pixels==fresh);
+        return std::pair{Bitmap::samples(sample.px)*w,Bitmap::samples(sample.px)*h};
+    };
+    auto gdiCount=[] {return GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);};
+    const DWORD baseline=gdiCount();
+    {
+        Bitmap bitmap;
+        Sample large{L"路人 A: 今晚要一起去海边看落日吗？\nShould we go to the beach to watch the sunset?",42,1018,1,5};
+        Sample shortLine{L"Hello",22,1018,0};
+        compare(bitmap,shortLine);
+        auto [largeW,largeH]=compare(bitmap,large);
+        auto retained=bitmap.dib.image;
+        auto [smallW,smallH]=compare(bitmap,shortLine);
+        assert(largeW>smallW&&largeH>smallH&&bitmap.dib.image==retained);
+        assert(bitmap.dib.w==largeW&&bitmap.dib.h==largeH&&bitmap.dib.stride==largeW);
+        compare(bitmap,{L"你好，路人！",64,500,2,0,{.weight=800,.ink=3,.outline=4}});
+        compare(bitmap,{L"Dispatch: unit on the way\n调度：请前往海边",32,250,1,9,{.weight=400,.outline=0}});
+        compare(bitmap,{L"今晚去海边看看吗？长句换行测试。",24,88,2,0,{.weight=700,.outline=1.25f}});
+
+        // Font cache must saturate across more distinct realized heights than
+        // it retains. Every comparison also checks stray pixels from older rows.
+        DWORD maximum=0;
+        for(int i=0;i<128;++i){
+            Sample next{L"路语 " + std::to_wstring(i),12.f+i%32,500,i%3,2};
+            compare(bitmap,next);
+            const auto count=gdiCount();
+            maximum=std::max(maximum,count);
+            assert(count<=baseline+Bitmap::maxFonts+2);
+            assert(size_t(bitmap.dib.w)*bitmap.dib.h*4<=Bitmap::maxDibBytes);
+        }
+        assert(maximum==baseline+Bitmap::maxFonts+2);
+
+        Sample giant{L"",32,1018,1,0,{.weight=400,.outline=0}};
+        for(int i=0;i<17;++i)giant.text+=L"海边的灯光照亮了整条公路直到天亮\n";
+        retained=bitmap.dib.image;
+        auto [giantW,giantH]=compare(bitmap,giant);
+        assert(size_t(giantW)*giantH*4>Bitmap::maxDibBytes&&bitmap.dib.image==retained);
+        assert(gdiCount()<=baseline+Bitmap::maxFonts+2);
+        compare(bitmap,shortLine);
+
+        // Change the requested family (including the missing-face fallback)
+        // and force the same size to be resolved again with an empty context.
+        wcscpy_s(shortLine.type.family.data(),shortLine.type.family.size(),L"Missing LC Test Face");
+        compare(bitmap,shortLine);
+        assert(gdiCount()==baseline+3);
+        bitmap.clear();
+        assert(gdiCount()==baseline);
+        compare(bitmap,shortLine);
+        assert(gdiCount()==baseline+3);
+    }
+    assert(gdiCount()==baseline);
+
+    caption::CanvasApi api{};
+    api.create=[](void*,uint32_t,uint32_t){return 1u;};
+    api.update=[](void*,uint32_t,const uint8_t*,size_t,uint32_t){return 1;};
+    api.destroy=[](void*,uint32_t){};
+    {
+        caption::Layer layer;
+        auto narrow=[&](uint64_t token){
+            return layer.upload(api,{{token,L"路语 "+std::to_wstring(token)}},48,18,1,100,240,160,320);
+        };
+        assert(narrow(1)&&layer.rasterSize<48);
+        const auto kept=gdiCount();
+        assert(kept>baseline+3&&kept<=baseline+Bitmap::maxFonts+2);
+        assert(narrow(2)&&gdiCount()==kept);
+        layer.clear(api);
+        assert(gdiCount()==baseline);
+        assert(narrow(3)&&gdiCount()==kept);
+    }
+    assert(gdiCount()==baseline);
+    {
+        caption::LyricGroup group;
+        vise_draw_api_v1 draw{};
+        draw.viewport_width=640;draw.viewport_height=480;
+        api.draw=[](void*,uint32_t,float,float,float,float,float,float,float,float){return 1;};
+        caption::Anchor style;
+        caption::Box box;
+        caption::Line line{1,L"节目\n海边的灯光",2,0xffffff,L"下一句"};
+        assert(group.paint(api,draw,style,line,false,box,nullptr,100));
+        assert(gdiCount()==baseline+9);
+        group.clear(api);
+        assert(gdiCount()==baseline);
+        assert(group.paint(api,draw,style,line,false,box,nullptr,500));
+    }
+    assert(gdiCount()==baseline);
+    std::cout<<"PASS fresh and reused GDI pixels match, 128 rows stay bounded, clear and destruction restore GDI baseline\n";
+}
 static void testPreviewCommands(){
     using namespace caption;
     using enum menu::Page;
@@ -232,6 +351,7 @@ int main(){
     _set_error_mode(_OUT_TO_STDERR);
     using namespace caption;
     testPreviewCommands();
+    testRasterResources();
     testPanelTextureCache();
     {
         // The low-level hook may consume the down event before the async key
@@ -604,7 +724,7 @@ int main(){
             Bitmap bitmap;
             assert(bitmap.render(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a));
             BITMAP info{};
-            assert(GetObjectW(bitmap.image,sizeof info,&info));
+            assert(GetObjectW(bitmap.dib.image,sizeof info,&info));
             assert(info.bmWidth==Bitmap::samples(px)*w&&info.bmHeight==Bitmap::samples(px)*h);
             assert(pixels.size()==size_t(w)*h*4&&w<=1024&&h<=1024);
             int soft=0,outline=0,body=0,head=0;
@@ -1105,7 +1225,7 @@ int main(){
             assert(bitmap.render(L"路人：欢迎来到海边！",32,940,1,w,h,pixels,0,0xffffff,style));
             if(!d.fonts.faces[slot].file.empty()){
                 wchar_t actual[LF_FACESIZE]{};
-                assert(GetTextFaceW(bitmap.dc,LF_FACESIZE,actual));
+                assert(BitmapTest::face(bitmap,Bitmap::samples(32)*32,actual));
                 assert(!_wcsicmp(actual,style.family.data()));
             }
             if(slot&&!d.fonts.faces[slot].file.empty()&&!d.fonts.faces[slot-1].file.empty())assert(pixels!=prior);
@@ -1921,6 +2041,36 @@ int main(){
     const auto lateUser=hudUser;
     assert(!reenterDraw&&d.disconnect(&host)&&!hudCallback&&created==destroyed);
     lateHud(lateUser,nullptr);
+    {
+        auto countGdi=[] {return GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);};
+        const DWORD baseline=countGdi();
+        CaptionDisplay reloaded;
+        const auto ini=dir/L"font-reload.ini";
+        reloaded.configure(ini);
+        assert(reloaded.connect(&host,api));
+        constexpr uint64_t token=401;
+        auto deadline=reloaded.clockMs()+10000;
+        auto publish=[&]{
+            reloaded.anchors[0].mode(2);
+            reloaded.publish({{token,++deadline,0,"路语：重载"}},reloaded.clockMs());
+        };
+        publish();
+        drawFrame(1920,1080);
+        drawFrame(1280,720);
+        assert(reloaded.visible(token)&&countGdi()==baseline+4);
+        const auto expected=uploaded;
+        int before=uploads;
+        reloaded.configure(ini);
+        publish();
+        drawFrame(1280,720);
+        assert(reloaded.visible(token)&&uploads==before+1&&uploaded==expected&&countGdi()==baseline+3);
+        before=uploads;
+        rejectDraw=1;
+        drawFrame(1280,720);
+        assert(reloaded.visible(token)&&uploads==before+1&&uploaded==expected&&countGdi()==baseline+3);
+        assert(reloaded.disconnect(&host)&&!hudCallback&&created==destroyed&&countGdi()==baseline);
+        std::cout<<"PASS font directory reload and lost canvas rerasterize identical pixels, disconnect restores GDI baseline\n";
+    }
     assert(foregroundHits&&clipHits&&packetHits&&failedLowCalls>=2);
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";
     d.fonts.clear();reload.fonts.clear();
