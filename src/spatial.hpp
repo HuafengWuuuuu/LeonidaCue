@@ -37,6 +37,7 @@ struct Member {
     P ped{};
     Speech link{};
     U personal=NA;
+    bool operator==(const Member&)const=default;
 };
 struct Range {
     U distance=NA,positive{},missing{},total{};
