@@ -62,10 +62,9 @@ inline CaptionRow formatCurrent(const Layout& anchors,const cue::Choice& c,uint6
                                 const capture::ObservationSnapshot& observation={}){
     auto row=format(c,until,letter,includeSpeaker);
     row.observation=observation;
-    // Music uses a two-line custom/notification layout.  Keep the title
-    // as the label run so it follows the lane alignment and uses the
-    // music speaker color, while the lyric line remains white.
-    if(c.kind==3&&showMusicTitle&&(anchors[3].custom||anchors[3].notification)){
+    // Only the custom HUD uses a two-line music title layout. The title
+    // follows the lane alignment and uses the music speaker color.
+    if(c.kind==3&&showMusicTitle&&anchors[3].custom){
         if(auto split=row.text.find('\n');split!=std::string::npos&&split){
             row.prefix=split;
             row.rgb=0x82f1e7;

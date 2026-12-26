@@ -25,7 +25,7 @@ public:
     std::string songText(const cue::Choice& c)const{
         // The admitted cue already identifies the track, including across a receiver gap.
         if(c.kind!=3||!showTitle||!enabled(3))return c.text;
-        return titles.withTitle(c.track,c.text,anchors[3].custom||anchors[3].notification);
+        return titles.withTitle(c.track,c.text,anchors[3].custom);
     }
     static Row format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
         return caption::format(c,until,letter,includeSpeaker);

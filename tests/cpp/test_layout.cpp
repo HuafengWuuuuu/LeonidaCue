@@ -1287,7 +1287,9 @@ int main(){
         assert(pair.text=="歌曲一\nlyric\none"&&pair.next=="下一句\ntwo");
         d.anchors[3].rolling=d.anchors[3].bilingual=false;
         d.anchors[3].custom=false;d.anchors[3].notification=true;
-        assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
+        assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
+        auto notice=d.formatCurrent(titledSong,5600);
+        assert(notice.text==titledSong.text&&notice.prefix==0&&notice.rgb==0xffffff);
         d.anchors[3].notification=false;
         assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
         d.showTitle=false;assert(d.songText(song)==song.text);
@@ -1295,8 +1297,8 @@ int main(){
         assert(d.songText(song)==song.text);
         song.track=101;
         d.anchors[3].notification=true;
-        assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
-        assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
+        assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
+        assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
     }
     {
         LyricGroup group;

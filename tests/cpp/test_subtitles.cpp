@@ -226,6 +226,41 @@ struct FakeUI {
                 static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
                 return VISE_OK;
             };
+            {
+                NativeDialogue titled(&api);titled.native_.base_=P(mem);
+                titled.display.anchors[3].notification=true;
+                titled.display.showTitle=true;
+                const auto titlesPath=std::filesystem::path("build")/"subtitle_trace"/"notice-song-titles.tsv";
+                std::ofstream(titlesPath,std::ios::binary)<<"00000065\t歌名\n";
+                titled.display.titles.load(titlesPath);
+                std::filesystem::remove(titlesPath);
+                assert(titled.display.titleTableLoaded()&&titled.display.hasSongTitle(101));
+
+                cue::Trace clock;clock.now=1000;
+                NativeDialogue::Ticket song{};
+                song.line.kind=3;song.line.token=151;song.line.track=101;song.line.end=1000;
+                song.line.text="歌词";
+                std::vector<NativeDialogue::Ticket*> opts{&song};
+                titled.tick(opts,clock);
+                assert(packets.size()==1&&titled.notifications_.presenting(151));
+                assert(packets.back().find("\\n")==std::string::npos);
+                assert(packets.back().find("\"text\":\"歌名: 歌词\"")!=std::string::npos);
+
+                titled.display.showTitle=false;
+                titled.tick(opts,clock);
+                assert(packets.size()==2&&packets.back().find("\"text\":\"歌词\"")!=std::string::npos);
+                assert(packets.back().find("\\n")==std::string::npos);
+
+                titled.display.showTitle=true;
+                titled.display.anchors[3].mode(2);
+                titled.tick(opts,clock);
+                assert(packets.size()==3&&packets.back()=="{\"items\":[]}");
+                assert(titled.display.current.size()==1&&titled.display.current.front().token==151);
+                assert(titled.display.current.front().text=="歌名\n歌词");
+                assert(titled.display.current.front().prefix==std::string("歌名").size());
+                packets.clear();
+                std::cout<<"PASS song title uses one notification line and two custom HUD lines\n";
+            }
             NativeDialogue notices(&api);notices.native_.base_=P(mem);
             notices.display.anchors[2].notification=notices.display.anchors[3].notification=true;
             notices.display.anchors[3].widthBP=2000;

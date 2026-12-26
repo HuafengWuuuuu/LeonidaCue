@@ -592,7 +592,9 @@ static void checkSongTitle(){
     d.anchors[3].custom=true;
     assert(d.songText(song)=="First\n♪ lyric ♪");
     d.anchors[3].custom=false;d.anchors[3].notification=true;
-    assert(d.songText(song)=="First\n♪ lyric ♪");
+    assert(d.songText(song)=="First: ♪ lyric ♪");
+    d.categories[3]=false;assert(d.songText(song)==song.text);
+    d.categories[3]=true;
     d.anchors[3].notification=false;
     assert(d.songText(song)=="First: ♪ lyric ♪");
     d.showTitle=false;assert(d.songText(song)==song.text);
