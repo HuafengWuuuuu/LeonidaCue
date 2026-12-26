@@ -8,6 +8,11 @@
 #include <cstdio>
 #include <optional>
 #include <vector>
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <memory>
+#include <thread>
 namespace cue {
 using U=uint32_t;
 using P=uint64_t;
@@ -32,25 +37,154 @@ struct EventTap {
 };
 struct Trace {
     EventTap* tap{};
-    FILE* f{};
+    std::atomic<FILE*> f{};
     P start{},now{},written{};
-    ~Trace(){if(f)fclose(f);}
-    void open(std::filesystem::path root,P t){
+    ~Trace(){close();}
+    void open(std::filesystem::path root,P t,bool syncWrite=false){
+        close();
         now=start=t;
+        written=closedDrops=0;
         SYSTEMTIME s;GetLocalTime(&s);
         wchar_t name[128];
-        swprintf_s(name,L"LC-%04u%02u%02u-%02u%02u%02u-%lu.tsv",s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond,GetCurrentProcessId());
+        swprintf_s(name,L"LC-%04u%02u%02u-%02u%02u%02u-%lu",s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond,GetCurrentProcessId());
         std::error_code ec;
         std::filesystem::create_directories(root,ec);
-        if(!ec&&!_wfopen_s(&f,(root/name).c_str(),L"wb"))
-            fprintf(f,"ms\tevent\ttoken\tkind\tasset\tcue\tpos\tstart\tend\tstation\ttrack\thandle\tvalue\n");
+        if(ec)return;
+        FILE* file{};
+        auto path=root/(std::wstring(name)+L".tsv");
+        wchar_t syncSetting[2]{};
+        if(syncWrite||(GetEnvironmentVariableW(L"LC_DIAG_SYNC",syncSetting,2)==1&&syncSetting[0]==L'1')){
+            if(!_wfopen_s(&file,path.c_str(),L"wb")){
+                f=file;
+                fprintf(file,"%s",header);
+            }
+            return;
+        }
+        // A second session can start in the same second of the same process.
+        auto error=_wfopen_s(&file,path.c_str(),L"wbx");
+        for(unsigned suffix=1;error==EEXIST;++suffix){
+            path=root/(std::wstring(name)+L"-"+std::to_wstring(suffix)+L".tsv");
+            error=_wfopen_s(&file,path.c_str(),L"wbx");
+        }
+        if(error)return;
+        f=file;
+        try{
+            async=std::unique_ptr<Async>(new Async);
+            async->worker=std::thread([this,file]{writeAsync(file,*async);});
+        }catch(...){close();}
     }
+    void close(){
+        if(async){
+            async->stopping.store(true,std::memory_order_release);
+            async->wakeWriter();
+            if(async->worker.joinable())async->worker.join();
+            closedDrops=async->drops.load(std::memory_order_relaxed);
+            async.reset();
+        }
+        if(auto file=f.exchange(nullptr))fclose(file);
+    }
+    P dropped()const{return async?async->drops.load(std::memory_order_relaxed):closedDrops;}
     void event(const char* what,const Choice& c={},U handle=0,P value=0){
         if(tap)tap->push(what,c,handle,value);
-        if(!f||written>=16*1024*1024)return;
-        int n=fprintf(f,"%llu\t%s\t%llu\t%u\t%s\t%u\t%u\t%u\t%u\t%08x\t%08x\t%u\t%llu\n",now-start,what,c.token,c.kind,c.id.c_str(),c.cue,c.position,c.start,c.end,c.station,c.track,handle,value);
-        if(n<0||fflush(f)) {fclose(f);f=nullptr;}
+        auto file=f.load(std::memory_order_relaxed);
+        if(!file)return;
+        if(async){
+            async->enqueue(now-start,what,c,handle,value);
+            return;
+        }
+        if(written>=fileLimit)return;
+        int n=fprintf(file,rowFormat,now-start,what,c.token,c.kind,c.id.c_str(),c.cue,c.position,c.start,c.end,c.station,c.track,handle,value);
+        if(n<0||fflush(file)){fclose(file);f=nullptr;}
         else written+=n;
+    }
+private:
+    friend struct TraceTestAccess;
+    static constexpr P fileLimit=16*1024*1024;
+    static constexpr char header[]="ms\tevent\ttoken\tkind\tasset\tcue\tpos\tstart\tend\tstation\ttrack\thandle\tvalue\n";
+    static constexpr char rowFormat[]="%llu\t%s\t%llu\t%u\t%s\t%u\t%u\t%u\t%u\t%08x\t%08x\t%u\t%llu\n";
+    struct Async {
+        // Tick and receipt are serialized on VISE's script thread. The writer
+        // owns file I/O, and close runs once the producer has left.
+        static constexpr size_t capacity=512;
+        static constexpr size_t markerBytes=128;
+        struct Row {
+            size_t size;
+            char bytes[4352]; // Catalog cue payloads are at most 4096 bytes.
+        };
+        std::array<Row,capacity> rows;
+        std::atomic<P> head{},tail{},wake{},drops{},dropTime{};
+        // Reserve space before publishing a row. An accepted row can always
+        // be drained within the file cap, including when summaries interleave.
+        std::atomic<P> reserved{sizeof(header)-1};
+        std::atomic_bool stopping{};
+        std::thread worker;
+
+        void wakeWriter(){
+            wake.fetch_add(1,std::memory_order_release);
+            wake.notify_one();
+        }
+        bool reserve(size_t bytes,size_t keep){
+            auto used=reserved.load(std::memory_order_relaxed);
+            do{
+                if(used+bytes+keep>fileLimit)return false;
+            }while(!reserved.compare_exchange_strong(used,used+bytes,std::memory_order_relaxed));
+            return true;
+        }
+        void drop(P elapsed){
+            dropTime.store(elapsed,std::memory_order_relaxed);
+            drops.fetch_add(1,std::memory_order_release);
+            wakeWriter();
+        }
+        void enqueue(P elapsed,const char* what,const Choice& c,U handle,P value){
+            if(reserved.load(std::memory_order_relaxed)+markerBytes>=fileLimit)return;
+            auto next=tail.load(std::memory_order_relaxed);
+            if(next-head.load(std::memory_order_acquire)==capacity){drop(elapsed);return;}
+            auto& row=rows[next%capacity];
+            int n=snprintf(row.bytes,sizeof row.bytes,rowFormat,elapsed,what,c.token,c.kind,c.id.c_str(),
+                           c.cue,c.position,c.start,c.end,c.station,c.track,handle,value);
+            if(n<0||size_t(n)>=sizeof row.bytes){drop(elapsed);return;}
+            if(!reserve(size_t(n),markerBytes))return;
+            row.size=size_t(n);
+            tail.store(next+1,std::memory_order_release);
+            wakeWriter();
+        }
+        bool drain(FILE* file){
+            if(fputs(header,file)==EOF||fflush(file))return false;
+            P next=0,reported=0;
+            for(;;){
+                const auto signal=wake.load(std::memory_order_acquire);
+                const bool done=stopping.load(std::memory_order_acquire);
+                const auto end=tail.load(std::memory_order_acquire);
+                bool dirty=next!=end;
+                for(;next!=end;++next){
+                    const auto& row=rows[next%capacity];
+                    if(fwrite(row.bytes,1,row.size,file)!=row.size)return false;
+                    head.store(next+1,std::memory_order_release);
+                }
+                const auto total=drops.load(std::memory_order_acquire);
+                if(total!=reported){
+                    char marker[markerBytes];
+                    int n=snprintf(marker,sizeof marker,rowFormat,dropTime.load(std::memory_order_relaxed),
+                                   "trace_dropped",P(0),0u,"",0u,0u,0u,0u,0u,0u,0u,total-reported);
+                    if(n>0&&size_t(n)<sizeof marker&&reserve(size_t(n),done?0:markerBytes)){
+                        if(fwrite(marker,1,size_t(n),file)!=size_t(n))return false;
+                        reported=total;
+                        dirty=true;
+                    }
+                }
+                if(dirty&&fflush(file))return false;
+                if(done)return true;
+                wake.wait(signal,std::memory_order_acquire);
+            }
+        }
+    };
+    std::unique_ptr<Async> async;
+    P closedDrops{};
+    void writeAsync(FILE* file,Async& state){
+        if(!state.drain(file)){
+            f.store(nullptr,std::memory_order_relaxed);
+            fclose(file);
+        }
     }
 };
 class Catalog {
