@@ -20,6 +20,7 @@ const vise_host_api_v1* liveHost() noexcept{return host;}
 #include "hotkey.hpp"
 #include "bootstrap.hpp"
 #include "calibration.hpp"
+#include "overhead_probe.hpp"
 namespace lc {
 struct Collector:Probe {
  Handle player{},car{},previousCar{};
@@ -228,6 +229,7 @@ struct Runtime {
  std::atomic_bool stopping{},deferredStop{};
  CaptionDisplay* callbackDisplay{};
  Live live;
+ overhead_probe::Probe overheadProbe;
  std::unique_ptr<calibration::Recorder> rec;
  bool audioActive{};
  U audioFrames{};
@@ -838,6 +840,7 @@ struct Runtime {
   process(now,capture);
   if(panel!=old&&!panel)status(now,"off");
   else if((panel||rec)&&!session&&now>=notify)status(now,hide>now?(displayError?"error":"saved"):"ready");
+  if(testMode&&valid&&(live.trace.f||live.trace.tap))overheadProbe.tick(live,image.base_address,now,*host);
  }
  void process(P now,bool edge){
   if(!testMode)return;
