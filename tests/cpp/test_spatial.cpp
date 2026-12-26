@@ -713,7 +713,7 @@ struct OverheadHost {
             case screen:
                 assert(ctx->arg_count==4&&a[1]==std::bit_cast<U>(h.headOffset));
                 h.projected.push_back(std::bit_cast<float>(U(a[0])));
-                *reinterpret_cast<float*>(a[2])=h.outside?1.15f:h.centered?.5f:h.sx;
+                *reinterpret_cast<float*>(a[2])=h.outside?1.20f:h.centered?.5f:h.sx;
                 *reinterpret_cast<float*>(a[3])=h.centered?.5f:h.sy;
                 ctx->returns[0]=!h.behind;
                 break;
@@ -839,7 +839,7 @@ static void checkOverheadTransitions(){
 
     line=overheadLine(12,8,true);
     assert(tick(1870)==Overhead);
-    for(const auto [sx,sy]:{std::pair{-.10f,.5f},{1.10f,.5f},{.5f,-.05f},{.5f,1.08f}}){
+    for(const auto [sx,sy]:{std::pair{-.16f,.5f},{1.16f,.5f},{.5f,-.10f},{.5f,1.14f}}){
         h.sx=sx;h.sy=sy;
         assert(tick(1871)==Overhead&&tracker.snapshots()[0].sx==sx&&tracker.snapshots()[0].sy==sy);
     }
@@ -847,7 +847,7 @@ static void checkOverheadTransitions(){
     assert(tick(1880)==Hidden&&h.checked.empty());
     h.behind=false;
     assert(tick(1929)==Overhead);
-    h.sx=-.15f;
+    h.sx=-.20f;
     assert(tick(1930)==Hidden);
     assert(tick(2329)==Hidden);
     assert(tick(2330)==FallbackBar);

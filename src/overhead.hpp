@@ -108,7 +108,7 @@ class Tracker {
         using namespace overhead_probe;
         t.sx=t.sy=std::numeric_limits<float>::quiet_NaN();
         const auto call=invoke(api,screen,{xy(t.head.x,t.head.y),std::bit_cast<U>(t.head.z),P(&t.sx),P(&t.sy)});
-        return call.boolean()==True&&t.sx>=-.12f&&t.sx<=1.12f&&t.sy>=-.08f&&t.sy<=1.12f;
+        return call.boolean()==True&&t.sx>=-.18f&&t.sx<=1.18f&&t.sy>=-.12f&&t.sy<=1.16f;
     }
     static std::optional<bool> clearLos(const vise_host_api_v1& api,Point head,float originZ){
         using namespace overhead_probe;

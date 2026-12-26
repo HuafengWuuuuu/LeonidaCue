@@ -532,8 +532,8 @@ private:
                 // GDI selects a built-in fallback family for the default typeface.
                 headStyle.type={};
                 headStyle.widthBP=0;
-                headStyle.backdrop=45;
             }
+            headStyle.backdrop=0;
             shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth);
         }else clearOverheadLayers();
         if(model.page!=menu::Page::Hidden){
