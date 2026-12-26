@@ -68,7 +68,10 @@ public:
         fonts.load(file.parent_path()/L"fonts");
         titles.load(file.parent_path()/L"song-titles.tsv");
         readConfig(fonts);
-        preview(-1);
+        std::lock_guard guard(lock);
+        ++fontRevision;
+        panel.submit(caption::PreviewCommand{panel.nextGeneration(),caption::EditPreview{anchors,-1}});
+        hudIdle=false;
     }
     void preview(int selected){
         std::lock_guard guard(lock);
@@ -236,6 +239,7 @@ private:
     std::atomic_bool hudIdle{};
     caption::CanvasApi canvas{};
     std::atomic_flag rendering{};
+    unsigned fontRevision{},renderedFontRevision{};
     std::array<caption::Layer,4> layers;
     caption::LyricGroup lyrics;
 
@@ -274,6 +278,11 @@ private:
         menu::Frame geometry{draw.viewport_width,draw.viewport_height};
         {
             std::lock_guard guard(lock);
+            if(renderedFontRevision!=fontRevision){
+                for(auto& layer:layers)layer.invalidateFont();
+                lyrics.invalidateFont();
+                renderedFontRevision=fontRevision;
+            }
             preview=panel.snapshot(now);
             if(pending.empty()&&preview.edit.selected<0&&preview.model.page==menu::Page::Hidden){
                 lyrics.stop();panel.clearGeometry();updatePainted({},rows,now,false,0);
