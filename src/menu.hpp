@@ -8,22 +8,24 @@
 namespace menu {
 using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
-    Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner,Speaker,
+    Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Text,Corner,Speaker,
     FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity,MusicNotes,
-    Overhead,OverheadDistance,OverheadScale,SmoothMotion};
-enum class Page {Hidden,Levels,Editor,Tools,Recording};
+    Overhead,OverheadDistance,OverheadScale,SmoothMotion,Content,General,WidthSlider,NativePreview,FilterCategory};
+enum class Page {Hidden,Levels,Editor,General,Tools,Recording};
+inline int mode(const caption::Anchor& a){return a.custom?2:a.notification?1:0;}
+inline constexpr int minWidthBP=2000,maxWidthBP=9500;
 struct Model {
     Page page{};
     int selected{};
-    bool testing{},capturing{},recording{},mouse{},canUndo{},canRedo{};
+    bool testing{},capturing{},recording{},mouse{},canUndo{},canRedo{},editing{},dirty{},canReset{};
     bool showSpeaker{true},showTitle{true},showNotes{true},hasOriginals{};
     bool smoothMotion{true};
-    std::array<int,4> threshold{},level{};
+    std::array<int,4> threshold{},level{},modes{};
     std::array<bool,4> categories{},filtered{};
     int filterCount()const{return int(std::count(filtered.begin(),filtered.end(),true));}
     const wchar_t* filterLabel()const{
         int count=filterCount();
-        return count==4?L"已开启":count?L"部分开启":L"已关闭";
+        return count==4?L"全部开启":count?L"部分开启":L"全部关闭";
     }
     enum class Reading {Off,Missing,Silent,Quiet,Audible};
     Reading reading(int i)const{
@@ -34,31 +36,30 @@ struct Model {
     }
     std::array<bool,3> labels{};
     caption::Anchor style;
-    std::wstring note,diagnostics,fontLabel;
+    std::wstring note,diagnostics,fontLabel,hotkey;
     bool operator==(const Model&)const=default;
     // Only the panel texture and its controls are cached. The display draws
     // the pointer and hover outline separately using the current mouse state.
     bool sameVisual(const Model& other)const{
         if(page!=other.page||note!=other.note)return false;
+        if(page==Page::Hidden||page==Page::Recording)return true;
+        if(selected!=other.selected||testing!=other.testing||categories!=other.categories||
+           modes!=other.modes||canUndo!=other.canUndo||canRedo!=other.canRedo||
+           editing!=other.editing||dirty!=other.dirty||canReset!=other.canReset)return false;
         switch(page){
             case Page::Levels:
-                if(selected!=other.selected||testing!=other.testing||
-                   showSpeaker!=other.showSpeaker||showTitle!=other.showTitle||
-                   threshold!=other.threshold||categories!=other.categories||
-                   filtered!=other.filtered||labels!=other.labels)return false;
-                for(int i=0;i<4;++i)if(reading(i)!=other.reading(i))return false;
-                return true;
+                return style==other.style&&reading(selected)==other.reading(selected)&&
+                       threshold[selected]==other.threshold[selected]&&labels==other.labels&&
+                       showTitle==other.showTitle&&showNotes==other.showNotes;
             case Page::Editor:
-                return selected==other.selected&&style==other.style&&fontLabel==other.fontLabel&&
-                       canUndo==other.canUndo&&canRedo==other.canRedo&&hasOriginals==other.hasOriginals&&
-                       (selected!=3||showNotes==other.showNotes)&&(!style.custom||smoothMotion==other.smoothMotion);
-            case Page::Hidden: // The display skips Hidden; Painter would use the Tools fallback.
+                return style==other.style&&fontLabel==other.fontLabel&&hasOriginals==other.hasOriginals;
+            case Page::General:
+                return filterCount()==other.filterCount()&&showSpeaker==other.showSpeaker&&
+                       smoothMotion==other.smoothMotion&&hotkey==other.hotkey;
             case Page::Tools:
                 return recording==other.recording&&capturing==other.capturing&&diagnostics==other.diagnostics;
-            case Page::Recording:
-                return true; // Only the note is painted.
+            default:return true;
         }
-        return false;
     }
 };
 struct Hit {
@@ -75,12 +76,14 @@ struct Frame {
     Page page{};
     std::vector<Hit> controls;
     std::array<Box,4> captions{};
+    int selection{-1},modeIndex{};
+    bool captionHandles{};
     Hit hit(float x,float y,int selected)const{
         if(Hit{panel}.contains(x,y)){
             for(auto& h:controls)if(h.contains(x,y))return h;
             return {};
         }
-        if(page!=Page::Editor)return {};
+        if(page!=Page::Editor||!captionHandles)return {};
         for(int pass=4;pass>=0;--pass){
             int i=pass==4?selected:pass;
             auto b=captions[i];
@@ -101,15 +104,8 @@ struct Frame {
 };
 struct Pointer {float x=-1,y=-1,dx=.035f,dy=.07f;bool draw{};};
 inline constexpr const wchar_t* labels[]={L"警频",L"路人",L"电台",L"音乐"};
-inline constexpr float panelWidth=600.f;
-inline int height(Page p){
-    switch(p){
-        case Page::Levels:return 458;
-        case Page::Editor:return 588;
-        case Page::Recording:return 54;
-        default:return 460;
-    }
-}
+inline constexpr float panelWidth=640.f;
+inline constexpr int height(Page page){return page==Page::Recording?54:458;}
 // The same control geometry drives the painted panel and all pointer hits.
 struct Painter {
     using Color=Gdiplus::Color;
@@ -123,8 +119,9 @@ struct Painter {
     }
     Gdiplus::FontFamily face{panelFace()};
     std::vector<Hit>& hits;
-    static constexpr unsigned white=0xfffafafa,muted=0xffd3d3d5,accent=0xfff7f7f7,
-        ink=0xff131315,tile=0x50aaaaaa,focused=0xfff4f4f4,base=0x9908080b;
+    static constexpr unsigned white=0xfffafafa,muted=0xffb8b8c0,idle=0xffc8c8ce,
+        ink=0xff111114,tile=0x26ffffff,line=0x1fffffff,base=0xad08080b,green=0xff4ade80;
+    static constexpr float left=142,right=624,workWidth=right-left,footer=415;
     void rect(float x,float y,float w,float h,unsigned c,float r=2){
         if(w<=0||h<=0)return;
         Gdiplus::SolidBrush brush{Color(c)};
@@ -147,172 +144,200 @@ struct Painter {
         if(h<50)format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
         g.DrawString(str.c_str(),-1,&font,Gdiplus::RectF(x,y,w,h),&format,&brush);
     }
-    void button(float x,float y,float w,const std::wstring& s,Action a,int i=0,bool on=false){
-        rect(x,y,w,34,on?accent:tile);
-        text(x,y,w,34,s,on?ink:white,15,1,on);
-        hits.push_back({{x,y,w,34},a,i});
+    void button(float x,float y,float w,const std::wstring& s,Action a,int i=0,
+                bool on=false,float h=28,bool enabled=true){
+        if(enabled)rect(x,y,w,h,on?white:tile,4);
+        text(x,y,w,h,s,on?ink:enabled?white:muted,14,1,on);
+        if(enabled)hits.push_back({{x,y,w,h},a,i});
     }
-    void slide(float x,float y,float w,float t,Action a,int i=0,bool invert=false){
-        float pos=x+std::clamp(t,0.f,1.f)*w;
-        auto c=invert?ink:white;
-        auto baseColor=invert?0xffc3c3c3:0xff626266;
-        rect(x,y-2,w,4,baseColor,0);
-        if(pos>x)rect(x,y-2,pos-x,4,c,0);
-        if(a==Action::Weight)for(int j=0;j<=4;++j)
-            rect(x+w*j/4-2,y-5,4,10,c,0);
-        rect(pos-2,y-7,4,14,c,0);
-        hits.push_back({{x,y-13,w,26},a,i});
+    void slide(float x,float y,float w,float t,Action a,int i=0){
+        const float pos=x+std::clamp(t,0.f,1.f)*w;
+        rect(x,y-2,w,4,0x55ffffff,0);
+        rect(x,y-2,pos-x,4,white,0);
+        rect(pos-4,y-5,8,10,white,4);
+        hits.push_back({{x,y-10,w,20},a,i});
     }
-    void soundStatus(float y,Model::Reading state,unsigned fg){
-        using enum Model::Reading;
-        const wchar_t* label=L"";
-        switch(state){
-            case Off:label=L"过滤已关";break;
-            case Missing:label=L"未测到音量";break;
-            case Silent:label=L"当前静音";break;
-            case Quiet:label=L"声音太小";break;
-            case Audible:label=L"音量达标";break;
+    void metric(float x,float y,float w,const wchar_t* label,const std::wstring& value,
+                float fraction,Action action){
+        text(x,y,w-60,20,label,muted,14);
+        text(x+w-64,y,66,20,value,white,14,2);
+        slide(x+4,y+28,w-8,fraction,action);
+    }
+    void divider(float y){rect(left,y,workWidth,1,line,0);}
+    void rail(const Model& m){
+        rect(0,44,126,footer-44,0x42000000,0);
+        rect(125,44,1,footer-44,line,0);
+        static constexpr const wchar_t* modeLabels[]={L"原生",L"通知",L"自定义"};
+        const bool category=m.page==Page::Levels||m.page==Page::Editor;
+        for(int i=0;i<4;++i){
+            float y=56+i*39.f;
+            bool on=category&&m.selected==i;
+            if(on)rect(8,y,110,33,white,4);
+            rect(17,y+13,7,7,m.categories[i]?green:0x42ffffff,4);
+            text(27,y,44,33,labels[i],on?ink:idle,15,0,on);
+            text(67,y,49,33,modeLabels[m.modes[i]],on?ink:idle,12,2);
+            hits.push_back({{8,y,110,33},Action::Select,i});
         }
-        text(188,y+3,96,26,label,fg,15,1);
+        rect(8,217,110,1,line,0);
+        button(8,226,110,L"通用",Action::General,0,m.page==Page::General,33);
+        if(m.testing)button(8,265,110,L"诊断",Action::Diagnostics,0,m.page==Page::Tools,33);
+    }
+    static const wchar_t* soundStatus(Model::Reading state){
+        using enum Model::Reading;
+        switch(state){
+            case Off:return L"过滤已关";
+            case Missing:return L"未测到音量";
+            case Silent:return L"当前静音";
+            case Quiet:return L"声音太小";
+            case Audible:return L"音量达标";
+        }
+        return L"";
+    }
+    void content(const Model& m){
+        const int i=m.selected;
+        const auto& a=m.style;
+        button(left,131,112,m.categories[i]?L"字幕  开":L"字幕  关",Action::Category,i,m.categories[i]);
+        if(i<3)button(262,131,112,m.labels[i]?L"说话人  开":L"说话人  关",Action::Label,i,m.labels[i]);
+        else{
+            button(262,131,112,m.showTitle?L"歌名  开":L"歌名  关",Action::SongTitle,i,m.showTitle);
+            button(382,131,122,m.showNotes?L"歌词音符  开":L"歌词音符  关",Action::MusicNotes,i,m.showNotes);
+        }
+        divider(169);
+        text(left,179,100,28,L"轻声过滤");
+        const auto state=m.reading(i);
+        text(242,179,158,28,soundStatus(state),state==Model::Reading::Audible?green:muted,14);
+        button(552,179,72,m.filtered[i]?L"开启":L"关闭",Action::FilterCategory,i,m.filtered[i]);
+        slide(left+4,223,workWidth-8,(m.threshold[i]+90)/90.f,Action::Threshold,i);
+        text(left,233,132,24,L"字幕更多",muted,14);
+        text(325,233,116,24,std::format(L"{} dB",m.threshold[i]),white,14,1);
+        text(492,233,132,24,L"字幕更少",muted,14,2);
+        if(i==1){
+            divider(268);
+            text(left,280,110,28,L"头顶字幕");
+            static constexpr const wchar_t* overheadLabels[]={L"关",L"头顶+原栏",L"仅头顶"};
+            for(int n=0;n<3;++n)
+                button(310+n*106.f,280,102,overheadLabels[n],Action::Overhead,n,a.overhead==n);
+            if(a.overhead){
+                metric(left,324,232,L"头顶距离",std::format(L"{} m",a.overheadDistance),(a.overheadDistance-5)/35.f,Action::OverheadDistance);
+                metric(392,324,232,L"头顶字号",std::format(L"{}%",a.overheadScale),(a.overheadScale-50)/150.f,Action::OverheadScale);
+            }
+        }
+        if(i==3&&a.custom){
+            divider(268);
+            text(left,280,110,28,L"滚动歌词");
+            button(552,280,72,a.rolling?L"开启":L"关闭",Action::Rolling,0,a.rolling);
+            if(a.rolling){
+                metric(left,324,232,L"下句字号",std::format(L"{}%",a.nextScale),(a.nextScale-50)/100.f,Action::NextScale);
+                metric(392,324,232,L"下句不透明度",std::format(L"{}%",a.nextOpacity),a.nextOpacity/100.f,Action::NextOpacity);
+            }
+        }
+    }
+    void appearance(const Model& m){
+        const auto& a=m.style;
+        if(!a.custom){
+            text(left,140,workWidth,30,L"当前使用游戏原生样式",white,18,0,true);
+            text(left,174,workWidth,30,L"字体和显示位置由游戏管理。",muted,15);
+            button(left,218,156,a.notification?L"发一条通知预览":L"发一条字幕预览",Action::NativePreview);
+            return;
+        }
+        text(left,127,48,28,L"对齐",muted,14);
+        static constexpr const wchar_t* aligns[]={L"左",L"中",L"右"};
+        for(int i=0;i<3;++i)button(190+i*42.f,127,38,aligns[i],Action::Align,i,a.align==i);
+        button(324,127,94,L"水平居中",Action::CenterX);
+        button(482,127,142,a.bilingual?L"中文与原文":L"仅中文",Action::Bilingual,0,a.bilingual);
+        button(left,169,104,L"自动宽度",Action::AutoWidth,0,!a.widthBP);
+        const auto width=a.widthBP?std::format(L"{:g}%",a.widthBP/100.0):std::wstring(L"自动");
+        metric(258,157,366,L"字幕宽度（20%–95%）",width,
+               (a.widthBP-minWidthBP)/float(maxWidthBP-minWidthBP),Action::WidthSlider);
+        divider(207);
+        metric(left,212,232,L"字号",std::format(L"{}%",a.scale),(a.scale-50)/150.f,Action::Scale);
+        metric(392,212,232,L"背景强度",std::format(L"{}%",a.backdrop),a.backdrop/100.f,Action::Backdrop);
+        metric(left,254,232,L"文字不透明度",std::format(L"{}%",a.opacity),a.opacity/100.f,Action::Opacity);
+        metric(392,254,232,L"字重",std::to_wstring(a.type.weight),(a.type.weight-400)/400.f,Action::Weight);
+        metric(left,296,232,L"描边",std::format(L"{:.1f}",a.type.outline),a.type.outline/6.f,Action::Outline);
+        text(392,297,44,30,L"字体",muted,14);
+        button(438,298,28,L"‹",Action::FaceStep,-1);
+        text(468,297,124,30,m.fontLabel,white,14,1);
+        button(596,298,28,L"›",Action::FaceStep,1);
+        button(510,333,114,L"套用到全部",Action::ApplyType);
+        text(left,364,72,28,L"正文颜色",muted,14);
+        for(int i=0;i<int(caption::palette.size());++i){
+            const float x=221+i*51.f;
+            if(i==a.type.ink)rect(x-2,362,42,30,white,4);
+            rect(x,364,38,26,0xff000000|caption::palette[i],3);
+            if(i==a.type.ink)text(x,364,38,26,L"✓",ink,16,1,true);
+            hits.push_back({{x,364,38,26},Action::InkColor,i});
+        }
+    }
+    void general(const Model& m){
+        text(left,53,workWidth,40,L"通用",white,21,0,true);
+        divider(99);
+        text(left,114,325,30,L"轻声过滤");
+        button(510,115,114,m.filterLabel(),Action::Filter,0,m.filterCount()==4);
+        divider(155);
+        text(left,169,325,30,L"全局显示说话人");
+        button(510,170,114,m.showSpeaker?L"开启":L"关闭",Action::Speaker,0,m.showSpeaker);
+        divider(210);
+        text(left,224,325,30,L"自定义字幕平滑动效");
+        button(510,225,114,m.smoothMotion?L"开启":L"关闭",Action::SmoothMotion,0,m.smoothMotion);
+        divider(265);
+        text(left,275,workWidth,36,L"按 "+m.hotkey+L" 打开或关闭面板，Esc 关闭。",muted,14);
+        text(left,309,workWidth,36,L"拖动顶栏可移动面板。",muted,14);
+    }
+    void diagnostics(const Model& m){
+        text(left,53,workWidth,40,L"诊断",white,21,0,true);
+        divider(99);
+        button(left,112,233,m.recording?L"停止录音":L"录制游戏声音",Action::Record,0,m.recording);
+        button(391,112,233,m.capturing?L"停止采集":L"采集诊断数据",Action::Capture,0,m.capturing);
+        text(left,151,workWidth,232,m.diagnostics,white,15);
+        if(m.capturing){
+            text(left,374,56,26,L"标记",muted,14);
+            for(int i=0;i<9;++i)button(209+i*46.f,374,41,std::to_wstring(i+1),Action::Marker,i);
+        }
     }
     void paint(const Model& m){
-        int h=height(m.page);
-        rect(0,0,panelWidth,float(h),base,6);
-        if(m.page==Page::Recording){text(16,0,568,54,m.note,white);return;}
-        rect(0,0,panelWidth,52,0x70000000,5);
-        const bool editing=m.page==Page::Editor;
-        text(14,8,240,36,editing?L"字幕布局":m.page==Page::Tools?L"测试工具":L"字幕设置",white,23,0,true);
-        text(343,10,180,32,L"LEONIDA CUE",muted,13,2,true);
-        button(539,9,44,L"×",Action::Close);
-        hits.push_back({{0,0,534,49},Action::Move});
-        rect(0,51,panelWidth,1,0x90ffffff);
-        if(editing){
-            for(int i=0;i<4;++i)button(16+i*144.f,64,136,labels[i],Action::Select,i,i==m.selected);
-            auto a=m.style;
-            button(16,111,136,L"原生字幕",Action::Mode,0,!a.custom&&!a.notification);
-            button(160,111,136,L"原生通知",Action::Mode,1,a.notification);
-            button(304,111,136,L"自定义",Action::Mode,2,a.custom);
-            text(448,111,136,34,std::format(L"{}% × {}%",a.x,a.y),muted,15,2);
-            text(16,154,72,34,L"对齐",muted);
-            for(int i=0;i<3;++i)button(96+164.f*i,154,160,i==0?L"左对齐":i==1?L"居中":L"右对齐",Action::Align,i,a.align==i);
-            text(16,194,72,34,L"字号",muted);
-            slide(105,211,393,(a.scale-50)/150.f,Action::Scale);
-            text(510,194,74,34,std::format(L"{}%",a.scale),white,16,2);
-            text(16,228,86,34,L"背景强度",muted);
-            slide(105,245,124,a.backdrop/100.f,Action::Backdrop);
-            text(230,228,60,34,std::format(L"{}%",a.backdrop),white,15,2);
-            if(a.custom){
-                text(301,228,100,34,L"文字不透明度",muted,15);
-                slide(406,245,115,a.opacity/100.f,Action::Opacity);
-                text(524,228,60,34,std::format(L"{}%",a.opacity),white,15,2);
-            }
-            rect(16,267,568,1,0x60ffffff);
-            if(a.custom){
-                text(16,276,80,34,L"字体",muted);
-                button(96,276,46,L"＜",Action::FaceStep,-1);
-                text(146,276,232,34,m.fontLabel,white,16,1);
-                button(382,276,46,L"＞",Action::FaceStep,1);
-                button(436,276,148,L"样式应用到全部",Action::ApplyType);
-                text(16,316,80,34,L"字重",muted);
-                slide(105,333,393,(a.type.weight-400)/400.f,Action::Weight);
-                text(510,316,74,34,std::format(L"{}",a.type.weight),white,16,2);
-                text(16,356,80,34,L"描边",muted);
-                slide(105,373,393,a.type.outline/6.f,Action::Outline);
-                text(510,356,74,34,std::format(L"{:.1f}",a.type.outline),white,16,2);
-                text(16,396,80,34,L"正文颜色",muted);
-                for(int i=0;i<int(caption::palette.size());++i){
-                    float x=96+i*62.f;
-                    rect(x,396,54,34,0xff000000|caption::palette[i]);
-                    if(i==a.type.ink)text(x,396,54,34,L"✓",ink,18,1,true);
-                    hits.push_back({{x,396,54,34},Action::InkColor,i});
-                }
-                button(16,436,140,a.widthBP?L"自动宽度  关":L"自动宽度  开",Action::AutoWidth,0,!a.widthBP);
-                button(164,436,112,L"水平居中",Action::CenterX);
-                button(284,436,146,a.bilingual?L"中文与原文":L"仅中文",Action::Bilingual,0,a.bilingual);
-                if(m.selected==3){
-                    button(438,436,146,a.rolling?L"滚动歌词  开":L"滚动歌词  关",Action::Rolling,0,a.rolling);
-                    if(a.rolling){
-                        text(16,474,90,34,L"下句字号",muted,15);
-                        slide(105,491,124,(a.nextScale-50)/100.f,Action::NextScale);
-                        text(230,474,60,34,std::format(L"{}%",a.nextScale),white,15,2);
-                        text(301,474,107,34,L"下句不透明度",muted,15);
-                        slide(406,491,115,a.nextOpacity/100.f,Action::NextOpacity);
-                        text(524,474,60,34,std::format(L"{}%",a.nextOpacity),white,15,2);
-                    }
-                }
-            }else{
-                text(16,310,568,38,L"当前使用游戏原生字体",white,18,1,true);
-                text(16,350,568,32,L"选择「自定义」后，可单独设置本类字幕的字体、字重、颜色和描边。",muted,15,1);
-            }
-            if(m.selected==1){
-                const wchar_t* label=a.overhead==2?L"仅头顶字幕":a.overhead==1?L"头顶+原栏":L"头顶字幕  关";
-                button(438,436,146,label,Action::Overhead,0,a.overhead>0);
-                if(a.overhead>0){
-                    text(16,474,90,34,L"头顶距离",muted,15);
-                    slide(105,491,124,(a.overheadDistance-5)/35.f,Action::OverheadDistance);
-                    text(230,474,60,34,std::format(L"{}m",a.overheadDistance),white,15,2);
-                    text(301,474,107,34,L"头顶字号",muted,15);
-                    slide(406,491,115,(a.overheadScale-50)/150.f,Action::OverheadScale);
-                    text(524,474,60,34,std::format(L"{}%",a.overheadScale),white,15,2);
-                }
-            }
-            text(16,506,a.custom?424.f:568.f,30,m.note.empty()?(a.custom&&a.bilingual&&!m.hasOriginals?L"当前字幕库仅含中文，请更新字幕库":a.custom?L"拖动左右边调宽，四角调字号，框内移动。长句自动换行。":L"原生显示方式保留游戏内样式"):m.note,muted,14);
-            if(a.custom)button(448,504,136,m.smoothMotion?L"平滑动效  开":L"平滑动效  关",Action::SmoothMotion,0,m.smoothMotion);
-            if(m.canUndo)button(16,540,64,L"撤销",Action::Undo);
-            else text(16,540,64,34,L"撤销",muted,15,1);
-            if(m.canRedo)button(86,540,64,L"重做",Action::Redo);
-            else text(86,540,64,34,L"重做",muted,15,1);
-            button(156,540,94,L"重置本类",Action::Reset);
-            if(m.selected==3)button(258,540,132,m.showNotes?L"歌词音符  开":L"歌词音符  关",Action::MusicNotes,3,m.showNotes);
-            button(398,540,68,L"取消",Action::Cancel);
-            button(472,540,112,L"保存布局",Action::Save,0,true);
-        }else if(m.page==Page::Levels){
-            text(16,61,90,34,L"轻声过滤",white,17,0,true);
-            text(110,61,377,34,L"向左拖，轻声也显示　　向右拖，只看较响的声音",muted,15);
-            button(497,61,87,m.filterLabel(),Action::Filter,0,m.filterCount()==4);
-            for(int i=0;i<4;++i){
-                float y=106+63.f*i;
-                bool sel=i==m.selected;
-                auto fg=sel?ink:white;
-                if(sel)rect(0,y,388,62,focused,0);
-                else rect(16,y,568,1,0x55ffffff);
-                text(16,y,70,62,labels[i],fg,18,0,true);
-                text(91,y+3,94,26,L"← 字幕更多",fg,15);
-                soundStatus(y,m.reading(i),fg);
-                text(287,y+3,96,26,L"字幕更少 →",fg,15,2);
-                slide(96,y+43,282,(m.threshold[i]+90)/90.f,Action::Threshold,i,sel);
-                if(i<3)button(396,y+14,90,m.labels[i]?L"说话人 开":L"说话人 关",Action::Label,i,m.labels[i]);
-                else button(396,y+14,90,m.showTitle?L"歌名 开":L"歌名 关",Action::SongTitle,3,m.showTitle);
-                button(494,y+14,90,m.categories[i]?L"字幕 开":L"字幕 关",Action::Category,i,m.categories[i]);
-                hits.push_back({{0,y,panelWidth,62},Action::Select,i});
-            }
-            rect(16,358,568,1,0x55ffffff);
-            text(16,360,568,29,!m.note.empty()?m.note:
-                 m.filterCount()==4?L"漏掉轻声对白就往左拖，远处的字幕太多就往右拖。松手自动保存。":
-                 m.filterCount()?L"仅部分分类过滤轻声，点击「部分开启」可全部开启":
-                 L"已关闭轻声过滤。滑杆位置会保留，重新开启后生效。",muted,14);
-            const int count=m.testing?4:3;
-            constexpr float gap=8.f;
-            const float bw=(panelWidth-32-gap*(count-1))/count;
-            auto action=[&](int index,const wchar_t* label,Action a,bool on=false){
-                button(16+index*(bw+gap),402,bw,label,a,0,on);
-            };
-            action(0,L"重置本类",Action::Reset);
-            if(m.testing)action(1,L"测试工具",Action::Diagnostics);
-            action(count-2,m.showSpeaker?L"全局说话人 开":L"全局说话人 关",Action::Speaker,m.showSpeaker);
-            action(count-1,L"编辑字幕布局",Action::Layout,true);
-        }else{
-            text(16,55,568,46,m.note,white,15);
-            button(16,107,280,m.recording?L"停止录音":L"录制游戏声音",Action::Record,0,m.recording);
-            button(304,107,280,m.capturing?L"停止采集":L"采集诊断数据",Action::Capture,0,m.capturing);
-            rect(16,154,568,193,tile);
-            text(26,156,548,188,m.diagnostics,white,15);
-            if(m.capturing){
-                text(16,356,64,34,L"标记",muted);
-                for(int i=0;i<9;i++)button(85+56.f*i,356,51,std::to_wstring(i+1),Action::Marker,i);
-            }
-            button(16,408,110,L"返回设置",Action::Return);
+        const float h=float(height(m.page));
+        rect(0,0,panelWidth,h,base,0);
+        if(m.page==Page::Recording){text(16,0,608,h,m.note);return;}
+        rect(0,0,panelWidth,44,0x5c000000,0);
+        rect(0,43,panelWidth,1,0x33ffffff,0);
+        text(14,0,400,43,L"LEONIDA CUE  |  字幕设置",white,16,0,true);
+        button(596,7,30,L"×",Action::Close);
+        hits.push_back({{0,0,panelWidth,43},Action::Move});
+        rail(m);
+        const bool category=m.page==Page::Levels||m.page==Page::Editor;
+        if(category){
+            text(left,53,162,38,labels[m.selected],white,21,0,true);
+            static constexpr const wchar_t* names[]={L"原生字幕",L"原生通知",L"自定义"};
+            for(int i=0;i<3;++i)button(345+i*94.f,58,91,names[i],Action::Mode,i,mode(m.style)==i);
+            text(left,91,108,28,L"内容与过滤",m.page==Page::Levels?white:idle,14,1);
+            text(256,91,108,28,L"外观与布局",m.page==Page::Editor?white:idle,14,1);
+            hits.push_back({{left,91,108,30},Action::Content});
+            hits.push_back({{256,91,108,30},Action::Layout});
+            divider(119);
+            rect(m.page==Page::Levels?left:256,119,108,2,white,0);
+            if(m.page==Page::Levels)content(m);
+            else appearance(m);
+        }else if(m.page==Page::General)general(m);
+        else if(m.testing)diagnostics(m);
+
+        rect(0,footer,panelWidth,1,line,0);
+        if(category){
+            button(12,423,54,L"撤销",Action::Undo,0,false,28,m.canUndo);
+            button(72,423,54,L"重做",Action::Redo,0,false,28,m.canRedo);
+            button(132,423,80,L"重置本类",Action::Reset,0,false,28,m.canReset);
         }
+        if(m.editing){
+            button(494,423,58,L"取消",Action::Cancel);
+            button(560,423,64,L"保存",Action::Save,0,m.dirty);
+        }
+        const auto hint=!m.note.empty()?m.note:m.page==Page::Editor&&m.style.custom?
+            (m.style.bilingual&&!m.hasOriginals?L"当前字幕库仅含中文":L"拖动字幕框移动，左右调宽，四角调字号"):
+            m.dirty?L"布局有未保存的修改":m.page==Page::Levels||m.page==Page::General?L"内容与过滤即时保存":L"";
+        const float start=category?222.f:left;
+        text(start,420,(m.editing?484.f:right)-start,34,hint,muted,13);
+        Gdiplus::Pen border{Color(0x29ffffff)};
+        g.DrawRectangle(&border,.5f,.5f,panelWidth-1,h-1);
     }
 };
 struct Surface {
@@ -370,6 +395,9 @@ struct Surface {
         float x=std::clamp(cursor.dx*frame.vw,0.f,frame.vw-w);
         float y=std::clamp(cursor.dy*frame.vh,0.f,frame.vh-hh);
         frame.page=model.page;
+        frame.selection=model.selected;
+        frame.modeIndex=mode(model.style);
+        frame.captionHandles=model.page==Page::Editor&&model.style.custom;
         frame.panel={x,y,w,hh};
         for(auto item:controls){
             auto [u,v,a,b]=item.area;

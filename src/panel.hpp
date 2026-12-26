@@ -489,6 +489,9 @@ struct LayoutEditor {
     };
     std::vector<Step> undo,redo;
     bool changed{};
+    bool dirty(const CaptionDisplay& display)const{
+        return original!=display.anchors||options!=Options{display.showNotes,display.smoothMotion};
+    }
     void remember(U kind,const caption::Anchor& from,const caption::Anchor& to,
                   std::optional<Options> previousOptions={}){
         if(previousOptions==options)previousOptions.reset();

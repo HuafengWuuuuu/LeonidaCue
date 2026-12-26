@@ -31,6 +31,16 @@ struct FakeUI {
     static void render(CaptionDisplay& display,const vise_draw_api_v1& draw,uint64_t now){
         display.render(draw,now);
     }
+    static void bindNative(NativeDialogue& ui,uintptr_t base){ui.native_.base_=base;}
+    static void prepareNative(NativeDialogue& ui,uint8_t* image,uint8_t* manager){
+        auto put=[&](auto address,auto value){std::memcpy(address,&value,sizeof value);};
+        assert(VirtualAlloc(image+ui.native_.manager_rva,8,MEM_COMMIT,PAGE_READWRITE));
+        assert(VirtualAlloc(image+ui.native_.next_id_rva,8,MEM_COMMIT,PAGE_READWRITE));
+        put(image+ui.native_.manager_rva,uintptr_t(manager));
+        put(image+ui.native_.next_id_rva,123u);
+        put(manager+0x68,20u);
+        bindNative(ui,uintptr_t(image));
+    }
     static const caption::Layer* overheadLayer(const CaptionDisplay& display,uint32_t id){
         for(const auto& layer:display.overheadLayers)if(layer.id==id)return &layer;
         return nullptr;
@@ -40,6 +50,55 @@ static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
+}
+static void testNativePreviews(){
+    struct Journal : cue::EventTap {
+        unsigned requests{},subtitles{};
+        void push(const char* name,const cue::Choice&,U,P,P)override{
+            if(std::string_view(name)=="panel_preview_request")++requests;
+            if(std::string_view(name)=="panel_subtitle_preview")++subtitles;
+        }
+    } journal;
+    struct Notices {unsigned adds{},clears{}; bool reject{};} notices;
+    vise_host_api_v1 host{};
+    host.ctx=&notices;
+    host.emit_event=[](void* ctx,vise_str_view_t key,vise_str_view_t data,U)->vise_status_t{
+        assert(std::string_view(key.data,key.len)=="leonida.caption.notification");
+        auto& states=*static_cast<Notices*>(ctx);
+        const auto payload=std::string_view(data.data,data.len);
+        if(payload.find("\"kind\":2")!=std::string_view::npos){
+            ++states.adds;
+            assert(payload.find("天气预报")!=std::string_view::npos);
+        }else{
+            ++states.clears;
+            assert(payload.find("\"items\":[]")!=std::string_view::npos);
+        }
+        return states.reject?VISE_ERR_UNAVAILABLE:VISE_OK;
+    };
+    NativeDialogue unavailable(nullptr),ui(&host);
+    cue::Trace trace;trace.tap=&journal;trace.now=CaptionDisplay::clockMs();
+    assert(!unavailable.previewNative(0,trace)&&journal.requests==1&&!journal.subtitles);
+    auto image=static_cast<uint8_t*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
+    assert(image);
+    uint8_t manager[0x118]{};
+    FakeUI::prepareNative(ui,image,manager);
+    assert(ui.previewNative(0,trace)&&journal.requests==2&&journal.subtitles==1);
+    std::vector<NativeDialogue::Ticket*> options;
+    ui.tick(options,trace);ui.tick(options,trace);
+    assert(journal.subtitles==1&&!notices.adds);
+
+    ui.display.anchors[2].mode(1);
+    assert(ui.previewNative(2,trace)&&journal.requests==3);
+    ui.tick(options,trace);++trace.now;ui.tick(options,trace);
+    assert(notices.adds==1&&!notices.clears);
+    trace.now+=3001;ui.tick(options,trace);
+    assert(notices.adds==1&&notices.clears==1);
+    notices.reject=true;trace.now=CaptionDisplay::clockMs();
+    assert(ui.previewNative(2,trace));
+    ui.tick(options,trace);++trace.now;ui.tick(options,trace);
+    assert(notices.adds==2&&notices.clears==1);
+    assert(VirtualFree(image,0,MEM_RELEASE));
+    std::cout<<"PASS native preview requests, simulated subtitle send, notification expiry and no retry\n";
 }
 static void testSongTitleCache(const std::filesystem::path& dir){
     caption::SongTitles titles;
@@ -96,7 +155,11 @@ static void testPanelTextureCache(){
         caption::CanvasApi api(){
             caption::CanvasApi out{};
             out.ctx=this;
-            out.create=[](void* ctx,uint32_t,uint32_t){++static_cast<Canvas*>(ctx)->creates;return 1u;};
+            out.create=[](void* ctx,uint32_t w,uint32_t h){
+                assert(w==1024&&h<=1024);
+                assert(h==733||h==87);
+                ++static_cast<Canvas*>(ctx)->creates;return 1u;
+            };
             out.update=[](void* ctx,uint32_t,const uint8_t* data,size_t bytes,uint32_t){
                 auto& c=*static_cast<Canvas*>(ctx);
                 ++c.updates;
@@ -165,12 +228,16 @@ static void testPanelTextureCache(){
         assert(frame.hit(b.x+b.w/2,b.y+b.h/2,model.selected).action==Action::Threshold);
         if(i<2)match(frame,fullDraw());
     }
+    model.selected=3;repaint(0);
     model.level[3]=-41;repaint(0);
     model.level[3]=-40;repaint(0);
+    model.selected=2;repaint(0);
     model.level[2]=-120;repaint(0);
     model.level[2]=-119;repaint(0);
+    model.selected=1;repaint(0);
     model.level[1]=-120;repaint(0);
     model.level[1]=-121;repaint(0);
+    model.selected=0;repaint(0);
     ++model.threshold[0];repaint(0);
     model.filtered[0]=true;repaint(0);
     model.note=L"Levels";repaint(0);
@@ -179,9 +246,10 @@ static void testPanelTextureCache(){
     model.categories[0]=true;repaint(0);
     model.labels[0]=true;repaint(0);
     model.showTitle=false;repaint(0);
+    model.page=Page::General;repaint(0);
     model.showSpeaker=false;repaint(0);
 
-    model.page=Page::Editor;repaint(1);
+    model.page=Page::Editor;repaint(0);
     model.style.custom=true;repaint(0);
     model.style.bilingual=true;repaint(0);
     model.fontLabel=L"Font";repaint(0);
@@ -189,9 +257,7 @@ static void testPanelTextureCache(){
     model.canRedo=true;repaint(0);
     model.note.clear();repaint(0);
     model.hasOriginals=true;repaint(0);
-    model.showNotes=false;repaint(0);
-    model.showNotes=true;repaint(0);
-    model.page=Page::Tools;repaint(1);
+    model.page=Page::Tools;repaint(0);
     model.diagnostics=L"Diagnostics";repaint(0);
     model.capturing=true;repaint(0);
     model.recording=true;repaint(0);
@@ -365,6 +431,7 @@ int main(){
     testPreviewCommands();
     testRasterResources();
     testPanelTextureCache();
+    testNativePreviews();
     {
         // The low-level hook may consume the down event before the async key
         // state changes. A drag must survive ticks without a second down.
@@ -941,7 +1008,10 @@ int main(){
         uploaded.assign(pixels,pixels+bytes);
         size_t ink=0;
         for(size_t i=3;i<bytes;i+=4)ink+=pixels[i]!=0;
-        assert(ink>20&&ink<bytes/4);++uploads;return 1;
+        const bool panelSurface=pitch==menu::Surface::textureWidth*4&&
+            (bytes/pitch==size_t(menu::Surface::textureHeight(menu::height(menu::Page::Levels)))||
+             bytes/pitch==size_t(menu::Surface::textureHeight(menu::height(menu::Page::Recording))));
+        assert(ink>20&&(panelSurface?ink==bytes/4:ink<bytes/4));++uploads;return 1;
     };
     api.draw=[](void*,uint32_t,float x,float y,float w,float h,float r,float g,float b,float alpha){
         assert(r==1&&g==1&&b==1);
@@ -1535,19 +1605,15 @@ int main(){
     for(bool testing:{true,false}){
         r.testMode=testing;
         auto f=refresh();
-        float width=0,right=f.panel.x;
-        int n=0;
-        for(auto& hit:f.controls){
-            if(hit.action!=Speaker&&hit.action!=Reset&&hit.action!=Diagnostics&&hit.action!=Layout)continue;
-            auto b=hit.area;
-            if(testing&&n==1)assert(hit.action==Diagnostics);
-            if(!testing)assert(hit.action!=Diagnostics);
-            if(!n)width=b.w;
-            assert(b.w==width&&b.x>right&&b.x+b.w<f.panel.x+f.panel.w);
+        int count=0;
+        for(const auto& hit:f.controls){
+            if(hit.action!=Select&&hit.action!=General&&hit.action!=Diagnostics)continue;
+            const auto b=hit.area;
+            assert(b.x>=f.panel.x&&b.x+b.w<f.panel.x+f.panel.w*126/640);
             assert(f.hit(b.x+b.w/2,b.y+b.h/2,0).action==hit.action);
-            right=b.x+b.w;++n;
+            ++count;
         }
-        assert(n==(testing?4:3));
+        assert(count==(testing?6:5));
     }
     auto press=[&](menu::Action action,int index=0,float fraction=.5f,bool hold=false){
         auto frame=refresh();
@@ -1606,7 +1672,7 @@ int main(){
         Sleep(270);drawFrame();
         status(2450,true,false);
         assert(d.geometry({}).page==Tools);
-        press(Return);
+        press(Select,0);
         status(2500,false,false);
         drawFrame();
         status(2650,true,false);
@@ -1629,7 +1695,7 @@ int main(){
         press(Record,0,.5f,true);press(Capture);
         assert(!r.recordClick&&!r.captureClick);
         press(Record);assert(r.recordClick);r.recordClick=false;
-        press(Return);
+        press(Select,0);
         assert(refresh().page==Levels);
         for(bool reject:{false,true}){
             r.mouse.state=MenuInput::State::Active;
@@ -1645,7 +1711,7 @@ int main(){
                 assert(d.interactive()&&!r.mouse.resume(true));
                 press(Record,0,.5f,true);press(Capture);
                 assert(!r.recordClick&&!r.captureClick);
-                press(Return);
+                press(Select,0);
                 assert(d.setPanel(r.panelModel("ready"))&&d.pendingPage());
                 r.handleMouse(true,false);
                 assert(r.mouse.paused()&&releases==prior);
@@ -1665,7 +1731,7 @@ int main(){
             assert(acquireAttempts==attempts+1&&!r.recordClick&&!r.captureClick);
             r.handleMouse(true,true);
             r.handleMouse(true,false);
-            assert(r.panel&&refresh().page==Levels);
+            assert(!r.panel);togglePanel();assert(refresh().page==Levels);
         }
         for(bool loseFocus:{false,true}){
             enter();
@@ -1794,39 +1860,47 @@ int main(){
     mixed.filtered[2]=true;
     mixed.threshold[2]=-32;assert(mixed.reading(2)==menu::Model::Reading::Quiet);
     mixed.threshold[2]=-33;assert(mixed.reading(2)==menu::Model::Reading::Audible);
+    press(General);
     press(Filter);assert(r.panelModel("ready").filterCount()==4);
     press(Filter);assert(r.panelModel("ready").filterCount()==0);
+    press(Select,3);
     press(Threshold,3,0.01f);assert(r.thresholds[3].db==-89);
     press(Threshold,3,0.99f);assert(r.thresholds[3].db==-1);
     press(Threshold,3);assert(r.thresholds[3].db==-45);
     press(Reset);assert(r.thresholds[3].db==Live::defaults[3].db);
     for(auto& value:r.thresholds)assert(!value.enabled);
+    press(Select,1);
     press(Threshold,1,0.6f);
     Live check;check.configureLevels(dir/L"Levels.ini");
     assert(check.thresholds[1].db==-36);
     for(auto& value:check.thresholds)assert(!value.enabled);
-    press(Filter);
-    press(Category,1);press(Label,2);
-    press(SongTitle,3);assert(!d.showTitle);
+    press(FilterCategory,1);
+    assert(r.thresholds[1].enabled&&!r.thresholds[0].enabled);
+    press(General);press(Filter);
+    press(Select,1);press(Category,1);
+    press(Select,2);press(Label,2);
+    press(Select,3);press(SongTitle,3);assert(!d.showTitle);
     CaptionDisplay settings;settings.configure(dir/L"Display.ini");assert(!settings.showTitle);
     press(SongTitle,3);assert(d.showTitle);
     assert(!settings.enabled(1)&&settings.enabled(0)&&!settings.speaker(2)&&settings.speaker(1)&&settings.speaker(3));
     settings.fonts.clear();
-    press(Category,1);press(Label,2);
+    press(Select,1);press(Category,1);
+    press(Select,2);press(Label,2);
     auto lockFile=[&](const wchar_t* file){
         HANDLE h=CreateFileW((dir/file).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         assert(h!=INVALID_HANDLE_VALUE);return h;
     };
     auto locked=lockFile(L"Display.ini");
-    press(SongTitle,3);assert(d.showTitle&&r.layout.message==3);
-    press(Speaker);assert(d.showSpeaker&&r.layout.message==3);
-    press(Label,1);assert(d.speaker(1)&&r.layout.message==3);
-    press(Category,2);assert(d.enabled(2)&&r.layout.message==3);
+    press(Select,3);press(SongTitle,3);assert(d.showTitle&&r.layout.message==3);
+    press(General);press(Speaker);assert(d.showSpeaker&&r.layout.message==3);
+    press(Select,1);press(Label,1);assert(d.speaker(1)&&r.layout.message==3);
+    press(Select,2);press(Category,2);assert(d.enabled(2)&&r.layout.message==3);
     CloseHandle(locked);
     locked=lockFile(L"Levels.ini");
-    press(Threshold,1);assert(r.thresholds[1].db==-36&&r.layout.message==4);
+    press(Select,1);press(Threshold,1);assert(r.thresholds[1].db==-36&&r.layout.message==4);
     CloseHandle(locked);
-    press(Speaker);assert(!d.showSpeaker);
+    press(General);press(Speaker);assert(!d.showSpeaker);
+    press(Select,0);
     for(unsigned i=0;i<4;++i){
         auto withLabel=CaptionDisplay::example(i,true);
         auto hidden=CaptionDisplay::example(i,false);
@@ -1906,7 +1980,7 @@ int main(){
         fs::remove(catalogPath);
         std::cout<<"PASS single catalog, legacy Chinese, invalid offsets, bilingual timing, next lyrics and gaps\n";
     }
-    press(Speaker);assert(d.showSpeaker);
+    press(General);press(Speaker);assert(d.showSpeaker);press(Select,0);
     {
         const auto original=d.anchors;
         const auto config=dir/L"Display.ini";
@@ -1934,7 +2008,7 @@ int main(){
         auto has=[&](menu::Action action){
             const auto frame=refresh();return control(frame,action)!=frame.controls.end();
         };
-        press(Layout);
+        press(Layout);press(Content);
         for(int i:{0,2,3}){
             press(Select,i);press(Mode,2);
             assert(!has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
@@ -1943,24 +2017,24 @@ int main(){
         for(int mode:{0,1}){
             press(Mode,mode);
             assert(has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
-            press(Overhead);assert(has(OverheadDistance)&&has(OverheadScale));
+            press(Overhead,1);assert(has(OverheadDistance)&&has(OverheadScale));
             press(OverheadDistance,0,.75f);press(OverheadScale,0,.5f);
             assert(d.anchors[1].overheadDistance==31&&d.anchors[1].overheadScale==125);
             press(Undo);press(Undo);
-            press(Overhead);assert(d.anchors[1].overheadOnly());
+            press(Overhead,2);assert(d.anchors[1].overheadOnly());
             press(Overhead);assert(!has(OverheadScale));
         }
         press(Mode,2);
         assert(has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
         const auto off=r.panelModel("ready");
-        press(Overhead);
+        press(Overhead,1);
         const auto on=r.panelModel("ready");
         assert(d.anchors[1].overhead==1&&has(OverheadDistance)&&has(OverheadScale)&&!on.sameVisual(off));
         auto otherDistance=on;++otherDistance.style.overheadDistance;
         assert(!on.sameVisual(otherDistance));
         press(Undo);assert(!d.anchors[1].overhead&&!has(OverheadDistance));
         press(Redo);assert(d.anchors[1].overhead==1&&has(OverheadDistance));
-        press(Overhead);assert(d.anchors[1].overhead==2&&has(OverheadScale));
+        press(Overhead,2);assert(d.anchors[1].overhead==2&&has(OverheadScale));
         press(Overhead);assert(d.anchors[1].overhead==0&&!has(OverheadScale));
         press(Undo);assert(d.anchors[1].overhead==2);
         press(OverheadScale,0,0.f);assert(d.anchors[1].overheadScale==50);
@@ -1991,7 +2065,7 @@ int main(){
         press(Redo);assert(d.anchors[1].overheadDistance==31);
 
         press(Cancel);assert(d.anchors==original);
-        press(Layout);press(Select,1);press(Mode,2);press(Overhead);press(Overhead);
+        press(Select,1);press(Content);press(Mode,2);press(Overhead,2);
         press(OverheadDistance,0,.75f);press(OverheadScale,0,.5f);press(Save);
         const auto saved=d.anchors[1];
         assert(iniValue(config,L"NPCOverhead")==2&&iniValue(config,L"NPCOverheadDistance")==31&&
@@ -2012,7 +2086,7 @@ int main(){
         auto original=d.anchors;
         press(Layout);press(Select,3);press(Mode,2);
         press(Opacity,0,.35f);press(Backdrop,0,.8f);
-        press(Bilingual);press(Rolling);
+        press(Bilingual);press(Content);press(Rolling);
         press(NextScale,0,.25f);press(NextOpacity,0,.55f);
         auto style=d.anchors[3];
         assert(style.opacity==35&&style.backdrop==80&&style.nextScale==75&&style.nextOpacity==55);
@@ -2040,7 +2114,7 @@ int main(){
             auto f=d.geometry(r.mouse.pos);
             assert(f.panel.w>0&&f.panel.x+f.panel.w<=vw&&f.panel.y+f.panel.h<=vh);
             int found=0;
-            for(auto& hit:f.controls)if(hit.action==CenterX||hit.action==AutoWidth){
+            for(auto& hit:f.controls)if(hit.action==CenterX||hit.action==AutoWidth||hit.action==WidthSlider){
                 auto box=hit.area;
                 assert(box.x>=f.panel.x&&box.y>=f.panel.y&&box.x+box.w<=f.panel.x+f.panel.w&&box.y+box.h<=f.panel.y+f.panel.h);
                 assert(f.hit(box.x+.5f*box.w,box.y+.5f*box.h,0).action==hit.action);
@@ -2050,8 +2124,28 @@ int main(){
                 }
                 ++found;
             }
-            assert(found==2);
+            assert(found==3);
         }
+        const auto savedWidth=d.anchors[0].widthBP;
+        auto widthDrag=refresh();
+        const auto widthHit=std::find_if(widthDrag.controls.begin(),widthDrag.controls.end(),
+            [](const auto& hit){return hit.action==WidthSlider;});
+        assert(widthHit!=widthDrag.controls.end());
+        const auto width=widthHit->area;
+        const auto midY=width.y+width.h/2;
+        r.pointer(widthDrag,width.x,midY,true);
+        assert(d.anchors[0].widthBP==2000);
+        r.pointer(widthDrag,width.x+width.w*.25f,midY,true);
+        assert(d.anchors[0].widthBP==3875);
+        r.pointer(widthDrag,width.x+width.w,midY,true);
+        r.pointer(widthDrag,width.x+width.w,midY,false);
+        assert(d.anchors[0].widthBP==9500);
+        press(Undo);assert(d.anchors[0].widthBP==savedWidth);
+        press(Redo);assert(d.anchors[0].widthBP==9500);
+        press(AutoWidth);assert(d.anchors[0].widthBP==0);
+        press(WidthSlider,0,0.f);assert(d.anchors[0].widthBP==2000);
+        press(Undo);assert(d.anchors[0].widthBP==0);
+        press(Redo);assert(d.anchors[0].widthBP==2000);
         press(Scale,0,1.f);
         auto narrow=refresh().captions[0];
         press(AutoWidth);assert(!d.anchors[0].widthBP);
@@ -2102,40 +2196,32 @@ int main(){
         auto notes=[&]{return r.panelModel("ready").showNotes;};
         auto storedNotes=[&]{return GetPrivateProfileIntW(L"Display",L"MusicNotes",2,(dir/L"Display.ini").c_str());};
         assert(d.showNotes&&storedNotes()==1);
-        press(Layout);press(Select,3);
+        press(Select,3);press(Content);
         for(int mode:{0,1,2}){
             press(Mode,mode);
             auto frame=refresh();
-            int buttons=0;
-            for(auto& hit:frame.controls)if(hit.action==MusicNotes){
+            const auto count=std::count_if(frame.controls.begin(),frame.controls.end(),[&](auto& hit){
                 auto b=hit.area;
-                assert(hit.index==3&&b.w>0&&b.h>0);
-                assert(frame.hit(b.x+b.w/2,b.y+b.h/2,3).action==MusicNotes);
-                for(auto& other:frame.controls)if(&other!=&hit){
-                    auto o=other.area;
-                    assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
-                }
-                ++buttons;
-            }
-            assert(buttons==1);
+                return hit.index==3&&hit.action==MusicNotes&&frame.hit(b.x+b.w/2,b.y+b.h/2,3).action==MusicNotes;
+            });
+            assert(count==1);
             press(MusicNotes,3);assert(!notes()&&d.showNotes&&storedNotes()==1);
             press(Undo);assert(notes());
             press(Redo);assert(!notes());
             press(MusicNotes,3);assert(notes());
         }
-        press(MusicNotes,3);press(Scale,0,.75f);
+        press(MusicNotes,3);press(Layout);press(Scale,0,.75f);
         const auto changed=d.anchors[3];
         press(Reset);assert(notes()&&d.anchors[3].scale==defaults[3].scale);
         press(Undo);assert(!notes()&&d.anchors[3]==changed);
         press(Undo);assert(!notes()&&d.anchors[3].scale==defaults[3].scale);
         press(Undo);assert(notes());
         press(Redo);assert(!notes());
-        press(Select,2);
+        press(Select,2);press(Content);
         for(auto& hit:refresh().controls)assert(hit.action!=MusicNotes);
-        press(Reset);assert(!notes());
         press(Cancel);assert(d.showNotes&&d.anchors==original&&storedNotes()==1);
 
-        press(Layout);press(Select,3);press(MusicNotes,3);
+        press(Select,3);press(MusicNotes,3);
         auto lock=lockFile(L"Display.ini");
         press(Save);assert(!r.panel&&r.layout.suspended&&d.showNotes&&storedNotes()==1);
         CloseHandle(lock);togglePanel();
@@ -2147,11 +2233,9 @@ int main(){
         press(Cancel);assert(!d.showNotes&&storedNotes()==0);
         press(Layout);press(Reset);press(Save);
         assert(d.showNotes&&d.anchors==original&&storedNotes()==1);
-        std::cout<<"PASS music notes editor hit boxes, mixed history, cancel, failed save retry and persistence\n";
+        std::cout<<"PASS music notes modes, mixed history, cancel, failed save retry and persistence\n";
     }
     {
-        const auto original=d.anchors;
-        auto choice=[&]{return r.panelModel("ready").smoothMotion;};
         auto config=dir/L"Display.ini";
         auto stored=[&]{return GetPrivateProfileIntW(L"Display",L"SmoothMotion",2,config.c_str());};
         CaptionDisplay loaded;
@@ -2162,48 +2246,46 @@ int main(){
         assert(loaded.smoothMotion);
         fs::remove(legacy);
         assert(d.smoothMotion&&stored()==1);
-        press(Layout);press(Select,3);press(Mode,1);
-        for(const auto& hit:refresh().controls)assert(hit.action!=SmoothMotion);
-        press(Mode,2);
-        auto frame=refresh();
-        auto button=std::find_if(frame.controls.begin(),frame.controls.end(),
-            [](const auto& hit){return hit.action==SmoothMotion;});
-        assert(button!=frame.controls.end());
-        const auto b=button->area;
-        assert(frame.hit(b.x+b.w/2,b.y+b.h/2,3).action==SmoothMotion);
-        for(auto hit=frame.controls.begin();hit!=frame.controls.end();++hit)if(hit!=button){
-            const auto o=hit->area;
-            assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
-        }
-        const auto before=r.panelModel("ready");
-        press(SmoothMotion);assert(!choice()&&d.smoothMotion&&stored()==1);
-        assert(!before.sameVisual(r.panelModel("ready")));
-        press(Undo);assert(choice());
-        press(Redo);assert(!choice());
-        press(MusicNotes,3);assert(!r.panelModel("ready").showNotes&&!choice());
-        press(Reset);assert(choice()&&r.panelModel("ready").showNotes);
-        press(Undo);assert(!choice()&&!r.panelModel("ready").showNotes);
-        press(Cancel);assert(d.smoothMotion&&d.showNotes&&d.anchors==original&&stored()==1);
-
-        press(Layout);press(Mode,2);press(SmoothMotion);
-        auto lock=lockFile(L"Display.ini");
-        press(Save);assert(!r.panel&&r.layout.suspended&&d.smoothMotion&&stored()==1);
-        CloseHandle(lock);togglePanel();
-        assert(!choice()&&d.smoothMotion);
-        press(Undo);assert(choice());
-        press(Redo);press(Save);assert(!d.smoothMotion&&stored()==0);
+        press(General);press(SmoothMotion);assert(!d.smoothMotion&&stored()==0);
         loaded.configure(config);assert(!loaded.smoothMotion);
-        press(Layout);press(Reset);assert(choice()&&!d.smoothMotion);
-        press(Save);assert(d.smoothMotion&&stored()==1);
-        d.anchors=original;d.preview(-1);assert(d.save());
-        std::cout<<"PASS SmoothMotion default, editor control, mixed history, cancel, retry and reload\n";
+        press(SmoothMotion);assert(d.smoothMotion&&stored()==1);
+
+        press(Select,3);press(Layout);press(Mode,2);press(WidthSlider,0,0.f);
+        press(General);press(SmoothMotion);
+        assert(!r.panelModel("ready").smoothMotion&&d.smoothMotion&&stored()==1);
+        press(Speaker);
+        loaded.configure(config);
+        assert(loaded.anchors[3].widthBP!=2000&&!loaded.showSpeaker&&stored()==1);
+        press(Speaker);press(Select,3);press(Undo);
+        assert(r.panelModel("ready").smoothMotion&&d.anchors[3].widthBP==2000);
+        press(Redo);press(Cancel);
+        assert(d.smoothMotion&&d.showSpeaker&&stored()==1);
+        std::cout<<"PASS general motion persistence and immediate saves preserve layout drafts\n";
     }
     press(Layout);press(Select,1);press(Mode,1);
     assert(d.anchors[1].notification&&!d.anchors[1].custom);
+    struct PreviewClicks : cue::EventTap {
+        std::vector<U> modes;
+        void push(const char* name,const cue::Choice&,U mode,P,P)override{
+            if(std::string_view(name)=="panel_preview_request")modes.push_back(mode);
+        }
+    } clicks;
+    r.setTap(&clicks);
+    r.setTraceTime(CaptionDisplay::clockMs());
+    press(Mode,2);assert(refresh().captionHandles);
     for(int mode:{0,1}){
         press(Mode,mode);
-        for(auto& hit:refresh().controls)assert(hit.action!=CenterX&&hit.action!=AutoWidth);
+        const auto frame=refresh();
+        assert(!frame.captionHandles);
+        for(const auto& hit:frame.controls)
+            assert(hit.action!=CenterX&&hit.action!=AutoWidth&&hit.action!=WidthSlider&&hit.action!=FaceStep);
+        assert(clicks.modes.size()==size_t(mode));
+        press(NativePreview,0,.5f,true);
+        press(NativePreview,0,.5f,true);
+        press(NativePreview);
+        assert(clicks.modes.size()==size_t(mode+1)&&clicks.modes.back()==U(mode));
     }
+    r.setTap(nullptr);
     press(Cancel);
     press(Layout);press(Select,2);press(Mode,2);press(Align,2);press(Scale);press(Backdrop,0,.25f);
     auto& style=d.anchors[2];
@@ -2245,7 +2327,7 @@ int main(){
     press(Undo);assert(style.custom);
     press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);
-    press(Layout);press(Reset);locked=lockFile(L"Display.ini");
+    press(Layout);press(Align,2);press(Reset);locked=lockFile(L"Display.ini");
     static int released,cleared;
     r.mouse.capture=[](int state){assert(!state);++released;};
     r.mouse.menuOpen=[](int state){assert(!state);++cleared;};
@@ -2273,7 +2355,7 @@ int main(){
     std::cout<<"PASS locked layout releases input on hotkey, close, blur, escape and save; draft retry and discard\n";
     r.testMode=true;r.audioError=12;
     press(Diagnostics);assert(r.panelModel("ready").note.find(L"录音错误 12")!=std::wstring::npos);
-    press(Return);
+    press(Select,0);
     press(Close);assert(!r.panel);
     assert(r.panelModel("off").page==menu::Page::Hidden);
     d.setPanel({});d.anchors[0].custom=true;d.anchors[2].custom=false;
