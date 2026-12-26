@@ -146,7 +146,7 @@ struct Line {
     uint32_t track{},station{},cue{};
     bool samePixels(const Line& other)const{
         return text==other.text&&prefix==other.prefix&&rgb==other.rgb&&next==other.next&&
-            opacity==other.opacity&&nextScale==other.nextScale&&nextOpacity==other.nextOpacity;
+            nextScale==other.nextScale;
     }
     bool operator==(const Line&)const=default;
 };
@@ -463,22 +463,119 @@ inline int avoidOverlap(Box box,int screen,const std::vector<Box>& occupied,int 
     }
     return best;
 }
-struct Layer {
-    int shift{};
+struct Texture {
     uint32_t id{};
     std::vector<uint32_t> tiles; // Additional horizontal canvases for wide rows.
+    int capacityW{},capacityH{};
+
+    void clear(const CanvasApi& api){
+        if(id)api.destroy(api.ctx,id);
+        for(auto tile:tiles)api.destroy(api.ctx,tile);
+        tiles.clear();
+        id=0;capacityW=capacityH=0;
+    }
+    std::pair<int,int> capacity(int w,int h)const{
+        int cw=std::max(capacityW,(w+255)/256*256);
+        if(capacityW>1024&&w<=capacityW-1024)cw=(w+255)/256*256;
+        return {cw,std::max(capacityH,(h+127)/128*128)};
+    }
+    bool upload(const CanvasApi& api,const std::vector<uint8_t>& padded,int cw,int ch){
+        // VISE accepts up to 1024 px per texture. Split after shaping and wrapping.
+        const bool grow=!id||cw!=capacityW||ch!=capacityH;
+        if(grow)clear(api);
+        for(int start=0;start<cw;start+=1024){
+            const int span=std::min(1024,cw-start);
+            uint32_t target=grow?api.create(api.ctx,span,ch):(start?tiles[start/1024-1]:id);
+            if(!target){clear(api);return false;}
+            if(grow){
+                if(start)tiles.push_back(target);
+                else id=target;
+            }
+            const uint8_t* data=padded.data();
+            std::vector<uint8_t> tile;
+            if(cw>1024){
+                tile.resize(size_t(span)*ch*4);
+                for(int y=0;y<ch;++y)
+                    std::copy_n(data+(y*cw+start)*4,span*4,tile.data()+y*span*4);
+                data=tile.data();
+            }
+            if(!api.update(api.ctx,target,data,size_t(span)*ch*4,span*4)){
+                clear(api);return false;
+            }
+        }
+        capacityW=cw;capacityH=ch;
+        return true;
+    }
+    bool draw(const CanvasApi& api,int width,float x,float y,float alpha,float sx=1,float sy=1)const{
+        for(int start=0;start<width;start+=1024){
+            auto target=start?tiles[start/1024-1]:id;
+            if(!api.draw(api.ctx,target,x+start*sx,y,std::min(1024,capacityW-start)*sx,
+                         capacityH*sy,1,1,1,alpha))return false;
+        }
+        return true;
+    }
+};
+
+struct Timing {
+    static constexpr uint64_t fadeInMs=70,fadeOutMs=100,minFadeMs=400,moveMs=180;
+    uint64_t token{},start{},until{};
+    bool firstFrame{};
+    float alpha(uint64_t now)const{
+        if(now>=until)return 0;
+        if(until<=start||until-start<minFadeMs)return 1;
+        // Start at readable contrast, even on the first HUD frame.
+        constexpr float readable=.65f;
+        const auto age=now>start?now-start:0;
+        if(age<fadeInMs)return std::lerp(readable,1.f,float(age)/fadeInMs);
+        return std::clamp(float(until-now)/fadeOutMs,firstFrame?readable:0.f,1.f);
+    }
+};
+
+struct Layer : Texture {
+    int shift{};
     int width{},height{},pixels{},wrap{},align{};
-    int capacityW{},capacityH{},center{},screen{},anchorX{},viewport{};
+    int center{},screen{},anchorX{},viewport{};
     std::vector<Line> cached;
-    struct Image {int w{},h{};std::vector<uint8_t> data;};
-    static void fade(Image& im,int percent){
-        if(percent==100)return;
-        for(size_t p=3;p<im.data.size();p+=4)
-            im.data[p]=uint8_t((im.data[p]*percent+50)/100);
+    struct Image {int w{},h{};std::vector<uint8_t> data;int mainHeight{};};
+    struct RowTexture {
+        Texture main,next;
+        std::shared_ptr<Image> raster;
+        void clear(const CanvasApi& api){main.clear(api);next.clear(api);raster.reset();}
+        bool upload(const CanvasApi& api,const std::shared_ptr<Image>& image){
+            if(raster==image)return true;
+            auto write=[&](Texture& texture,int top,int h){
+                if(!h){texture.clear(api);return true;}
+                auto [cw,ch]=texture.capacity(image->w,h);
+                std::vector<uint8_t> data(size_t(cw)*ch*4,0);
+                for(int y=0;y<h;++y)
+                    std::copy_n(image->data.data()+(y+top)*image->w*4,image->w*4,data.data()+y*cw*4);
+                return texture.upload(api,data,cw,ch);
+            };
+            if(!write(main,0,image->mainHeight)||!write(next,image->mainHeight,image->h-image->mainHeight)){
+                clear(api);return false;
+            }
+            raster=image;
+            return true;
+        }
+    };
+    std::vector<RowTexture> parts;
+    std::vector<Timing> priorTiming;
+    std::vector<int> moveFrom;
+    uint64_t moveStarted{},moveUntil{};
+
+    bool hasTexture()const{return id||!parts.empty();}
+    void stopMotion(){priorTiming.clear();moveFrom.clear();}
+    int topAt(size_t i,uint64_t now)const{
+        if(i>=moveFrom.size()||now>=moveUntil)return seats[i].top;
+        if(now<=moveStarted)return moveFrom[i];
+        float t=float(now-moveStarted)/float(moveUntil-moveStarted);
+        t=t*t*(3-2*t);
+        return int(std::lround(std::lerp(float(moveFrom[i]),float(seats[i].top),t)));
     }
     static void append(Image& current,const Image& below,int justify){
         int w=std::max(current.w,below.w),h=current.h+below.h;
         Image joined{w,h};
+        joined.mainHeight=current.h;
         joined.data.resize(size_t(w)*h*4);
         int top=0;
         for(const Image* part:std::array<const Image*,2>{&current,&below}){
@@ -502,21 +599,20 @@ struct Layer {
         rasterSize=0;
     }
     void clearTexture(const CanvasApi& api){
-        if(id)api.destroy(api.ctx,id);
-        for(auto tile:tiles)api.destroy(api.ctx,tile);
-        tiles.clear();
-        id=0;capacityW=capacityH=0;cached.clear();rasters.clear();
+        Texture::clear(api);
+        for(auto& part:parts)part.clear(api);
+        parts.clear();cached.clear();rasters.clear();
     }
     void clear(const CanvasApi& api){
         clearTexture(api);
         invalidateFont();
+        stopMotion();
     }
     bool upload(const CanvasApi& api,const std::vector<Line>& lines,int px,int limit,int justify,int cy,int vh,int cx,int vw,
-                const Typeface& type={},bool fit=true){
+                const Typeface& type={},bool fit=true,bool separate=false,bool compact=false){
         std::vector<std::shared_ptr<Image>> images(lines.size());
         std::vector<Seat> next;
         int w=0,h=0;
-        // All rows share a single raster, tiled horizontally only if needed.
         int room=std::min(vh,1024);
         float size=float(px);
         for(;;){
@@ -539,7 +635,7 @@ struct Layer {
                         if(bitmap->tooWide){tooWide=true;break;}
                         if(fresh.h<=1024)return false;
                     }else{
-                        fade(fresh,line.opacity);
+                        fresh.mainHeight=fresh.h;
                         if(!line.next.empty()){
                             Image below;
                             if(!bitmap->render(line.next,std::max(.25f,size*line.nextScale/100.f),limit,justify,
@@ -548,7 +644,6 @@ struct Layer {
                                 fresh.h+=below.h;
                             }else if(fresh.h+below.h>room)fresh.h+=below.h;
                             else{
-                                fade(below,line.nextOpacity);
                                 append(fresh,below,justify);
                             }
                         }
@@ -570,57 +665,55 @@ struct Layer {
         }
         bool retain=cy==center&&screen==vh&&px==pixels&&wrap==limit&&align==justify;
         if(!arrange(next,retain?seats:std::vector<Seat>{},cy,vh))return false;
+        if(compact&&retain&&size==rasterSize){
+            // The retained seats supply visual order. Pack the survivors
+            // together without letting one continuing sentence cross another.
+            std::vector<Seat*> ordered;
+            for(auto& seat:next)ordered.push_back(&seat);
+            std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->top<b->top;});
+            int top=std::clamp(cy-h/2,0,vh-h);
+            for(auto seat:ordered){seat->top=top;top+=seat->height;}
+        }
         int top=vh,bottom=0,leftmost=vw,rightmost=0;
         for(auto& seat:next){
             top=std::min(top,seat.top);bottom=std::max(bottom,seat.top+seat.height);
             leftmost=std::min(leftmost,seat.left);rightmost=std::max(rightmost,seat.left+seat.width);
         }
         h=bottom-top;w=rightmost-leftmost;
-        // Grow in blocks. A line break or a shorter sentence normally only
-        // changes pixels in the same texture. Clear the entire unused tail.
-        int cw=std::max(capacityW,(w+255)/256*256);
-        int ch=std::max(capacityH,(h+127)/128*128);
-        if(capacityW>1024&&w<=capacityW-1024)cw=(w+255)/256*256;
-        bool grow=!id||cw!=capacityW||ch!=capacityH;
-        std::vector<uint8_t> padded(size_t(cw)*ch*4,0);
-        for(size_t i=0;i<images.size();++i){
-            const auto& im=*images[i];
-            int left=next[i].left-leftmost;
-            for(int y=0;y<im.h;++y)
-                std::copy_n(im.data.data()+y*im.w*4,im.w*4,padded.data()+((y+next[i].top-top)*cw+left)*4);
+        if(separate){
+            Texture::clear(api);
+            parts.resize(std::max(parts.size(),images.size()));
+            // Keep the GPU copy when a row stays, including after reordering.
+            for(size_t i=0;i<images.size();++i){
+                auto match=std::find_if(parts.begin()+i,parts.end(),[&](const RowTexture& part){
+                    return part.raster==images[i];
+                });
+                if(match!=parts.end())std::swap(parts[i],*match);
+            }
+            for(size_t i=0;i<images.size();++i)
+                if(!parts[i].upload(api,images[i])){clearTexture(api);return false;}
+            for(size_t i=images.size();i<parts.size();++i)parts[i].clear(api);
+            parts.resize(images.size());
+        }else{
+            for(auto& part:parts)part.clear(api);
+            parts.clear();
+            auto [cw,ch]=capacity(w,h);
+            std::vector<uint8_t> padded(size_t(cw)*ch*4,0);
+            for(size_t i=0;i<images.size();++i){
+                const auto& im=*images[i];
+                int left=next[i].left-leftmost;
+                for(int y=0;y<im.h;++y)
+                    std::copy_n(im.data.data()+y*im.w*4,im.w*4,padded.data()+((y+next[i].top-top)*cw+left)*4);
+            }
+            if(!Texture::upload(api,padded,cw,ch)){clearTexture(api);return false;}
         }
-        // VISE accepts up to 1024 px per texture. Split AFTER shaping and
-        // wrapping so a tile boundary never inserts a break or cuts a glyph.
-        int count=(cw+1023)/1024;
-        if(grow)clearTexture(api);
-        for(int part=0;part<count;++part){
-            int start=part*1024,span=std::min(1024,cw-start);
-            uint32_t target=grow?api.create(api.ctx,span,ch):(part?tiles[part-1]:id);
-            if(!target){clear(api);return false;}
-            if(grow){
-                if(part)tiles.push_back(target);
-                else id=target;
-            }
-            const uint8_t* data=padded.data();
-            std::vector<uint8_t> tile;
-            if(count>1){
-                tile.resize(size_t(span)*ch*4);
-                for(int y=0;y<ch;++y)
-                    std::copy_n(data+(y*cw+start)*4,span*4,tile.data()+y*span*4);
-                data=tile.data();
-            }
-            if(!api.update(api.ctx,target,data,size_t(span)*ch*4,span*4)){
-                clear(api);return false;
-            }
-        }
-        capacityW=cw;capacityH=ch;
         cached=lines;rasters=std::move(images);rasterSize=size;seats=std::move(next);center=cy;screen=vh;anchorX=cx;viewport=vw;
         width=w;height=h;pixels=px;wrap=limit;align=justify;rendered=type;
         return true;
     }
     bool paintOverhead(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                        const Line& line,const OverheadMotion& motion,uint32_t distanceCm,
-                       std::vector<Box>& occupied){
+                       std::vector<Box>& occupied,float motionAlpha=1){
         const int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
         const int px=std::clamp(int(std::round(vh*a.overheadScale/4000.f)),12,108);
         const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
@@ -638,14 +731,10 @@ struct Layer {
                                    float(vw),float(vh),occupied);
         if(!box)return false;
         if(hud.draw_rect&&pad)
-            hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f,4*distScale);
+            hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f*motionAlpha,4*distScale);
         auto draw=[&]{
-            for(int start=0;start<width;start+=1024){
-                auto target=start?tiles[start/1024-1]:id;
-                if(!api.draw(api.ctx,target,box->x+(pad+start)*distScale,box->y,
-                             std::min(1024,capacityW-start)*distScale,capacityH*distScale,1,1,1,1))return false;
-            }
-            return true;
+            return Texture::draw(api,width,box->x+pad*distScale,box->y,line.opacity*.01f*motionAlpha,
+                                 distScale,distScale);
         };
         if(!draw()){
             clear(api);
@@ -667,10 +756,12 @@ struct Layer {
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                const std::wstring& text,bool selected,Box& box){
-        return paint(api,hud,a,std::vector<Line>{{1,text}},selected,box);
+        Line line{1,text};line.opacity=a.opacity;
+        return paint(api,hud,a,std::vector<Line>{std::move(line)},selected,box);
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
-               const std::vector<Line>& lines,bool selected,Box& box,const std::vector<Box>* occupied=nullptr){
+               const std::vector<Line>& lines,bool selected,Box& box,const std::vector<Box>* occupied=nullptr,
+               const std::vector<Timing>& timing={},uint64_t now=0){
         if(lines.empty())return false;
         const float vw=hud.viewport_width,vh=hud.viewport_height;
         int cy=int(std::round(vh*a.y/100.f)),cx=a.anchorX(vw);
@@ -682,10 +773,44 @@ struct Layer {
             std::any_of(lines.begin(),lines.end(),[&](auto& line){
                 return std::any_of(cached.begin(),cached.end(),[&](auto& old){return line.token==old.token;});
             });
-        auto refresh=[&]{return upload(api,lines,px,limit,a.align,cy,int(vh),cx,int(vw),a.type);};
         const bool multiple=lines.size()>1;
-        bool needsUpload=!id||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||align!=a.align||
+        const bool separate=(multiple&&!timing.empty())||std::any_of(lines.begin(),lines.end(),[&](const Line& line){
+            return !line.next.empty()||line.opacity!=lines.front().opacity;
+        });
+        bool needsUpload=!hasTexture()||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||align!=a.align||
             screen!=int(vh)||viewport!=int(vw)||(multiple&&(center!=cy||anchorX!=cx));
+        const bool seatGeometryChanged=needsUpload||center!=cy||anchorX!=cx;
+        needsUpload|=separate!=!parts.empty();
+        const bool sameTokens=lines.size()==cached.size()&&std::equal(lines.begin(),lines.end(),cached.begin(),
+            [](const Line& line,const Line& old){return line.token==old.token;});
+        auto oldPosition=[&](uint64_t token){
+            return std::find_if(seats.begin(),seats.end(),[&](const Seat& seat){return seat.token==token;});
+        };
+        // Only a naturally expired predecessor may release a seat lock.
+        bool compact=!timing.empty()&&!seatGeometryChanged&&priorTiming.size()==seats.size()&&
+            timing.size()<seats.size();
+        if(compact){
+            int lastTop=-1;
+            for(const auto& time:timing){
+                const auto old=oldPosition(time.token);
+                if(old==seats.end()){compact=false;break;}
+                lastTop=std::max(lastTop,old->top);
+            }
+            bool predecessor=false;
+            for(size_t i=0;compact&&i<priorTiming.size();++i){
+                const auto& old=priorTiming[i];
+                if(std::any_of(timing.begin(),timing.end(),[&](const Timing& time){return time.token==old.token;}))
+                    continue;
+                if(old.until>now){compact=false;break;}
+                predecessor|=seats[i].top<lastTop;
+            }
+            compact&=predecessor;
+        }
+        std::vector<int> from;
+        if(compact)for(const auto& time:timing)
+            from.push_back(topAt(oldPosition(time.token)-seats.begin(),now));
+        const auto priorRasterSize=rasterSize;
+        auto refresh=[&]{return upload(api,lines,px,limit,a.align,cy,int(vh),cx,int(vw),a.type,true,separate,compact);};
         if(!needsUpload&&lines!=cached){
             needsUpload=!std::equal(lines.begin(),lines.end(),cached.begin(),cached.end(),
                 [](const Line& line,const Line& old){return line.samePixels(old);})||
@@ -698,34 +823,50 @@ struct Layer {
         if(needsUpload){
             if(!refresh()&&!refresh())return false;
         }
+        if(compact&&rasterSize==priorRasterSize){
+            moveFrom=std::move(from);moveStarted=now;moveUntil=now+Timing::moveMs;
+            for(const auto& time:timing)moveUntil=std::min(moveUntil,time.until);
+        }else if(timing.empty()||!sameTokens||seatGeometryChanged||needsUpload||now>=moveUntil){
+            moveFrom.clear();
+        }
+        priorTiming=timing;
         if(lines.size()==1&&(center!=cy||anchorX!=cx)){
             anchorX=cx;seats.front().left=std::clamp(cx-width*a.align/2,0,int(vw)-width);
             center=cy;seats.front().top=std::clamp(cy-height/2,0,int(vh)-height);
         }
-        int left=int(vw),top=int(vh);
-        for(auto& seat:seats){
-            left=std::min(left,seat.left);top=std::min(top,seat.top);
+        int left=int(vw),top=int(vh),bottom=0;
+        for(size_t i=0;i<seats.size();++i){
+            const int y=topAt(i,now);
+            left=std::min(left,seats[i].left);top=std::min(top,y);
+            bottom=std::max(bottom,y+seats[i].height);
         }
-        box={float(left),float(top),float(width),float(height)};
+        box={float(left),float(top),float(width),float(bottom-top)};
         shift=occupied?avoidOverlap(box,int(vh),*occupied,continuing?shift:0):0;
         box.y+=shift;
         auto [x,y,w,h]=box;
-        if(hud.draw_rect&&a.backdrop)for(auto& seat:seats){
+        const auto motionAlpha=[&](size_t i){return timing.empty()?1.f:timing[i].alpha(now);};
+        if(hud.draw_rect&&a.backdrop)for(size_t i=0;i<seats.size();++i){
+            const auto& seat=seats[i];
             int x0=std::max(0,seat.left-3),x1=std::min(int(vw),seat.left+seat.width+3);
-            hud.draw_rect(hud.ctx,float(x0),float(seat.top+shift),float(x1-x0),float(seat.height),
-                          0.02f,0.03f,0.05f,a.backdrop*.01f,4);
+            hud.draw_rect(hud.ctx,float(x0),float(topAt(i,now)+shift),float(x1-x0),float(seat.height),
+                          0.02f,0.03f,0.05f,a.backdrop*.01f*motionAlpha(i),4);
         }
         // Anchor the content, not the transparent padding. Retry a lost
         // canvas once in this frame without resubmitting the subtitle.
         auto draw=[&]{
-            for(int start=0;start<width;start+=1024){
-                auto target=start?tiles[start/1024-1]:id;
-                if(!api.draw(api.ctx,target,x+start,y,float(std::min(1024,capacityW-start)),float(capacityH),1,1,1,1))return false;
+            if(parts.empty())return Texture::draw(api,width,x,y,lines.front().opacity*.01f*motionAlpha(0));
+            for(size_t i=0;i<parts.size();++i){
+                const auto& part=parts[i];
+                const auto& seat=seats[i];
+                const float rowY=float(topAt(i,now)+shift),alpha=motionAlpha(i)*.01f;
+                if(!part.main.draw(api,seat.width,float(seat.left),rowY,lines[i].opacity*alpha))return false;
+                if(part.next.id&&!part.next.draw(api,seat.width,float(seat.left),rowY+part.raster->mainHeight,
+                                                 lines[i].nextOpacity*alpha))return false;
             }
             return true;
         };
         if(!draw()){
-            clear(api);
+            clearTexture(api);
             if(!refresh()||!draw()){clear(api);return false;}
         }
         if(selected){
@@ -770,12 +911,7 @@ struct LyricGroup {
         if(opacity<=0||!rect.w||!rect.h)return true;
         if(!layer.id||!layer.width||!layer.height)return false;
         float sx=rect.w/layer.width,sy=rect.h/layer.height;
-        for(int x=0;x<layer.width;x+=1024){
-            auto id=x?layer.tiles[x/1024-1]:layer.id;
-            if(!api.draw(api.ctx,id,rect.x+x*sx,rect.y,sx*std::min(1024,layer.capacityW-x),
-                         sy*layer.capacityH,1,1,1,opacity))return false;
-        }
-        return true;
+        return layer.Texture::draw(api,layer.width,rect.x,rect.y,opacity,sx,sy);
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,const Line& line,
                bool selected,Box& box,const std::vector<Box>* busy,uint64_t now){

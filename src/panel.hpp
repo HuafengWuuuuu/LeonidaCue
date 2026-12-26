@@ -474,23 +474,27 @@ inline const wchar_t* catalogMessage(U code){
     }
 }
 struct LayoutEditor {
-    bool active{},suspended{},showNotes{true};
+    bool active{},suspended{};
+    struct Options {
+        bool showNotes{true},smoothMotion{true};
+        bool operator==(const Options&)const=default;
+    } options;
     U message{};
     CaptionDisplay::Layout original{};
     struct Step {
         U kind;
         caption::Anchor value;
         std::optional<CaptionDisplay::Layout> all;
-        std::optional<bool> notes;
+        std::optional<Options> options;
     };
     std::vector<Step> undo,redo;
     bool changed{};
     void remember(U kind,const caption::Anchor& from,const caption::Anchor& to,
-                  std::optional<bool> previousNotes={}){
-        if(previousNotes==showNotes)previousNotes.reset();
-        if(changed||(from==to&&!previousNotes))return;
+                  std::optional<Options> previousOptions={}){
+        if(previousOptions==options)previousOptions.reset();
+        if(changed||(from==to&&!previousOptions))return;
         if(undo.size()==64)undo.erase(undo.begin());
-        undo.push_back({kind,from,{},previousNotes});redo.clear();changed=true;
+        undo.push_back({kind,from,{},previousOptions});redo.clear();changed=true;
     }
     void applyType(CaptionDisplay::Layout& anchors,U selected){
         auto before=anchors;
@@ -510,9 +514,9 @@ struct LayoutEditor {
             anchors=*step.all;
             return;
         }
-        dest.push_back({selected,anchors[selected],{},step.notes?std::optional{showNotes}:std::nullopt});
+        dest.push_back({selected,anchors[selected],{},step.options?std::optional{options}:std::nullopt});
         anchors[selected]=step.value;
-        if(step.notes)showNotes=*step.notes;
+        if(step.options)options=*step.options;
     }
 };
 }
