@@ -175,7 +175,11 @@ public:
             });
         },[&](const Target& target){
             const P start=us();
-            return world(image,target,[&](P addr,auto& value){return us()-start<3000&&live_pool::read(addr,value);});
+            // This optional probe runs after Live::tick and joins its next summary.
+            live_pool::ReadScope profiling(live.trace.f||live.trace.tap?&live.profile.reads:nullptr);
+            return world(image,target,[&](P addr,auto& value){
+                return us()-start<3000&&live_pool::read<live_pool::Bucket::OverheadWorld>(addr,value);
+            });
         });
     }
 };

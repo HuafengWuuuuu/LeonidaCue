@@ -46,12 +46,71 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     bool initialized{},disabled{},positionAttempted{};
     U hookStatus=99;
     P base{};
-    static bool read(P addr,auto& v){return live_pool::read(addr,v);}
+    using Bucket=live_pool::Bucket;
+    enum Stage : U {ScanRetain=1,Spatial,Selection,Overhead,UiTick,NativeQuery};
+    struct TickProfile {
+        live_pool::ReadProfile reads;
+        P stageUs[NativeQuery+1]{},nativeCalls{};
+
+        void report(cue::Trace& trace){
+            for(U bucket=0;bucket<reads.buckets.size();++bucket){
+                const auto& totals=reads.buckets[bucket];
+                if(!totals.calls)continue;
+                trace.event("rpm_calls",{},bucket,totals.calls);
+                trace.event("rpm_bytes",{},bucket,totals.bytes);
+                trace.event("rpm_us",{},bucket,totals.elapsedUs);
+                if(totals.failures)trace.event("rpm_fails",{},bucket,totals.failures);
+            }
+            for(U stage=ScanRetain;stage<=NativeQuery;++stage)
+                trace.event("tick_stage_us",{},stage,stageUs[stage]);
+            trace.event("tick_native_calls",{},0,nativeCalls);
+        }
+    } profile;
+    P profileSummary{};
+    static inline thread_local TickProfile* activeTickProfile{};
+    struct ProfileScope {
+        live_pool::ReadScope reads;
+        TickProfile* previous=activeTickProfile;
+        bool changed;
+        explicit ProfileScope(TickProfile* active)
+            :reads(active?&active->reads:nullptr),changed(active!=previous){
+            if(changed)activeTickProfile=active;
+        }
+        ~ProfileScope(){if(changed)activeTickProfile=previous;}
+    };
+    struct StageTimer {
+        TickProfile* active=activeTickProfile;
+        Stage stage;
+        P began,nativeBefore;
+        explicit StageTimer(Stage id):stage(id){
+            if(active){
+                nativeBefore=active->stageUs[NativeQuery];
+                began=live_pool::profileUs();
+            }
+        }
+        ~StageTimer(){
+            if(!active)return;
+            const P elapsed=live_pool::profileUs()-began;
+            if(stage==NativeQuery){
+                ++active->nativeCalls;
+                active->stageUs[stage]+=elapsed;
+            }else{
+                // Native queries are reported separately from their caller's stage.
+                active->stageUs[stage]+=elapsed-(active->stageUs[NativeQuery]-nativeBefore);
+            }
+        }
+    };
+    template<Bucket bucket=Bucket::Other>
+    static bool read(P addr,auto& v){return live_pool::read<bucket>(addr,v);}
     static Handle query(P hash,std::initializer_list<P> args={},U count=1){
         vise_native_ctx_v1 c{sizeof c,U(args.size())};
         std::copy(args.begin(),args.end(),c.args);
         const auto* api=liveHost();
-        if(api->invoke_native(api->ctx,hash,&c)!=VISE_OK||c.return_count<count)return {count==1?P(NA):0,0};
+        const auto status=[&]{
+            StageTimer timer(NativeQuery);
+            return api->invoke_native(api->ctx,hash,&c);
+        }();
+        if(status!=VISE_OK||c.return_count<count)return {count==1?P(NA):0,0};
         return {c.returns[0],c.returns[1]};
     }
     static U one(P hash,std::initializer_list<P> args={}){return U(query(hash,args).a);}
@@ -62,7 +121,11 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     }
     void applyLevels(std::vector<Ticket*>& options,Handle player={},bool overheadEnabled=false){
         std::vector<GroupLog> groupLogs;
-        if(player.a)observeSpatial(player,options,&groupLogs,overheadEnabled);
+        if(player.a){
+            StageTimer timer(Spatial);
+            observeSpatial(player,options,&groupLogs,overheadEnabled);
+        }
+        StageTimer timer(Selection);
         LiveSelection::applyLevels(options,bool(player.a),previousScan,groupLogs);
     }
     void observe(U j,const Frame& f,bool layered,U control,Radio r,std::vector<Ticket*>& options){
@@ -268,7 +331,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         // A scan without consumers makes earlier diagnostic samples stale.
         if(!trace.f&&!trace.tap)mixInactiveAt=trace.now;
         live_pool::PoolSnapshot snapshot;
-        auto reader=[](P addr,auto& v){return read(addr,v);};
+        auto reader=[](P addr,auto& v){return read<Bucket::DecoderMeta>(addr,v);};
         if(!snapshot.load(base)){
             ++failures;
             for(auto& [index,s]:states)recoverReadMiss(s,options);
@@ -281,7 +344,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         while(active.next(j)){
             if(types.bytes[j]!=0)continue;
             P node=pool.base+P(j)*pool.stride;Block<0x200> n;
-            if(!nodes.get(pool,bits,types,j,n,live_pool::readBytes)){
+            if(!nodes.get(pool,bits,types,j,n,live_pool::readBytes<Bucket::NodeWindow>)){
                 auto it=states.find(j);
                 if(it!=states.end()&&it->second.prev.id.node==node)recoverReadMiss(it->second,options);
                 continue;
@@ -292,7 +355,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 if(it!=states.end()&&it->second.prev.id.node==node&&n.at<H>(8)==0xffff){
                     auto token=it->second.ticket.line.token;
                     Block<0xe0> again;
-                    if(token&&it->second.ticket.line.kind<2&&read(node,again)&&again.at<P>(0)==n.at<P>(0)&&
+                    if(token&&it->second.ticket.line.kind<2&&reader(node,again)&&again.at<P>(0)==n.at<P>(0)&&
                        again.at<H>(8)==0xffff&&!again.at<P>(0x60)&&
                        again.at<P>(0x70)==n.at<P>(0x70)&&again.at<U>(0x68)==n.at<U>(0x68)&&
                        again.at<P>(0x40)==n.at<P>(0x40)&&again.at<U>(0xac)==n.at<U>(0xac))
@@ -322,9 +385,10 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 auto& line=options.back()->line;
                 if(state.mixed<mixInactiveAt||trace.now-state.mixed>=40||state.measuredToken!=line.token){
                     state.mixed=trace.now;state.measuredToken=line.token;
-                    if(!sampled)sampled=mix.begin(base,reader);
+                    auto mixReader=[](P addr,auto& v){return read<Bucket::MixProbe>(addr,v);};
+                    if(!sampled)sampled=mix.begin(base,mixReader);
                     if(!sampled){trace.event("route_unknown",line,j);continue;}
-                    auto sends=mix.sample(f,line.token,meters,reader);
+                    auto sends=mix.sample(f,line.token,meters,mixReader);
                     if(sends.empty())trace.event("route_unknown",line,j);
                     for(auto& a:sends){
                         trace.event(a.blocked?"route_blocked":"route_gain",line,a.hash,std::bit_cast<U>(a.target));
@@ -360,17 +424,16 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             constexpr std::array<B,22> signature={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,
                 0x53,0x48,0x83,0xec,0x38,0x48,0x83,0x39,0,0x0f,0x84,0x3f,1,0};
             std::array<B,signature.size()> actual{};
-            lookupReady=read(base+0x4372d0,actual)&&actual==signature;
+            lookupReady=read<Bucket::NearbyList>(base+0x4372d0,actual)&&actual==signature;
         }
         if(!lookupReady)return false;
         alignas(16) P result[8]{};
         query(0x8173b594dc070a03ull,{player.a,player.b,P(result),0xffffffff},0);
         P list=result[0],count{},after{};
         std::array<Handle,128> peds{};
-        SIZE_T got{};
-        if(!list||!read(list+16,count)||!count||count>peds.size()||
-           !ReadProcessMemory(GetCurrentProcess(),(void*)(list+40),peds.data(),count*sizeof(Handle),&got)||
-           got!=count*sizeof(Handle)||!read(list+16,after)||after!=count)return false;
+        if(!list||!read<Bucket::NearbyList>(list+16,count)||!count||count>peds.size()||
+           !live_pool::rpm<Bucket::NearbyList>(list+40,peds.data(),count*sizeof(Handle))||
+           !read<Bucket::NearbyList>(list+16,after)||after!=count)return false;
         for(size_t i=0;i<count;++i){
             if(us()-start>=3000)return false;
             auto h=peds[i];
@@ -426,7 +489,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         spatial::Point pos{std::bit_cast<float>(U(xyz.a)),std::bit_cast<float>(U(xyz.a>>32)),
                            std::bit_cast<float>(U(xyz.b))};
         if(!pos.valid()||(!xyz.a&&!U(xyz.b)))pos.x=NAN;
-        auto reader=[&](P addr,auto& value){return us()-start<3000&&read(addr,value);};
+        auto reader=[&](P addr,auto& value){return us()-start<3000&&read<Bucket::Spatial>(addr,value);};
         spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
         std::vector<std::pair<U,Source*>> unlinked;
         if(npc){
@@ -523,7 +586,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 barEligible,s.silentRun||s.monitor!=now});
         }
         const auto pos=listenerAt&&now-listenerAt<=250?listener:spatial::Point{NAN,0,0};
-        auto reader=[](P address,auto& value){return read(address,value);};
+        auto reader=[](P address,auto& value){return read<Bucket::OverheadWorld>(address,value);};
         overheadTracker.update({true,ui->display.anchors[1].overheadDistance},now,sessionGeneration,
                                candidates,pos,api,base,reader);
         routing.slots=overheadTracker.snapshots();
@@ -566,6 +629,12 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             }
 #endif
         }
+        const bool profilingEnabled=trace.f||trace.tap;
+        if(profilingEnabled&&profileSummary!=summary){
+            profile={};
+            profileSummary=summary;
+        }
+        ProfileScope profiling(profilingEnabled?&profile:nullptr);
         if(diagnostics){
             ui->display.drainHud(trace);
             if(trace.f)brief.poll(base,now,[](P p,auto& v){return read(p,v);},trace);
@@ -576,30 +645,40 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             auto player=query(0x6471f11ff69d8a77ull,{},2);
             if(player.a&&one(0xd1f0e9882bd42914ull,{player.a,player.b})==1){
                 subject=player;
+                StageTimer timer(ScanRetain);
                 radio.stations();scan(options);retainProgram(options);
             }
         }
-        for(auto it=states.begin();it!=states.end();)
-            if(now-it->second.last>600){pedpos::watch(it->first,0);it=states.erase(it);}else ++it;
-        if(!subject.a){
-            ui->clearPed(trace);
-            focus={};leaders={NA,NA};
-            for(auto& [j,s]:states)s.run=0;
+        {
+            StageTimer timer(Selection);
+            for(auto it=states.begin();it!=states.end();)
+                if(now-it->second.last>600){pedpos::watch(it->first,0);it=states.erase(it);}else ++it;
+            if(!subject.a){
+                ui->clearPed(trace);
+                focus={};leaders={NA,NA};
+                for(auto& [j,s]:states)s.run=0;
+            }
         }
         const auto& npcStyle=ui->display.anchors[1];
         const bool overheadEnabled=subject.a&&npcStyle.custom&&npcStyle.overhead&&liveHost();
         applyLevels(options,subject,overheadEnabled);
         if(overheadEnabled){
-            overheadActive=true;
-            const auto routing=routeOverhead(options,*liveHost());
+            const auto routing=[&]{
+                StageTimer timer(Overhead);
+                overheadActive=true;
+                return routeOverhead(options,*liveHost());
+            }();
+            StageTimer timer(UiTick);
             ui->tick(options,trace,/*lyricsResolved=*/true,&routing);
         }else{
             if(overheadActive){
+                StageTimer timer(Overhead);
                 overheadTracker.clear();
                 overheadActive=false;
                 for(auto& [node,s]:states)s.overheadToken=0;
                 ui->display.clearOverhead();
             }
+            StageTimer timer(UiTick);
             ui->tick(options,trace,/*lyricsResolved=*/true);
         }
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
@@ -609,6 +688,11 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             trace.event("scans_us",{},scans,cost);trace.event("peak_us",{},failures,peak);
             trace.event("sources_matched",{},reads,hits);trace.event("advances_lines",{},progress,lines);
             radio.reportStats(trace);
+            if(profilingEnabled){
+                if(trace.f||trace.tap)profile.report(trace);
+                profile={};
+                profileSummary=now;
+            }
             scans=reads=hits=progress=lines=failures=0;peak=cost=0;summary=now;
         }
     }
