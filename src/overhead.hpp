@@ -31,11 +31,14 @@ enum class Placement { Overhead, FallbackBar, Hidden };
 struct Routing {
     std::array<SlotSnapshot,slotLimit> slots{};
     std::vector<P> hidden;
+    std::optional<std::span<const P>> retainedBar;
     const SlotSnapshot* slot(P token)const{
         for(const auto& s:slots)if(s.visible&&s.token==token)return &s;
         return nullptr;
     }
     bool blocksBar(P token)const{
+        if(retainedBar)
+            return std::find(retainedBar->begin(),retainedBar->end(),token)==retainedBar->end();
         return slot(token)||std::find(hidden.begin(),hidden.end(),token)!=hidden.end();
     }
 };
@@ -44,7 +47,7 @@ class Tracker {
     using Point=spatial::Point;
     static constexpr size_t limit=slotLimit;
     static constexpr P losLifetime=100,initialClearDelay=150,restoreClearDelay=250;
-    static constexpr P visibilityGrace=400,minRemaining=400;
+    static constexpr P occlusionGrace=750,offscreenGrace=400,minRemaining=400;
     static constexpr U cameraMoveCm=30,entityJumpCm=200;
 
     enum class Phase { Initial, Waiting, Restored, Locked };
@@ -81,7 +84,6 @@ class Tracker {
         U distanceCm{};
         float sx{},sy{};
         bool inScreen{};
-        P ped{};
     };
 
     std::unordered_map<P,Line> lines_;
@@ -106,9 +108,9 @@ class Tracker {
         using namespace overhead_probe;
         t.sx=t.sy=std::numeric_limits<float>::quiet_NaN();
         const auto call=invoke(api,screen,{xy(t.head.x,t.head.y),std::bit_cast<U>(t.head.z),P(&t.sx),P(&t.sy)});
-        return call.boolean()==True&&t.sx>=0&&t.sx<=1&&t.sy>=0&&t.sy<=1;
+        return call.boolean()==True&&t.sx>=-.12f&&t.sx<=1.12f&&t.sy>=-.08f&&t.sy<=1.12f;
     }
-    static std::optional<bool> clearLos(const vise_host_api_v1& api,Point head,float highZ){
+    static std::optional<bool> clearLos(const vise_host_api_v1& api,Point head,float originZ){
         using namespace overhead_probe;
         const auto player=invoke(api,playerId);
         if(player.result(2)!=True||!player.ctx.returns[0])return {};
@@ -118,7 +120,7 @@ class Tracker {
             return invoke(api,losCoord,{a,b,xy(head.x,head.y),std::bit_cast<U>(z),0,0}).boolean();
         };
         const auto result=probe(head.z);
-        if(result==False)return probe(highZ)==True;
+        if(result==False)return probe(originZ+1.55f)==True||probe(originZ+.55f)==True;
         if(result==True)return true;
         return {};
     }
@@ -153,7 +155,7 @@ public:
     // position, including lines that fail the bar's loudness filter. The
     // position callback must revalidate pool identity and current playback.
     void update(Settings settings,P now,P generation,std::span<const CandidateInput> candidates,
-                Point listener,const vise_host_api_v1& api,auto position,auto handle){
+                Point listener,const vise_host_api_v1& api,auto position){
         slots_={};visible_=0;
         overheadOnly_=settings.overheadOnly;
         for(auto& [token,line]:lines_){line.seen=false;line.suppressBar=false;}
@@ -182,14 +184,14 @@ public:
                 line.invalidate();
                 continue;
             }
-            const auto actor=position(line.input);
-            const U cm=actor&&actor->origin.valid()?listener.cm(actor->origin):NA;
+            const auto location=position(line.input);
+            const U cm=location&&location->valid()?listener.cm(*location):NA;
             if(cm>maxCm){
                 line.phase=Phase::Locked;
                 line.invalidate();
                 continue;
             }
-            const auto origin=actor->origin;
+            const auto origin=*location;
             if(line.lastOrigin&&origin.cm(*line.lastOrigin)>=entityJumpCm){
                 line.invalidate();
                 ++line.motionEpoch;
@@ -218,14 +220,13 @@ public:
             if(count==limit){targets.back().line->invalidate();--end;}
             else ++count;
             std::move_backward(at,end,end+1);
-            *at={&line,origin,head,cm,0,0,false,actor->ped};
+            *at={&line,origin,head,cm};
         }
         if(!count)return;
         const auto view=camera(api);
         Target* due=nullptr;
         for(auto& t:std::span(targets).first(count)){
             auto& line=*t.line;
-            if(const auto head=overhead_probe::head(api,handle(line.input,t.ped)))t.head=*head;
             t.inScreen=project(api,t);
             if(!t.inScreen){
                 line.invalidate();
@@ -245,7 +246,7 @@ public:
         if(due){
             auto& line=*due->line;
             line.lastLos=++losOrder_;
-            const auto clear=clearLos(api,due->head,due->origin.z+1.45f);
+            const auto clear=clearLos(api,due->head,due->origin.z);
             if(clear)line.los=Los{now,*view,due->origin,*clear};
             else line.invalidate();
         }
@@ -257,7 +258,7 @@ public:
                 line.obstructed();
                 if(active){
                     if(!line.offscreenSince){line.offscreenSince=now;++line.motionEpoch;}
-                    if(now-*line.offscreenSince>=visibilityGrace)line.withdraw(overheadOnly_);
+                    if(now-*line.offscreenSince>=offscreenGrace)line.withdraw(overheadOnly_);
                     else line.suppressBar=true;
                 }
                 continue;
@@ -267,14 +268,14 @@ public:
                 line.blockedSince.reset();line.offscreenSince.reset();
             }else if(line.offscreenSince){
                 // Returning to the viewport also requires a clear LOS.
-                if(now-*line.offscreenSince>=visibilityGrace)line.withdraw(overheadOnly_);
+                if(now-*line.offscreenSince>=offscreenGrace)line.withdraw(overheadOnly_);
                 else line.suppressBar=true;
                 continue;
             }else if(line.blockedSince||(line.los&&!line.los->clear)){
                 line.obstructed();
                 if(!active)continue;
                 if(!line.blockedSince)line.blockedSince=now;
-                if(now-*line.blockedSince>=visibilityGrace){line.withdraw(overheadOnly_);continue;}
+                if(now-*line.blockedSince>=occlusionGrace){line.withdraw(overheadOnly_);continue;}
             }else if(!line.los||(!fresh&&!active)){
                 line.clearSince.reset();
                 continue;
@@ -289,16 +290,9 @@ public:
             line.shownOnce=true;
             slots_[visible_++]={input.token,input.generation,now,input.cue,input.poolId,
                                 t.sx,t.sy,t.distanceCm,true,line.motionEpoch,
-                                line.blockedSince?*line.blockedSince+visibilityGrace:0};
+                                line.blockedSince?*line.blockedSince+occlusionGrace:0};
         }
     }
 
-    void update(Settings settings,P now,P generation,std::span<const CandidateInput> candidates,
-                Point listener,const vise_host_api_v1& api,auto position){
-        update(settings,now,generation,candidates,listener,api,[&](const CandidateInput& line){
-            const auto origin=position(line);
-            return origin?std::optional{overhead_probe::ActorPosition{*origin}}:std::nullopt;
-        },[](const CandidateInput&,P){return Handle{};});
-    }
 };
 }
