@@ -118,7 +118,7 @@ struct StationTable {
     }
 };
 
-inline bool stem(P banks,P node,P now,const Block<0x200>& n,Frame& f){
+inline bool stem(P banks,P node,P now,const Block<0x200>& n,auto& readMeta,Frame& f){
     auto& id=f.id;
     id.node=id.voice=node;id.bank=n.at<H>(0x68);id.ord=n.at<H>(0x6a);
     id.clip=n.at<P>(0x70);id.decoder=n.at<P>(0x60);
@@ -128,12 +128,13 @@ inline bool stem(P banks,P node,P now,const Block<0x200>& n,Frame& f){
        !id.length||f.sample>=id.length||!f.channels||f.channels>2)return false;
     Block<32> fmt;Block<24> refs;Block<16> header;U word{},index{};P resource{},clip{};
     P bank=banks+P(id.bank)*0x868+8;
-    if(!read<Bucket::DecoderMeta>(id.clip,fmt)||fmt.at<B>(28)!=11||fmt.at<B>(29)!=f.channels||
+    if(!readMeta(id.clip,fmt)||fmt.at<B>(28)!=11||fmt.at<B>(29)!=f.channels||
        fmt.at<H>(8)!=id.rate||fmt.at<U>(0)!=id.length||
-       !read<Bucket::DecoderMeta>(bank,id.resource)||!read<Bucket::DecoderMeta>(id.resource+0x30,refs)||!read<Bucket::DecoderMeta>(refs.at<P>(0),header)||
+       !readMeta(bank,id.resource)||!readMeta(id.resource+0x30,refs)||!readMeta(refs.at<P>(0),header)||
        header.at<U>(0)!=0x54414441||header.at<B>(6)!=0x25||header.at<U>(8)!=2||
-       !read<Bucket::DecoderMeta>(refs.at<P>(16)+4,word)||!read<Bucket::DecoderMeta>(bank,resource)||resource!=id.resource||
-       !read<Bucket::DecoderMeta>(node+0x70,clip)||clip!=id.clip||!read<Bucket::DecoderMeta>(node+0x68,index)||index!=n.at<U>(0x68))return false;
+       !readMeta(refs.at<P>(16)+4,word)||!readMeta(bank,resource)||resource!=id.resource)return false;
+    auto end=voice::pageFields<16>(node+0x68,readMeta);
+    if(!end.template get<8>(clip)||clip!=id.clip||!end.template get<0>(index)||index!=n.at<U>(0x68))return false;
     id.stream=word&0x1fffffff;
     f.enabled=f.source=true;f.ms=now;return true;
 }

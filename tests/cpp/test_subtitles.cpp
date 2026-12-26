@@ -1656,6 +1656,103 @@ static void worldReplay(Live& live,const char* file){
     assert(in.eof()&&active);
     std::cerr<<"active rows "<<active<<" inactive rows "<<inactive<<" unique candidates "<<cues.size()<<"\n";
 }
+static void checkDecoderReads(){
+    P mem=P(VirtualAlloc(nullptr,0x4000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
+    assert(mem);
+    const P node=mem,clip=mem+0x200,dec=mem+0x300,ring=mem+0x480,banks=mem+0x500;
+    const P resource=mem+0x600,header=mem+0x700,table=mem+0x800;
+    constexpr P image=0x140000000;
+    auto put=[](P address,auto value){std::memcpy(reinterpret_cast<void*>(address),&value,sizeof value);};
+    put(node,image+0x65f4e20);put(node+0x60,dec);put(node+0x6a,H(1));put(node+0x70,clip);
+    put(node+0x78,H(1));put(node+0xbc,H(48000));put(node+0xd8,10000u);put(node+0xe0,500u);
+    put(node+0xac,100u);put(node+0x40,P(100));put(node+0xc0,1u);put(node+0x117,B(2));
+    put(clip,10000u);put(clip+8,H(48000));put(clip+28,B(11));put(clip+29,B(1));
+    put(dec,image+0x65f4730);put(dec+8,11u);put(dec+0x10c,4096u);put(dec+0x134,1u);put(dec+0x138,ring);
+    put(ring,Ring{200,400,200,0});
+    put(banks+8,resource);put(resource+0x30,header);put(resource+0x40,table);
+    put(header,0x54414441u);put(header+8,2u);put(header+12,64u);
+    put(table,10u);put(table+4,20u);
+    Block<0x200> n;
+    auto snapshot=[&]{
+        assert(live_pool::read(node,n));
+    };
+    P failAt{};size_t failSize{};P mutateAt{};P replaceBank{};
+    auto read=[&](P p,auto& v){
+        if(p==failAt&&sizeof v==failSize)return false;
+        const bool ok=live_pool::read<live_pool::Bucket::DecoderMeta>(p,v);
+        if(p==mutateAt)put(banks+8,replaceBank);
+        return ok;
+    };
+    auto independent=[&](Frame& f){return standalone(image,banks,node,1000,n,read,f);};
+    auto stem=[&](Frame& f){return live_radio::stem(banks,node,1000,n,read,f);};
+    auto measure=[&](auto decode,P failAddress,size_t size,Frame& f){
+        failAt=failAddress;failSize=size;
+        live_pool::ReadProfile reads;live_pool::ReadScope scope(&reads);
+        assert(decode(f));
+        const auto totals=reads.buckets[size_t(live_pool::Bucket::DecoderMeta)];
+        assert(!totals.failures);
+        failAt=0;
+        return totals.calls;
+    };
+    snapshot();
+    put(header+6,B(2));
+    Frame soloBefore{},soloAfter{};
+    const P scalarSolo=measure(independent,table,24,soloBefore);
+    const P batchSolo=measure(independent,0,0,soloAfter);
+    assert(scalarSolo==11&&batchSolo==9&&soloBefore.id==soloAfter.id&&
+           soloBefore.head==soloAfter.head&&soloBefore.sample==soloAfter.sample);
+    assert(ready(soloAfter)&&soloAfter.id.stream==20&&soloAfter.queued==200);
+
+    put(ring,Ring{240,460,220,0});put(node+0xac,120u);put(node+0x40,P(120));snapshot();
+    Frame advancing{};
+    assert(standalone(image,banks,node,1040,n,read,advancing)&&
+           !strcmp(classify(&soloAfter,advancing),"read"));
+    put(node+0xac,121u);assert(!independent(advancing));put(node+0xac,120u);
+    put(node+0x117,B(0));assert(!independent(advancing));
+    put(node+0x117,B(2));
+    put(node+0x60,dec+8);assert(!independent(advancing));
+    put(node+0x60,dec);
+    put(node+0x70,clip+8);assert(!independent(advancing));
+    put(node+0x70,clip);
+    put(node+0x68,H(1));assert(!independent(advancing));
+    put(node+0x68,H(0));
+    put(clip+28,B(0));assert(!independent(advancing));put(clip+28,B(11));
+    mutateAt=table;replaceBank=resource+8;
+    assert(!independent(advancing));mutateAt=0;put(banks+8,resource);
+    put(header+6,B(7));assert(!independent(advancing));put(header+6,B(2));
+    put(table+4,21u);assert(independent(advancing)&&advancing.id.stream==21&&advancing.id!=soloAfter.id);
+
+    const P nextClip=mem+0x900,nextDec=mem+0xa00,nextResource=mem+0xc00;
+    Block<32> nextFmt;assert(live_pool::read(clip,nextFmt));put(nextClip,nextFmt);
+    Block<0x140> nextDecoder;assert(live_pool::read(dec,nextDecoder));put(nextDec,nextDecoder);
+    put(nextResource+0x30,header);put(nextResource+0x40,table);
+    put(node+0x70,nextClip);snapshot();assert(independent(advancing)&&advancing.id.clip==nextClip);
+    put(node+0x60,nextDec);snapshot();assert(independent(advancing)&&advancing.id.decoder==nextDec);
+    put(banks+8,nextResource);assert(independent(advancing)&&advancing.id.resource==nextResource);
+    put(banks+0x868+8,resource);put(node+0x68,H(1));snapshot();
+    assert(independent(advancing)&&advancing.id.bank==1&&advancing.id.resource==resource);
+    put(banks+8,resource);put(node+0x68,H(0));put(node+0x60,dec);put(node+0x70,clip);snapshot();
+
+    put(header+6,B(0x25));
+    Frame stemBefore{},stemAfter{};
+    const P scalarStem=measure(stem,node+0x68,16,stemBefore);
+    const P batchStem=measure(stem,0,0,stemAfter);
+    assert(scalarStem==8&&batchStem==7&&stemBefore.id==stemAfter.id&&stemBefore.sample==stemAfter.sample);
+    put(header,0u);assert(!stem(advancing));put(header,0x54414441u);
+    put(table+4,22u);assert(stem(advancing)&&advancing.id.stream==22);
+    put(node+0x68,H(1));assert(!stem(advancing));put(node+0x68,H(0));
+    put(node+0x70,clip+8);assert(!stem(advancing));put(node+0x70,clip);
+    mutateAt=table+4;assert(!stem(advancing));mutateAt=0;put(banks+8,resource);
+
+    const P boundary=mem+0x1000-0x70;
+    put(boundary,n);
+    assert(measure([&](Frame& f){return live_radio::stem(banks,boundary,1000,n,read,f);},
+                   0,0,advancing)==scalarStem);
+    VirtualFree(reinterpret_cast<void*>(mem),0,MEM_RELEASE);
+    std::cout<<"PASS DecoderMeta RPM calls, independent "<<scalarSolo<<" -> "<<batchSolo
+             <<", stem "<<scalarStem<<" -> "<<batchStem<<", live mutations and cross-page fallback\n";
+}
+
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
     if(argc==2&&std::string_view(argv[1])=="trace-writer"){
@@ -1738,7 +1835,7 @@ int main(int argc,char** argv){
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay.txt");return 0;}
-    checkNodeReads();checkStations();checkStationStats();checkReadAndTickProfile();checkLiveHost();
+    checkDecoderReads();checkNodeReads();checkStations();checkStationStats();checkReadAndTickProfile();checkLiveHost();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
