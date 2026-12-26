@@ -14,6 +14,7 @@ struct SongTitles {
     std::unordered_map<uint32_t,std::wstring> names;
     bool loaded{};
     void load(const std::filesystem::path& path){
+        // Replacing the table also replaces its cache, even on a failed load.
         *this={};
         std::error_code ec;
         if(std::filesystem::file_size(path,ec)>256*1024||ec)return;
@@ -39,15 +40,32 @@ struct SongTitles {
         }
     }
     std::string withTitle(uint32_t track,const std::string& text,bool separateLine)const{
+        if(!track)return text;
         auto it=names.find(track);
         if(it==names.end())return text;
-        int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,it->second.data(),int(it->second.size()),nullptr,0,nullptr,nullptr);
-        if(n<=0)return text;
-        std::string title(n,'\0');
-        if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,it->second.data(),int(it->second.size()),title.data(),n,nullptr,nullptr))return text;
-        return title+(separateLine?"\n":": ")+text;
+        // The public map can be edited without loading a new table.
+        if(cached.track!=track||cached.wide!=it->second)
+            cached={track,it->second,toUtf8(it->second)};
+        if(cached.utf8.empty())return text;
+        return cached.utf8+(separateLine?"\n":": ")+text;
     }
     size_t size()const{return names.size();}
     bool has(uint32_t track)const{return track&&names.find(track)!=names.end();}
+
+private:
+    struct CachedTitle {
+        uint32_t track{};
+        std::wstring wide;
+        std::string utf8;
+    };
+    mutable CachedTitle cached;
+
+    static std::string toUtf8(const std::wstring& name){
+        int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,name.data(),int(name.size()),nullptr,0,nullptr,nullptr);
+        if(n<=0)return {};
+        std::string title(n,'\0');
+        if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,name.data(),int(name.size()),title.data(),n,nullptr,nullptr))return {};
+        return title;
+    }
 };
 }
