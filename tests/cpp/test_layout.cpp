@@ -2218,6 +2218,119 @@ int main(){
         assert(reloaded.disconnect(&host)&&!hudCallback&&created==destroyed&&countGdi()==baseline);
         std::cout<<"PASS font directory reload and lost canvas rerasterize identical pixels, disconnect restores GDI baseline\n";
     }
+    {
+        const auto countGdi=[] {return GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);};
+        const DWORD baseline=countGdi();
+        CaptionDisplay display;
+        const auto ini=dir/L"head-font.ini";
+        display.configure(ini);
+        assert(display.connect(&host,api));
+        auto configure=[](CaptionDisplay& d){
+            auto& a=d.anchors[1];a.custom=a.overhead=a.bilingual=true;a.backdrop=50;a.y=50;
+        };
+        configure(display);
+        const auto now=CaptionDisplay::clockMs();
+        constexpr float vw=1280,vh=720;
+        std::vector<caption::Box> boxes;
+        struct FrameContext {
+            std::vector<caption::Box>& boxes;
+            CaptionDisplay* clearDuringDraw{};
+        } frameContext{boxes};
+        auto frame=[&]{
+            boxes.clear();
+            vise_draw_api_v1 draw{};
+            draw.size=sizeof draw;draw.viewport_width=vw;draw.viewport_height=vh;draw.ctx=&frameContext;
+            draw.draw_rect=[](void* ctx,float x,float y,float w,float h,float,float,float,float,float){
+                auto& frame=*static_cast<FrameContext*>(ctx);
+                frame.boxes.push_back({x,y,w,h});
+                if(auto* display=std::exchange(frame.clearDuringDraw,nullptr))display->clearOverhead();
+            };
+            hudCallback(hudUser,&draw);
+        };
+        auto row=[&](uint64_t token){
+            cue::Choice line{};
+            line.token=token;line.kind=1;line.text=line.plain="字幕";line.original="Caption";
+            auto text=display.formatCurrent(line,now+10000);
+            assert(text.text=="字幕\nCaption");
+            return text;
+        };
+        auto head=[&](uint64_t token,uint32_t pool,uint32_t distance){
+            return caption::OverheadRow{row(token),{token,1,now,1,pool,.5f,.54f,distance,true}};
+        };
+        auto nearest=head(501,10,100),middle=head(502,11,200),farthest=head(503,12,300);
+        display.publish({row(500)},now,nullptr,false,{nearest,middle,farthest});
+        frame();
+        assert(boxes.size()==4&&display.visible(500)&&display.visible(501)&&display.visible(502)&&display.visible(503));
+        const auto bar=boxes.front();
+        auto overlap=[](Box a,Box b){
+            return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+        };
+        bool movedHorizontally=false;
+        for(size_t i=1;i<boxes.size();++i){
+            const auto box=boxes[i];
+            assert(box.x>=6&&box.y>=6&&box.x+box.w<=vw-6&&box.y+box.h<=vh-6);
+            movedHorizontally|=box.x!=boxes[1].x;
+            for(size_t j=0;j<i;++j)assert(!overlap(box,boxes[j]));
+        }
+        assert(movedHorizontally);
+        assert(!overheadBox(640,360,80,40,vw,vh,{{0,0,vw,vh}}));
+        assert(!overheadBox(-1,360,80,40,vw,vh,{}));
+        display.preview(1);frame();
+        assert(!display.visible(500)&&!display.visible(501)&&display.geometry({}).captions[1].w>0);
+        display.preview(-1);frame();
+        assert(display.visible(501)&&boxes.front().x==bar.x&&boxes.front().y==bar.y);
+        display.clear();frame();
+        assert(!display.hasRows()&&!display.visible(501));
+        const DWORD afterBar=countGdi();
+
+        nearest.slot.sy=.5f;
+        auto publishHead=[&]{display.publish({},now,nullptr,false,{nearest});frame();assert(boxes.size()==1);};
+        publishHead();
+        const auto initial=boxes.front();
+        const int warm=uploads;
+        nearest.slot.sx+=1/vw;nearest.slot.observedMs+=20;publishHead();
+        assert(boxes.front().x==initial.x&&uploads==warm);
+        nearest.slot.sx=.55f;nearest.slot.observedMs+=20;publishHead();
+        assert(boxes.front().x>initial.x&&boxes.front().x<initial.x+.05f*vw&&uploads==warm);
+        nearest.slot.sx=.9f;nearest.slot.observedMs+=20;publishHead();
+        assert(boxes.front().x==std::round(vw*.9f-initial.w/2)&&uploads==warm);
+        nearest.slot.sx=.85f;nearest.slot.observedMs+=251;publishHead();
+        assert(boxes.front().x==std::round(vw*.85f-initial.w/2));
+        nearest.slot.sx=.75f;++nearest.slot.poolId;nearest.slot.observedMs+=20;publishHead();
+        assert(boxes.front().x==std::round(vw*.75f-initial.w/2));
+        nearest.slot.sx=.7f;++nearest.slot.generation;nearest.slot.observedMs+=20;publishHead();
+        assert(boxes.front().x==std::round(vw*.7f-initial.w/2));
+        nearest.slot.sx=.65f;nearest.slot.token=nearest.row.token=504;nearest.slot.observedMs+=20;
+        nearest.slot.distanceCm=1400;publishHead();
+        assert(boxes.front().x==std::round(vw*.65f-initial.w/2)&&boxes.front().h==initial.h&&uploads==warm);
+        assert(display.visible(504)&&!display.visible(501)&&countGdi()==afterBar+3);
+        display.configure(ini);configure(display);
+        // Publish a new observation to submit the restored style draft.
+        nearest.slot.observedMs+=20;publishHead();
+        assert(display.visible(504)&&uploads==warm+1&&countGdi()==baseline+3);
+        int beforeDestroy=destroyed;
+        display.clear();
+        assert(!display.visible(504)&&destroyed==beforeDestroy&&countGdi()==baseline+3);
+        frame();
+        assert(boxes.empty()&&!display.visible(504)&&countGdi()==baseline);
+
+        publishHead();
+        beforeDestroy=destroyed;
+        frameContext.clearDuringDraw=&display;
+        frame();
+        assert(!frameContext.clearDuringDraw&&!display.presenting(504)&&!display.visible(504));
+        assert(destroyed==beforeDestroy&&countGdi()==baseline+3);
+        frame();
+        assert(boxes.empty()&&destroyed==beforeDestroy+1&&countGdi()==baseline);
+
+        publishHead();
+        beforeDestroy=destroyed;
+        display.publish({},now);
+        assert(!display.visible(504)&&destroyed==beforeDestroy);
+        assert(display.disconnect(&host)&&!hudCallback&&created==destroyed&&countGdi()==baseline);
+        std::cout<<"PASS T05 pending clear, reentrant host draw, stale confirmation and drained disconnect\n";
+        std::cout<<"PASS T05 three independent HUD layers, 2D bar avoidance, preview, smoothing and GDI cleanup\n";
+    }
     assert(foregroundHits&&clipHits&&packetHits&&failedLowCalls>=2);
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";
     d.fonts.clear();reload.fonts.clear();

@@ -95,6 +95,8 @@ struct LiveSelection {
         P advanced{},last{},mixed{},measuredToken{};
         bool identified{},silentRun{};
         U station{},control{};
+        P overheadToken{};
+        U overheadPool=NA;
     };
     std::map<U,Source> states;
     // Police, pedestrians, radio programmes, lyrics. Reset and startup agree.
@@ -468,10 +470,11 @@ struct LiveSelection {
             s.groupSlot<roster.size()&&roster[s.groupSlot].id==s.groupId&&
             trace.now-s.groupVerified<=350&&trace.now-s.partyAt<=250;
     }
-    static bool selectable(const Ticket& t,P now){
-        return t.line.kind==1&&t.line.token&&!t.done&&!t.quiet&&
+    static bool activePed(const Ticket& t,P now){
+        return t.line.kind==1&&t.line.token&&!t.done&&
             (!t.deadline||t.deadline>now)&&t.line.position<t.line.end;
     }
+    static bool selectable(const Ticket& t,P now){return !t.quiet&&activePed(t,now);}
     U individual(U j,const Source& s,const char*& method)const{
         // The original member position is preferable to a processed emitter.
         if(s.partyToken==s.ticket.line.token&&trace.now-s.partyAt<=250&&s.personal!=NA){

@@ -59,20 +59,25 @@ public:
         return native_.presenting(token)||custom_.presenting(token)||notifications_.presenting(token);
     }
 
-    void tick(std::vector<Ticket*>& options,cue::Trace& trace,bool lyricsResolved=false){
+    void tick(std::vector<Ticket*>& options,cue::Trace& trace,bool lyricsResolved=false,
+              const lc::overhead::Routing* routing=nullptr){
         const dialogue::Events events(trace);
-        if(!native_.ready(events))return;
+        if(!native_.ready(events)){display.clearOverhead();return;}
         if(!native_.hasOwner()&&options.empty()&&heldPed.empty()&&!custom_.hasPedestrians()&&
            notifications_.empty()&&!custom_.hasRows()){
             custom_.publishIdle(events.now());return;
         }
         dialogue::NativeOutput::Snapshot s;
-        if(!native_.snapshot(s,events))return;
+        if(!native_.snapshot(s,events)){display.clearOverhead();return;}
         if(labelManager!=s.manager){labels={};labelManager=s.manager;}
         if(heldManager&&heldManager!=s.manager)clearOutputs(events);
         if(native_.resetForManager(s.manager,events))clearOutputs(events);
         custom_.observe(s.manager,[&](const Ticket& p){confirmPed(events.now(),p,s.manager);});
-        std::erase_if(heldPed,[&](auto& p){return !display.enabled(1)||p.deadline<=events.now();});
+        // Head slots have their own current binding. A bar lease from an
+        // earlier frame cannot reappear after that binding is hidden or lost.
+        std::erase_if(heldPed,[&](auto& p){
+            return !display.enabled(1)||p.deadline<=events.now()||(routing&&routing->blocksBar(p.line.token));
+        });
         if(!native_.observe(s,events,[&](const std::vector<Ticket>& pedestrians){
             const auto now=events.now();
             for(const auto& p:pedestrians)confirmPed(now,p,s.manager);
@@ -120,6 +125,7 @@ public:
         });
         size_t bytes=0;
         std::vector<CaptionDisplay::Row> overlay;
+        std::vector<caption::OverheadRow> overhead;
         const unsigned hudLanes=custom_.available();
         auto customKind=[&](unsigned kind){
             return custom_.uses(kind,hudLanes);
@@ -131,19 +137,34 @@ public:
         std::optional<uint64_t> admitting; // zero is the ungrouped pool
         for(auto p:render){
             const auto& c=p->line;
+            const auto* slot=routing&&c.kind==1?routing->slot(c.token):nullptr;
+            if(routing&&c.kind==1&&!slot&&routing->blocksBar(c.token))continue;
+            if(slot&&!customKind(1))continue;
             auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
             if(c.kind==3)
                 events.emit("title_stage",c,uint32_t(display.titleCount()),display.showTitle?1:0);
-            bool keep=holding(c.token);
-            const auto end=dialogue::eligible(*p,keep,display.enabled(c.kind),native,queuedOther,
+            bool keep=holding(c.token)||(slot&&custom_.confirmed(c.token));
+            if(slot&&keep&&native&&originals.contains(c.plain)){
+                events.emit("native_same_text",c);p->done=true;continue;
+            }
+            auto admit=[&](Ticket& ticket){return dialogue::eligible(ticket,keep,display.enabled(c.kind),native,queuedOther,
                 originals,nextLines,events,
                 [&]{return presenting(c.token);},
                 [&]{return customKind(c.kind)&&display.anchors[c.kind].rolling;},
                 [&]{return display.notification(c.kind);},
                 [&]{return notifications_.presenting(c.token);},
-                [&](uint64_t until){return notifications_.continues(c,until,events.now());});
+                [&](uint64_t until){return notifications_.continues(c,until,events.now());});};
+            const auto end=[&]{
+                if(!slot||!p->quiet)return admit(*p);
+                auto distanceOnly=*p;
+                distanceOnly.quiet=false;
+                auto allowed=admit(distanceOnly);
+                p->done=distanceOnly.done;p->resume=distanceOnly.resume;
+                p->blocked=distanceOnly.blocked;p->waiting=distanceOnly.waiting;
+                return allowed;
+            }();
             if(!end)continue;
-            if(c.kind==1&&!keep){
+            if(c.kind==1&&!keep&&!slot){
                 if(!admitting)admitting=p->party;
                 if(*admitting!=p->party){titleSkip("title_skip_party");continue;}
                 auto occupied=std::count_if(nextPed.begin(),nextPed.end(),
@@ -160,6 +181,11 @@ public:
             p->applyRoute(line);
             if(!display.speaker(line.kind))
                 line.text=CaptionDisplay::bodyText(line);
+            if(slot){
+                p->deadline=*end;
+                custom_.stageOverhead(overhead,line,*p,events,*slot);
+                continue;
+            }
             if(line.kind==3){
                 const bool titleHit=display.hasSongTitle(line.track);
                 events.emit("title_reached",line,display.titleTableLoaded()?1:0,titleHit?1:0);
@@ -200,7 +226,7 @@ public:
         notifications_.syncNotifications(std::move(noticeRows),options,originals,events,
                                          [&](unsigned kind){return display.notification(kind);});
         custom_.publish(std::move(overlay),events.now(),originals,lyricsResolved,
-                        [&](uint64_t token){return notifications_.presenting(token);});
+                        [&](uint64_t token){return notifications_.presenting(token);},std::move(overhead),routing);
         for(auto p:options)if(p->line.kind>=2&&notifications_.presenting(p->line.token))p->noticeSent=true;
         if(display.notification(1)){
             // Reserve the NPC slots for successfully dispatched toasts, even

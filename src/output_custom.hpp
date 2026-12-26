@@ -39,14 +39,24 @@ public:
         rows.push_back(display_.formatCurrent(line,ticket.deadline,ticket.letter,ticket.observation));
         if(line.kind==1)pedestrians_.push_back(ticket);
     }
+    void stageOverhead(std::vector<caption::OverheadRow>& rows,const Choice& line,const Ticket& ticket,
+                       const Events& events,const lc::overhead::SlotSnapshot& slot){
+        if(!presenting(line.token))events.emit("hud_submit",line,uint32_t(ticket.letter),ticket.deadline-events.now());
+        rows.push_back({display_.formatCurrent(line,ticket.deadline,ticket.letter,ticket.observation),slot});
+    }
 
     void setManager(uintptr_t manager) { manager_=manager; }
 
     template<class Suppressed>
     void publish(std::vector<CaptionDisplay::Row> rows,uint64_t now,const Originals& originals,
-                 bool lyricsResolved,Suppressed suppressed) {
+                 bool lyricsResolved,Suppressed suppressed,std::vector<caption::OverheadRow> overhead={},
+                 const lc::overhead::Routing* routing=nullptr) {
         std::erase_if(rows,[&](const auto& row){return suppressed(row.token);});
-        display_.publish(std::move(rows),now,&originals,lyricsResolved);
+        std::erase_if(overhead,[&](const auto& entry){return suppressed(entry.row.token);});
+        std::sort(overhead.begin(),overhead.end(),[](const auto& a,const auto& b){
+            return std::tie(a.slot.distanceCm,a.slot.token)<std::tie(b.slot.distanceCm,b.slot.token);
+        });
+        display_.publish(std::move(rows),now,&originals,lyricsResolved,std::move(overhead),routing);
     }
 
     void publishIdle(uint64_t now) { display_.publish({},now); }

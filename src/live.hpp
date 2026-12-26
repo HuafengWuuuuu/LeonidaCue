@@ -10,6 +10,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     cue::Catalog catalog;
     BriefProbe brief;
     std::unique_ptr<NativeDialogue> ui;
+    overhead::Tracker overheadTracker;
+    bool overheadActive{};
     Meters meters{};
     P mixInactiveAt{};
     live_radio::StationTable radio;
@@ -58,9 +60,9 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         if(trace.f||trace.tap)return radio.resolveStation<true>(base,failures,ctrl,one);
         return radio.resolveStation(base,failures,ctrl,one);
     }
-    void applyLevels(std::vector<Ticket*>& options,Handle player={}){
+    void applyLevels(std::vector<Ticket*>& options,Handle player={},bool overheadEnabled=false){
         std::vector<GroupLog> groupLogs;
-        if(player.a)observeSpatial(player,options,&groupLogs);
+        if(player.a)observeSpatial(player,options,&groupLogs,overheadEnabled);
         LiveSelection::applyLevels(options,bool(player.a),previousScan,groupLogs);
     }
     void observe(U j,const Frame& f,bool layered,U control,Radio r,std::vector<Ticket*>& options){
@@ -398,7 +400,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             ticket.observation={observed.observedMs(),observed.token(),observed.generation(),location};
     }
     // Recheck member identity independently of trace availability.
-    void observeSpatial(Handle player,const std::vector<Ticket*>& options,std::vector<GroupLog>* logs=nullptr){
+    void observeSpatial(Handle player,const std::vector<Ticket*>& options,std::vector<GroupLog>* logs=nullptr,
+                        bool overheadEnabled=false){
         bool npc=false,broadcast=false;
         auto due=[&](const Source& s){
             const auto& t=s.ticket;
@@ -447,7 +450,12 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                      !strcmp(result.status,"npc_provisional"));
                 setLocation(s.ticket,located?std::optional{capture::LocationSnapshot{
                     trace.now,result.person,result.personal}}:std::nullopt);
-                if(!s.ticket.named&&!s.ticket.actor&&
+                if(overheadEnabled){
+                    s.overheadToken=s.ticket.line.token;
+                    s.overheadPool=(!strcmp(result.status,"npc_unique")||!strcmp(result.status,"npc_no_pair"))
+                        ?result.person:NA;
+                }
+                if((overheadEnabled||(!s.ticket.named&&!s.ticket.actor))&&
                    (!strcmp(result.status,"npc_unlinked")||!strcmp(result.status,"npc_partial")))
                     unlinked.emplace_back(j,&s);
                 GroupLog entry{&s,j,result};
@@ -486,14 +494,42 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         std::vector<spatial::Member> active;
         if(!unlinked.empty()&&nearbyActors(player,start,snap,unlinked,active)){
             for(auto [node,source]:unlinked){
-                source->ticket.actor=snap.independent(active,node,source->prev.id);
-                if(source->ticket.actor){
-                    setLocation(source->ticket,capture::LocationSnapshot{trace.now,U(source->ticket.actor-1),NA});
-                    trace.event("npc_actor",source->ticket.line,node,source->ticket.actor);
+                const P actor=snap.independent(active,node,source->prev.id);
+                if(overheadEnabled&&actor)source->overheadPool=U(actor-1);
+                if(!source->ticket.named&&!source->ticket.actor&&actor){
+                    source->ticket.actor=actor;
+                    setLocation(source->ticket,capture::LocationSnapshot{trace.now,U(actor-1),NA});
+                    trace.event("npc_actor",source->ticket.line,node,actor);
                 }
             }
         }
         trace.event("spatial_us",{},(npc?1:0)|(broadcast?2:0),us()-start);
+    }
+    overhead::Routing routeOverhead(const std::vector<Ticket*>& options,const vise_host_api_v1& api){
+        overhead::Routing routing;
+        std::vector<overhead::CandidateInput> candidates;
+        const auto now=trace.now;
+        for(auto& [node,s]:states){
+            const auto& t=s.ticket;
+            if(!activePed(t,now)||std::find(options.begin(),options.end(),&t)==options.end())continue;
+            const bool barEligible=selectable(t,now);
+            if(s.overheadToken!=t.line.token||s.overheadPool==NA||now-s.partyAt>250){
+                if(!barEligible)routing.hidden.push_back(t.line.token);
+                continue;
+            }
+            const auto deadline=now+(t.line.end-t.line.position);
+            candidates.push_back({t.line.token,t.observation.generation(),
+                t.deadline?std::min(t.deadline,deadline):deadline,t.line.cue,s.overheadPool,node,s.prev.id,
+                barEligible,s.silentRun||s.monitor!=now});
+        }
+        const auto pos=listenerAt&&now-listenerAt<=250?listener:spatial::Point{NAN,0,0};
+        auto reader=[](P address,auto& value){return read(address,value);};
+        overheadTracker.update({true,ui->display.anchors[1].overheadDistance},now,sessionGeneration,
+                               candidates,pos,api,base,reader);
+        routing.slots=overheadTracker.snapshots();
+        for(const auto& input:candidates)
+            if(overheadTracker.placement(input)==overhead::Placement::Hidden)routing.hidden.push_back(input.token);
+        return routing;
     }
     void tick(const fs::path& root,P image,P now,bool diagnostics=false){
         if(disabled||now-lastScan<20)return;
@@ -550,8 +586,22 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             focus={};leaders={NA,NA};
             for(auto& [j,s]:states)s.run=0;
         }
-        applyLevels(options,subject);
-        ui->tick(options,trace,/*lyricsResolved=*/true);
+        const auto& npcStyle=ui->display.anchors[1];
+        const bool overheadEnabled=subject.a&&npcStyle.custom&&npcStyle.overhead&&liveHost();
+        applyLevels(options,subject,overheadEnabled);
+        if(overheadEnabled){
+            overheadActive=true;
+            const auto routing=routeOverhead(options,*liveHost());
+            ui->tick(options,trace,/*lyricsResolved=*/true,&routing);
+        }else{
+            if(overheadActive){
+                overheadTracker.clear();
+                overheadActive=false;
+                for(auto& [node,s]:states)s.overheadToken=0;
+                ui->display.clearOverhead();
+            }
+            ui->tick(options,trace,/*lyricsResolved=*/true);
+        }
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){
             if(pedpos::faults)trace.event("ped_position_fault",{},0,pedpos::faults.load());
