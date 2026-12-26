@@ -494,7 +494,7 @@ static void checkOverheadProbe(){
     } tap;
     struct Native {
         std::vector<P> calls;
-        bool failPlayer{},shortCamera{},invalidBone{},blocked{};
+        bool extraReturns{},failPlayer{},shortCamera{},invalidBone{},blocked{};
         U projection=1;
     } native;
     constexpr Point origin{-12.5f,42.25f,-3.f},head{-11.f,41.f,2.f},cam{16.f,80.f,4.f};
@@ -549,6 +549,11 @@ static void checkOverheadProbe(){
             break;
         default: assert(false);
         }
+        if(n.extraReturns){
+            // Nonzero padding must not be interpreted as part of the result.
+            for(U i=call->return_count;i<3;++i)call->returns[i]=0xdeadbeefull;
+            call->return_count=3;
+        }
         return VISE_OK;
     };
     overhead_probe::Probe probe;
@@ -575,6 +580,7 @@ static void checkOverheadProbe(){
     };
     run(1000,false);
     assert(native.calls.empty()&&tap.events.empty()&&!finds&&!positions&&ftell(trace.f)==0);
+    native.extraReturns=true;
     run(1000);
     assert((native.calls==std::vector<P>{playerId,exists,screen,losCoord,camera,bone,screen}));
     auto checkPoint=[&](const char* name,Point p){
@@ -586,8 +592,11 @@ static void checkOverheadProbe(){
     checkPoint("t05_probe_player_head",head);
     checkPoint("t05_probe_camera_xyz",cam);
     checkPoint("t05_probe_npc_xy",{.25f,.75f,0});
+    checkPoint("t05_probe_player_xy",{.25f,.75f,0});
     assert(tap.get("t05_probe_skip").handle==NoNpcScriptHandle&&tap.get("t05_probe_skip").value==poolId);
-    assert(tap.get("t05_probe_los_coord").handle==True&&tap.get("t05_probe_npc_screen").handle==True);
+    for(const char* event:{"t05_probe_player","t05_probe_player_exists","t05_probe_npc_screen",
+                          "t05_probe_los_coord","t05_probe_camera","t05_probe_player_bone",
+                          "t05_probe_player_screen"})assert(tap.get(event).handle==True);
     rewind(trace.f);
     char row[512];
     std::string tsv;
@@ -599,6 +608,7 @@ static void checkOverheadProbe(){
     run(1249);
     assert(native.calls.empty()&&tap.events.empty()&&finds==1&&positions==1);
 
+    native.extraReturns=false;
     native.projection=0;native.blocked=true;native.shortCamera=true;native.invalidBone=true;
     run(1250);
     assert((native.calls==std::vector<P>{playerId,exists,screen,losCoord,camera,bone}));
