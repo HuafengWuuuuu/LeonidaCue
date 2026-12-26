@@ -398,7 +398,7 @@ struct Runtime {
    return api->unregister_tick(api->ctx,handle)==VISE_OK;
   });
   const bool inputRemoved=unlisten(api);
-  if(layout.suspended)layout.active=true;
+  if(layout.suspended){layout.active=true;layout.suspended=false;}
   closePanel();
   const bool hudRemoved=!callbackDisplay||callbackDisplay->disconnect(api);
   return tickRemoved&&inputRemoved&&hudRemoved;
@@ -425,7 +425,12 @@ struct Runtime {
  }
  LayoutEditor layout;
  // Page selection survives temporary input release while waiting for the HUD.
- bool toolsOpen{};
+ bool toolsOpen{},generalOpen{},appearanceOpen{};
+ menu::Page panelPage()const{
+  if(toolsOpen&&testMode)return menu::Page::Tools;
+  if(generalOpen)return menu::Page::General;
+  return appearanceOpen?menu::Page::Editor:menu::Page::Levels;
+ }
  void controls(bool local,bool down,unsigned modifiers=0){
   unsigned presses=0;
   bool received=false;
@@ -452,14 +457,15 @@ struct Runtime {
   panel=true;notify=0;
   if(layout.suspended){
    layout.active=true;layout.suspended=false;
-   live.ui->display.preview(live.selected);
   }
+  updatePreview();
  }
  void closePanel(){
-  panel=false;toolsOpen=false;notify=0;
+  panel=false;toolsOpen=false;generalOpen=false;notify=0;
   mouse.release();
   flushLevels();
   if(layout.active)finishEdit();
+  if(!layout.suspended)appearanceOpen=false;
  }
  void begin(P now){
   if(!testMode)return;
@@ -469,27 +475,49 @@ struct Runtime {
  MenuInput mouse;
  PanelActivity activity;
  bool recordClick{},captureClick{};
- void beginEdit(){
+ void updatePreview(){
+  if(!live.ui)return;
   auto& d=live.ui->display;
-  layout={};layout.original=d.anchors;layout.options={d.showNotes,d.smoothMotion};layout.active=true;toolsOpen=false;
-  d.preview(live.selected);notify=0;
+  d.preview(panel&&panelPage()==menu::Page::Editor&&d.anchors[live.selected].custom?int(live.selected):-1);
+ }
+ void beginEdit(){
+  if(layout.active)return;
+  auto& d=live.ui->display;
+  layout={};layout.original=d.anchors;layout.options={d.showNotes,d.smoothMotion};layout.active=true;
  }
  void finishEdit(bool discard=false){
   if(!layout.active)return;
   auto& d=live.ui->display;
-  if(discard)d.anchors=layout.original;
-  layout.active=false;notify=0;
-  if(discard){d.preview(-1);layout.message=2;return;}
+  layout.active=false;appearanceOpen=false;notify=0;
+  if(discard){
+   d.anchors=layout.original;layout.undo.clear();layout.redo.clear();
+   updatePreview();layout.message=2;return;
+  }
   const bool savedNotes=d.showNotes;
   const bool savedMotion=d.smoothMotion;
   d.showNotes=layout.options.showNotes;d.smoothMotion=layout.options.smoothMotion;
-  if(d.save()){d.preview(-1);layout.message=1;return;}
+  if(d.save()){
+   layout.undo.clear();layout.redo.clear();updatePreview();layout.message=1;return;
+  }
   d.showNotes=savedNotes;
   d.smoothMotion=savedMotion;
-  d.preview(-1);
-  // Keep the draft and its undo history until the next explicit open.
-  // A failed write must never keep input captured or retry every tick.
-  layout.message=3;layout.suspended=true;panel=false;mouse.release();
+  // Retain the original file state and the in-memory draft for explicit reopen.
+  layout.message=3;layout.suspended=true;panel=false;appearanceOpen=true;mouse.release();
+  updatePreview();
+ }
+ bool saveContent(){
+  const auto& d=live.ui->display;
+  if(!layout.active)return d.save();
+  auto committed=static_cast<const caption::DisplayConfig&>(d);
+  committed.anchors=layout.original;
+  return committed.save();
+ }
+ caption::Anchor resetAnchor()const{
+  const auto& d=live.ui->display;
+  auto a=caption::defaults[live.selected];
+  a.mode(menu::mode(d.anchors[live.selected]));
+  d.fonts.select(a.type,0);
+  return a;
  }
  std::optional<decltype(live.thresholds)> levelsBefore;
  void flushLevels(){
@@ -503,15 +531,16 @@ struct Runtime {
   }else layout.message=0;
   levelsBefore.reset();notify=0;
  }
- void setLimit(int n,bool toggle=false,bool reset=false,bool dragging=false){
+ void setLimit(int n,bool toggle=false,bool reset=false,bool dragging=false,bool toggleCategory=false){
   if(live.selected>=live.thresholds.size())return;
   if(!levelsBefore)levelsBefore=live.thresholds;
   const bool enable=!std::all_of(live.thresholds.begin(),live.thresholds.end(),[](auto& s){return s.enabled;});
   for(unsigned i=0;i<live.thresholds.size();++i){
    auto& setting=live.thresholds[i];
    if(toggle)setting.enabled=enable;
-   else if(i==live.selected)setting.db=reset?Live::defaults[i].db:std::clamp(n,-90,0);
-   else continue;
+   else if(i!=live.selected)continue;
+   else if(toggleCategory)setting.enabled=!setting.enabled;
+   else setting.db=reset?Live::defaults[i].db:std::clamp(n,-90,0);
    ++setting.revision;
    cue::Choice id;id.kind=i;
    live.trace.event("level_setting",id,setting.enabled,U(-setting.db));
@@ -525,51 +554,82 @@ struct Runtime {
   bool edge=button&&!mouse.pressed;
   mouse.pressed=button;
   if(!button){flushLevels();mouse.drag={};return;}
-  if(!f.vw||!f.vh||f.page!=(layout.active?menu::Page::Editor:toolsOpen?menu::Page::Tools:menu::Page::Levels))return;
+  const auto page=panelPage();
+  if(!panel||!f.vw||!f.vh||f.page!=page||f.selection!=int(live.selected))return;
   if(edge){
+   if(f.modeIndex!=menu::mode(d.anchors[live.selected]))return;
    mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
    auto i=mouse.drag.index;
    auto action=mouse.drag.action;
    if(action==None)return;
    notify=0;
-   if(action==Select||action==Threshold||action==Text||action==Corner||action==Category||action==Label||action==SongTitle)live.selected=i;
+   if(action==Select||action==Text||action==Corner)live.selected=i;
    auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
-   const auto previousOptions=layout.options;
    switch(action){
     case Close:closePanel();return;
-    case Layout:beginEdit();break;
+    case Select:toolsOpen=false;generalOpen=false;break;
+    case Content:appearanceOpen=false;break;
+    case Layout:appearanceOpen=true;beginEdit();break;
     case Save:finishEdit();return;
-    case Cancel:finishEdit(true);break;
-    case Undo:case Redo:layout.restore(action==Undo,d.anchors,live.selected);break;
-    case Mode:
-     a.mode(i);
+    case Cancel:finishEdit(true);return;
+    case Undo:case Redo:
+     if(layout.active)layout.restore(action==Undo,d.anchors,live.selected);
      break;
-    case Align:a.mode(2);a.align=i;break;
-    case Bilingual:a.bilingual=!a.bilingual;break;
-    case Rolling:if(live.selected==3)a.rolling=!a.rolling;break;
-    case Overhead:if(live.selected==1)a.overhead=(a.overhead+1)%3;break;
-    case MusicNotes:if(layout.active&&live.selected==3)layout.options.showNotes=!layout.options.showNotes;break;
-    case SmoothMotion:if(layout.active&&a.custom)layout.options.smoothMotion=!layout.options.smoothMotion;break;
-    case CenterX:a.x=50;a.xFine=0;a.align=1;break;
-    case AutoWidth:
-     if(a.widthBP)a.widthBP=0;
-     else a.widthBP=int(std::round(10000*std::max(48.f,f.captions[live.selected].w+6)/f.vw));
-     a.widthBP=std::min(a.widthBP,10000);
-     break;
-    case FaceStep:d.fonts.cycle(a.type,i);break;
-    case Weight:break;
-    case Outline:break;
-    case InkColor:a.type.ink=i;break;
-    case ApplyType:layout.applyType(d.anchors,live.selected);break;
-    case Reset:
-     if(layout.active){
-      bool custom=a.custom,notification=a.notification;
-      a=caption::defaults[live.selected];a.mode(custom?2:notification?1:0);d.fonts.select(a.type,0);
-      if(custom)layout.options.smoothMotion=true;
-      if(live.selected==3)layout.options.showNotes=true;
+    case NativePreview:
+     if(page==menu::Page::Editor&&!a.custom)
+      layout.message=live.ui->previewNative(live.selected,live.trace)?5:6;
+     return;
+    case FilterCategory:setLimit(0,false,false,false,true);break;
+    case Filter:setLimit(0,true);break;
+    case General:generalOpen=true;toolsOpen=false;break;
+    case Diagnostics:if(testMode){toolsOpen=true;generalOpen=false;}break;
+    case Record:recordClick=testMode;break;
+    case Capture:captureClick=testMode;break;
+    case Marker:if(testMode&&probe)probe->marker=i+1;break;
+    case Mode:case Align:case Bilingual:case Rolling:case Overhead:
+    case MusicNotes:case SmoothMotion:case CenterX:case AutoWidth:
+    case FaceStep:case InkColor:case ApplyType:case Reset:{
+     if(action==Reset&&page==menu::Page::Levels){
+      setLimit(0,false,true);
+      break;
      }
-     else setLimit(live.thresholds[live.selected].db,false,true);
+     if(action==Mode&&menu::mode(a)==i)break;
+     if(action==Overhead&&a.overhead==i)break;
+     if(action==SmoothMotion&&!layout.active){
+      d.smoothMotion=!d.smoothMotion;
+      if(d.save()){layout.message=0;updatePreview();}
+      else{d.smoothMotion=!d.smoothMotion;layout.message=3;}
+      return;
+     }
+     beginEdit();
+     const auto previousOptions=layout.options;
+     switch(action){
+      case Mode:a.mode(i);break;
+      case Align:a.align=i;break;
+      case Bilingual:a.bilingual=!a.bilingual;break;
+      case Rolling:a.rolling=!a.rolling;break;
+      case Overhead:a.overhead=i;break;
+      case MusicNotes:layout.options.showNotes=!layout.options.showNotes;break;
+      case SmoothMotion:layout.options.smoothMotion=!layout.options.smoothMotion;break;
+      case CenterX:a.x=50;a.xFine=0;a.align=1;break;
+      case AutoWidth:
+       if(a.widthBP)a.widthBP=0;
+       else a.widthBP=std::clamp(int(std::round(10000*std::max(48.f,f.captions[live.selected].w+6)/f.vw)),
+                                 menu::minWidthBP,menu::maxWidthBP);
+       break;
+      case FaceStep:d.fonts.cycle(a.type,i);break;
+      case InkColor:a.type.ink=i;break;
+      case ApplyType:layout.applyType(d.anchors,live.selected);break;
+      case Reset:
+       a=resetAnchor();
+       if(a.custom)layout.options.smoothMotion=true;
+       if(live.selected==3)layout.options.showNotes=true;
+       break;
+      default:break;
+     }
+     if(action!=ApplyType)layout.remember(live.selected,mouse.original,a,previousOptions);
      break;
+    }
     case Speaker:case Category:case Label:case SongTitle:{
      auto oldLabels=d.labels;auto oldCategories=d.categories;bool old=d.showSpeaker,oldTitle=d.showTitle;
      if(action==Category)d.categories[i]=!d.categories[i];
@@ -581,26 +641,14 @@ struct Runtime {
       d.showSpeaker=!d.showSpeaker;
       if(d.showSpeaker&&std::none_of(d.labels.begin(),d.labels.end(),[](bool on){return on;}))d.labels.fill(true);
      }
-     if(!d.save()){
+     if(!saveContent()){
       d.labels=oldLabels;d.categories=oldCategories;d.showSpeaker=old;d.showTitle=oldTitle;layout.message=3;
      }else layout.message=0;
      break;
     }
-    case Filter:setLimit(0,true);break;
-    case Diagnostics:toolsOpen=testMode;break;
-    case Return:toolsOpen=false;break;
-    case Record:recordClick=testMode;break;
-    case Capture:captureClick=testMode;break;
-    case Marker:if(testMode&&probe)probe->marker=i+1;break;
     default:break;
    }
-   if(layout.active){
-    if(action==Mode||action==Align||action==Reset||action==FaceStep||action==Weight||
-       action==Outline||action==InkColor||action==AutoWidth||action==CenterX||action==Rolling||
-       action==Bilingual||action==MusicNotes||action==SmoothMotion||action==Overhead)
-     layout.remember(live.selected,mouse.original,a,previousOptions);
-    d.preview(live.selected);
-   }
+   updatePreview();
   }
   auto area=mouse.drag.area;
   if(!area.w)return;
@@ -610,10 +658,17 @@ struct Runtime {
   if(mouse.drag.action==Move){
    mouse.pos.dx=std::clamp((x-(mouse.start.x-mouse.drag.area.x))/f.vw,0.f,1-f.panel.w/f.vw);
    mouse.pos.dy=std::clamp((y-(mouse.start.y-mouse.drag.area.y))/f.vh,0.f,1-f.panel.h/f.vh);
-  }else if(mouse.drag.action==Threshold&&!layout.active){
+  }else if(mouse.drag.action==Threshold){
    int db=int(std::round(fraction*90))-90;
    if(edge||live.thresholds[live.selected].db!=db)setLimit(db,false,false,true);
-  }else if(layout.active){
+  }else{
+   switch(mouse.drag.action){
+    case Text:case Corner:case Scale:case Backdrop:case Opacity:case NextScale:case NextOpacity:
+    case OverheadDistance:case OverheadScale:case WidthLeft:case WidthRight:case WidthSlider:
+    case Weight:case Outline:break;
+    default:return;
+   }
+   beginEdit();
    auto before=a;
    switch(mouse.drag.action){
     case Text:
@@ -626,8 +681,8 @@ struct Runtime {
      a.scale=std::clamp(int(std::round(mouse.original.scale*std::hypot(x-cx,y-cy)/dist)),50,200);
      break;
     }
-    case Scale:a.mode(2);a.scale=50+int(std::round(fraction*150));break;
-    case Backdrop:a.mode(2);a.backdrop=int(std::round(fraction*100));break;
+    case Scale:a.scale=50+int(std::round(fraction*150));break;
+    case Backdrop:a.backdrop=int(std::round(fraction*100));break;
     case Opacity:a.opacity=int(std::round(fraction*100));break;
     case NextScale:a.nextScale=50+int(std::round(fraction*100));break;
     case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
@@ -650,11 +705,14 @@ struct Runtime {
      a.resize(left,right,f.vw);
      break;
     }
-    case Weight:a.mode(2);a.type.weight=400+100*int(std::round(fraction*4));break;
-    case Outline:a.mode(2);a.type.outline=std::round(fraction*60.f)/10.f;break;
+    case WidthSlider:
+     a.widthBP=menu::minWidthBP+int(std::round(fraction*(menu::maxWidthBP-menu::minWidthBP)));
+     break;
+    case Weight:a.type.weight=400+100*int(std::round(fraction*4));break;
+    case Outline:a.type.outline=std::round(fraction*60.f)/10.f;break;
     default:return;
    }
-   if(a!=before){layout.remember(live.selected,mouse.original,a);d.preview(live.selected);notify=0;}
+   if(a!=before){layout.remember(live.selected,mouse.original,a);updatePreview();notify=0;}
   }
  }
  void handleMouse(bool local,bool esc){
@@ -674,12 +732,7 @@ struct Runtime {
    if(testMode)activity.flags|=PanelActivity::Yielded;
    flushLevels();return;
   }
-  if(cancel){
-   if(layout.active)finishEdit();
-   else if(toolsOpen){toolsOpen=false;notify=0;}
-   else closePanel();
-   return;
-  }
+  if(cancel){closePanel();return;}
   if(!valid){mouse.release();return;}
   // Read the deadline first. A successful draw publishes the new frame
   // before clearing it, so a first paint between reads cannot cause release.
@@ -729,24 +782,32 @@ struct Runtime {
  menu::Model panelModel(std::string_view state){
   menu::Model m;
   if(!panel&&!(testMode&&rec))return m;
-  m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns();
+  m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns();m.hotkey=hotkey.label;
   m.showSpeaker=live.ui->display.showSpeaker;
   m.showTitle=live.ui->display.showTitle;
   m.showNotes=layout.active?layout.options.showNotes:live.ui->display.showNotes;
   m.smoothMotion=layout.active?layout.options.smoothMotion:live.ui->display.smoothMotion;
   m.categories=live.ui->display.categories;
   for(unsigned i=0;i<3;++i)m.labels[i]=live.ui->display.speaker(i);
-  for(int i=0;i<4;++i)m.filtered[i]=live.thresholds[i].enabled;
-  m.style=live.ui->display.anchors[live.selected];
+  const auto& d=live.ui->display;
+  for(int i=0;i<4;++i){
+   m.filtered[i]=live.thresholds[i].enabled;
+   m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;
+   m.modes[i]=menu::mode(d.anchors[i]);
+  }
+  m.style=d.anchors[live.selected];
   m.hasOriginals=bootstrap.status==0&&live.catalog.hasOriginals();
-  if(layout.active){
-   m.fontLabel=live.ui->display.fonts.faces[m.style.type.slot].label;
+  m.page=panelPage();
+  if(m.page==menu::Page::Editor&&m.style.custom){
+   m.fontLabel=d.fonts.faces[m.style.type.slot].label;
    if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
   }
-  m.canUndo=!layout.undo.empty();m.canRedo=!layout.redo.empty();
-  m.page=layout.active?menu::Page::Editor:menu::Page::Levels;
-  if(panel&&!layout.active&&!toolsOpen)
-   for(int i=0;i<4;++i){m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;}
+  m.editing=layout.active;
+  m.dirty=layout.active&&layout.dirty(d);
+  m.canUndo=layout.active&&!layout.undo.empty();m.canRedo=layout.active&&!layout.redo.empty();
+  m.canReset=m.page==menu::Page::Levels?m.threshold[live.selected]!=Live::defaults[live.selected].db:
+             m.page==menu::Page::Editor&&(m.style!=resetAnchor()||(live.selected==3&&!m.showNotes)||
+                                          (m.style.custom&&!m.smoothMotion));
   if(targetState=="unsupported")m.note=L"游戏版本不兼容，当前仅支持 1.0.2.1";
   else if(targetState=="waiting")m.note=L"正在等待 VISE 提供游戏版本信息…";
   else m.note=catalogMessage(bootstrap.status);
@@ -758,6 +819,8 @@ struct Runtime {
   if(layout.message==2)m.note=L"已取消布局修改";
   if(layout.message==4)m.note=L"轻声过滤设置保存失败，请检查 Levels.ini 写入权限";
   if(layout.message==3)m.note=L"保存失败，请检查 Display.ini 写入权限";
+  if(layout.message==5)m.note=L"已请求单次预览";
+  if(layout.message==6)m.note=L"当前无法预览，请稍后重试";
   if(mouse.owns()&&mouse.blockFailed)m.note=L"游戏输入拦截失败，请先关闭面板";
   if(mouse.state==MenuInput::State::Unavailable)m.note=L"鼠标连接中断，已恢复游戏操作，正在重试";
   if(mouse.focus.yielded)m.note=L"已让出鼠标，恢复游戏捕获后可继续，按 "+hotkey.label+L" 关闭";
@@ -774,7 +837,7 @@ struct Runtime {
   else audio=audioSaved?L"录音已保存":L"仅录制本机游戏声音";
   if(!panel){m.page=menu::Page::Recording;m.note=audio;return m;}
   bool inputWarning=mouse.focus.yielded||mouse.state==MenuInput::State::Unavailable;
-  if(!toolsOpen||layout.active){
+  if(!toolsOpen){
    if(inputWarning)return m;
    if(rec||audioError)m.note=audio;
    else if(s)m.note=L"正在采集诊断数据，可在测试工具中停止";

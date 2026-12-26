@@ -91,6 +91,7 @@ private:
 #endif
     bool bind() {
         if (base_) return true;
+        if (!host_||!host_->target_image) return false;
         if (unavailable_) return false;
         vise_target_image_info_v1 target{};
         target.size = sizeof(target);
@@ -337,6 +338,24 @@ public:
             if constexpr(std::is_same_v<T,voice::B>)return read<Bucket::StringRead>(a,v);
             else return read(a,v);
         },ours,&originals);
+    }
+
+    bool preview(const char* text,int32_t duration,const Events& events){
+        Snapshot state;
+        if(hasOwner()||!ready(events)||!snapshot(state,events)||state.story_visible||
+           state.pending||!state.remove_queue_has_room)return false;
+        uint32_t next{},queued{},id{};
+        uintptr_t manager{};
+        if(!read(base_+next_id_rva,next)||next!=state.next_id||
+           !read(base_+manager_rva,manager)||manager!=state.manager||
+           !read(manager+0x114,queued)||queued)return false;
+#ifdef LC_TEST
+        (void)text;(void)duration;id=next;
+#else
+        if(!game_add(base_,manager,text,duration,id))return false;
+#endif
+        events.emit("panel_subtitle_preview",{},id,duration);
+        return true;
     }
 
     // A single native row can carry independent timed lines. Keep order stable

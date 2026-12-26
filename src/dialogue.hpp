@@ -17,6 +17,7 @@ public:
 private:
     using Choice = cue::Choice;
 
+    const vise_host_api_v1* host_;
     dialogue::NativeOutput native_;
     dialogue::NotificationOutput notifications_;
     dialogue::CustomOutput custom_{display};
@@ -31,6 +32,10 @@ private:
     uintptr_t labelManager{};
     std::vector<Ticket> heldPed;
     uintptr_t heldManager{};
+    std::optional<dialogue::NotificationRow> previewNotice;
+    // Keep preview IDs distinct from live tickets and exactly representable in Luau.
+    uint64_t previewToken=1ull<<52;
+    uint64_t previewSent{};
 
     bool holding(uint64_t token)const{
         return std::any_of(heldPed.begin(),heldPed.end(),[&](auto& p){return p.line.token==token;});
@@ -48,11 +53,31 @@ private:
         heldPed.clear();
         heldManager=0;
         custom_.clear();
+        previewNotice.reset();
         notifications_.clear(events);
     }
 
 public:
-    explicit NativeDialogue(const vise_host_api_v1* host):native_(host),notifications_(host){}
+    explicit NativeDialogue(const vise_host_api_v1* host):host_(host),native_(host),notifications_(host){}
+
+    bool previewNative(unsigned kind,cue::Trace& trace){
+        if(kind>=display.anchors.size()||display.anchors[kind].custom)return false;
+        const auto now=CaptionDisplay::clockMs();
+        const auto notification=display.anchors[kind].notification;
+        Choice sample;
+        sample.kind=kind;
+        trace.event("panel_preview_request",sample,notification?1u:0u);
+        static constexpr const char* examples[]={
+            "字幕预览：调度中心，收到。","字幕预览：今晚去海边吗？",
+            "字幕预览：接下来是天气预报。","字幕预览：沿着海岸一路向南。"
+        };
+        if(!notification)return native_.preview(examples[kind],3000,dialogue::Events(trace));
+        if(!host_||!host_->emit_event)return false;
+        sample.token=++previewToken;
+        sample.text=examples[kind];
+        previewNotice=dialogue::NotificationRow{std::move(sample),previewToken,now+3000};
+        return true;
+    }
 
     void clearPed(cue::Trace& trace){clearOutputs(dialogue::Events(trace));}
     bool confirmed(uint64_t token) const {return native_.confirmed(token)||custom_.confirmed(token);}
@@ -73,7 +98,7 @@ public:
         if(overheadOnly)heldPed.clear();
         if(!native_.ready(events)){display.clearOverhead();return;}
         if(!native_.hasOwner()&&options.empty()&&heldPed.empty()&&!custom_.hasPedestrians()&&
-           notifications_.empty()&&!custom_.hasRows()){
+           notifications_.empty()&&!previewNotice&&!custom_.hasRows()){
             custom_.publishIdle(events.now());return;
         }
         dialogue::NativeOutput::Snapshot s;
@@ -238,6 +263,18 @@ public:
         custom_.setManager(s.manager);
         // Retire only the affected notifications. A failed event keeps the
         // previous snapshot active: defer that token until the next retry.
+        if(previewNotice){
+            const auto now=events.now();
+            const auto key=previewNotice->key;
+            // Retain the toast's identity in the shared snapshot until it expires.
+            // An unsuccessful dispatch is consumed just like a successful click.
+            if(now>=previewNotice->until||(previewSent==key&&!notifications_.presenting(key)))
+                previewNotice.reset();
+            else{
+                previewSent=key;
+                noticeRows.push_back(*previewNotice);
+            }
+        }
         notifications_.syncNotifications(std::move(noticeRows),options,originals,events,
                                          [&](unsigned kind){return display.notification(kind);});
         // An older HUD snapshot can retain omitted rows through their deadline.
