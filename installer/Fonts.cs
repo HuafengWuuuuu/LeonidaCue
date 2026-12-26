@@ -4,7 +4,16 @@ using System.Drawing.Text;
 using System.IO;
 
 internal static partial class Setup {
-    const int UserFontCount=8;
+    internal const int UserFontCount=8;
+
+    internal static IEnumerable<string> CustomFontPaths(Runner runner){
+        for(int i=0;i<UserFontCount;i++){
+            string path=runner.At(Files[UserFonts+i]);
+            if(File.Exists(path))yield return path;
+        }
+    }
+
+    internal static string CustomFontHash(string path){return Snapshot(path);}
 
     static bool ValidFontFile(string path){
         try{

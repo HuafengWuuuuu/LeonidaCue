@@ -21,7 +21,9 @@ class TestUpdate {
             return;
         }
         using(var form=new InstallerForm()){
-            var button=System.Linq.Enumerable.Single(System.Linq.Enumerable.OfType<System.Windows.Forms.Button>(form.Controls),x=>x.Text=="检查更新");
+            var button=(System.Windows.Forms.Button)typeof(InstallerForm)
+                .GetField("updateButton",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(form);
+            Check(button.Text=="检查更新");
             Check(button.Enabled);
             button.Text="取消下载";
             var cancel=new System.Threading.CancellationTokenSource();
