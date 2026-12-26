@@ -31,6 +31,10 @@ struct FakeUI {
     static void render(CaptionDisplay& display,const vise_draw_api_v1& draw,uint64_t now){
         display.render(draw,now);
     }
+    static const caption::Layer* overheadLayer(const CaptionDisplay& display,uint32_t id){
+        for(const auto& layer:display.overheadLayers)if(layer.id==id)return &layer;
+        return nullptr;
+    }
 };
 static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
@@ -2410,26 +2414,39 @@ int main(){
         CaptionDisplay display;
         const auto ini=dir/L"head-font.ini";
         display.configure(ini);
-        assert(display.connect(&host,api));
+        std::vector<caption::Box> boxes;
+        struct FrameContext {
+            CaptionDisplay& display;
+            decltype(api.draw) drawText;
+            std::vector<caption::Box>& boxes;
+            std::vector<float> backdrops;
+            CaptionDisplay* clearDuringDraw{};
+        } frameContext{display,api.draw,boxes};
+        auto headApi=api;
+        headApi.ctx=&frameContext;
+        headApi.draw=[](void* ctx,uint32_t id,float x,float y,float w,float h,float r,float g,float b,float alpha){
+            auto& frame=*static_cast<FrameContext*>(ctx);
+            if(const auto* layer=FakeUI::overheadLayer(frame.display,id)){
+                // Exclude transparent canvas padding when checking placement.
+                frame.boxes.push_back({x,y,w/layer->capacityW*layer->width,h/layer->capacityH*layer->height});
+                if(auto* display=std::exchange(frame.clearDuringDraw,nullptr))display->clearOverhead();
+            }
+            return frame.drawText(nullptr,id,x,y,w,h,r,g,b,alpha);
+        };
+        assert(display.connect(&host,headApi));
         auto configure=[](CaptionDisplay& d){
             auto& a=d.anchors[1];a.custom=a.bilingual=true;a.overhead=1;a.backdrop=50;a.y=50;
         };
         configure(display);
         const auto now=CaptionDisplay::clockMs();
         constexpr float vw=1280,vh=720;
-        std::vector<caption::Box> boxes;
-        struct FrameContext {
-            std::vector<caption::Box>& boxes;
-            CaptionDisplay* clearDuringDraw{};
-        } frameContext{boxes};
         auto frame=[&]{
             boxes.clear();
+            frameContext.backdrops.clear();
             vise_draw_api_v1 draw{};
             draw.size=sizeof draw;draw.viewport_width=vw;draw.viewport_height=vh;draw.ctx=&frameContext;
-            draw.draw_rect=[](void* ctx,float x,float y,float w,float h,float,float,float,float,float){
-                auto& frame=*static_cast<FrameContext*>(ctx);
-                frame.boxes.push_back({x,y,w,h});
-                if(auto* display=std::exchange(frame.clearDuringDraw,nullptr))display->clearOverhead();
+            draw.draw_rect=[](void* ctx,float,float,float,float,float,float,float,float alpha,float){
+                static_cast<FrameContext*>(ctx)->backdrops.push_back(alpha);
             };
             hudCallback(hudUser,&draw);
         };
@@ -2447,18 +2464,21 @@ int main(){
         middle.row.text="文字\nCaption";third.row.text="对白\nCaption";farthest.row.text="交谈\nCaption";
         display.publish({row(500)},now,nullptr,false,{nearest,middle,third,farthest});
         frame();
-        assert(boxes.size()==5&&display.visible(500)&&display.visible(501)&&display.visible(502)&&
+        assert(frameContext.backdrops.size()==1&&frameContext.backdrops[0]>0&&frameContext.backdrops[0]<=.5f);
+        assert(display.anchors[1].backdrop==50);
+        assert(boxes.size()==4&&display.visible(500)&&display.visible(501)&&display.visible(502)&&
                display.visible(503)&&display.visible(505));
-        const auto bar=boxes.front();
+        const auto bar=display.geometry({}).captions[1];
         auto overlap=[](Box a,Box b){
             return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
         };
         bool movedHorizontally=false;
-        for(size_t i=1;i<boxes.size();++i){
+        for(size_t i=0;i<boxes.size();++i){
             const auto box=boxes[i];
             assert(box.x>=6&&box.y>=6&&box.x+box.w<=vw-6&&box.y+box.h<=vh-6);
             assert(!overlap(box,{vw*.45f,vh*.44f,vw*.10f,vh*.12f})&&box.y+box.h<=vh*.86f);
-            movedHorizontally|=box.x!=boxes[1].x;
+            assert(!overlap(box,{bar.x-3,bar.y,bar.w+6,bar.h}));
+            movedHorizontally|=box.x!=boxes.front().x;
             for(size_t j=0;j<i;++j)assert(!overlap(box,boxes[j]));
         }
         assert(movedHorizontally);
@@ -2466,25 +2486,29 @@ int main(){
         nearest.slot.sy=middle.slot.sy=third.slot.sy=.33f;farthest.slot.sy=.98f;
         display.publish({row(500)},now,nullptr,false,{nearest,middle,third,farthest});
         frame();
-        assert(boxes.size()==5&&boxes.back().y+boxes.back().h<=vh*.86f);
+        assert(boxes.size()==4&&boxes.back().y+boxes.back().h<=vh*.86f);
         const int rankedCreates=created,rankedUploads=uploads;
         nearest.slot.distanceCm=1400;
         display.publish({row(500)},now,nullptr,false,{middle,third,farthest,nearest});
         frame();
-        assert(boxes.size()==5&&created==rankedCreates&&uploads==rankedUploads);
+        assert(boxes.size()==4&&created==rankedCreates&&uploads==rankedUploads);
         assert(!overheadBox(640,360,80,40,vw,vh,{{0,0,vw,vh}}));
         assert(!overheadBox(-1,360,80,40,vw,vh,{}));
         display.preview(1);frame();
         assert(!display.visible(500)&&!display.visible(501)&&display.geometry({}).captions[1].w>0);
         display.preview(-1);frame();
-        assert(display.visible(501)&&boxes.front().x==bar.x&&boxes.front().y==bar.y);
+        const auto restoredBar=display.geometry({}).captions[1];
+        assert(display.visible(501)&&restoredBar.x==bar.x&&restoredBar.y==bar.y);
         display.clear();frame();
         assert(!display.hasRows()&&!display.visible(501));
         const DWORD afterBar=countGdi();
 
         nearest.slot.sx=.5f;nearest.slot.sy=.3f;
         nearest.slot.distanceCm=100;
-        auto publishHead=[&]{display.publish({},now,nullptr,false,{nearest});frame();assert(boxes.size()==1);};
+        auto publishHead=[&]{
+            display.publish({},now,nullptr,false,{nearest});frame();
+            assert(boxes.size()==1&&frameContext.backdrops.empty());
+        };
         publishHead();
         const auto initial=boxes.front();
         const int warm=uploads;
@@ -2504,15 +2528,14 @@ int main(){
         nearest.slot.distanceCm=600;publishHead();
         assert(boxes.front().x==std::round(vw*.65f-initial.w/2)&&boxes.front().h==initial.h&&uploads==warm);
         assert(display.visible(504)&&!display.visible(501)&&countGdi()==afterBar+3);
-        const auto nearDraw=lastBox;
         const auto nearBox=boxes.front();
+        const auto nearDraw=lastBox;
         const int warmCreates=created;
         auto close=[](float a,float b){return std::abs(a-b)<.001f;};
         for(auto [distance,scale]:{std::pair{601u,1.f-.35f/900}, {1050u,.825f}, {1500u,.65f}, {2000u,.65f}}){
             nearest.slot.distanceCm=distance;publishHead();
             const auto box=boxes.front();
             assert(close(lastBox.w,nearDraw.w*scale)&&close(lastBox.h,nearDraw.h*scale));
-            assert(close(lastBox.x-box.x,3*scale)&&lastBox.y==box.y);
             assert(close(box.w,nearBox.w*scale)&&close(box.h,nearBox.h*scale));
             assert(std::abs(box.x+box.w/2-vw*.65f)<=.5f&&std::abs(box.y+box.h-vh*.3f+6)<=.5f);
             assert(uploads==warm&&created==warmCreates);
@@ -2538,9 +2561,9 @@ int main(){
 
         for(int mode:{0,1}){
             auto& style=display.anchors[1];
-            style.mode(mode);style.backdrop=0;
+            style.mode(mode);style.backdrop=50;
             publishHead();
-            assert(display.visible(504)&&boxes.front().w>0);
+            assert(display.visible(504)&&boxes.front().w>0&&style.backdrop==50);
             display.clear();frame();
         }
         publishHead();
@@ -2645,7 +2668,7 @@ int main(){
         slot.observedMs=1300;slot.sx=.006f;
         boundary.sample(slot,1000,800);
         assert(boundary.x>0.f&&boundary.vx==0.f); // Exactly 6 px and 120 px/s.
-        for(const auto [sx,sy]:{std::pair{-.10f,.4f},{1.10f,.4f},{.3f,-.05f},{.3f,1.08f}}){
+        for(const auto [sx,sy]:{std::pair{-.16f,.4f},{1.16f,.4f},{.3f,-.10f},{.3f,1.14f}}){
             OverheadMotion edge;
             slot.sx=sx;slot.sy=sy;
             edge.sample(slot,1000,800);
