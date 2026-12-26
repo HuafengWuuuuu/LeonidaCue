@@ -445,19 +445,22 @@ struct Runtime {
  bool recordClick{},captureClick{};
  void beginEdit(){
   auto& d=live.ui->display;
-  layout={};layout.original=d.anchors;layout.showNotes=d.showNotes;layout.active=true;toolsOpen=false;
+  layout={};layout.original=d.anchors;layout.options={d.showNotes,d.smoothMotion};layout.active=true;toolsOpen=false;
   d.preview(live.selected);notify=0;
  }
  void finishEdit(bool discard=false){
   if(!layout.active)return;
   auto& d=live.ui->display;
   if(discard)d.anchors=layout.original;
-  layout.active=false;d.preview(-1);notify=0;
-  if(discard){layout.message=2;return;}
+  layout.active=false;notify=0;
+  if(discard){d.preview(-1);layout.message=2;return;}
   const bool savedNotes=d.showNotes;
-  d.showNotes=layout.showNotes;
-  if(d.save()){layout.message=1;return;}
+  const bool savedMotion=d.smoothMotion;
+  d.showNotes=layout.options.showNotes;d.smoothMotion=layout.options.smoothMotion;
+  if(d.save()){d.preview(-1);layout.message=1;return;}
   d.showNotes=savedNotes;
+  d.smoothMotion=savedMotion;
+  d.preview(-1);
   // Keep the draft and its undo history until the next explicit open.
   // A failed write must never keep input captured or retry every tick.
   layout.message=3;layout.suspended=true;panel=false;mouse.release();
@@ -505,7 +508,7 @@ struct Runtime {
    notify=0;
    if(action==Select||action==Threshold||action==Text||action==Corner||action==Category||action==Label||action==SongTitle)live.selected=i;
    auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
-   const bool previousNotes=layout.showNotes;
+   const auto previousOptions=layout.options;
    switch(action){
     case Close:closePanel();return;
     case Layout:beginEdit();break;
@@ -519,7 +522,8 @@ struct Runtime {
     case Bilingual:a.bilingual=!a.bilingual;break;
     case Rolling:if(live.selected==3)a.rolling=!a.rolling;break;
     case Overhead:if(live.selected==1&&a.custom)a.overhead=(a.overhead+1)%3;break;
-    case MusicNotes:if(layout.active&&live.selected==3)layout.showNotes=!layout.showNotes;break;
+    case MusicNotes:if(layout.active&&live.selected==3)layout.options.showNotes=!layout.options.showNotes;break;
+    case SmoothMotion:if(layout.active&&a.custom)layout.options.smoothMotion=!layout.options.smoothMotion;break;
     case CenterX:a.x=50;a.xFine=0;a.align=1;break;
     case AutoWidth:
      if(a.widthBP)a.widthBP=0;
@@ -535,7 +539,8 @@ struct Runtime {
      if(layout.active){
       bool custom=a.custom,notification=a.notification;
       a=caption::defaults[live.selected];a.mode(custom?2:notification?1:0);d.fonts.select(a.type,0);
-      if(live.selected==3)layout.showNotes=true;
+      if(custom)layout.options.smoothMotion=true;
+      if(live.selected==3)layout.options.showNotes=true;
      }
      else setLimit(live.thresholds[live.selected].db,false,true);
      break;
@@ -566,7 +571,8 @@ struct Runtime {
    if(layout.active){
     if(action==Mode||action==Align||action==Reset||action==FaceStep||action==Weight||
        action==Outline||action==InkColor||action==AutoWidth||action==CenterX||action==Rolling||
-       action==Bilingual||action==MusicNotes||action==Overhead)layout.remember(live.selected,mouse.original,a,previousNotes);
+       action==Bilingual||action==MusicNotes||action==SmoothMotion||action==Overhead)
+     layout.remember(live.selected,mouse.original,a,previousOptions);
     d.preview(live.selected);
    }
   }
@@ -700,7 +706,8 @@ struct Runtime {
   m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns();
   m.showSpeaker=live.ui->display.showSpeaker;
   m.showTitle=live.ui->display.showTitle;
-  m.showNotes=layout.active?layout.showNotes:live.ui->display.showNotes;
+  m.showNotes=layout.active?layout.options.showNotes:live.ui->display.showNotes;
+  m.smoothMotion=layout.active?layout.options.smoothMotion:live.ui->display.smoothMotion;
   m.categories=live.ui->display.categories;
   for(unsigned i=0;i<3;++i)m.labels[i]=live.ui->display.speaker(i);
   for(int i=0;i<4;++i)m.filtered[i]=live.thresholds[i].enabled;

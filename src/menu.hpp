@@ -10,13 +10,14 @@ using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
     Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Return,Text,Corner,Speaker,
     FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity,MusicNotes,
-    Overhead,OverheadDistance,OverheadScale};
+    Overhead,OverheadDistance,OverheadScale,SmoothMotion};
 enum class Page {Hidden,Levels,Editor,Tools,Recording};
 struct Model {
     Page page{};
     int selected{};
     bool testing{},capturing{},recording{},mouse{},canUndo{},canRedo{};
     bool showSpeaker{true},showTitle{true},showNotes{true},hasOriginals{};
+    bool smoothMotion{true};
     std::array<int,4> threshold{},level{};
     std::array<bool,4> categories{},filtered{};
     int filterCount()const{return int(std::count(filtered.begin(),filtered.end(),true));}
@@ -50,7 +51,7 @@ struct Model {
             case Page::Editor:
                 return selected==other.selected&&style==other.style&&fontLabel==other.fontLabel&&
                        canUndo==other.canUndo&&canRedo==other.canRedo&&hasOriginals==other.hasOriginals&&
-                       (selected!=3||showNotes==other.showNotes);
+                       (selected!=3||showNotes==other.showNotes)&&(!style.custom||smoothMotion==other.smoothMotion);
             case Page::Hidden: // The display skips Hidden; Painter would use the Tools fallback.
             case Page::Tools:
                 return recording==other.recording&&capturing==other.capturing&&diagnostics==other.diagnostics;
@@ -254,7 +255,8 @@ struct Painter {
                 text(16,310,568,38,L"当前使用游戏原生字体",white,18,1,true);
                 text(16,350,568,32,L"选择「自定义」后，可单独设置本类字幕的字体、字重、颜色和描边。",muted,15,1);
             }
-            text(16,506,568,30,m.note.empty()?(a.custom&&a.bilingual&&!m.hasOriginals?L"当前字幕库仅含中文，请更新字幕库":a.custom?L"拖动左右边调宽，四角调字号，框内移动。长句自动换行。":L"原生显示方式保留游戏内样式"):m.note,muted,14);
+            text(16,506,a.custom?424.f:568.f,30,m.note.empty()?(a.custom&&a.bilingual&&!m.hasOriginals?L"当前字幕库仅含中文，请更新字幕库":a.custom?L"拖动左右边调宽，四角调字号，框内移动。长句自动换行。":L"原生显示方式保留游戏内样式"):m.note,muted,14);
+            if(a.custom)button(448,504,136,m.smoothMotion?L"平滑动效  开":L"平滑动效  关",Action::SmoothMotion,0,m.smoothMotion);
             if(m.canUndo)button(16,540,64,L"撤销",Action::Undo);
             else text(16,540,64,34,L"撤销",muted,15,1);
             if(m.canRedo)button(86,540,64,L"重做",Action::Redo);

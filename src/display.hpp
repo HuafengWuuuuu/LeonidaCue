@@ -11,6 +11,7 @@
 #include <mutex>
 #include <chrono>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 
 class CaptionDisplay : public caption::DisplayConfig {
@@ -80,11 +81,13 @@ public:
         readConfig(fonts);
         std::lock_guard guard(lock);
         ++fontRevision;
+        hudSmoothMotion=smoothMotion;
         panel.submit(caption::PreviewCommand{panel.nextGeneration(),caption::EditPreview{anchors,-1}});
         hudIdle=false;
     }
     void preview(int selected){
         std::lock_guard guard(lock);
+        hudSmoothMotion=smoothMotion;
         panel.submit(caption::PreviewCommand{panel.nextGeneration(),caption::EditPreview{anchors,selected}});
         if(auto focus=panel.selected();focus>=0){
             hudIdle=false;
@@ -153,8 +156,20 @@ public:
                 pending[i].observation=current[i].observation=rows[i].observation;
             return;
         }
-        current=std::move(rows);
         std::lock_guard guard(lock);
+        for(const auto& old:current)
+            if(old.kind<4&&old.until>now&&std::none_of(rows.begin(),rows.end(),[&](const Row& row){
+                return row.token==old.token;
+            }))++motionRevision[old.kind];
+        decltype(pendingStarts) starts;
+        auto admit=[&](const Row& row){
+            auto old=pendingStarts.find(row.token);
+            starts.try_emplace(row.token,old==pendingStarts.end()?now:old->second);
+        };
+        for(const auto& row:rows)admit(row);
+        for(const auto& entry:overhead)admit(entry.row);
+        pendingStarts=std::move(starts);
+        current=std::move(rows);
         pending=current;
         if(overhead!=pendingOverhead){
             replaceOverhead(std::move(overhead));
@@ -181,6 +196,8 @@ public:
         // player can briefly become unavailable during a transition while
         // the next lyric ticket still belongs to the same configured table.
         pending.clear();
+        pendingStarts.clear();
+        for(auto& revision:motionRevision)++revision;
         if(!pendingOverhead.empty()){
             replaceOverhead({});
             hudIdle=false;
@@ -227,6 +244,9 @@ private:
     friend struct FakeUI;
 #endif
     std::vector<Row> current,pending;
+    std::unordered_map<uint64_t,uint64_t> pendingStarts;
+    std::array<unsigned,4> motionRevision{},renderedMotionRevision{};
+    bool hudSmoothMotion=true;
     // Shared with the HUD under lock. Script-side presenting() reads its own writes.
     std::vector<caption::OverheadRow> pendingOverhead;
     mutable std::mutex lock;
@@ -298,7 +318,8 @@ private:
 
     std::array<uint64_t,3> paintOverhead(const vise_draw_api_v1& draw,const Anchor& style,
                                          uint64_t now,std::span<const caption::OverheadRow> overheadRows,
-                                         std::vector<caption::Box>& occupied){
+                                         std::vector<caption::Box>& occupied,
+                                         const std::array<caption::Timing,3>& timing,bool smooth){
         overheadLayersActive=true;
         std::array<uint64_t,3> shown{};
         const size_t count=std::min(overheadRows.size(),overheadLayers.size());
@@ -331,7 +352,8 @@ private:
             line->opacity=style.opacity;
             auto& motion=overheadMotion[index];
             motion.sample(slot,draw.viewport_width,draw.viewport_height);
-            if(overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,slot.distanceCm,occupied))shown[i]=slot.token;
+            if(overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,slot.distanceCm,occupied,
+                                                   smooth?timing[i].alpha(now):1.f))shown[i]=slot.token;
         }
         for(size_t i=0;i<none;++i)if(!used[i]){
             overheadLayers[i].clear(canvas);
@@ -365,41 +387,60 @@ private:
         }catch(...){self.panel.invalidatePaint();self.drawRetryUntil=clockMs()+250;}
     }
     // Never access game objects or retain draw pointers across HUD callbacks.
-    void render(const vise_draw_api_v1& draw){
-        uint64_t now=clockMs();beat=now;
+    void render(const vise_draw_api_v1& draw,uint64_t now=clockMs()){
+        beat=now;
         // VISE dispatches this callback even with the overlay hidden. Keep
         // the heartbeat, but skip the shared model lock and empty frame work.
         if(hudIdle.load())return;
         std::vector<Row> rows;
         std::vector<caption::OverheadRow> overheadRows;
         caption::PreviewSnapshot preview{};
-        bool panelOk=false,emptyFrame=false;
+        bool panelOk=false,emptyFrame=false,smooth=false,resetFonts=false;
         uint64_t pendingOverheadRevision{};
+        std::vector<caption::Timing> rowTiming;
+        std::array<caption::Timing,3> overheadTiming{};
+        std::array<unsigned,4> revisions{};
         menu::Frame geometry{draw.viewport_width,draw.viewport_height};
         {
             std::lock_guard guard(lock);
             if(renderedFontRevision!=fontRevision){
-                for(auto& layer:layers)layer.invalidateFont();
-                for(auto& layer:overheadLayers)layer.invalidateFont();
-                lyrics.invalidateFont();
+                resetFonts=true;
                 renderedFontRevision=fontRevision;
             }
             preview=panel.snapshot(now);
+            smooth=hudSmoothMotion&&preview.edit.selected<0;
+            revisions=motionRevision;
             overheadRows=pendingOverhead;
             pendingOverheadRevision=overheadRevision;
             emptyFrame=pending.empty()&&overheadRows.empty()&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
             if(emptyFrame){
-                lyrics.stop();panel.clearGeometry();updatePainted({},rows,now,false,0);
+                panel.clearGeometry();updatePainted({},rows,now,false,0);
                 // A retrying panel is only temporarily hidden.
                 if(panel.hidden())hudIdle=true;
             }
             // A delayed script callback is not an instruction to hide a cue.
             // Explicit clears and each cue's original deadline remain authoritative.
-            for(auto& row:pending)
-                if(row.kind<4&&preview.edit.style[row.kind].custom&&row.until>now)rows.push_back(row);
+            auto timingFor=[&](const Row& row){
+                const auto start=pendingStarts.find(row.token);
+                const bool first=std::find(painted.begin(),painted.end(),row.token)==painted.end();
+                return caption::Timing{row.token,start==pendingStarts.end()?now:start->second,row.until,first};
+            };
+            for(const auto& row:pending)if(row.kind<4&&preview.edit.style[row.kind].custom&&row.until>now){
+                rows.push_back(row);
+                if(smooth)rowTiming.push_back(timingFor(row));
+            }
+            if(smooth)for(size_t i=0;i<std::min(overheadTiming.size(),overheadRows.size());++i)
+                overheadTiming[i]=timingFor(overheadRows[i].row);
+        }
+        if(resetFonts){
+            for(auto& layer:layers)layer.invalidateFont();
+            for(auto& layer:overheadLayers)layer.invalidateFont();
+            lyrics.invalidateFont();
         }
         if(emptyFrame){
+            for(auto& layer:layers)layer.stopMotion();
+            lyrics.stop();
             clearOverheadLayers();
             return;
         }
@@ -408,6 +449,7 @@ private:
         const auto& model=preview.model;
         const auto& cursor=preview.pointer;
         std::vector<caption::Line> lines[4];
+        std::vector<caption::Timing> timing[4];
         std::vector<uint64_t> shown;
         unsigned faults=0;
         if(focus>=0){
@@ -425,13 +467,21 @@ private:
                 }
                 lines[i].push_back(std::move(line));
             }
-        }else for(auto& row:rows){
+        }else for(size_t i=0;i<rows.size();++i){
+            const auto& row=rows[i];
             if(row.kind==1&&style[1].overheadOnly())continue;
-            if(auto line=caption::toLine(row))lines[row.kind].push_back(std::move(*line));
+            if(auto line=caption::toLine(row)){
+                lines[row.kind].push_back(std::move(*line));
+                if(smooth)timing[row.kind].push_back(rowTiming[i]);
+            }
         }
         if(lines[3].size()!=1||!style[3].custom||!style[3].rolling)lyrics.stop();
         // Draw the selected lane last, without manufacturing any playback tickets.
         std::vector<caption::Box> occupied;
+        for(size_t i=0;i<layers.size();++i)
+            if(lines[i].empty()||!style[i].custom||!smooth||
+               renderedMotionRevision[i]!=revisions[i])layers[i].stopMotion();
+        renderedMotionRevision=revisions;
         for(int pass=0;pass<5;pass++){
             int i=pass==4?focus:pass;
             if(i<0||(pass<4&&i==focus)||!style[i].custom)continue;
@@ -449,8 +499,9 @@ private:
             if(i==3&&style[i].rolling&&lines[i].size()==1){
                 drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now);
                 if(!drawn)lyrics.clear(canvas);
+                else layers[i].stopMotion();
             }
-            if(!drawn&&!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy)){
+            if(!drawn&&!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy,timing[i],now)){
                 // A lost texture must not disable the settings panel or other lanes.
                 faults|=1u<<i;
                 if(++misses[i]>=3)failedLanes.fetch_or(1u<<i);
@@ -469,7 +520,7 @@ private:
         if(!overheadRows.empty()&&focus<0&&style[1].custom&&style[1].overhead){
             // Bar layout is complete. Its backdrop extends three pixels.
             for(auto& box:occupied){box.x-=3;box.w+=6;}
-            shownOverhead=paintOverhead(draw,style[1],now,overheadRows,occupied);
+            shownOverhead=paintOverhead(draw,style[1],now,overheadRows,occupied,overheadTiming,smooth);
         }else clearOverheadLayers();
         if(model.page!=menu::Page::Hidden){
             try{

@@ -26,6 +26,12 @@ static bool failLeft,reenterDraw;
 static int canvasW,canvasH;
 static std::vector<uint8_t> uploaded;
 static caption::Box lastBox;
+static std::vector<float> drawnAlpha;
+struct FakeUI {
+    static void render(CaptionDisplay& display,const vise_draw_api_v1& draw,uint64_t now){
+        display.render(draw,now);
+    }
+};
 static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
@@ -933,7 +939,9 @@ int main(){
         for(size_t i=3;i<bytes;i+=4)ink+=pixels[i]!=0;
         assert(ink>20&&ink<bytes/4);++uploads;return 1;
     };
-    api.draw=[](void*,uint32_t,float x,float y,float w,float h,float,float,float,float){
+    api.draw=[](void*,uint32_t,float x,float y,float w,float h,float r,float g,float b,float alpha){
+        assert(r==1&&g==1&&b==1);
+        drawnAlpha.push_back(alpha);
         ++draws;lastBox={x,y,w,h};
         if(std::exchange(reenterDraw,false)){
             const int before=draws;
@@ -1006,7 +1014,7 @@ int main(){
         auto paint=[&](const std::vector<Box>* occupied=nullptr){
             const int previousDraws=draws;
             assert(layer.paint(api,hud,a,lines,false,box,occupied));
-            assert(draws==previousDraws+1);
+            assert(draws==previousDraws+(lines.front().next.empty()?1:2));
             assert(layer.cached==lines&&layer.seats.size()==lines.size());
             for(size_t i=0;i<lines.size();++i)assert(layer.seats[i].token==lines[i].token);
         };
@@ -1041,25 +1049,37 @@ int main(){
         paint(&occupied);assert(!layer.shift&&geometry(box)==geometry(rest)&&uploads==warmUploads);
         paint(&occupied);assert(!layer.shift&&created==warmCreates);
 
-        auto repaint=[&]{
+        auto repaint=[&](int expectedUploads=2){
             const int previousUploads=uploads;
-            paint();assert(uploads==previousUploads+1);
+            paint();assert(uploads==previousUploads+expectedUploads);
             const auto pixels=uploaded;
             caption::Layer fresh;
             // Match the existing texture capacity so the whole padded canvas is comparable.
             fresh.capacityW=layer.capacityW;fresh.capacityH=layer.capacityH;
             Box rebuilt;
             assert(fresh.paint(api,hud,a,lines,false,rebuilt));
-            assert(uploaded==pixels&&geometry(rebuilt)==geometry(box));
+            if(lines.front().next.empty())assert(uploaded==pixels);
+            else assert(fresh.rasters.front()->data==layer.rasters.front()->data);
+            assert(geometry(rebuilt)==geometry(box));
             fresh.clear(api);
         };
         lines[0].text+=L" extended";repaint();
         --lines[0].prefix;repaint();
         lines[0].rgb=0xffaa77;repaint();
         lines[0].next=L"Different upcoming line";repaint();
-        lines[0].opacity=75;repaint();
+        const int opacityUploads=uploads;
+        const auto unmodifiedRaster=layer.rasters.front();
+        for(int value:{100,60,0}){
+            lines[0].opacity=value;paint();
+            assert(uploads==opacityUploads&&layer.rasters.front()==unmodifiedRaster);
+            assert(std::abs(drawnAlpha[drawnAlpha.size()-2]-value/100.f)<.0001f);
+            assert(std::abs(drawnAlpha.back()-.65f)<.0001f);
+        }
+        lines[0].opacity=75;
         lines[0].nextScale=95;repaint();
-        lines[0].nextOpacity=40;repaint();
+        const int nextUploads=uploads;
+        lines[0].nextOpacity=40;paint();
+        assert(uploads==nextUploads&&std::abs(drawnAlpha.back()-.4f)<.0001f);
         std::copy_n(L"Arial",6,a.type.family.begin());repaint();
         a.scale=140;repaint();
         a.widthBP=1600;repaint();
@@ -1067,8 +1087,8 @@ int main(){
         const int fixedWrap=layer.wrap,fixedSize=layer.pixels;
         --hud.viewport_width;
         assert(a.textLimit(hud.viewport_width)==fixedWrap);
-        repaint();
-        --hud.viewport_height;repaint();assert(layer.pixels==fixedSize);
+        repaint(0);
+        --hud.viewport_height;repaint(0);assert(layer.pixels==fixedSize);
         layer.clear(api);
 
         a=Anchor{};
@@ -1089,6 +1109,103 @@ int main(){
         paint();assert(uploads==multiUploads+1);
         layer.clear(api);
         std::cout<<"PASS caption pixel reuse, invalidation, seat locks and token-only overlap continuity\n";
+    }
+    {
+        CaptionDisplay display;
+        display.anchors[0].custom=true;
+        assert(display.connect(&host,api));
+        vise_draw_api_v1 draw{};
+        draw.viewport_width=1920;draw.viewport_height=1080;
+        const auto start=display.clockMs();
+        auto close=[](float a,float b){assert(std::abs(a-b)<.0001f);};
+        auto frame=[&](uint64_t when,int count){
+            drawnAlpha.clear();
+            FakeUI::render(display,draw,start+when);
+            assert(drawnAlpha.size()==size_t(count));
+        };
+        auto row=[&](uint64_t token,uint64_t until,const char* text){
+            CaptionDisplay::Row item{token,start+until,0,text};
+            item.plain=text;
+            return item;
+        };
+        display.anchors[0].opacity=60;
+        display.publish({row(1,500,"First line")},start);
+        frame(0,1);close(drawnAlpha.back(),.39f);assert(display.visible(1));
+        const int warm=uploads;
+        frame(35,1);close(drawnAlpha.back(),.495f);
+        frame(70,1);close(drawnAlpha.back(),.6f);
+        frame(400,1);close(drawnAlpha.back(),.6f);
+        frame(450,1);close(drawnAlpha.back(),.3f);
+        frame(499,1);close(drawnAlpha.back(),.006f);
+        frame(500,0);assert(!display.visible(1)&&uploads==warm);
+
+        display.anchors[0].opacity=100;
+        display.publish({row(2,999,"Short line")},start+600);
+        frame(600,1);close(drawnAlpha.back(),1);
+        frame(998,1);close(drawnAlpha.back(),1);
+        frame(999,0);
+        display.publish({row(3,1500,"Clear me")},start+1000);
+        frame(1100,1);close(drawnAlpha.back(),1);
+        display.clear();
+        frame(1101,0);assert(!display.visible(3));
+
+        auto top=row(4,1700,"First unit"),bottom=row(5,2200,"Next unit");
+        display.publish({top,bottom},start+1200);
+        frame(1200,2);
+        frame(1650,2);
+        close(drawnAlpha[0],.5f);close(drawnAlpha[1],1);
+        const float priorY=lastBox.y;
+        frame(1700,1);close(lastBox.y,priorY);assert(!display.visible(4)&&display.visible(5));
+        const int moveUploads=uploads;
+        frame(1790,1);const float halfway=lastBox.y;assert(halfway<priorY);
+        frame(1880,1);const float targetY=lastBox.y;assert(targetY<halfway);
+        frame(1881,1);close(lastBox.y,targetY);assert(uploads==moveUploads);
+        display.clear();frame(1882,0);
+
+        top=row(6,2300,"First unit");bottom=row(7,2400,"Next unit");
+        display.publish({top,bottom},start+1900);
+        frame(2000,2);
+        const float locked=lastBox.y;
+        std::unordered_set<std::string> originals{top.plain};
+        display.publish({bottom},start+2001,&originals);
+        frame(2001,1);close(lastBox.y,locked);assert(!display.visible(6));
+        frame(2181,1);close(lastBox.y,locked);
+        display.anchors[0].mode(0);
+        display.preview(-1);frame(2182,0);assert(!display.visible(7));
+        display.clear();frame(2183,0);
+
+        display.smoothMotion=false;
+        display.anchors[0].mode(2);
+        display.publish({row(8,2700,"Immediate")},start+2200);
+        display.preview(-1);
+        frame(2200,1);close(drawnAlpha.back(),1);
+        frame(2699,1);close(drawnAlpha.back(),1);
+        frame(2700,0);
+        top=row(9,3200,"First unit");bottom=row(10,3600,"Next unit");
+        display.publish({top,bottom},start+2800);
+        frame(3100,1);
+        const auto seatsY=lastBox.y;
+        frame(3200,1);const auto bottomY=lastBox.y;assert(bottomY>seatsY);
+        frame(3380,1);close(lastBox.y,bottomY);
+        frame(3600,0);
+
+        display.smoothMotion=true;
+        auto replaced=row(11,4300,"Old broadcast");
+        replaced.kind=2;display.anchors[2].custom=true;
+        display.publish({replaced},start+3700);display.preview(-1);
+        frame(3790,1);close(drawnAlpha.back(),1);
+        auto replacement=row(12,4500,"New broadcast");
+        replacement.kind=2;
+        display.publish({replacement},start+3800);
+        frame(3800,1);close(drawnAlpha.back(),.65f);
+        assert(!display.visible(11)&&display.visible(12));
+        frame(4500,0);
+        display.publish({row(13,5000,"Late first frame")},start+4510);
+        frame(4998,1);close(drawnAlpha.back(),.65f);
+        frame(4999,1);close(drawnAlpha.back(),.01f);
+        frame(5000,0);
+        assert(display.disconnect(&host));
+        std::cout<<"PASS HUD timing, independent row alpha, natural seat motion, immediate clear and motion off\n";
     }
     {
         NativeDialogue::Ticket t;
@@ -1152,7 +1269,7 @@ int main(){
         assert(previous.starts_with("[Display]\r\nPolice=NativeNotification\r\n"));
         assert(previous.find("RadioWidthBP=6500\r\n")!=std::string::npos);
         assert(previous.find("MusicOutline=17\r\nMusicOutlineTenths=17\r\n")!=std::string::npos);
-        assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nShowSpeaker=1\r\n"));
+        assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nSmoothMotion=1\r\nShowSpeaker=1\r\n"));
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY));
         saved.showTitle=true;saved.showNotes=false;
         assert(!saved.save()&&bytes()==previous&&saved.showTitle&&!saved.showNotes);
@@ -1163,7 +1280,7 @@ int main(){
         reopened.configure(ini);
         assert(reopened.anchors==saved.anchors&&!reopened.showTitle&&reopened.showNotes);
         assert(reopened.labels==saved.labels&&reopened.categories==saved.categories);
-        assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nShowSpeaker=1\r\n"));
+        assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nSmoothMotion=1\r\nShowSpeaker=1\r\n"));
         reopened.configure(ini);assert(reopened.showTitle&&!reopened.showNotes);
         assert(fs::remove(ini));
         std::cout<<"PASS Display.ini canonical bytes, legacy parsing and read-only save protection\n";
@@ -2019,6 +2136,55 @@ int main(){
         assert(d.showNotes&&d.anchors==original&&storedNotes()==1);
         std::cout<<"PASS music notes editor hit boxes, mixed history, cancel, failed save retry and persistence\n";
     }
+    {
+        const auto original=d.anchors;
+        auto choice=[&]{return r.panelModel("ready").smoothMotion;};
+        auto config=dir/L"Display.ini";
+        auto stored=[&]{return GetPrivateProfileIntW(L"Display",L"SmoothMotion",2,config.c_str());};
+        CaptionDisplay loaded;
+        const auto legacy=dir/L"LegacyDisplay.ini";
+        assert(DisplayConfig::writeConfig(legacy,L"[Display]\r\nPolice=Custom\r\n"));
+        loaded.smoothMotion=false;
+        loaded.configure(legacy);
+        assert(loaded.smoothMotion);
+        fs::remove(legacy);
+        assert(d.smoothMotion&&stored()==1);
+        press(Layout);press(Select,3);press(Mode,1);
+        for(const auto& hit:refresh().controls)assert(hit.action!=SmoothMotion);
+        press(Mode,2);
+        auto frame=refresh();
+        auto button=std::find_if(frame.controls.begin(),frame.controls.end(),
+            [](const auto& hit){return hit.action==SmoothMotion;});
+        assert(button!=frame.controls.end());
+        const auto b=button->area;
+        assert(frame.hit(b.x+b.w/2,b.y+b.h/2,3).action==SmoothMotion);
+        for(auto hit=frame.controls.begin();hit!=frame.controls.end();++hit)if(hit!=button){
+            const auto o=hit->area;
+            assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
+        }
+        const auto before=r.panelModel("ready");
+        press(SmoothMotion);assert(!choice()&&d.smoothMotion&&stored()==1);
+        assert(!before.sameVisual(r.panelModel("ready")));
+        press(Undo);assert(choice());
+        press(Redo);assert(!choice());
+        press(MusicNotes,3);assert(!r.panelModel("ready").showNotes&&!choice());
+        press(Reset);assert(choice()&&r.panelModel("ready").showNotes);
+        press(Undo);assert(!choice()&&!r.panelModel("ready").showNotes);
+        press(Cancel);assert(d.smoothMotion&&d.showNotes&&d.anchors==original&&stored()==1);
+
+        press(Layout);press(Mode,2);press(SmoothMotion);
+        auto lock=lockFile(L"Display.ini");
+        press(Save);assert(!r.panel&&r.layout.suspended&&d.smoothMotion&&stored()==1);
+        CloseHandle(lock);togglePanel();
+        assert(!choice()&&d.smoothMotion);
+        press(Undo);assert(choice());
+        press(Redo);press(Save);assert(!d.smoothMotion&&stored()==0);
+        loaded.configure(config);assert(!loaded.smoothMotion);
+        press(Layout);press(Reset);assert(choice()&&!d.smoothMotion);
+        press(Save);assert(d.smoothMotion&&stored()==1);
+        d.anchors=original;d.preview(-1);assert(d.save());
+        std::cout<<"PASS SmoothMotion default, editor control, mixed history, cancel, retry and reload\n";
+    }
     press(Layout);press(Select,1);press(Mode,1);
     assert(d.anchors[1].notification&&!d.anchors[1].custom);
     for(int mode:{0,1}){
@@ -2373,14 +2539,16 @@ int main(){
         style.scale=50;style.overheadScale=150;style.overheadDistance=10;style.widthBP=6000;
         vise_draw_api_v1 hud{};hud.viewport_width=3840;hud.viewport_height=2160;
         OverheadMotion motion;motion.x=1920;motion.y=1080;
-        const caption::Line text{1,std::wstring(24,L'字')};
+        caption::Line text{1,std::wstring(24,L'字')};
         std::vector<Box> drawn,occupied;
         auto tiled=api;tiled.ctx=&drawn;
-        tiled.draw=[](void* ctx,uint32_t,float x,float y,float w,float h,float,float,float,float){
+        tiled.draw=[](void* ctx,uint32_t,float x,float y,float w,float h,float r,float g,float b,float alpha){
+            assert(r==1&&g==1&&b==1);
+            drawnAlpha.push_back(alpha);
             static_cast<std::vector<Box>*>(ctx)->push_back({x,y,w,h});return 1;
         };
         auto paint=[&](uint32_t distance){
-            drawn.clear();occupied.clear();
+            drawn.clear();occupied.clear();drawnAlpha.clear();
             assert(layer.paintOverhead(tiled,hud,style,text,motion,distance,occupied));
             assert(drawn.size()==2&&occupied.size()==1);
         };
@@ -2401,6 +2569,11 @@ int main(){
         paint(601);
         assert(drawn[0].w==nearTiles[0].w&&drawn[0].h==nearTiles[0].h);
         assert(created==warmCreates&&uploads==warmUploads);
+        for(int opacity:{60,0,100}){
+            text.opacity=opacity;paint(600);
+            assert(created==warmCreates&&uploads==warmUploads);
+            for(float alpha:drawnAlpha)assert(std::abs(alpha-opacity/100.f)<.0001f);
+        }
         style.overheadScale=125;
         paint(600);
         assert(layer.pixels==68&&uploads>warmUploads);
