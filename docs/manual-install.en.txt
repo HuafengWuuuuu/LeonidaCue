@@ -1,6 +1,10 @@
-Leonida Cue 0.8.70 · Manual installation
+Leonida Cue 0.8.71 · Manual installation
 
-Requires VISE 0.7.1 or later with the Luau plugin.
+Hosted launchers (VODKA, LMB 0.8.x, and others) require VISE 0.7.1 or later.
+Native launchers (LMB 0.9.x, Darner Native, Hustler, CoinTosser, and others)
+require VISE 1.0.0 or later. Older VISE versions cannot recognize Native
+images with extended PE sections. VISE 1.0.1 or later is recommended for
+both launcher types, and both require the Luau plugin.
 Close the game and launcher first. In File Explorer, enable View → Show →
 File name extensions to avoid saving .ini.txt files or naming a font Custom1.ttf.ttf.
 
@@ -36,6 +40,9 @@ File name extensions to avoid saving .ini.txt files or naming a font Custom1.ttf
 4. Start the game and enter a playable scene. Press = on the main keyboard
    to open settings and press it again to close. The default changed from F11
    to =. If you configured a custom hotkey, use it instead.
+   An upstream static patch currently makes the LMB 0.9.x pause menu shortcut
+   unavailable. Use the panel hotkey to open the standalone settings panel.
+   Subtitles continue to work.
 
 2. Change the hotkey manually
 

@@ -69,6 +69,7 @@ internal sealed partial class Catalog {
         var limit=new DirectoryInfo(scope??app);
         if(!vodka&&!larp&&bin&&runner.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase))
             limit=runner.Parent;
+        var nativePaths=new List<string>();
         for(var dir=runner;dir!=null;dir=dir.Parent){
             if(!dir.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase)&&
                !dir.FullName.StartsWith(limit.FullName.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))break;
@@ -76,6 +77,7 @@ internal sealed partial class Catalog {
             string file=Path.Combine(dir.FullName,"game-dir.txt");
             if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
             yield return dir.FullName;
+            nativePaths.Add(Path.Combine(dir.FullName,"larp-game-dir.txt"));
             if(dir.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase))break;
         }
         if(vodka){
@@ -84,6 +86,12 @@ internal sealed partial class Catalog {
                 yield return VodkaPath(Path.Combine(roaming,"app.skuza.vodka"));
         }
         if(larp)yield return Environment.GetEnvironmentVariable("LARP_GAME_DIR");
+        // Keep the existing launcher hints ahead of Native fallbacks.
+        if(larp&&bin&&runner.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase))
+            nativePaths.Add(Path.Combine(runner.Parent.FullName,"larp-game-dir.txt"));
+        foreach(string file in nativePaths)
+            if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
+        yield return Environment.GetEnvironmentVariable("DARNER_GAME_DIR");
     }
 
     // A user override or an explicit running title is authoritative. Never silently

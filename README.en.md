@@ -25,7 +25,10 @@ The four categories are filtered independently and can appear together.
 
 ### 1. VISE prerequisite
 
-Requires **VISE 0.7.1 or later** and its Luau plugin. If both are already installed, skip to step 2. Otherwise, download the Windows x64 Runner Bundle from [VISE Releases](https://github.com/letilav0/VISE/releases/latest), extract it, run `Install-VISE.cmd`, then choose **Install / Update VISE** and follow the prompts to select your launcher directory.
+- **Hosted launchers** (VODKA, LMB 0.8.x, and others) require **VISE 0.7.1 or later**. Version 1.0.1 or later is recommended.
+- **Native launchers** (LMB 0.9.x, Darner Native, Hustler, CoinTosser, and others) require **VISE 1.0.0 or later**. Version 1.0.1 or later is recommended. Older VISE versions cannot recognize Native images with extended PE sections.
+
+Both launcher types require the VISE Luau plugin. If the prerequisites are installed, skip to step 2. Otherwise, download the Windows x64 Runner Bundle from [VISE Releases](https://github.com/letilav0/VISE/releases/latest), extract it, run `Install-VISE.cmd`, then choose **Install / Update VISE** and follow the prompts to select your launcher directory.
 
 ### 2. Installer
 
@@ -54,6 +57,7 @@ Close the game and launcher before running the installer. **Update / repair** ke
 
 ## Frequently asked questions
 
+- **Why is the pause menu shortcut missing on LMB 0.9.x?** An upstream static patch currently makes the pause menu shortcut unavailable. Press the default `=` key or your custom binding to open the standalone settings panel. Subtitles continue to work.
 - **Why do some sounds have no subtitles?** The audio may be missing from the catalog, may not have matched, may be below the volume threshold or may be preempted by the game's own subtitles. Move the category slider left in **Content and filtering** to lower its threshold.
 - **What if the panel won't open or no subtitles appear?** Check VISE, Luau and the selected installation directory. If `vise.log` reports `Leonida Cue: overlay_draw unavailable`, check the VISE overlay settings. If the panel opens, check the catalog and mapping status. Run **Update / repair** if needed.
 - **Do I need a separate subtitle download?** Both the installer and the manual package include the bilingual subtitle catalog.

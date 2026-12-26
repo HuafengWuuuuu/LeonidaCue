@@ -157,6 +157,50 @@ static void traceWriter(){
 }
 struct FakeUI {
     static void lyrics(B* mem);
+    static void nativeImageBinding(){
+        auto* mem=static_cast<B*>(VirtualAlloc(nullptr,0x02aad000,MEM_RESERVE,PAGE_READWRITE));
+        assert(mem);
+        auto signature=[&](U rva,std::initializer_list<B> bytes){
+            assert(VirtualAlloc(mem+rva,bytes.size(),MEM_COMMIT,PAGE_READWRITE));
+            std::copy(bytes.begin(),bytes.end(),mem+rva);
+        };
+        signature(0x0116f102,{0x48,0x8b,0x0d,0x97,0xfb,0xa0,0x09,0x8b,0x50,0x10,0xe8});
+        signature(0x02a91b50,{0x41,0x57,0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x28,
+                              0x8b,0xac,0x24,0x88,0x00,0x00,0x00,0x44,0x8b,0xbc,0x24,0x80});
+        signature(0x01419460,{0x56,0x57,0x48,0x83,0xec,0x28,0x48,0x89,0xd6,0x45,0x84,0xc0,0x74,0x0e});
+        signature(0x0141947c,{0x8b,0x3d,0xf6,0x02,0x56,0x05,0x48,0x89,0xf2,0x8d,0x47,0x01});
+        signature(0x0116f130,{0x8b,0x41,0x6c,0x44,0x8b,0x49,0x68,0x44,0x39,0xc8,0x74,0x1c});
+        signature(0x02aac54a,{0x48,0x8d,0x4c,0x01,0x20,0x89,0x51,0xf0,0xc5,0xf8,0x77,0xe8});
+        signature(0x02aac930,{0x48,0x8d,0x41,0x08,0x48,0x89,0xce,0x48,0x83,0xc1,0x58});
+        signature(0x02aac84a,{0x8d,0x48,0x01,0x89,0xc0,0xb2,0x01,0x89,0x4b,0x04,0x4c,0x89,0xf1,0x41,0x89,0x74,0x85,0x00});
+
+        vise_target_image_info_v1 image{sizeof image};
+        image.base_address=P(mem);
+        image.coff_timestamp=0x6af783d4;
+        vise_host_api_v1 api{};
+        api.ctx=&image;
+        api.target_image=[](void* ctx,vise_target_image_info_v1* target){
+            *target=*static_cast<vise_target_image_info_v1*>(ctx);
+            return VISE_OK;
+        };
+        api.log=[](void*,vise_log_level_t,vise_str_view_t){};
+        auto binds=[&](uint64_t size){
+            image.image_size=size;
+            return dialogue::NativeOutput(&api).bind();
+        };
+        assert(binds(184995840));
+        assert(binds(190074880));
+        assert(!binds(184995839));
+        assert(binds(1ull<<30));
+        assert(!binds((1ull<<30)+1));
+        ++image.coff_timestamp;
+        assert(!binds(190074880));
+        --image.coff_timestamp;
+        mem[0x02aac84a]^=1;
+        assert(!binds(190074880));
+        assert(VirtualFree(mem,0,MEM_RELEASE));
+        std::cout<<"PASS native image size bounds, timestamp and subtitle signatures\n";
+    }
     static void channels(B* mem,B* manager){
         struct Tap : cue::EventTap {
             std::vector<std::pair<std::string,uint64_t>> events;
@@ -1831,6 +1875,7 @@ int main(int argc,char** argv){
         return int(r.status);
     }
 
+    if(argc==1)FakeUI::nativeImageBinding();
     Live live;assert(live.catalog.open("build/catalog.bin"));
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
