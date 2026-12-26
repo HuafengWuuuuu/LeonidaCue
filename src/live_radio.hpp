@@ -4,6 +4,7 @@
 
 namespace lc::live_radio {
 using live_pool::read;
+using live_pool::Bucket;
 struct Radio {
     U station{},track{},control=NA,ms=NA,duration{};
 };
@@ -56,8 +57,8 @@ struct StationTable {
         pendingStations=false;slots.fill({});
         P mgr{},vt{};U count{};
         Block<0x800> table;
-        if(!read(base+0xab5cdf8,mgr)||!read(mgr,vt)||vt!=base+0x61da110||
-           !read(mgr+0x840,count)||!count||count>256||!read(mgr+0x40,table)){
+        if(!read<Bucket::RadioTable>(base+0xab5cdf8,mgr)||!read<Bucket::RadioTable>(mgr,vt)||vt!=base+0x61da110||
+           !read<Bucket::RadioTable>(mgr+0x840,count)||!count||count>256||!read<Bucket::RadioTable>(mgr+0x40,table)){
             ++failures;
             if constexpr(Diagnose)stats.tableUs+=us()-began;
             return;
@@ -65,7 +66,7 @@ struct StationTable {
         manager=mgr;
         for(U i=0;i<count;i++){
             P st=table.at<P>(8*i);H id{};
-            if(!st||!read(st+8,id)||id>=slots.size())continue;
+            if(!st||!read<Bucket::RadioTable>(st+8,id)||id>=slots.size())continue;
             auto& x=slots[id];
             if(x.object){x.duplicate=true;continue;}
             x.object=st;x.address=mgr+0x40+8*i;
@@ -97,9 +98,9 @@ struct StationTable {
         Block<0x640> st;
         P check{},asset{};U station{};H id{};
         bool inactive{};
-        if(!read(x.object,st)||st.at<H>(8)!=ctrl||
+        if(!read<Bucket::RadioTable>(x.object,st)||st.at<H>(8)!=ctrl||
            (inactive=!receiverActive(st.at<float>(0x638)))||
-           !(asset=st.at<P>(0x360))||!read(asset+8,station)||!station||station==NA)
+           !(asset=st.at<P>(0x360))||!read<Bucket::RadioTable>(asset+8,station)||!station||station==NA)
             return finish({},&Stats::native0,Diagnose&&inactive?&Stats::inactive:&Stats::invalid);
         Radio r{station,one(0x82c12348be8ef532ull,{station}),ctrl};
         auto native=&Stats::native1;
@@ -110,8 +111,8 @@ struct StationTable {
             if constexpr(Diagnose)native=&Stats::native3;
             if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
         }
-        if(!read(base+0xab5cdf8,check)||check!=manager||!read(x.address,check)||check!=x.object||
-           !read(x.object+8,id)||id!=ctrl||!read(x.object+0x360,check)||check!=asset)
+        if(!read<Bucket::RadioTable>(base+0xab5cdf8,check)||check!=manager||!read<Bucket::RadioTable>(x.address,check)||check!=x.object||
+           !read<Bucket::RadioTable>(x.object+8,id)||id!=ctrl||!read<Bucket::RadioTable>(x.object+0x360,check)||check!=asset)
             return finish({},native,&Stats::invalid);
         return finish(x.data=r,native);
     }
@@ -127,12 +128,12 @@ inline bool stem(P banks,P node,P now,const Block<0x200>& n,Frame& f){
        !id.length||f.sample>=id.length||!f.channels||f.channels>2)return false;
     Block<32> fmt;Block<24> refs;Block<16> header;U word{},index{};P resource{},clip{};
     P bank=banks+P(id.bank)*0x868+8;
-    if(!read(id.clip,fmt)||fmt.at<B>(28)!=11||fmt.at<B>(29)!=f.channels||
+    if(!read<Bucket::DecoderMeta>(id.clip,fmt)||fmt.at<B>(28)!=11||fmt.at<B>(29)!=f.channels||
        fmt.at<H>(8)!=id.rate||fmt.at<U>(0)!=id.length||
-       !read(bank,id.resource)||!read(id.resource+0x30,refs)||!read(refs.at<P>(0),header)||
+       !read<Bucket::DecoderMeta>(bank,id.resource)||!read<Bucket::DecoderMeta>(id.resource+0x30,refs)||!read<Bucket::DecoderMeta>(refs.at<P>(0),header)||
        header.at<U>(0)!=0x54414441||header.at<B>(6)!=0x25||header.at<U>(8)!=2||
-       !read(refs.at<P>(16)+4,word)||!read(bank,resource)||resource!=id.resource||
-       !read(node+0x70,clip)||clip!=id.clip||!read(node+0x68,index)||index!=n.at<U>(0x68))return false;
+       !read<Bucket::DecoderMeta>(refs.at<P>(16)+4,word)||!read<Bucket::DecoderMeta>(bank,resource)||resource!=id.resource||
+       !read<Bucket::DecoderMeta>(node+0x70,clip)||clip!=id.clip||!read<Bucket::DecoderMeta>(node+0x68,index)||index!=n.at<U>(0x68))return false;
     id.stream=word&0x1fffffff;
     f.enabled=f.source=true;f.ms=now;return true;
 }

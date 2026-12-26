@@ -1317,6 +1317,114 @@ static void checkStationStats(){
     }
     std::cout<<"PASS radio table and resolver window counts, native order and output with file, tap and no diagnostics\n";
 }
+static void checkReadAndTickProfile(){
+    using Bucket=live_pool::Bucket;
+    using Event=std::tuple<std::string,U,P>;
+    static P clock;
+    live_pool::testProfileClock=[](){return clock+=7;};
+    P source=9,copy{};
+    auto* reserved=VirtualAlloc(nullptr,4096,MEM_RESERVE,PAGE_NOACCESS);
+    assert(reserved);
+    auto checkRead=[&]<size_t i>(live_pool::ReadProfile* profile){
+        constexpr auto bucket=static_cast<Bucket>(i);
+        assert(live_pool::read<bucket>(P(&source),copy)&&copy==source);
+        assert(!live_pool::read<bucket>(P(reserved),copy));
+        assert(!live_pool::read<bucket>(1,copy)); // Rejected before calling RPM.
+        if(profile){
+            const auto& total=profile->buckets[i];
+            assert(total.calls==2&&total.failures==1&&total.bytes==sizeof source&&total.elapsedUs==14);
+        }
+    };
+    auto checkBuckets=[&]<size_t... i>(live_pool::ReadProfile* profile,std::index_sequence<i...>){
+        live_pool::ReadScope scope(profile);
+        (checkRead.template operator()<i>(profile),...);
+    };
+    live_pool::ReadProfile reads;
+    constexpr auto buckets=std::make_index_sequence<static_cast<size_t>(Bucket::Count)>{};
+    checkBuckets(nullptr,buckets);
+    assert(clock==0);
+    checkBuckets(&reads,buckets);
+    assert(!live_pool::activeProfile&&VirtualFree(reserved,0,MEM_RELEASE));
+
+    struct Tap : cue::EventTap {
+        std::vector<Event> events;
+        void push(const char* name,const cue::Choice&,U handle,P value,P) override {
+            const std::string_view event=name;
+            if(event.starts_with("rpm_")||event.starts_with("tick_"))events.emplace_back(name,handle,value);
+        }
+    };
+    vise_host_api_v1 api{};
+    api.invoke_native=[](void*,P hash,vise_native_ctx_v1* c)->vise_status_t{
+        c->return_count=2;
+        c->returns[0]=hash==0x6471f11ff69d8a77ull||hash==0xd1f0e9882bd42914ull;
+        return VISE_OK;
+    };
+    api.target_image=[](void*,vise_target_image_info_v1*){return VISE_ERR_UNAVAILABLE;};
+    subtitles_test::setHost(&api);
+    Live::TickProfile nested;
+    {
+        Live::ProfileScope scope(&nested);
+        Live::StageTimer scan(Live::ScanRetain);
+        assert(Live::query(0,{},3).a==0); // Return-count failure still calls the host.
+    }
+    assert(nested.nativeCalls==1&&nested.stageUs[Live::NativeQuery]==7&&nested.stageUs[Live::ScanRetain]==14);
+    for(U mode:{0u,1u,2u}){
+        Tap tap;
+        Pool empty{};
+        Live live;
+        live.base=P(&empty)-0x9af29f8;
+        live.initialized=true;
+        live.ui=std::make_unique<NativeDialogue>(&api);
+        live.overheadActive=true;
+        if(mode==1)assert(!tmpfile_s(&live.trace.f));
+        if(mode==2)live.trace.tap=&tap;
+        const P before=clock;
+        live.tick("build",0,4980);
+        auto& total=live.profile.reads.buckets[static_cast<size_t>(Bucket::PoolSnapshot)];
+        assert(tap.events.empty()&&total.calls==(mode?1:0)&&live.profile.nativeCalls==(mode?4:0));
+        assert((clock!=before)==bool(mode)&&!live_pool::activeProfile&&!Live::activeTickProfile);
+        live.tick("build",0,5000);
+        assert(!total.calls&&!live.profile.nativeCalls);
+        for(P elapsed:live.profile.stageUs)assert(!elapsed);
+        const U pool=static_cast<U>(Bucket::PoolSnapshot);
+        const std::vector<Event> expected{
+            {"rpm_calls",pool,2},{"rpm_bytes",pool,2*sizeof empty},{"rpm_us",pool,14},
+            {"tick_stage_us",1,42},{"tick_stage_us",2,14},{"tick_stage_us",3,28},
+            {"tick_stage_us",4,7},{"tick_stage_us",5,14},{"tick_stage_us",6,56},
+            {"tick_native_calls",0,8},
+        };
+        if(mode==1){
+            rewind(live.trace.f);
+            char line[512];
+            while(fgets(line,sizeof line,live.trace.f)){
+                std::istringstream row(line);
+                std::string field,name;
+                std::getline(row,field,'\t');
+                std::getline(row,name,'\t');
+                if(!name.starts_with("rpm_")&&!name.starts_with("tick_"))continue;
+                for(U column=2;column<11;++column)std::getline(row,field,'\t');
+                U handle;
+                P value;
+                assert(row>>handle>>value);
+                tap.events.emplace_back(name,handle,value);
+            }
+        }
+        assert(mode?tap.events==expected:tap.events.empty());
+    }
+    // Separate 64-bit columns retain values larger than the packed 32-bit limit.
+    Tap tap;
+    cue::Trace trace;
+    trace.tap=&tap;
+    Live::TickProfile wide;
+    const P large=P(1)<<33;
+    wide.reads.buckets[0]={large+1,large+2,large+3,large+4};
+    wide.report(trace);
+    assert(tap.events[0]==Event("rpm_calls",0,large+1)&&tap.events[1]==Event("rpm_bytes",0,large+3)&&
+           tap.events[2]==Event("rpm_us",0,large+4)&&tap.events[3]==Event("rpm_fails",0,large+2));
+    subtitles_test::setHost(nullptr);
+    live_pool::testProfileClock=nullptr;
+    std::cout<<"PASS RPM buckets, exclusive tick stages and diagnostic window reset\n";
+}
 static void checkLiveHost(){
     static_assert(sizeof(Handle)==16&&alignof(Handle)==8&&offsetof(Handle,b)==8);
     struct Calls {
@@ -1476,7 +1584,7 @@ int main(int argc,char** argv){
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay.txt");return 0;}
-    checkNodeReads();checkStations();checkStationStats();checkLiveHost();
+    checkNodeReads();checkStations();checkStationStats();checkReadAndTickProfile();checkLiveHost();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);

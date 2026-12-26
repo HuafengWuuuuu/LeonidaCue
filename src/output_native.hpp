@@ -1,8 +1,10 @@
 #pragma once
 
 #include "dialogue_policy.hpp"
+#include "live_pool.hpp"
 #include "native_priority.hpp"
 #include "vise.h"
+#include <type_traits>
 
 #ifdef LC_TEST
 struct FakeUI;
@@ -67,14 +69,15 @@ private:
         host_->log(host_->ctx, VISE_LOG_INFO, {message.data(), message.size()});
     }
 
+    using Bucket = lc::live_pool::Bucket;
+    template <Bucket bucket = Bucket::NativeOutput>
     static bool read(uintptr_t address, void* buffer, size_t length) {
-        SIZE_T actual{};
-        return address && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
-                                            buffer, length, &actual) && actual == length;
+        return address && lc::live_pool::rpm<bucket>(address, buffer, length);
     }
 
-    template <typename T> static bool read(uintptr_t address, T& value) {
-        return read(address, &value, sizeof(value));
+    template <Bucket bucket = Bucket::NativeOutput, typename T>
+    static bool read(uintptr_t address, T& value) {
+        return read<bucket>(address, &value, sizeof(value));
     }
 
     template <typename T, size_t N> static T field(const std::array<uint8_t, N>& bytes, size_t offset) {
@@ -248,7 +251,7 @@ private:
         // The native queue stores the decoded UTF-8 in the game's own string object.
         std::array<uint8_t, 16> string{};
         std::array<char, 1000> bytes{};
-        if (!record || !read(record + 0x10, string)) return TextCheck::unknown;
+        if (!record || !read<Bucket::StringRead>(record + 0x10, string)) return TextCheck::unknown;
         if (string[15] & 0x80) {
             const size_t size = string[15] & 0x7f;
             if (size > 14) return TextCheck::unknown;
@@ -257,7 +260,7 @@ private:
         }
         const auto size = field<uint16_t>(string, 8);
         const auto data = field<uintptr_t>(string, 0);
-        if (!size || size >= bytes.size() || !read(data, bytes.data(), size)) return TextCheck::unknown;
+        if (!size || size >= bytes.size() || !read<Bucket::StringRead>(data, bytes.data(), size)) return TextCheck::unknown;
         return std::string_view(bytes.data(), size) == expected ? TextCheck::match : TextCheck::different;
     }
 
@@ -329,7 +332,11 @@ public:
     void readOriginals(Originals& originals) const {
         std::unordered_set<uint32_t> ours;
         if(own_)ours.insert(own_->id);
-        voice::inspect(base_,[](uint64_t a,auto& v){return read(a,v);},ours,&originals);
+        voice::inspect(base_,[]<class T>(uint64_t a,T& v){
+            // In inspect(), single-byte reads are the heap string payload.
+            if constexpr(std::is_same_v<T,voice::B>)return read<Bucket::StringRead>(a,v);
+            else return read(a,v);
+        },ours,&originals);
     }
 
     // A single native row can carry independent timed lines. Keep order stable
