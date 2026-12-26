@@ -9,9 +9,9 @@ from pathlib import Path
 
 from common import BUILD_DIR
 
-URL = "https://raw.githubusercontent.com/liusihang/GTAVI-LocalizationPlus-Translations/0919b8ae717593753f43787afc7d8361c99b0d4d/catalog/music/resource.json"
-RAW_SHA256 = "137f88507ba91d3563dea79c6917096987697e91ac80def18a6963cadeb8cbd4"
-TABLE_SHA256 = "90fd77dfb034298e80750c9add182b80d29e3dab353168a18fb6d8214bae592b"
+URL = "https://raw.githubusercontent.com/liusihang/GTAVI-LocalizationPlus-Translations/eeeb9e0643c6c5707ad23f64087957829308f126/catalog/music/resource.json"
+RAW_SHA256 = "4f34826290a6fea5bd9cb2d1725a5d04f9ef163d66d12bfd63edff294022ca03"
+TABLE_SHA256 = "3cf81e22734336d9a05e814508b427ec49a1a6e7f2d0d4f15d2f1decc59bb961"
 
 
 def make_table(raw: bytes) -> bytes:

@@ -44,9 +44,12 @@ The local build or runtime environment provides these system components. They ar
 
 ### GTAVI LocalizationPlus Translations
 
-The song title table is built from [upstream track metadata](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/0919b8ae717593753f43787afc7d8361c99b0d4d/catalog/music/resource.json) and shipped with both the installer and the manual package. The repository excludes the upstream subtitle pack.
+The song title table is built from [upstream track metadata](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/eeeb9e0643c6c5707ad23f64087957829308f126/catalog/music/resource.json) and shipped with both the installer and the manual package. The repository excludes the upstream subtitle pack.
 
-[GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) provides Simplified Chinese translations and subtitle timings. Neither the repository nor releases include the original upstream subtitle archive. Maintainers use it to generate the runtime subtitle catalog (`catalog.bin` and `catalog.version`). Both the installer and the manual package include this catalog. Players need no separate download. Community translations are shared under CC BY-SA 4.0. The license excludes third-party dialogue, transcripts, lyrics and names, which remain subject to their respective rights holders. See the upstream [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.3.0/LICENSE-TRANSLATIONS.md).
+- `resource.json` SHA-256 `4f34826290a6fea5bd9cb2d1725a5d04f9ef163d66d12bfd63edff294022ca03`
+- `song-titles.tsv` SHA-256 `3cf81e22734336d9a05e814508b427ec49a1a6e7f2d0d4f15d2f1decc59bb961`
+
+[GTAVI LocalizationPlus Translations v1.4.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.4.0) provides Simplified Chinese translations and subtitle timings. Neither the repository nor releases include the original upstream subtitle archive. Maintainers use it to generate the runtime subtitle catalog (`catalog.bin` and `catalog.version`). Both the installer and the manual package include this catalog. Players need no separate download. Community translations are shared under CC BY-SA 4.0. The license excludes third-party dialogue, transcripts, lyrics and names, which remain subject to their respective rights holders. See the upstream [`LICENSE-TRANSLATIONS.md`](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.4.0/LICENSE-TRANSLATIONS.md).
 
 ### Game, launchers and user fonts
 
