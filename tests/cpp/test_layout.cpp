@@ -268,6 +268,34 @@ static void testSongTitleCache(const std::filesystem::path& dir){
     assert(titles.withTitle(202,"lyric",false)=="Track B: lyric");
     assert(titles.withTitle(101,"lyric",false)=="歌曲一: lyric");
 
+    const auto formatted=dir/L"song-titles-formatted.tsv";
+    for(std::string prefix:{"","\xef\xbb\xbf"}){
+        for(const char* ending:{"\n","\r\n"}){
+            std::ofstream(formatted,std::ios::binary)<<prefix<<"00000065\t歌曲一"<<ending
+                <<"000000ca\tTrack B"<<ending;
+            titles.load(formatted);
+            assert(titles.loaded&&titles.size()==2);
+            assert(titles.withTitle(101,"lyric",false)=="歌曲一: lyric");
+            assert(titles.withTitle(202,"lyric",false)=="Track B: lyric");
+        }
+    }
+    for(std::string row:{
+        std::string("00000065\tDuplicate\r\n"),std::string("\xef\xbb\xbf""000000ca\tLate BOM\n"),
+        std::string("000000ca\tEmbedded\rCR\n"),std::string("000000ca\tBare CR\r"),
+        std::string("000000ca\tTab\tinside\n"),std::string("000000ca\t")+std::string(129,'x')+"\n",
+        std::string("000000ca\t")+std::string(504,'x')+"\r\n"}){
+        std::ofstream(formatted,std::ios::binary)<<"\xef\xbb\xbf""00000065\tUncommitted\r\n"<<row;
+        titles.load(formatted);
+        assert(!titles.loaded&&titles.size()==0&&titles.withTitle(101,"lyric",false)=="lyric");
+    }
+    {
+        std::ofstream oversized(formatted,std::ios::binary);
+        for(int id=1;id<=2048;++id)oversized<<std::format("{:08x}\t",id)<<std::string(128,'x')<<'\n';
+    }
+    titles.load(formatted);
+    assert(!titles.loaded&&titles.size()==0);
+    assert(std::filesystem::remove(formatted));
+
     titles.load(second);
     assert(titles.loaded&&titles.size()==1&&!titles.has(202));
     assert(titles.withTitle(101,"lyric",true)=="新歌名 🎵\nlyric");
@@ -295,6 +323,35 @@ static void testSongTitleCache(const std::filesystem::path& dir){
     assert(std::filesystem::remove(empty));
     assert(std::filesystem::remove(invalid));
     std::cout<<"PASS song title formats, reload invalidation and public names fallback\n";
+}
+static void testMenuHitBoundaries(){
+    using namespace menu;
+    menu::Frame frame;
+    frame.page=Page::Editor;
+    frame.captionHandles=true;
+    frame.panel={0,0,50,50};
+    frame.controls.push_back({{10,10,20,20},Action::Select,3});
+    frame.captions[0]=frame.captions[3]={100,100,120,40};
+    frame.captions[1]={30,30,30,30};
+    const auto check=[&](float x,float y,int selected,Action action,int index){
+        const auto hit=frame.hit(x,y,selected);
+        assert(hit.action==action&&hit.index==index);
+    };
+    check(30,30,-1,Action::Select,3);
+    check(45,45,1,Action::None,0);
+    check(220,140,0,Action::Corner,0);
+    check(90,120,0,Action::WidthLeft,0);
+    check(230,120,3,Action::WidthRight,3);
+    check(160,120,0,Action::Text,0);
+    check(160,120,3,Action::Text,3);
+    check(160,120,2,Action::Text,3); // Selected box is empty.
+    for(int selected:{-1,4,100}){
+        check(160,120,selected,Action::Text,3);
+        check(90,120,selected,Action::None,0);
+    }
+    frame.captionHandles=false;
+    check(160,120,3,Action::None,0);
+    std::cout<<"PASS menu caption hit bounds, panel precedence and selection priority\n";
 }
 static void testPanelTextureCache(){
     using namespace menu;
@@ -580,6 +637,7 @@ int main(){
     testPreviewCommands();
     testRasterResources();
     testPanelTextureCache();
+    testMenuHitBoundaries();
     testNativePreviews();
     {
         // The low-level hook may consume the down event before the async key
@@ -1497,18 +1555,43 @@ int main(){
         assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nSmoothMotion=1\r\nShowSpeaker=1\r\n"));
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY));
         saved.showTitle=true;saved.showNotes=false;
+        auto noTemps=[&]{
+            const auto prefix=ini.filename().wstring()+L".";
+            for(const auto& entry:fs::directory_iterator(dir))
+                assert(!entry.path().filename().wstring().starts_with(prefix));
+        };
         assert(!saved.save()&&bytes()==previous&&saved.showTitle&&!saved.showNotes);
-        auto temp=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
-        assert(!fs::exists(temp));
+        noTemps();
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_NORMAL));
+        auto lockedTarget=CreateFileW(ini.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        assert(lockedTarget!=INVALID_HANDLE_VALUE);
+        assert(!saved.save()&&bytes()==previous&&saved.showTitle&&!saved.showNotes);
+        assert(CloseHandle(lockedTarget));
+        noTemps();
         CaptionDisplay reopened;
         reopened.configure(ini);
         assert(reopened.anchors==saved.anchors&&!reopened.showTitle&&reopened.showNotes);
         assert(reopened.labels==saved.labels&&reopened.categories==saved.categories);
+        const auto leftover=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+        std::ofstream(leftover,std::ios::binary)<<"leftover";
         assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nSmoothMotion=1\r\nShowSpeaker=1\r\n"));
+        auto lockedTemp=CreateFileW(leftover.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+        assert(lockedTemp!=INVALID_HANDLE_VALUE);
+        for(int i=0;i<16;++i){
+            saved.showTitle=i%2!=0;
+            assert(saved.save());
+            assert(bytes().find(saved.showTitle?"MusicTitle=1\r\n":"MusicTitle=0\r\n")!=std::string::npos);
+        }
+        assert(CloseHandle(lockedTemp));
+        {
+            std::ifstream residue(leftover,std::ios::binary);
+            assert(std::string(std::istreambuf_iterator<char>{residue},std::istreambuf_iterator<char>{})=="leftover");
+        }
+        assert(fs::remove(leftover));
+        noTemps();
         reopened.configure(ini);assert(reopened.showTitle&&!reopened.showNotes);
         assert(fs::remove(ini));
-        std::cout<<"PASS Display.ini canonical bytes, legacy parsing and read-only save protection\n";
+        std::cout<<"PASS Display.ini round trip, locked target, stale and locked temp, and rapid saves\n";
     }
     {
         auto legacy=dir/L"old.ini";

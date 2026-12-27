@@ -22,7 +22,11 @@ struct SongTitles {
         if(!file)return;
         std::string line;
         std::unordered_map<uint32_t,std::wstring> parsed;
+        bool firstLine=true;
         while(std::getline(file,line)){
+            if(firstLine&&line.starts_with("\xef\xbb\xbf"))line.erase(0,3);
+            firstLine=false;
+            if(!file.eof()&&!line.empty()&&line.back()=='\r')line.pop_back();
             if(line.size()<10||line.size()>512||line[8]!='\t')return;
             uint32_t id{};
             auto r=std::from_chars(line.data(),line.data()+8,id,16);

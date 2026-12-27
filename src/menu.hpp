@@ -84,20 +84,24 @@ struct Frame {
             return {};
         }
         if(page!=Page::Editor||!captionHandles)return {};
-        for(int pass=4;pass>=0;--pass){
-            int i=pass==4?selected:pass;
-            auto b=captions[i];
-            if(!b.w)continue;
-            if(i==selected){
+        const int count=int(captions.size());
+        if(selected>=0&&selected<count){
+            auto b=captions[selected];
+            if(b.w){
                 // Reserve the middle even when a one-line box is short.
                 if(std::abs(y-b.y-b.h/2)<=std::max(5.f,b.h/2-8)){
-                    if(std::abs(x-b.x)<=10)return {b,Action::WidthLeft,i};
-                    if(std::abs(x-b.x-b.w)<=10)return {b,Action::WidthRight,i};
+                    if(std::abs(x-b.x)<=10)return {b,Action::WidthLeft,selected};
+                    if(std::abs(x-b.x-b.w)<=10)return {b,Action::WidthRight,selected};
                 }
                 for(float u:{b.x,b.x+b.w})for(float v:{b.y,b.y+b.h})
-                    if(std::abs(x-u)<=11&&std::abs(y-v)<=11)return {b,Action::Corner,i};
+                    if(std::abs(x-u)<=11&&std::abs(y-v)<=11)return {b,Action::Corner,selected};
+                if(Hit{b}.contains(x,y))return {b,Action::Text,selected};
             }
-            if(Hit{b}.contains(x,y))return {b,Action::Text,i};
+        }
+        for(int i=count-1;i>=0;--i){
+            if(i==selected)continue;
+            auto b=captions[i];
+            if(b.w&&Hit{b}.contains(x,y))return {b,Action::Text,i};
         }
         return {};
     }
