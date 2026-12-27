@@ -808,6 +808,130 @@ static void checkAudioLookups(){
     }
     std::cout<<"PASS mixer lookup and source order for all pool sizes\n";
 }
+static void checkThresholdRevision(){
+    level::Settings limit;
+    Batch loud{.01f,1}, nearLimit{.0005f,1}, edge{.0002f,1}, low{.0001f,1}, mute{0.f,1};
+    level::Decision speech;
+    assert(speech.allow(1,100,loud,limit));
+    limit.change(1);
+    assert(speech.allow(1,150,nearLimit,limit));
+    for(P now=200;now<=1250;now+=50)assert(speech.allow(1,now,edge,limit));
+    assert(speech.allow(1,1300,{},limit));
+    for(P now=1350;now<2350;now+=50)assert(speech.allow(1,now,low,limit));
+    assert(!speech.allow(1,2350,low,limit));
+    level::Decision unknown, silent, preloaded;
+    Batch unknownBus;unknownBus.add(-1.f,1,100);
+    assert(!unknown.allow(1,100,unknownBus,limit)&&unknown.allow(1,200,unknownBus,limit));
+    assert(!silent.allow(1,100,mute,limit)&&!silent.allow(1,200,mute,limit));
+    assert(!preloaded.allow(1,100,{},limit,true)&&!preloaded.allow(1,200,unknownBus,limit,true));
+    std::cout<<"PASS threshold edits, 3 dB speech hysteresis, 1000 ms release, missing/unknown/muted/preloaded\n";
+}
+static void checkBroadcastRevision(){
+    Batch loud{.01f,1}, nearLimit{.0005f,1};
+    for(U kind:{2u,3u}){
+        Live::Source source;
+        cue::Entry entry{};entry.kind=kind;source.match=&entry;
+        source.station=10;source.clock.track=20;source.control=30;
+        level::Settings setting;
+        P seq=0, now=100;
+        auto step=[&](P cue,const Batch& b){
+            source.binding(now,seq,setting);
+            bool accepted=source.accept(cue,now,b,setting,true);
+            source.lineToken=cue;
+            now+=50;
+            return accepted;
+        };
+        assert(step(1,loud));
+        setting.change(1);
+        assert(step(1,nearLimit)&&step(1,{}));
+        setting.change(8);
+        assert(!step(1,{})); // An earlier level below the stricter limit does not hold.
+        assert(!step(1,nearLimit));
+        assert(step(1,loud));
+        setting.change(-8);
+        assert(!step(2,nearLimit)); // A different line does not inherit a revised gate.
+        assert(step(2,loud));
+        ++source.station;
+        assert(!step(2,{})&&!step(2,nearLimit)&&step(2,loud));
+    }
+    std::cout<<"PASS broadcast threshold edits, sample gap, new cue and retune\n";
+}
+static void checkDiagnosticSaturation(){
+    assert(gate.start(1));
+    Watch watch;
+    Binding police{1,2,3,4,1,true};
+    constexpr U lane=hash("spchdsp_0");
+    constexpr P mixer=9;
+    watch.pull(police,77,100);
+    for(U tick=100;tick<124;++tick)
+        assert(watch.direct(mixer,tick,lane,0,.05f,100));
+    assert(watch.used==24&&!watch.pull(police,77,105).count&&watch.used==24);
+    float samples[256]{}, gain=1.f;
+    std::fill_n(samples,256,.01f);
+    auto& spatial=spatialGate::meter;
+    assert(spatial.begin(mixer,124));
+    spatial.update(mixer,124,[&](auto& block){
+        block.link(20,30,true);
+        block.receive(30,40,samples,1,&gain,&gain);
+    });
+    // The production fallback on a full queue is the strong upstream send.
+    if(!watch.direct(mixer,124,lane,0,.05f,110,20))watch.batch.add(.05f,lane,110);
+    spatial.advance(mixer,125);
+    auto quiet=watch.pull(police,77,125);
+    assert(quiet.count==1&&quiet.spatialCount==1&&quiet.power<.0002f);
+    level::Decision distant;
+    assert(!distant.allow(7,125,quiet,level::Settings{}));
+    assert(!watch.pull(police,77,130).count); // Diagnostic retry cannot re-admit.
+    // Modulo slot collision: the following return is a different mixer/tick.
+    Watch radio;
+    Binding broadcast{1,2,3,4,2,false};
+    radio.pull(broadcast,78,140);
+    assert(radio.direct(mixer,33,123,0,-1.f,145));
+    publish(returns[0][1],65,mixer,.8f);
+    assert(!radio.pull(broadcast,78,150).count);
+    publish(returns[0][1],33,mixer+1,.9f);
+    assert(!radio.pull(broadcast,78,155).count);
+    publish(returns[0][1],33,mixer,0.f);
+    auto measured=radio.pull(broadcast,78,160);
+    assert(measured.count==1&&measured.power==0.f);
+    assert(!radio.pull(broadcast,79,165).count);
+    gate.close();assert(gate.drain());
+    std::cout<<"PASS 24 diagnostic retries, distant police voice and two exact mixer/tick collision misses\n";
+}
+static void checkReceiverCollision(){
+    using namespace receiver;
+    assert(receiver::gate.start(1));
+    {
+        auto lease=receiver::gate.enter();
+        Key a{0x10000,10,20,30,40,1};
+        Key b{0x11010,11,21,31,41,1};
+        assert(a.object!=b.object && &cell(a.object)==&cell(b.object));
+        receiver::publish({a,100,{1,2,3}},lease);
+        receiver::publish({b,110,{4,5,6}},lease);
+        Sample out;
+        assert(lookup(a,110,out)==receiver::Native&&out.xyz[0]==1);
+        assert(lookup(b,110,out)==receiver::Native&&out.xyz[0]==4);
+        assert(lookup(a,99,out)==receiver::Expired);
+        assert(lookup(a,250,out)==receiver::Native&&lookup(a,251,out)==receiver::Expired);
+        Key tuned=a;++tuned.station;
+        assert(lookup(tuned,120,out)==receiver::Pending);
+        receiver::publish({tuned,120,{7,8,9}},lease);
+        receiver::publish({a,119,{1,2,3}},lease);
+        assert(lookup(a,120,out)==receiver::Pending&&lookup(tuned,120,out)==receiver::Native&&out.xyz[0]==7);
+        assert(lookup(b,120,out)==receiver::Native&&out.xyz[0]==4);
+        Key c{0x12020,12,22,32,42,1};
+        assert(&cell(c.object)==&cell(a.object));
+        receiver::publish({c,130,{10,11,12}},lease);
+        assert(lookup(b,130,out)==receiver::Pending);
+        assert(lookup(tuned,130,out)==receiver::Native&&lookup(c,130,out)==receiver::Native&&out.xyz[0]==10);
+    }
+    receiver::gate.close();assert(receiver::gate.drain());
+    assert(receiver::gate.start(1));
+    Sample out;
+    assert(lookup({0x12020,12,22,32,42,1},130,out)==receiver::Pending);
+    receiver::gate.close();assert(receiver::gate.drain());
+    std::cout<<"PASS receiver slot collisions, station replacement, old/future samples and reload\n";
+}
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
     if(argc==2&&std::string_view(argv[1])=="onsets"){
@@ -823,6 +947,18 @@ int main(int argc,char** argv){
         }
         return std::cin.eof()?0:2;
     }
+    if(argc==2){
+        std::string_view mode(argv[1]);
+        if(mode=="m4b-threshold"){checkThresholdRevision();return 0;}
+        if(mode=="m4b-broadcast"){checkBroadcastRevision();return 0;}
+        if(mode=="m4b-scanner"){checkDiagnosticSaturation();return 0;}
+        if(mode=="m4b-receiver"){checkReceiverCollision();return 0;}
+        return 2;
+    }
+    checkThresholdRevision();
+    checkBroadcastRevision();
+    checkDiagnosticSaturation();
+    checkReceiverCollision();
     checkAudioLookups();
     scannerMath();
     for(U k:{2u,3u}){

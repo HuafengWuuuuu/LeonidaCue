@@ -19,7 +19,7 @@ struct Sample {
 struct Cell {
     std::atomic_flag busy{};
     P generation{};
-    Sample value{};
+    std::array<Sample,2> values{};
 };
 inline DecoupledGate gate;
 inline std::array<Cell,256> cache;
@@ -27,9 +27,23 @@ inline Cell& cell(P r){return cache[((r>>4)^(r>>12)^(r>>20))&255];}
 inline void publish(const Sample& sample,const DecoupledGate::Lease& lease){
     auto& c=cell(sample.key.object);
     if(c.busy.test_and_set(std::memory_order_acquire))return;
-    if(lease.current()&&(c.generation!=lease.generation()||c.value.ms<=sample.ms)){
-        c.generation=lease.generation();
-        c.value=sample;
+    if(lease.current()){
+        if(c.generation!=lease.generation()){
+            c.generation=lease.generation();
+            c.values={};
+        }
+        auto& a=c.values[0];
+        auto& b=c.values[1];
+        // Keep one identity per object. A station change replaces the
+        // old identity even if the other way in this cell is available.
+        auto* entry=a.ms<=b.ms?&a:&b;
+        for(auto& existing:c.values){
+            if(existing.key.object==sample.key.object){
+                entry=&existing;
+                break;
+            }
+        }
+        if(entry->ms<=sample.ms)*entry=sample;
     }
     c.busy.clear(std::memory_order_release);
 }
@@ -42,10 +56,18 @@ inline Code lookup(const Key& key,P now,Sample& out){
     const auto generation=gate.current();
     if(!(generation&1))return Pending;
     if(c.busy.test_and_set(std::memory_order_acquire))return Pending;
-    const bool current=c.generation==generation;
-    out=c.value;
+    bool found=false;
+    if(c.generation==generation){
+        for(const auto& sample:c.values){
+            if(sample.ms&&sample.key==key){
+                out=sample;
+                found=true;
+                break;
+            }
+        }
+    }
     c.busy.clear(std::memory_order_release);
-    if(!current||gate.current()!=generation||!out.ms||out.key!=key)return Pending;
+    if(!found||gate.current()!=generation)return Pending;
     if(out.ms>now||now-out.ms>150)return Expired;
     return Native;
 }

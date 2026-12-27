@@ -64,16 +64,22 @@ struct LiveSelection {
         const cue::Entry* program{};
         P binding(P now,P& counter,const level::Settings& limit){
             if(!run||program!=match||tuned!=station||trackId!=clock.track||
-               sound!=control||now-gateAt>120||revision!=limit.revision){
+               sound!=control||now-gateAt>120){
                 run=(P(1)<<63)|++counter;
                 volume={};admitted=0;broadcastAt=0;
                 program=match;tuned=station;trackId=clock.track;
-                sound=control;revision=limit.revision;
+                sound=control;
             }
+            revision=limit.revision;
             gateAt=now;
             return run;
         }
         bool accept(P cue,P now,const level::Batch& b,const level::Settings& limit,bool lead){
+            // Keep the active cue and receiver measurement across edits.
+            // Other cues still need to qualify under the new setting.
+            if(volume.revision!=limit.revision&&(!cue||admitted!=cue)){
+                volume={};admitted=0;broadcastAt=0;
+            }
             if(!lead&&lineToken!=cue)volume={};
             bool on=volume.allow(run,now,b,limit,true);
             if(!cue){
