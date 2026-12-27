@@ -189,8 +189,9 @@ public:
             }))continue;
             rows.push_back(old);
         }
-        if(overhead==pendingOverhead&&std::equal(rows.begin(),rows.end(),current.begin(),current.end(),
-                      [](const Row& row,const Row& old){return row.samePresentation(old);})){
+        const bool sameRows=std::equal(rows.begin(),rows.end(),current.begin(),current.end(),
+            [](const Row& row,const Row& old){return row.samePresentation(old);});
+        if(sameRows&&overhead==pendingOverhead){
             if(rows==current)return;
             std::lock_guard guard(lock);
             for(size_t i=0;i<rows.size();++i)
@@ -212,6 +213,7 @@ public:
         pendingStarts=std::move(starts);
         current=std::move(rows);
         pending=current;
+        if(!sameRows)++barRevision;
         if(overhead!=pendingOverhead){
             replaceOverhead(std::move(overhead));
         }
@@ -242,6 +244,7 @@ public:
         // player can briefly become unavailable during a transition while
         // the next lyric ticket still belongs to the same configured table.
         pending.clear();
+        ++barRevision;
         pendingStarts.clear();
         for(auto& revision:motionRevision)++revision;
         if(!pendingOverhead.empty()){
@@ -325,6 +328,7 @@ private:
         });
     }
     std::vector<Row> current,pending;
+    uint64_t barRevision{};
     std::unordered_map<uint64_t,uint64_t> pendingStarts;
     std::array<unsigned,4> motionRevision{},renderedMotionRevision{};
     bool hudSmoothMotion=true;
@@ -345,7 +349,7 @@ private:
     bool tracking{};
     unsigned dropped{};
     std::vector<std::pair<uint64_t,unsigned>> seenRows;
-    void updatePainted(std::vector<uint64_t> shown,const std::vector<Row>& rows,uint64_t now,bool preview,unsigned faults,
+    void updatePainted(std::vector<uint64_t> shown,const std::vector<const Row*>& rows,uint64_t now,bool preview,unsigned faults,
                        std::span<const caption::OverheadRow> overheadRows={}){
         if(tracking){
             auto note=[&](const char* name,uint64_t token,unsigned kind){
@@ -365,7 +369,7 @@ private:
                     note("hud_show",row.token,row.kind);
                 seenRows.emplace_back(row.token,row.kind);
             };
-            for(const auto& row:rows)record(row);
+            for(const auto* row:rows)record(*row);
             for(const auto& entry:overheadRows)record(entry.row);
         }
         painted=std::move(shown);
@@ -382,6 +386,12 @@ private:
     std::atomic_bool hudIdle{};
     caption::CanvasApi canvas{};
     std::atomic_flag rendering{};
+    // The serialized HUD callback owns its copy. Observation-only updates in
+    // pending do not change any of the fields used in drawing or HUD events.
+    uint64_t renderedBarRevision{};
+    std::vector<Row> barRows;
+    std::vector<std::optional<caption::Line>> convertedLines;
+    bool barLinesDirty{};
     unsigned fontRevision{},renderedFontRevision{};
     std::array<caption::Layer,4> layers;
     static constexpr size_t overheadLimit=lc::overhead::slotLimit;
@@ -522,7 +532,7 @@ private:
         // VISE dispatches this callback even with the overlay hidden. Keep
         // the heartbeat, but skip the shared model lock and empty frame work.
         if(hudIdle.load())return;
-        std::vector<Row> rows;
+        std::vector<const Row*> rows;
         std::vector<caption::OverheadRow> overheadRows;
         caption::PreviewSnapshot preview{};
         bool panelOk=false,emptyFrame=false,smooth=false,resetFonts=false,trackMotion=false;
@@ -538,12 +548,18 @@ private:
                 renderedFontRevision=fontRevision;
             }
             preview=panel.snapshot(now);
+            if(renderedBarRevision!=barRevision){
+                auto next=pending;
+                if(!std::ranges::equal(next,barRows,caption::sameLineSource))barLinesDirty=true;
+                barRows=std::move(next);
+                renderedBarRevision=barRevision;
+            }
             smooth=hudSmoothMotion&&preview.edit.selected<0;
             revisions=motionRevision;
             overheadRows=pendingOverhead;
             trackMotion=tracking;
             pendingOverheadRevision=overheadRevision;
-            emptyFrame=pending.empty()&&overheadRows.empty()&&preview.edit.selected<0&&
+            emptyFrame=barRows.empty()&&overheadRows.empty()&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
             if(emptyFrame){
                 panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
@@ -557,8 +573,9 @@ private:
                 const bool first=std::find(painted.begin(),painted.end(),row.token)==painted.end();
                 return caption::Timing{row.token,start==pendingStarts.end()?now:start->second,row.until,first};
             };
-            for(const auto& row:pending)if(row.kind<4&&preview.edit.style[row.kind].custom&&row.until>now){
-                rows.push_back(row);
+            for(const auto& row:barRows){
+                if(row.kind>=4||!preview.edit.style[row.kind].custom||row.until<=now)continue;
+                rows.push_back(&row);
                 if(smooth)rowTiming.push_back(timingFor(row));
             }
             if(smooth)for(size_t i=0;i<std::min(overheadTiming.size(),overheadRows.size());++i)
@@ -568,6 +585,10 @@ private:
             for(auto& layer:layers)layer.invalidateFont();
             for(auto& layer:overheadLayers)layer.invalidateFont();
             lyrics.invalidateFont();
+        }
+        if(barRows.empty()){
+            convertedLines.clear();
+            barLinesDirty=false;
         }
         if(emptyFrame){
             misses.fill(0);
@@ -599,12 +620,21 @@ private:
                 }
                 lines[i].push_back(std::move(line));
             }
-        }else for(size_t i=0;i<rows.size();++i){
-            const auto& row=rows[i];
-            if(row.kind==1&&style[1].overheadOnly())continue;
-            if(auto line=caption::toLine(row)){
-                lines[row.kind].push_back(std::move(*line));
-                if(smooth)timing[row.kind].push_back(rowTiming[i]);
+        }else if(!rows.empty()){
+            if(barLinesDirty){
+                std::vector<std::optional<caption::Line>> next;
+                next.reserve(barRows.size());
+                for(const auto& row:barRows)next.push_back(caption::toLine(row));
+                convertedLines=std::move(next);
+                barLinesDirty=false;
+            }
+            for(size_t i=0;i<rows.size();++i){
+                const auto& row=*rows[i];
+                if(row.kind==1&&style[1].overheadOnly())continue;
+                if(const auto& line=convertedLines[rows[i]-barRows.data()]){
+                    lines[row.kind].push_back(*line);
+                    if(smooth)timing[row.kind].push_back(rowTiming[i]);
+                }
             }
         }
         if(lines[3].size()!=1||!style[3].custom||!style[3].rolling)lyrics.stop();

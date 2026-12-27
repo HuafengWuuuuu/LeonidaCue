@@ -60,11 +60,70 @@ struct FakeUI {
         for(const auto& layer:display.overheadLayers)if(layer.id==id)return &layer;
         return nullptr;
     }
+    static const caption::Layer& barLayer(const CaptionDisplay& display,unsigned lane){
+        return display.layers[lane];
+    }
 };
 static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
+}
+static void testBarSnapshot(const vise_host_api_v1& host,caption::CanvasApi api){
+    CaptionDisplay display;
+    display.anchors[2].mode(2);
+    display.smoothMotion=false;
+    struct DrawContext {
+        CaptionDisplay& display;
+        caption::CaptionRow* replacement{};
+    } context{display};
+    api.ctx=&context;
+    api.draw=[](void* ctx,uint32_t,float,float,float,float,float,float,float,float){
+        auto& state=*static_cast<DrawContext*>(ctx);
+        if(auto* row=std::exchange(state.replacement,nullptr)){
+            state.display.publish({*row},CaptionDisplay::clockMs());
+        }
+        return 1;
+    };
+    assert(display.connect(&host,api));
+    const auto now=CaptionDisplay::clockMs(),until=now+10000;
+    constexpr uint64_t token=802;
+    caption::CaptionRow original{token,until,2,"台🎵: 沿着海岸\nAlong the coast",8,0x82f1e7};
+    auto replacement=original;
+    replacement.text="台🎵: 下一站\nComing up next";
+    auto line=[&]() -> const caption::Line& {
+        return FakeUI::barLayer(display,2).cached.at(0);
+    };
+    display.publish({original},now);
+    context.replacement=&replacement;
+    drawFrame();
+    assert(!context.replacement&&display.visible(token)&&line().text==L"台🎵: 沿着海岸\nAlong the coast");
+    assert(line().prefix==4&&line().rgb==original.rgb);
+    drawFrame();
+    assert(display.visible(token)&&line().text==L"台🎵: 下一站\nComing up next");
+    const auto pixels=uploaded;
+    int before=uploads;
+    replacement.observation={now+1,token,3};
+    display.publish({replacement},now+1);
+    drawFrame();
+    assert(uploads==before&&uploaded==pixels);
+    drawFrame(1280,720);
+    assert(uploads==before+1&&display.visible(token)&&line().prefix==4&&uploaded!=pixels);
+
+    // A cached failed conversion must not hide valid text from a later publication.
+    auto invalid=replacement;
+    invalid.text="\xff";
+    display.publish({invalid},now+2);
+    drawFrame();drawFrame();
+    assert(!display.visible(token));
+    display.publish({replacement},now+3);
+    drawFrame();
+    assert(display.visible(token)&&line().text==L"台🎵: 下一站\nComing up next");
+    display.clear();
+    drawFrame();
+    assert(!display.visible(token));
+    assert(display.disconnect(&host));
+    std::cout<<"PASS bar snapshot survives publication during draw, preserves UTF-16 styling, and refreshes text and viewport\n";
 }
 static void testOverheadPublication(const vise_host_api_v1& host,const caption::CanvasApi& api){
     CaptionDisplay display;
@@ -1564,6 +1623,7 @@ int main(){
         std::cout<<"PASS HUD timing, independent row alpha, natural seat motion, immediate clear and motion off\n";
     }
     testOverheadPublication(host,api);
+    testBarSnapshot(host,api);
     {
         NativeDialogue::Ticket t;
         cue::Choice generic;generic.text="~HC_0x142600a0~警务语音:~s~ 收到。";

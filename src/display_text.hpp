@@ -33,6 +33,11 @@ struct OverheadRow {
     bool operator==(const OverheadRow&)const=default;
 };
 
+inline bool sameLineSource(const CaptionRow& a,const CaptionRow& b){
+    return std::tie(a.token,a.kind,a.text,a.prefix,a.rgb,a.next,a.track,a.station,a.cue)==
+           std::tie(b.token,b.kind,b.text,b.prefix,b.rgb,b.next,b.track,b.station,b.cue);
+}
+
 inline std::optional<Line> toLine(const CaptionRow& row){
     int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
     if(n<=0)return {};
