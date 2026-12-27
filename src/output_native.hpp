@@ -26,6 +26,7 @@ class NativeOutput {
     static constexpr size_t group_size = 0x710;
     static constexpr size_t row_size = 0x70;
     static constexpr uint32_t max_pending = 20;
+    static constexpr uint64_t retryDelayMs = 250;
 
     using Init = void* (*)(void*, int32_t, int32_t, const char*, uint32_t, uint32_t);
     using Add = uint32_t (*)(uintptr_t, void*, uint8_t);
@@ -63,10 +64,10 @@ private:
     uint32_t outgoing{};
     uintptr_t outgoingManager{};
     uint64_t outgoingUntil{};
-    uint64_t retryAfter{};
+    uint64_t retryAfterMs{};
 
     void log(std::string_view message) const {
-        host_->log(host_->ctx, VISE_LOG_INFO, {message.data(), message.size()});
+        if (host_ && host_->log) host_->log(host_->ctx, VISE_LOG_INFO, {message.data(), message.size()});
     }
 
     using Bucket = lc::live_pool::Bucket;
@@ -88,6 +89,9 @@ private:
 
 #ifdef LC_TEST
     friend struct ::FakeUI;
+    // Substitute only the game calls so offline faults still cross the SEH boundary.
+    Add testAdd_{};
+    Remove testRemove_{};
 #endif
     bool bind() {
         if (base_) return true;
@@ -203,10 +207,14 @@ private:
         return true;
     }
 
-    static bool game_add(uintptr_t base, uintptr_t manager, const char* text, int32_t ms, uint32_t& id) {
+    bool game_add(uintptr_t base, uintptr_t manager, const char* text, int32_t ms, uint32_t& id) {
         // The constructor allocates the record's text; Add takes ownership even if it declines a line.
         alignas(16) uint8_t record[96]{};
         __try {
+#ifdef LC_TEST
+            if (testAdd_) id = testAdd_(manager, record, 1);
+            return true;
+#else
             reinterpret_cast<Init>(base + init_rva)(record, 7, ms, text, 0, 0xb5ee7624);
             const uint32_t mode = 1;
             const uint32_t flags = 0x4200;
@@ -214,34 +222,36 @@ private:
             std::memcpy(record + 0x4c, &flags, sizeof(flags));
             id = reinterpret_cast<Add>(base + add_rva)(manager, record, 1);
             return true;
+#endif
         } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
-    static bool game_remove(uintptr_t base, uintptr_t manager, uint32_t id) {
+    bool game_remove(uintptr_t base, uintptr_t manager, uint32_t id) {
         __try {
+#ifdef LC_TEST
+            if (testRemove_) testRemove_(manager, id, 0);
+#else
             reinterpret_cast<Remove>(base + remove_rva)(manager, id, 0);
+#endif
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
-    void remove_ours(const Snapshot& state, int64_t now) {
+    void remove_ours(const Snapshot& state, uint64_t nowMs) {
+        const auto nowUs = int64_t(nowMs) * 1000;
         if (!own_ || state.manager != own_->manager || !state.remove_queue_has_room ||
-            (own_->last_removal && now - own_->last_removal < 60000)) return;
+            (own_->last_removal && nowUs - own_->last_removal < 60000)) return;
         const auto record = state.own_active_record ? state.own_active_record : state.own_pending_record;
         if (record_text(record, own_->text) != TextCheck::match) return;
-        #ifdef LC_TEST
-        own_->last_removal=now;
-        return;
-#endif
         if (game_remove(base_, state.manager, own_->id)) {
-            own_->last_removal = now;
-            retryAfter=0;
+            own_->last_removal = nowUs;
+            retryAfterMs = 0;
             char message[100]{};
             sprintf_s(message, "Leonida Cue: removed owned id=%u", own_->id);
             log(message);
         }
         else {
-            retryAfter=now+250;
+            retryAfterMs = nowMs + retryDelayMs;
             log("Leonida Cue: remove fault; retrying");
         }
     }
@@ -285,7 +295,7 @@ public:
     void clearPedestrians() { sentPed_.clear(); }
 
     bool ready(const Events& events) {
-        if(unavailable_||events.now()<retryAfter)return false;
+        if(unavailable_||events.now()<retryAfterMs)return false;
         const bool first=!base_;
         if(!bind()){
             if(unavailable_)events.emit("signature_error");
@@ -349,11 +359,8 @@ public:
         if(!read(base_+next_id_rva,next)||next!=state.next_id||
            !read(base_+manager_rva,manager)||manager!=state.manager||
            !read(manager+0x114,queued)||queued)return false;
-#ifdef LC_TEST
-        (void)text;(void)duration;id=next;
-#else
+        id=next;
         if(!game_add(base_,manager,text,duration,id))return false;
-#endif
         events.emit("panel_subtitle_preview",{},id,duration);
         return true;
     }
@@ -372,7 +379,8 @@ public:
             if(!text.empty())text+="~n~";
             text+=c.text;
         }
-        auto now=int64_t(events.now())*1000;
+        const auto nowMs=events.now();
+        const auto now=int64_t(nowMs)*1000;
         if(own_){
             auto& o=*own_;
             bool same=text==o.text&&nextLines.size()==submitted.size()&&
@@ -399,9 +407,9 @@ public:
                 }
                 o.retiring=true;
                 if(s.own_pending_record)return;
-                remove_ours(s,now);
+                remove_ours(s,nowMs);
                 if(unavailable_){record(events,"remove_fault");return;}
-                if(!o.last_removal||nextLines.empty()||s.pending)return;
+                if(nowMs<retryAfterMs||!o.last_removal||nextLines.empty()||s.pending)return;
                 // Removal and replacement go to separate native queues in this
                 // callback. Ignore only the exact outgoing ID during the swap.
                 outgoing=o.id;outgoingManager=o.manager;outgoingUntil=events.now()+250;
@@ -434,16 +442,13 @@ public:
         if(!read(base_+next_id_rva,next)||next!=s.next_id||
            !read(base_+manager_rva,manager)||manager!=s.manager||
            !read(manager+0x114,queued)||queued)return;
-#ifdef LC_TEST
         id=next;
-#else
         if(!game_add(base_,manager,text.c_str(),duration,id)){
-            retryAfter=events.now()+250;
+            retryAfterMs=nowMs+retryDelayMs;
             events.emit("add_fault",nextLines.front());return;
         }
-#endif
         submitted=std::move(nextLines);sentPed_=std::move(nextPed);
-        retryAfter=0;
+        retryAfterMs=0;
         own_.emplace(Owner{manager,id,now+1000LL*duration,0,false,false,0,text});
         for(auto& c:submitted)events.emit("submitted",c,id,c.end-c.position);
         if(submitted.size()>1)events.emit("multiline",{},id,submitted.size());
