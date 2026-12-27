@@ -79,12 +79,14 @@ template<class Reader> struct Snapshot {
         for(U k=0;k<3;k++)out.ids[k]=row.at<U>(0x70+k*12);
         return true;
     }
-    P entity(U id)const{
+    std::optional<P> entityAddress(U id)const{
         U f{},index=id&0x1ffff;
-        if(index==0x1ffff||!rd(flags+4*index,f)||(f&mask)!=mask||
-           (f&0x7fe0000)!=(id&0xfffe0000))return 0;
+        if(index==0x1ffff)return P{};
+        if(!rd(flags+4*index,f))return std::nullopt;
+        if((f&mask)!=mask||(f&0x7fe0000)!=(id&0xfffe0000))return P{};
         return entities+P(index)*stride;
     }
+    P entity(U id)const{return entityAddress(id).value_or(0);}
     // 5009180, standard +160 path only. No calls through untrusted vtables.
     bool component(U key,P& out)const{
         P t{},desc{},items{},size{},obj{},vt{},extension{},links{},storage{},array{},bits{};

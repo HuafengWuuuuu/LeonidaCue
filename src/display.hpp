@@ -76,6 +76,9 @@ public:
     bool notification(unsigned kind)const{return enabled(kind)&&!anchors[kind].custom&&anchors[kind].notification;}
     bool native(unsigned kind)const{return enabled(kind)&&!anchors[kind].custom&&!anchors[kind].notification;}
     bool hasRows()const{return !current.empty()||!pendingOverhead.empty();}
+    bool presentingBar(uint64_t token)const{
+        return std::any_of(current.begin(),current.end(),[&](const auto& r){return r.token==token;});
+    }
     bool presenting(uint64_t token)const{
         return std::any_of(current.begin(),current.end(),[&](auto& r){return r.token==token;})||
             std::any_of(pendingOverhead.begin(),pendingOverhead.end(),[&](auto& r){return r.row.token==token;});

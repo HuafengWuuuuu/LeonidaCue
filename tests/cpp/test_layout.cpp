@@ -180,7 +180,7 @@ static void testOverheadPublication(const vise_host_api_v1& host,const caption::
     track();publish();check("25 cm crossing",{502,501},true);
     distances={250,251,290};
     now+=4;
-    assert(tracker.refreshPositions(now,{},spatialHost,world));
+    assert(tracker.refreshPositions(now,spatialHost,world));
     display.updateOverheadPositions(tracker.snapshots());
     check("position-only refresh",{502,501});
     track();publish();check("farther, numerically larger token keeps priority inside the band",{502,501});
@@ -190,6 +190,10 @@ static void testOverheadPublication(const vise_host_api_v1& host,const caption::
     for(int i=0;i<3;++i)track();
     publish();check("three adjacent distances with separate bands",{501,503,502},true);
     lines[2]={504,1,end,4,3,4,{}};
+    track();publish();
+    assert(!display.headVisible(503)&&display.headVisible(501)&&display.headVisible(502));
+    // After the render-only interval, the two continuing rows can use the
+    // first LOS turns to renew their samples. The replacement then gets its turn.
     track();track();publish();check("speaker replacement in reused pool slot",{501,504,502});
     assert(!display.headVisible(503)&&display.headVisible(504));
     assert(display.disconnect(&host));

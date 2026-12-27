@@ -9,6 +9,7 @@
 
 namespace lc::overhead_probe {
 inline constexpr P playerId=0x6471f11ff69d8a77ull, exists=0xd1f0e9882bd42914ull;
+inline constexpr P entityCoords=0x6c660bb25792a0f9ull;
 inline constexpr P bone=0xbf1794b1e83f8039ull, screen=0x3374f13934af2850ull;
 inline constexpr P camera=0xf467a691a6acdfdfull, losCoord=0x394591b3f36240b7ull;
 inline constexpr P intervalMs=250;
@@ -104,31 +105,56 @@ inline std::optional<Target> candidate(const LiveState& live,auto visible){
     return {};
 }
 
-inline std::optional<spatial::Point> entityPosition(P base,U poolId,auto read,auto validate){
+enum class Binding { Current, Unavailable, EntityGone, PlaybackChanged };
+struct EntitySample {
+    std::optional<spatial::Point> point;
+    P entity{};
+    Binding binding=Binding::Unavailable;
+};
+
+inline EntitySample entityPosition(P base,U poolId,auto read,const Target* target=nullptr){
     spatial::Snapshot<decltype(read)> snap{base,read,{}};
     if(!read(base+0xabb6918,snap.pool)||!snap.pool||
        !read(snap.pool,snap.entities)||!snap.entities||
        !read(snap.pool+8,snap.stride)||snap.stride<0xa0||snap.stride>0x100000||
        !read(snap.pool+0x28,snap.flags)||!snap.flags||!read(snap.pool+0x30,snap.mask))return {};
     snap.ready=true;
-    const auto ped=snap.entity(poolId);
+    const auto address=snap.entityAddress(poolId);
+    if(!address)return {};
+    const P ped=*address;
+    if(!ped)return {{},0,Binding::EntityGone};
     spatial::Packed pos{};
-    if(!ped||!read(ped+0x70,pos)||!validate(snap,ped)||
-       !snap.same(base+0xabb6918,snap.pool)||!snap.same(snap.pool,snap.entities)||
+    const bool readPosition=read(ped+0x70,pos);
+    Binding binding=Binding::Current;
+    if(target){
+        spatial::Member speaker{};
+        const bool participant=snap.participant(ped,speaker);
+        if(!participant||speaker.id!=poolId||!snap.playing(speaker,target->node,target->playback)){
+            binding=Binding::Unavailable;
+            const auto& id=target->playback;
+            P clip{};
+            U bankOrd{};
+            if((participant&&(speaker.id!=poolId||speaker.link.node!=target->node))||
+               (read(id.node+0x70,clip)&&clip&&clip!=id.clip)||
+               (read(id.node+0x68,bankOrd)&&bankOrd&&bankOrd!=(U(id.bank)|(U(id.ord)<<16))))
+                binding=Binding::PlaybackChanged;
+        }
+    }
+    if(!snap.same(base+0xabb6918,snap.pool)||!snap.same(snap.pool,snap.entities)||
        !snap.same(snap.pool+8,snap.stride)||!snap.same(snap.pool+0x28,snap.flags)||
-       !snap.same(snap.pool+0x30,snap.mask)||snap.entity(poolId)!=ped)return {};
+       !snap.same(snap.pool+0x30,snap.mask))return {};
+    const auto rechecked=snap.entityAddress(poolId);
+    if(!rechecked)return {};
+    if(*rechecked!=ped)return {{},0,Binding::EntityGone};
     const auto p=pos.world();
-    return p.valid()?std::optional{p}:std::nullopt;
+    return {readPosition&&p.valid()?std::optional{p}:std::nullopt,ped,binding};
 }
 inline std::optional<spatial::Point> entityWorld(P base,U poolId,auto read){
-    return entityPosition(base,poolId,read,[](const auto&,P){return true;});
+    return entityPosition(base,poolId,read).point;
 }
 inline std::optional<spatial::Point> world(P base,const Target& target,auto read){
-    return entityPosition(base,target.poolId,read,[&](const auto& snap,P ped){
-        spatial::Member speaker{};
-        return snap.participant(ped,speaker)&&speaker.id==target.poolId&&
-               snap.playing(speaker,target.node,target.playback);
-    });
+    const auto sample=entityPosition(base,target.poolId,read,&target);
+    return sample.binding==Binding::Current?sample.point:std::nullopt;
 }
 
 class Probe {

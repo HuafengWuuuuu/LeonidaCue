@@ -28,14 +28,16 @@ struct CandidateInput {
     Identity playback;
     bool barEligible{},detached{};
     double pedPower{};
-    bool pedMeasured{},held{};
+    bool pedMeasured{},held{},barCommitted{};
 };
 enum class Placement { Overhead, FallbackBar, Hidden };
 enum class Drop : U { OutOfRange=1, Offscreen, LosBlocked, WorldMiss, Detached, Evicted, Expired, EntityGone };
 struct Position {
     std::optional<spatial::Point> point;
     Drop missing=Drop::WorldMiss;
-    Position(std::optional<spatial::Point> p,Drop reason=Drop::WorldMiss):point(p),missing(reason){}
+    P entity{};
+    Position(std::optional<spatial::Point> p,Drop reason=Drop::WorldMiss,P identity=0)
+        :point(p),missing(reason),entity(identity){}
 };
 
 struct Routing {
@@ -69,7 +71,8 @@ class Tracker {
     static constexpr size_t limit=slotLimit,projectLimit=12;
     static constexpr P losRefreshMs=100,losExpireMs=500,initialClearDelay=150,restoreClearDelay=250;
     static constexpr P occlusionGrace=750,offscreenGrace=400,minRemaining=400;
-    static constexpr U cameraMoveCm=50,entityJumpCm=200;
+    static constexpr P firstProbeMs=240,worldGrace=100,boundaryGrace=120;
+    static constexpr U cameraMoveCm=50,entityJumpCm=200,boundaryCm=35;
 
     enum class Phase { Initial, Waiting, Restored, Locked };
     struct Los {
@@ -80,10 +83,11 @@ class Tracker {
     struct Line {
         CandidateInput input;
         Phase phase=Phase::Initial;
-        bool seen{},shownOnce{},suppressBar{},active{},losDirty{};
-        P lastLos{};
-        P motionEpoch{};
-        std::optional<Point> lastOrigin;
+        bool seen{},shownOnce{},suppressBar{},active{},losDirty{},frozen{};
+        P lastLos{},lastProjection{},firstProbeUntil{},motionEpoch{},worldAt{},entity{};
+        std::optional<Point> lastOrigin,lastRelative;
+        std::optional<P> outsideSince,unseatedSince;
+        SlotSnapshot sample;
         std::optional<Los> los;
         std::optional<P> clearSince,blockedSince,offscreenSince;
 
@@ -91,11 +95,12 @@ class Tracker {
             los.reset();clearSince.reset();losDirty=true;
         }
         void obstructed(){
-            clearSince.reset();
+            clearSince.reset();firstProbeUntil=0;
             if(!shownOnce)phase=Phase::Waiting;
         }
         void withdraw(bool overheadOnly){
-            invalidate();blockedSince.reset();offscreenSince.reset();active=false;
+            invalidate();blockedSince.reset();offscreenSince.reset();outsideSince.reset();unseatedSince.reset();
+            active=false;suppressBar=false;firstProbeUntil=0;
             phase=overheadOnly&&phase!=Phase::Restored?Phase::Waiting:Phase::Locked;
         }
     };
@@ -104,13 +109,13 @@ class Tracker {
         Point origin{},head{};
         U distanceCm{};
         float sx{},sy{};
-        bool inScreen{};
+        bool inScreen{},frozen{};
     };
 
     std::unordered_map<P,Line> lines_;
     std::array<SlotSnapshot,limit> slots_{};
     size_t visible_{};
-    P losOrder_{};
+    P losOrder_{},projectionOrder_{};
     bool overheadOnly_{};
     float headOffsetZ_{};
     U maxDistanceCm_{};
@@ -120,6 +125,9 @@ class Tracker {
                a.node==b.node&&a.playback.node==b.playback.node&&a.playback.clip==b.playback.clip&&
                a.playback.resource==b.playback.resource&&a.playback.bank==b.playback.bank&&
                a.playback.ord==b.playback.ord;
+    }
+    static Point relative(Point origin,Point listener){
+        return {origin.x-listener.x,origin.y-listener.y,origin.z-listener.z};
     }
     static void report(cue::Trace* trace,const Line& line,const char* event,U reason,P value){
         if(!trace)return;
@@ -175,7 +183,7 @@ class Tracker {
 public:
     void clear(cue::Trace* trace=nullptr){
         if(trace)for(auto& [token,line]:lines_)if(line.input.held)lock(line,trace,Drop::Detached);
-        lines_.clear();slots_={};visible_=0;losOrder_=0;overheadOnly_=false;
+        lines_.clear();slots_={};visible_=0;losOrder_=projectionOrder_=0;overheadOnly_=false;
     }
     struct Settings {
         bool enabled{};
@@ -214,26 +222,26 @@ public:
     }
 
     bool hasVisible()const{return visible_>0;}
-    bool refreshPositions(P now,Point listener,const vise_host_api_v1& api,auto entityWorldFn){
+    bool refreshPositions(P now,const vise_host_api_v1& api,auto entityWorldFn){
         if(!api.invoke_native)return false;
         bool refreshed=false;
         for(auto& slot:std::span(slots_).first(visible_)){
-            const auto origin=entityWorldFn(slot.poolId);
-            if(!origin||!origin->valid())continue;
-            const U cm=listener.valid()?listener.cm(*origin):slot.distanceCm;
-            if(cm>maxDistanceCm_)continue;
             auto& line=lines_.at(slot.token);
-            Point head=*origin;
+            if(now>=line.input.deadlineMs||line.frozen)continue;
+            const Position location=entityWorldFn(slot.poolId);
+            if(!location.point||!location.point->valid()||
+               (line.entity&&location.entity!=line.entity))continue;
+            const auto origin=*location.point;
+            // Between scans only the visual position is updated. Leave range,
+            // motion epochs and LOS to a scan with a paired listener sample.
+            const P elapsed=now-line.worldAt;
+            if(!line.lastOrigin||origin.cm(*line.lastOrigin)>std::max<P>(entityJumpCm,5*elapsed))continue;
+            Point head=origin;
             head.z+=headOffsetZ_;
-            Target target{&line,*origin,head,cm};
+            Target target{&line,origin,head};
             if(!head.valid()||!project(api,target))continue;
-            if(line.lastOrigin&&origin->cm(*line.lastOrigin)>=entityJumpCm){
-                line.losDirty=true;
-                ++line.motionEpoch;
-            }
-            line.lastOrigin=*origin;
-            slot.sx=target.sx;slot.sy=target.sy;slot.distanceCm=cm;
-            slot.observedMs=now;slot.motionEpoch=line.motionEpoch;
+            slot.sx=target.sx;slot.sy=target.sy;slot.observedMs=now;
+            line.sample=slot;
             refreshed=true;
         }
         return refreshed;
@@ -259,9 +267,10 @@ public:
                 if(!settings.enabled||input.held||input.generation!=generation)continue;
                 it=lines_.try_emplace(input.token).first;
                 it->second.input=input;
+                it->second.firstProbeUntil=now+firstProbeMs;
             }
             auto& line=it->second;
-            if(line.seen||input.detached||input.generation!=generation||!sameBinding(line.input,input)){
+            if(line.seen||input.detached||input.barCommitted||input.generation!=generation||!sameBinding(line.input,input)){
                 lock(line,trace,Drop::Detached);
             }else if(line.phase!=Phase::Locked){
                 if(input.held&&!line.input.held)
@@ -272,7 +281,7 @@ public:
                 line.input.pedMeasured=input.pedMeasured;
                 line.input.held|=input.held;
             }
-            line.input.deadlineMs=line.input.held?std::min(line.input.deadlineMs,input.deadlineMs):input.deadlineMs;
+            line.input.deadlineMs=std::min(line.input.deadlineMs,input.deadlineMs);
             line.seen=true;
         }
         for(auto it=lines_.begin();it!=lines_.end();){
@@ -281,99 +290,138 @@ public:
             it=lines_.erase(it);
         }
 
-        std::array<Target,projectLimit> targets{};
-        size_t count=0;
+        std::unordered_map<U,Line*> speakers;
         for(auto& [token,line]:lines_){
             if(!line.seen)lock(line,trace,Drop::Detached);
-            if(line.phase==Phase::Locked||!settings.enabled||!listener.valid()||!api.invoke_native){
-                line.invalidate();
-                continue;
-            }
+            if(line.phase==Phase::Locked||!settings.enabled||!api.invoke_native)continue;
+            line.suppressBar=!line.shownOnce&&now<line.firstProbeUntil;
+            const auto [it,inserted]=speakers.try_emplace(line.input.poolId,&line);
+            if(inserted)continue;
+            auto& other=*it->second;
+            const bool wins=line.input.held!=other.input.held?!line.input.held:token>other.input.token;
+            auto& replaced=wins?other:line;
+            lock(replaced,trace,Drop::Evicted);
+            if(replaced.shownOnce)replaced.suppressBar=true;
+            if(wins)it->second=&line;
+        }
+        const auto closer=[](const Target& a,const Target& b){
+            if(a.distanceCm!=b.distanceCm)return a.distanceCm<b.distanceCm;
+            const auto& x=a.line->input;
+            const auto& y=b.line->input;
+            if(x.pedMeasured!=y.pedMeasured)return x.pedMeasured;
+            if(x.pedMeasured&&x.pedPower!=y.pedPower)return x.pedPower>y.pedPower;
+            return x.token<y.token;
+        };
+        const auto wasVisible=[&](P token){
+            return std::find(previous.begin(),previous.end(),token)!=previous.end();
+        };
+        std::vector<Target> targets;
+        targets.reserve(speakers.size());
+        for(auto [pool,linePtr]:speakers){
+            auto& line=*linePtr;
             const Position location=position(line.input);
-            const U cm=location.point&&location.point->valid()?listener.cm(*location.point):NA;
-            if(cm>maxDistanceCm_){
-                lock(line,trace,cm==NA?location.missing:Drop::OutOfRange);
+            if(location.missing==Drop::EntityGone||location.missing==Drop::Detached||
+               (location.entity&&line.entity&&location.entity!=line.entity)){
+                lock(line,trace,location.missing==Drop::Detached?Drop::Detached:Drop::EntityGone);
                 continue;
             }
+            line.frozen=false;
+            auto freeze=[&]{
+                line.frozen=true;
+                targets.push_back({&line,{},{},line.sample.distanceCm,line.sample.sx,line.sample.sy,true,true});
+            };
+            if(!location.point||!location.point->valid()||!listener.valid()){
+                if(line.active&&now-line.worldAt<=worldGrace){
+                    if(wasVisible(line.input.token))freeze();
+                    else line.suppressBar=true;
+                }else if(line.active)withdraw(line,trace,Drop::WorldMiss);
+                continue;
+            }
+            if(location.entity)line.entity=location.entity;
             const auto origin=*location.point;
-            if(line.lastOrigin&&origin.cm(*line.lastOrigin)>=entityJumpCm){
+            const U cm=listener.cm(origin);
+            if(cm>maxDistanceCm_){
+                if(line.active&&cm<=maxDistanceCm_+boundaryCm){
+                    if(!line.outsideSince)line.outsideSince=now;
+                    if(now-*line.outsideSince<boundaryGrace){
+                        if(wasVisible(line.input.token))freeze();
+                        else line.suppressBar=true;
+                        continue;
+                    }
+                }
+                lock(line,trace,Drop::OutOfRange);
+                continue;
+            }
+            line.outsideSince.reset();
+            const auto offset=relative(origin,listener);
+            // Compare the paired displacement as well as the world step.
+            // This excludes shared motion and a fast listener passing a stationary speaker.
+            if(line.lastRelative&&offset.cm(*line.lastRelative)>=entityJumpCm&&
+               origin.cm(*line.lastOrigin)>std::max<P>(100,5*(now-line.worldAt))){
+                if(!line.active)line.invalidate();
                 line.losDirty=true;
                 ++line.motionEpoch;
             }
-            line.lastOrigin=origin;
+            line.lastOrigin=origin;line.lastRelative=offset;line.worldAt=now;
             Point head=origin;
             head.z+=settings.headOffsetZ;
-            if(!head.valid()){line.invalidate();continue;}
-            auto closer=[&](const Target& t){
-                if(cm!=t.distanceCm)return cm<t.distanceCm;
-                const auto& a=line.input;
-                const auto& b=t.line->input;
-                if(a.pedMeasured!=b.pedMeasured)return a.pedMeasured;
-                if(a.pedMeasured&&a.pedPower!=b.pedPower)return a.pedPower>b.pedPower;
-                return token<b.token;
-            };
-            auto end=targets.begin()+count;
-            const auto same=std::find_if(targets.begin(),end,[&](const Target& t){
-                return t.line->input.poolId==line.input.poolId;
-            });
-            if(same!=end){
-                const auto& other=same->line->input;
-                if(line.input.held!=other.held?line.input.held:token<other.token){
-                    lock(line,trace,Drop::Evicted);continue;
-                }
-                lock(*same->line,trace,Drop::Evicted);
-                end=std::move(same+1,end,same);
-                --count;
-            }
-            auto at=std::find_if(targets.begin(),end,closer);
-            if(at==targets.end()){evict(line,trace);continue;}
-            if(count==projectLimit){evict(*targets.back().line,trace);--end;}
-            else ++count;
-            std::move_backward(at,end,end+1);
-            *at={&line,origin,head,cm};
+            if(head.valid())targets.push_back({&line,origin,head,cm});
         }
-        if(!count)return;
-        std::array<Target*,limit> selected{};
-        size_t selectedCount=0;
-        for(auto& t:std::span(targets).first(count)){
+
+        // Reproject the current rows and cycle the remaining budget through
+        // the other candidates. A failed projection still advances its turn.
+        std::sort(targets.begin(),targets.end(),[&](const Target& a,const Target& b){
+            const bool av=wasVisible(a.line->input.token),bv=wasVisible(b.line->input.token);
+            if(av!=bv)return av;
+            if(a.line->lastProjection!=b.line->lastProjection)return a.line->lastProjection<b.line->lastProjection;
+            return closer(a,b);
+        });
+        if(targets.size()>projectLimit)targets.resize(projectLimit);
+        std::sort(targets.begin(),targets.end(),closer);
+        for(auto& t:targets){
+            if(t.frozen)continue;
             auto& line=*t.line;
-            if(selectedCount==limit){evict(line,trace);continue;}
+            line.lastProjection=++projectionOrder_;
             t.inScreen=project(api,t);
-            if(!t.inScreen){
-                line.invalidate();
-                line.blockedSince.reset();
-                line.obstructed();
-                if(!line.active)continue;
-                if(!line.offscreenSince){line.offscreenSince=now;++line.motionEpoch;}
-                if(now-*line.offscreenSince>=offscreenGrace){
-                    withdraw(line,trace,Drop::Offscreen);
-                    continue;
-                }
-            }
-            selected[selectedCount++]=&t;
+            if(t.inScreen)continue;
+            line.invalidate();
+            line.blockedSince.reset();
+            line.obstructed();
+            line.suppressBar=false;
+            if(!line.active)continue;
+            if(!line.offscreenSince){line.offscreenSince=now;++line.motionEpoch;}
+            if(now-*line.offscreenSince>=offscreenGrace)withdraw(line,trace,Drop::Offscreen);
+            else line.suppressBar=true;
         }
-        if(!selectedCount)return;
-        const auto view=camera(api);
+
+        const auto view=std::any_of(targets.begin(),targets.end(),[](const auto& t){return t.inScreen&&!t.frozen;})
+            ?camera(api):std::nullopt;
         Target* due=nullptr;
-        const auto picked=std::span(selected).first(selectedCount);
-        for(auto* t:picked){
-            auto& line=*t->line;
-            if(!t->inScreen)continue;
+        bool dueExpiring=false;
+        for(auto& t:targets){
+            auto& line=*t.line;
+            if(!t.inScreen||t.frozen)continue;
+            bool expiring=false;
             if(line.los){
                 const auto& last=*line.los;
-                const bool jumped=t->origin.cm(last.origin)>=entityJumpCm;
-                if(now<last.at||now-last.at>=losExpireMs||(jumped&&!line.active))
-                    line.invalidate();
-                else if(jumped||now-last.at>=losRefreshMs||(view&&view->cm(last.camera)>=cameraMoveCm))
-                    line.losDirty=true;
+                if(now-last.at>=losExpireMs)line.invalidate();
+                else{
+                    line.losDirty|=now-last.at>=losRefreshMs||t.origin.cm(last.origin)>=entityJumpCm||
+                                   (view&&view->cm(last.camera)>=cameraMoveCm);
+                    expiring=line.active&&last.clear&&now-last.at>=losExpireMs-140;
+                }
             }
             if(!view){
                 if(!line.active)line.invalidate();
                 else line.losDirty=true;
                 continue;
             }
-            // Every attempt advances the queue, including errors and returning heads.
-            if((!line.los||line.losDirty)&&(!due||line.lastLos<due->line->lastLos))due=t;
+            // Give an expiring visible row a turn before its LOS lease runs
+            // out. Other checks take turns even when they fail.
+            if((!line.los||line.losDirty)&&(!due||
+               (expiring!=dueExpiring?expiring:line.lastLos<due->line->lastLos))){
+                due=&t;dueExpiring=expiring;
+            }
         }
         if(due){
             auto& line=*due->line;
@@ -382,22 +430,20 @@ public:
             if(clear){
                 line.los=Los{now,*view,due->origin,*clear};
                 line.losDirty=false;
-                if(!*clear)line.obstructed();
+                if(!*clear){line.obstructed();line.suppressBar=false;}
             }else if(!line.active)line.invalidate();
             else line.losDirty=true;
         }
-        for(auto* target:picked){
-            const auto& t=*target;
+
+        std::vector<Target*> ready,grace;
+        for(auto& t:targets){
             auto& line=*t.line;
-            if(!t.inScreen){
-                line.suppressBar=true;
-                continue;
-            }
-            const bool validLos=line.los&&now>=line.los->at&&now-line.los->at<losExpireMs;
+            if(!t.inScreen)continue;
+            if(t.frozen){ready.push_back(&t);continue;}
+            const bool validLos=line.los&&now-line.los->at<losExpireMs;
             if(validLos&&line.los->clear&&(!line.offscreenSince||line.los->at>=*line.offscreenSince)){
                 line.blockedSince.reset();line.offscreenSince.reset();
             }else if(line.offscreenSince){
-                // Returning to the viewport also requires a clear LOS.
                 if(now-*line.offscreenSince>=offscreenGrace)withdraw(line,trace,Drop::Offscreen);
                 else line.suppressBar=true;
                 continue;
@@ -406,22 +452,54 @@ public:
                 if(!line.active)continue;
                 if(!line.blockedSince)line.blockedSince=now;
                 if(now-*line.blockedSince>=occlusionGrace){withdraw(line,trace,Drop::LosBlocked);continue;}
+                grace.push_back(&t);
+                continue;
             }else if(!validLos){
                 if(line.active)withdraw(line,trace,Drop::Expired);
                 continue;
             }
-            const auto& input=line.input;
             if(line.phase==Phase::Waiting){
                 if(!line.clearSince)line.clearSince=now;
                 const P delay=line.shownOnce?restoreClearDelay:initialClearDelay;
-                if(now-*line.clearSince<delay||input.deadlineMs-now<minRemaining)continue;
-                line.phase=line.shownOnce?Phase::Restored:Phase::Initial;
+                if(now-*line.clearSince<delay||line.input.deadlineMs-now<minRemaining)continue;
             }
-            line.shownOnce=line.active=true;
-            slots_[visible_++]={input.token,input.generation,now,input.cue,input.poolId,
-                                t.sx,t.sy,t.distanceCm,true,line.motionEpoch,
-                                line.blockedSince?*line.blockedSince+occlusionGrace:0};
+            ready.push_back(&t);
         }
+
+        // Clear incumbents retain their row. Waiting and occluded candidates
+        // never reserve space ahead of another clear speaker.
+        const auto admit=[&](Target& t){
+            auto& line=*t.line;
+            const auto& input=line.input;
+            if(visible_==limit){
+                if(line.active){
+                    if(!line.unseatedSince)line.unseatedSince=now;
+                    if(!overheadOnly_&&!line.input.held&&now-*line.unseatedSince>=firstProbeMs)
+                        lock(line,trace,Drop::Evicted);
+                    else line.suppressBar=true;
+                }
+                return;
+            }
+            line.unseatedSince.reset();
+            if(line.phase==Phase::Waiting)line.phase=line.shownOnce?Phase::Restored:Phase::Initial;
+            line.shownOnce=line.active=true;
+            line.firstProbeUntil=0;
+            if(!t.frozen){
+                line.sample={input.token,input.generation,now,input.cue,input.poolId,
+                             t.sx,t.sy,t.distanceCm,true,line.motionEpoch,
+                             line.blockedSince?*line.blockedSince+occlusionGrace:0};
+            }
+            slots_[visible_++]=line.sample;
+        };
+        for(auto* t:ready)if(wasVisible(t->line->input.token))admit(*t);
+        for(auto* t:ready)if(!wasVisible(t->line->input.token))admit(*t);
+        for(auto* t:grace)admit(*t);
+        // Admission priority and rendering order are independent.
+        std::sort(slots_.begin(),slots_.begin()+visible_,[&](const auto& a,const auto& b){
+            Target x{&lines_.at(a.token)},y{&lines_.at(b.token)};
+            x.distanceCm=a.distanceCm;y.distanceCm=b.distanceCm;
+            return closer(x,y);
+        });
         // Only the rendering order receives hysteresis. Start each distance
         // band at its nearest member so no pair over 24 cm can be reordered.
         constexpr U orderBandCm=24;
@@ -452,15 +530,6 @@ private:
         }else{
             drop(trace,line,reason);
             line.withdraw(true);
-        }
-    }
-    static void evict(Line& line,cue::Trace* trace){
-        if(line.input.held){
-            lock(line,trace,Drop::Evicted);
-        }else{
-            if(line.active)drop(trace,line,Drop::Evicted);
-            line.invalidate();line.active=false;
-            line.blockedSince.reset();line.offscreenSince.reset();
         }
     }
 };
