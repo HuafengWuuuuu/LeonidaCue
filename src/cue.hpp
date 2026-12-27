@@ -84,7 +84,10 @@ struct Trace {
         if(auto file=f.exchange(nullptr))fclose(file);
     }
     P dropped()const{return async?async->drops.load(std::memory_order_relaxed):closedDrops;}
-    void event(const char* what,const Choice& c={},U handle=0,P value=0){
+    void event(const char* what){
+        if(tap||f.load(std::memory_order_relaxed))event(what,{});
+    }
+    void event(const char* what,const Choice& c,U handle=0,P value=0){
         if(tap)tap->push(what,c,handle,value);
         auto file=f.load(std::memory_order_relaxed);
         if(!file)return;

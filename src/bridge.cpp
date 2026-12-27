@@ -898,7 +898,7 @@ struct Runtime {
  }
  void status(P now,const char* state){
   auto p=probe.get();auto s=session.get();
-  char buf[2048],vol[32]="n/a";
+  char buf[2048];
   auto row=live.ui?live.ui->display.anchors[live.selected]:caption::defaults[live.selected];
   bool chinese=false;
   menu::Page page=menu::Page::Hidden;
@@ -926,10 +926,17 @@ struct Runtime {
   if(!panel||chinese)panelPendingSince=0;
   else if(!panelPendingSince)panelPendingSince=now;
   const bool unavailable=panelPendingSince&&now-panelPendingSince>=600;
-  if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.72","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"target":"%s","policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
-   state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
-   p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
+  const char* probeStatus=R"(0,"voices":0,"decoders":0,"categories":0,"station":"00000000","track":"00000000","volume":"n/a","wanted":-1)";
+  char probeFields[256];
+  if(p){
+   char vol[32]="n/a";
+   if(p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
+   sprintf_s(probeFields,R"(%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d)",
+    p->nodes,p->voices,p->decs,p->categories,p->stationId,p->track,vol,int(p->wanted));
+   probeStatus=probeFields;
+  }
+  const int length=sprintf_s(buf,R"({"version":"0.8.72","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%s,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"target":"%s","policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
+   state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,probeStatus,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
    U(panel),live.thresholds[live.selected].db,live.selected,U(testMode),bootstrap.status,targetState.data(),
    live.thresholds[0].db,live.thresholds[1].db,live.thresholds[2].db,live.thresholds[3].db,
@@ -939,7 +946,8 @@ struct Runtime {
    rec?(rec->stopping?3u:rec->ready?2u:1u):audioSaved?4u:0u,
    rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames,
    U(layout.active),layout.message,U(row.custom),row.x,row.y,row.scale,row.align,row.backdrop,U(live.ui&&live.ui->display.ready()),U(chinese),U(unavailable));
-  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+(layout.active?50:panel?150:250);
+  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(std::string_view(buf,std::max(0,length))),0);
+  notify=now+(layout.active?50:panel?150:250);
  }
  bool toggle(bool down,bool local){
   bool edge=down&&!held&&local;held=down;return edge;

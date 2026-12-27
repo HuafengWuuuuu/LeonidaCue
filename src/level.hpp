@@ -1,6 +1,7 @@
 #pragma once
 #include "observer.hpp"
 #include "lifecycle_gate.hpp"
+#include <bit>
 
 // The send callback is synchronous. Never retain samples, allocate, log,
 // call natives, or wait for a lock on the mixer thread.

@@ -739,6 +739,17 @@ static void scannerMath(){
     std::fill_n(x,256,.5f);
     assert(v.send(x,2,a,a)&&v.send(x,2,b,b)&&v.power()==.25f);
     assert(!v.send(nullptr,2,a,b)&&!v.send(x,17,a,b));
+    v.clear();
+    float sparse[16]{};
+    sparse[15]=1;
+    assert(v.send(x,16,sparse,sparse)&&v.power()==.25f);
+    sparse[15]=0;sparse[7]=.5f;
+    assert(v.send(x,16,sparse,sparse)&&v.power()==.25f);
+    v.clear();
+    assert(v.send(x,16,sparse,sparse)&&v.power()==.0625f);
+    v.clear();
+    sparse[7]=0;sparse[15]=.5f;
+    assert(v.send(x,16,sparse,sparse)&&v.power()==.0625f);
     spatialGate::Meter agg;
     assert(agg.begin(7,1));agg.update(7,1,[&](auto& block){
         block.link(20,30,true);

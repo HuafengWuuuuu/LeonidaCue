@@ -14,7 +14,8 @@ struct Sum {
     alignas(32) float planes[16][256]{};
     U mask{};
     void clear(){
-        for(U i=0;i<16;i++)if(mask&(1u<<i))std::fill_n(planes[i],256,0.f);
+        for(U pending=mask;pending;pending&=pending-1)
+            std::fill_n(planes[std::countr_zero(pending)],256,0.f);
         mask=0;
     }
     bool send(const float* x,U n,const float* cur,const float* prev){
@@ -31,7 +32,8 @@ struct Sum {
     }
     float power()const{
         double best=0;
-        for(U i=0;i<16;i++)if(mask&(1u<<i)){
+        for(U pending=mask;pending;pending&=pending-1){
+            U i=std::countr_zero(pending);
             double v=0;
             for(float x:planes[i])v+=double(x)*x;
             if(!std::isfinite(v))return -1;
