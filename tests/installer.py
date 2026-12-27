@@ -213,6 +213,79 @@ static class SelfUpdateProbe {
     subprocess.run([str(probe)], check=True, cwd=root, timeout=30)
 
 
+def exercise_font_preview(root: Path, first: Path, replacement: Path) -> None:
+    source = root / "FontPreviewProbe.cs"
+    source.write_text(r"""
+using System;
+using System.Collections;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Windows.Forms;
+
+static class FontPreviewProbe {
+    const BindingFlags Instance=BindingFlags.Instance|BindingFlags.NonPublic;
+    static object Get(object obj,string name){return obj.GetType().GetField(name,Instance).GetValue(obj);}
+    static void Check(bool ok,string label){
+        if(!ok)throw new Exception(label);
+        Console.WriteLine("PASS installer font preview "+label);
+    }
+    static GraphicsPath Outline(object preview){return (GraphicsPath)Get(preview,"samplePath");}
+    static bool Equal(GraphicsPath a,GraphicsPath b){
+        return a.PathTypes.SequenceEqual(b.PathTypes)&&a.PathPoints.SequenceEqual(b.PathPoints);
+    }
+    [STAThread]
+    static void Main(string[] args){
+        string picked=Path.Combine(args[0],"picked.ttf");
+        File.Copy(args[1],picked);
+        using(var form=new InstallerForm()){
+            var target=new Runner(Path.GetDirectoryName(picked),"VISE",null,null);
+            typeof(InstallerForm).GetField("Target",Instance).SetValue(form,target);
+            typeof(InstallerForm).GetField("ready",Instance).SetValue(form,true);
+            var queue=typeof(InstallerForm).GetMethod("QueueFont",Instance);
+            var pending=(IList)typeof(InstallerForm).GetMethod("PendingFonts",Instance).Invoke(form,null);
+            var list=(ComboBox)Get(form,"fontList");
+            var status=(Label)Get(form,"status");
+            var preview=Get(form,"preview");
+            using(var defaultOutline=(GraphicsPath)Outline(preview).Clone()){
+                queue.Invoke(form,new object[]{picked});
+                Check(pending.Count==1&&Outline(preview).PointCount>0&&
+                      (string)Get(pending[0],"Digest")==Setup.Hash(picked),"first import prepares the selected outline");
+                using(var original=(GraphicsPath)Outline(preview).Clone()){
+                    queue.Invoke(form,new object[]{picked});
+                    Check(pending.Count==1&&Equal(original,Outline(preview))&&
+                          status.Text=="列表中已有相同内容的字体。","duplicate keeps the selected outline");
+                    File.Copy(args[2],picked,true);
+                    list.SelectedIndex=0;
+                    list.SelectedIndex=1;
+                    Check(!Equal(original,Outline(preview)),"reselection reads replacement at the same path");
+                }
+                File.WriteAllBytes(picked,new byte[0]);
+                list.SelectedIndex=0;
+                list.SelectedIndex=1;
+                Check(Equal(defaultOutline,Outline(preview)),"empty input shows the default outline");
+                queue.Invoke(form,new object[]{picked});
+                Check(pending.Count==1&&Equal(defaultOutline,Outline(preview)),"invalid import leaves selection intact");
+            }
+        }
+    }
+}
+""", encoding="utf-8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    repo = Path(__file__).resolve().parents[1]
+    probe = root / "FontPreviewProbe.exe"
+    subprocess.run([str(compiler), "/nologo", "/platform:x64", "/codepage:65001",
+                    "/main:FontPreviewProbe", "/r:System.Web.Extensions.dll",
+                    "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
+                    f"/resource:{repo / 'runtime/diagnostic.luau'},file1",
+                    f"/resource:{repo / 'third_party/fonts/NotoSansSC-Regular.otf'},file9",
+                    f"/out:{probe}", str(source), *map(str, sorted((repo / "installer").glob("*.cs")))],
+                   check=True, cwd=root)
+    subprocess.run([str(probe), str(root), str(first), str(replacement)],
+                   check=True, cwd=root, timeout=30)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runner", required=True, type=Path)
@@ -224,11 +297,13 @@ def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="installer-test-", dir=args.build_dir))
     target = root / "VISE fixture"
 
-    def invoke(expected: int, action: str, target_path: Path = target, *, key: str | None = None) -> str:
+    def invoke(expected: int, action: str, target_path: Path = target, *,
+               key: str | None = None, fonts: tuple[Path, ...] = ()) -> str:
         environment = dict(os.environ)
         environment["LEONIDA_CUE_OFFLINE"] = "1"
         result = subprocess.run(
-            [str(exe), "--target", str(target_path), action, *(["--hotkey", key] if key is not None else [])],
+            [str(exe), "--target", str(target_path), action, *(["--hotkey", key] if key is not None else []),
+             *(arg for font in fonts for arg in ("--font", str(font)))],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
         )
         output = result.stdout.decode("utf-8", errors="replace")
@@ -359,6 +434,48 @@ def main() -> None:
         output = invoke(1, "--verify", invalid)
         check("VISE" in output or "未找到" in output,
               "invalid VISE core rejected", output)
+
+        windows_fonts = Path(os.environ["WINDIR"]) / "Fonts"
+        font_a, font_b, font_collection = (
+            source_fonts / fixture if (source_fonts / fixture).is_file() else windows_fonts / fallback
+            for fixture, fallback in (
+                ("MiSans.ttf", "arial.ttf"),
+                ("ChillRoundGothic-Regular.ttf", "times.ttf"),
+                ("MicrosoftYaHeiUI.ttf", "cambria.ttc"),
+            )
+        )
+        exercise_font_preview(root, font_a, font_b)
+        picked = root / "picked.ttf"
+        shutil.copy2(font_a, picked)
+        custom = minimal / "plugins/LeonidaCue/fonts"
+        first = custom / "Custom1.ttf"
+        second = custom / "Custom2.ttf"
+        output = invoke(0, "--verify", minimal, fonts=(picked, picked))
+        check("New plugins/LeonidaCue/fonts/Custom1.ttf" in output and
+              "Custom2.ttf" not in output and not first.exists(),
+              "font verify deduplicates a repeated source without writing", output)
+        collection = root / "collection.ttc"
+        shutil.copy2(font_collection, collection)
+        output = invoke(0, "--verify", minimal, fonts=(collection,))
+        check("New plugins/LeonidaCue/fonts/Custom1.ttf" in output and not first.exists(),
+              "font verify accepts a TrueType collection", output)
+        shutil.copy2(font_b, picked)
+        output = invoke(0, "--install", minimal, fonts=(picked, picked))
+        check(first.read_bytes() == picked.read_bytes() and not second.exists(),
+              "font install rereads and validates replacement at the verified path", output)
+        output = invoke(0, "--verify", minimal, fonts=(picked,))
+        check("Custom2.ttf" not in output, "installed content is deduplicated", output)
+        picked.write_bytes(b"\0" * 12)
+        output = invoke(1, "--install", minimal, fonts=(picked,))
+        check(first.read_bytes() == font_b.read_bytes() and
+              not second.exists(), "font install rejects a replaced invalid source", output)
+        old_font = first.read_bytes()
+        first.write_bytes(b"external edit")
+        output = invoke(1, "--rollback", minimal)
+        check(first.read_bytes() == b"external edit", "font rollback refuses an outside edit", output)
+        first.write_bytes(old_font)
+        output = invoke(0, "--rollback", minimal)
+        check(not first.exists() and not second.exists(), "font rollback removes only staged additions", output)
 
         exercise_recovery(target, invoke, check)
 

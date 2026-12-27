@@ -419,7 +419,7 @@ internal sealed class InstallerForm:Form {
         }
         return pending;
     }
-    void RefreshFonts(FontItem selected=null){
+    void RefreshFonts(FontItem selected=null,FontPreview prepared=null){
         bindingFonts=true;
         try{
             fontList.Items.Clear();
@@ -431,7 +431,7 @@ internal sealed class InstallerForm:Form {
             int index=selected==null?-1:fontList.Items.IndexOf(selected);
             fontList.SelectedIndex=Math.Max(0,index);
         }finally{bindingFonts=false;}
-        ShowFont();
+        ShowFont(prepared);
     }
     void EnableFonts(){
         var item=fontList.SelectedItem as FontItem;
@@ -451,10 +451,10 @@ internal sealed class InstallerForm:Form {
             TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
         e.DrawFocusRectangle();
     }
-    void ShowFont(){
+    void ShowFont(FontPreview prepared=null){
         var item=fontList.SelectedItem as FontItem;
         string path=item==null?null:item.Path;
-        bool loaded=preview.LoadFont(path);
+        bool loaded=preview.LoadFont(path,prepared);
         string detail=item==null?"":item.Label;
         if(path!=null)detail+="\n"+path;
         if(!loaded)detail+="\n字体无法预览，已改用默认字体。";
@@ -479,20 +479,20 @@ internal sealed class InstallerForm:Form {
         if(!CanQueueFont())return;
         var pending=PendingFonts();
         try{
-            string extension=Path.GetExtension(path);
-            using(var validation=new FontPreview()){
-                if((!Same(extension,".ttf")&&!Same(extension,".ttc"))||!validation.TryLoad(path))
+            using(var prepared=new FontPreview()){
+                byte[] bytes=null;
+                if(!Setup.IsCustomFontPath(path)||!prepared.TryLoad(path,out bytes))
                     throw new IOException("请选择有效的 TTF 或 TTC 字体，每款不超过 24 MiB。");
+                string digest=Setup.FontDigest(bytes);
+                if(pending.Any(item=>item.Digest==digest)||installedFonts.Any(item=>Setup.CustomFontHash(item.Path)==digest)){
+                    Note("列表中已有相同内容的字体。",Yellow);
+                    return;
+                }
+                var added=new FontItem(path,"待写入 · "+Path.GetFileName(path),digest);
+                pending.Add(added);
+                Note("点击「"+go.Text+"」后写入所选字体。");
+                RefreshFonts(added,prepared);
             }
-            string digest=Setup.Hash(path);
-            if(pending.Any(item=>item.Digest==digest)||installedFonts.Any(item=>Setup.CustomFontHash(item.Path)==digest)){
-                Note("列表中已有相同内容的字体。",Yellow);
-                return;
-            }
-            var added=new FontItem(path,"待写入 · "+Path.GetFileName(path),digest);
-            pending.Add(added);
-            Note("点击「"+go.Text+"」后写入所选字体。");
-            RefreshFonts(added);
         }catch(IOException e){Note(e.Message,true);}
          catch(UnauthorizedAccessException e){Note(e.Message,true);}
     }
@@ -691,16 +691,27 @@ internal sealed class InstallerForm:Form {
         RectangleF sampleBounds;
         IntPtr memory;
 
-        internal bool LoadFont(string path){
+        internal bool LoadFont(string path,FontPreview prepared){
             ReleaseFont();
-            bool loaded=TryLoad(path);
-            if(!loaded&&path!=null)TryLoad(null);
+            byte[] unused;
+            bool loaded=prepared!=null||TryLoad(path,out unused);
+            if(prepared!=null)TakePreview(prepared);
+            if(!loaded&&path!=null)TryLoad(null,out unused);
             if(sampleFont==null){
                 sampleFont=new Font("Microsoft YaHei UI",10.5f);
                 BuildOutline(sampleFont.FontFamily);
             }
             Invalidate();
             return loaded;
+        }
+        void TakePreview(FontPreview prepared){
+            // Keep the prepared collection and its memory buffer alive together.
+            collection=prepared.collection;prepared.collection=null;
+            sampleFamily=prepared.sampleFamily;prepared.sampleFamily=null;
+            sampleFont=prepared.sampleFont;prepared.sampleFont=null;
+            samplePath=prepared.samplePath;prepared.samplePath=null;
+            sampleBounds=prepared.sampleBounds;
+            memory=prepared.memory;prepared.memory=IntPtr.Zero;
         }
         void BuildOutline(FontFamily family){
             // Build the glyph outlines while the selected private family is alive.
@@ -713,30 +724,29 @@ internal sealed class InstallerForm:Form {
             }
             sampleBounds=samplePath.GetBounds();
         }
-        internal bool TryLoad(string path){
+        internal bool TryLoad(string path,out byte[] bytes){
+            bytes=null;
             try{
                 if(path!=null)Setup.Safe(path);
-                int length;
                 using(var input=path==null?Assembly.GetExecutingAssembly().GetManifestResourceStream("file9"):File.OpenRead(path)){
                     if(input==null||input.Length<12||input.Length>MaxFontBytes)return false;
-                    length=(int)input.Length;
-                    var bytes=new byte[length];
+                    bytes=new byte[(int)input.Length];
                     int offset=0;
                     while(offset<bytes.Length){
                         int read=input.Read(bytes,offset,bytes.Length-offset);
                         if(read==0)return false;
                         offset+=read;
                     }
-                    // An sfnt header identifies TrueType, OpenType or a font collection.
-                    uint signature=((uint)bytes[0]<<24)|((uint)bytes[1]<<16)|((uint)bytes[2]<<8)|bytes[3];
-                    if(signature!=0x00010000&&signature!=0x4F54544F&&signature!=0x74746366&&
-                       signature!=0x74727565&&signature!=0x74797031)return false;
-                    // GDI+ uses this buffer for the lifetime of the private collection.
-                    memory=Marshal.AllocHGlobal(bytes.Length);
-                    Marshal.Copy(bytes,0,memory,bytes.Length);
                 }
+                // An sfnt header identifies TrueType, OpenType or a font collection.
+                uint signature=((uint)bytes[0]<<24)|((uint)bytes[1]<<16)|((uint)bytes[2]<<8)|bytes[3];
+                if(signature!=0x00010000&&signature!=0x4F54544F&&signature!=0x74746366&&
+                   signature!=0x74727565&&signature!=0x74797031)return false;
+                // GDI+ uses this buffer for the lifetime of the private collection.
+                memory=Marshal.AllocHGlobal(bytes.Length);
+                Marshal.Copy(bytes,0,memory,bytes.Length);
                 collection=new PrivateFontCollection();
-                collection.AddMemoryFont(memory,length);
+                collection.AddMemoryFont(memory,bytes.Length);
                 var families=collection.Families;
                 try{
                     foreach(var family in families){

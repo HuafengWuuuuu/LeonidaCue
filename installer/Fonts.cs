@@ -15,13 +15,18 @@ internal static partial class Setup {
 
     internal static string CustomFontHash(string path){return Snapshot(path);}
 
+    internal static bool IsCustomFontPath(string path){
+        string ext=Path.GetExtension(path);
+        return String.Equals(ext,".ttf",StringComparison.OrdinalIgnoreCase)||
+               String.Equals(ext,".ttc",StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string FontDigest(byte[] bytes){return Digest(bytes);}
+
     static bool ValidFontFile(string path){
         try{
             var file=new FileInfo(path);
-            if(!file.Exists||file.Length<12||file.Length>24*1024*1024)return false;
-            string ext=Path.GetExtension(path);
-            if(!String.Equals(ext,".ttf",StringComparison.OrdinalIgnoreCase)&&
-               !String.Equals(ext,".ttc",StringComparison.OrdinalIgnoreCase))return false;
+            if(!file.Exists||file.Length<12||file.Length>24*1024*1024||!IsCustomFontPath(path))return false;
             using(var collection=new PrivateFontCollection()){
                 collection.AddFontFile(path);
                 return collection.Families.Length>0;
