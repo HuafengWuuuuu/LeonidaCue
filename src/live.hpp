@@ -189,7 +189,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             saved.clock=s.clock;saved.station=s.station;saved.control=s.control;
             saved.routeChannel=s.routeChannel;saved.resumeSpeaker=speaker;
             saved.resumePending=true;saved.resumeGameAt=s.resumePending?s.resumeGameAt:lastGameScan;
-            saved.resumeHud=(s.resumePending&&s.resumeHud)||
+            saved.resumeHud=s.resumeHud||
                 (ui&&s.ticket.line.token&&ui->display.visible(s.ticket.line.token));
             saved.cueStyle=s.cueStyle;saved.cueTrackEnd=s.cueTrackEnd;
             saved.ticket.line=std::move(s.ticket.line);
@@ -219,6 +219,11 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     }
     void observe(U j,const Frame& f,bool layered,U control,Radio r,std::vector<Ticket*>& options,U routeChannel=NA){
         auto& s=states[j];auto& old=s.prev;
+        // The renderer can expire a HUD row while script callbacks are absent.
+        // Keep an acknowledgment with this ticket before that can happen.
+        if(ui&&!s.resumeHud&&s.ticket.line.token&&s.ticket.deadline&&
+           f.ms<s.ticket.deadline&&ui->display.visible(s.ticket.line.token))
+            s.resumeHud=true;
         auto previous=s.clock;
         bool resuming=s.resumePending;
         bool sameAsset=s.last&&f.id==old.id&&f.channels==old.channels;

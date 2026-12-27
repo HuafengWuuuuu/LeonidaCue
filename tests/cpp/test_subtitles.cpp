@@ -158,6 +158,10 @@ static void traceWriter(){
 struct FakeUI {
     using Ticket=NativeDialogue::Ticket;
     static void lyrics(B* mem);
+    static void expireHud(CaptionDisplay& display,P now){
+        assert(display.pending.size()==1&&display.pending.front().until<=now);
+        display.updatePainted({}, {}, now, false, 0);
+    }
     struct NativeFixture {
         B* image=static_cast<B*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
         alignas(16) B manager[0x1000]{}, replacement[0x1000]{}, table[0x710]{};
@@ -201,6 +205,9 @@ struct FakeUI {
         t.line.kind=kind;t.line.token=token;t.line.cue=U(token);
         t.line.id=t.line.text=t.line.plain=text;t.line.end=1000;
         return t;
+    }
+    static void bindHud(NativeDialogue& ui,const NativeFixture& fixture){
+        ui.native_.base_=fixture.base();
     }
     static void nativePreviewIdentity(){
         NativeFixture fixture;
@@ -2322,7 +2329,7 @@ static void checkPauseCallbacks(){
 }
 
 static void checkResumeStation(){
-    for(U scenario=0;scenario<9;++scenario){
+    for(U scenario=0;scenario<11;++scenario){
         Live live;
         assert(live.catalog.open("build/catalog.bin"));
         Frame f{};
@@ -2335,7 +2342,7 @@ static void checkResumeStation(){
             f.id.stream=190744320;f.id.length=25256810;
             radio.track=3905124391u;radio.duration=263091;
         }
-        if(scenario==8){
+        if(scenario>=8){
             live.ui=std::make_unique<NativeDialogue>(nullptr);
             live.ui->display.anchors[3].custom=true;
             live.ui->display.anchors[3].rolling=true;
@@ -2358,15 +2365,35 @@ static void checkResumeStation(){
             options.front()->deadline=10070;
         }
         live.lastActiveScan=1040;
+        P resumedAt=10000;
+        U resumedPosition=start+80;
+        if(scenario>=9){
+            auto& display=live.ui->display;
+            options.front()->deadline=1790;
+            if(scenario==9){
+                display.publish({{token,1790,3,"hud"}},1040);
+                assert(display.visible(token));
+            }
+            live.playback.update(ped,2,60);
+            observe(1080,start+80);
+            assert(options.size()==1&&options.front()->line.token==token);
+            live.lastGameScan=live.playback.elapsed();
+            live.lastActiveScan=1080;
+            resumedAt=3369;
+            resumedPosition=start+114;
+            if(scenario==9)FakeUI::expireHud(display,resumedAt);
+            assert(!display.visible(token));
+        }
         live.suspendSources(false);
-        live.playback.update(ped,2,60);
+        if(scenario>=9)live.playback.update(ped,3,94);
+        else live.playback.update(ped,2,60);
         U lookups=live.resumeLookups,resolves=live.resumeResolves;
         if(scenario==1)++radio.track;
         if(scenario==2)++radio.station;
         if(scenario==3)++radio.asset;
         if(scenario==4)++f.id.resource;
-        observe(10000,scenario==5?90000:scenario==7?28000:start+80);
-        if(scenario==0||scenario==8){
+        observe(resumedAt,scenario==5?90000:scenario==7?28000:resumedPosition);
+        if(scenario==0||scenario>=8){
             assert(options.size()==1&&options.front()->line.token==token);
             assert(options.front()->line.position>position);
         }else if(scenario==6){
@@ -2388,8 +2415,117 @@ static void checkResumeStation(){
             assert(options.size()==1&&options.front()->line.token==token&&
                    !options.front()->deadline&&!options.front()->done);
         }
+        if(scenario>=9){
+            assert(options.front()->done==(scenario==10));
+            assert(options.front()->deadline==(scenario==9?0:1790));
+            FakeUI::NativeFixture fixture;
+            fixture.show({});
+            FakeUI::bindHud(*live.ui,fixture);
+            live.trace.now=resumedAt;
+            live.ui->setPaused(false);
+            live.ui->tick(options,live.trace,true);
+            assert(live.ui->display.visible(token)==(scenario==9));
+            std::cout<<"HUD gap 2289 ms, game +34 ms, previously painted "<<(scenario==9)
+                     <<", token "<<token<<", visible "<<live.ui->display.visible(token)
+                     <<", matched without lookup or resolve\n";
+            observe(resumedAt+40,resumedPosition+40);
+            assert(options.size()==1&&options.front()->line.token==token&&
+                   options.front()->done==(scenario==10));
+            live.trace.now=resumedAt+40;
+            live.ui->tick(options,live.trace,true);
+            assert(live.ui->display.visible(token)==(scenario==9));
+        }
     }
     std::cout<<"PASS station resume, retune, same-station track change, reused resource, next cue, seek and loop\n";
+}
+static void checkNpcPause(Frame f,Frame other){
+    const P base=P(VirtualAlloc(nullptr,0xac00000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    assert(base);
+    const P pool=base+0x10000,entity=base+0x20000,flags=base+0x30000,table=base+0x40000;
+    const P desc=base+0x50000,items=base+0x60000,vt=base+0x70000,store=base+0x80000;
+    const P sounds=base+0x90000,voice=base+0xa0000,node=base+0xb0000,obj=base+0xc0000;
+    const P manager=base+0xe0000;
+    auto put=[](P p,U offset,auto v){memcpy(reinterpret_cast<void*>(p+offset),&v,sizeof v);};
+    put(base,0x9dc5c30,manager);put(base,0xabb6918,pool);put(pool,0,entity);
+    put(pool,8,0x200u);put(pool,0x28,flags);put(pool,0x30,1u);
+    put(base,0xabbeecc,32u);put(base,0xabbeed8,table);put(base,0xabbeee8,desc);
+    put(desc,0x90,items);put(desc,0x98,P(256));put(vt,0x160,base+0x504c120);
+    put(base,0x758fc30,store);put(store,0,store+0x1000);put(store,8,8u);
+    put(store,0x28,store+0x2000);put(store,0x30,1u);
+    put(base,0xab73aa0,sounds);put(base,0xab73a88,0x200u);put(sounds,0x8ab8,voice);
+    put(base,0x9af29f8,Pool{node,2,0x200});
+    put(entity,0x9c,0x60000u);put(entity,0x70,spatial::Packed{{2,0,0},1,0});
+    put(table,18,H(0));put(items,0x60,obj);put(obj,0,vt);
+    put(obj,0x148,obj+0x200);put(obj,0x150,H(1));put(obj,0x176,B(8));
+    put(obj,0x200,0xe41402cau);put(store,0x2000,1u);
+    put(store,0x1000,obj+0x300);put(obj,0x378,obj+0x400);
+    put(obj,0x380,H(1));put(obj,0x400,obj+0x500);
+    put(obj,0x7ac,B(2));put(obj,0x6c8,obj+0x900);
+    put(obj,0xac8,P(100));put(sounds,0x6208,100u);
+    put(voice,0x18,obj+0x1000);put(obj,0x1000,B(4));put(voice,0x126,H(0));
+    f.id.node=node;f.id.decoder=42;f.id.clip=43;
+    const U bankOrd=U(f.id.bank)|(U(f.id.ord)<<16);
+    put(voice,0x108,bankOrd);put(node,0x68,bankOrd);
+    put(node,0x60,f.id.decoder);put(node,0x70,f.id.clip);
+    put(manager,0x14d8,3u);
+    put(manager,0x1540,0x40000u);put(manager,0x154c,0x1ffffu);put(manager,0x1558,0x1ffffu);
+    for(U scenario=0;scenario<3;++scenario){
+        put(flags,0,0x40001u);
+        put(manager,0x1540,0x40000u);
+        Live live;live.base=base;live.sessionGeneration=11;
+        assert(live.catalog.open("build/catalog.bin"));
+        auto npc=f,police=other;
+        npc.id.capacity=police.id.capacity=65536;
+        npc.sample=9600;npc.total=npc.sample;
+        police.sample=8000;police.total=police.sample;
+        std::vector<Live::Ticket*> options;
+        auto observe=[&](P now){
+            options.clear();
+            for(auto* source:{&npc,&police}){
+                source->ms=now;source->sample+=128;source->total+=128;source->head+=256;
+            }
+            live.observe(0,npc,false,1,{},options);
+            live.observe(1,police,false,1,{},options);
+        };
+        const Handle ped{7,9};
+        live.playback.update(ped,1,20);
+        observe(1000);observe(1040);
+        assert(options.size()==2);
+        auto read=[](P p,auto& value){return live_pool::read(p,value);};
+        spatial::Snapshot<decltype(read)> snapshot{base,read,{0,0,0}};
+        snapshot.scan();
+        const auto match=snapshot.match(0,f.id);
+        assert(match.person==0x40000u&&match.personal!=NA);
+        auto& source=live.states.at(0);
+        Live::setLocation(source.ticket,capture::LocationSnapshot{1040,match.person,match.personal});
+        const P oldNpc=source.ticket.line.token,oldPolice=live.states.at(1).ticket.line.token;
+        level::Batch audible;
+        audible.add(.1f,1,1040);
+        source.volume.allow(oldNpc,1040,audible,Live::defaults[1]);
+        assert(source.volume.known&&source.volume.visible);
+        live.lastActiveScan=1040;
+        live.suspendSources(false);
+        if(scenario)put(flags,0,scenario==1?0u:0x60001u);
+        if(scenario==2){
+            put(manager,0x1540,0x60000u);
+            spatial::Snapshot<decltype(read)> replacement{base,read,{0,0,0}};
+            replacement.scan();
+            assert(replacement.match(0,f.id).person==0x60000u);
+        }
+        live.playback.update(ped,2,60);
+        const auto lookups=live.resumeLookups,resolves=live.resumeResolves;
+        observe(3329);
+        assert(live.states.at(1).ticket.line.token==oldPolice);
+        assert(live.resumeLookups==lookups&&live.resumeResolves==resolves);
+        assert(options.size()==(scenario?1:2));
+        auto& resumed=live.states.at(0);
+        assert(resumed.ticket.line.token==(scenario?0:oldNpc));
+        assert(!resumed.ticket.observation.location()&&!resumed.volume.known&&!resumed.volume.visible);
+        if(!scenario)assert(resumed.observationToken()!=oldNpc);
+        std::cout<<"NPC pause case "<<scenario<<" token "<<oldNpc<<" -> "<<resumed.ticket.line.token
+                 <<", stable police "<<oldPolice<<", no old location or volume\n";
+    }
+    assert(VirtualFree(reinterpret_cast<void*>(base),0,MEM_RELEASE));
 }
 static void worldReplay(Live& live,const char* file){
     std::ifstream in(file);assert(in);
@@ -2625,6 +2761,7 @@ int main(int argc,char** argv){
     checkPlaybackResume(police);
     checkPauseCallbacks();
     checkResumeStation();
+    checkNpcPause(npc,police);
     FakeUI::resumedNotification();
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);
     std::vector<NativeDialogue::Ticket*> opts;
