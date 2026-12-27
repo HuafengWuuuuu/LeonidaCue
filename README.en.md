@@ -25,10 +25,10 @@ The four categories are filtered independently and can appear together.
 
 ### 1. VISE prerequisite
 
-- **Hosted launchers** (VODKA, LMB 0.8.x, and others) require **VISE 0.7.1 or later**. Version 1.0.1 or later is recommended.
+- **Hosted launchers** (VODKA, LMB 0.8.x, and others) require **VISE 0.7.1 or later**. Version 1.1.0 or later is recommended.
   - **Tested on device** — Native subtitles, native notifications, and custom layout all work on VODKA and LMB 0.8.1.
   - **Not exhaustively tested** — Other Hosted launchers, including earlier LMB 0.6.x/0.7.x, Bogdy, and ReVictory, have yet to be individually verified.
-- **Native launchers** (LMB 0.9.x, Darner Native, Hustler, CoinTosser, and others) require **VISE 1.0.0 or later**. Version 1.0.1 or later is recommended. Older VISE versions cannot recognize Native images with extended PE sections.
+- **Native launchers** (LMB 0.9.x, Darner Native, Hustler, CoinTosser, and others) require **VISE 1.1.0 or later**. Older VISE versions cannot recognize Native images with extended PE sections.
   - **Tested on device**
     - **Darner Native** (`v2026.12.25.01` + VISE 1.0.1) supports native subtitles, native notifications, and custom layout.
     - **LMB 0.9.1** (+ VISE 1.0.1) supports native subtitles and custom layout. An upstream compatibility limitation makes native notification mode temporarily unavailable pending an upstream update.

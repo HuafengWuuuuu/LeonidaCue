@@ -25,10 +25,10 @@
 
 ### 1. VISE 前置
 
-- **Hosted 启动器**（VODKA、LMB 0.8.x 等）需要 **VISE 0.7.1 或更新版本**，推荐 1.0.1 或更新版本。
+- **Hosted 启动器**（VODKA、LMB 0.8.x 等）需要 **VISE 0.7.1 或更新版本**，推荐 1.1.0 或更新版本。
   - **已实机测试**：VODKA、LMB 0.8.1 的原生字幕、原生通知和自定义布局均正常。
   - **未详细测试**：早期 LMB 0.6.x/0.7.x、Bogdy、ReVictory 等其他 Hosted 启动器尚未逐一完整验证。
-- **Native 启动器**（LMB 0.9.x、Darner Native、Hustler、CoinTosser 等）必须使用 **VISE 1.0.0 或更新版本**，推荐 1.0.1 或更新版本。旧版 VISE 无法识别 Native 扩展节区镜像。
+- **Native 启动器**（LMB 0.9.x、Darner Native、Hustler、CoinTosser 等）必须使用 **VISE 1.1.0 或更新版本**。旧版 VISE 无法识别 Native 扩展节区镜像。
   - **已实机测试**：
     - **Darner Native**（`v2026.12.25.01` + VISE 1.0.1）的原生字幕、原生通知和自定义布局均正常。
     - **LMB 0.9.1**（+ VISE 1.0.1）的原生字幕和自定义布局正常。原生通知模式受上游兼容限制暂不可用，需等待上游适配更新。

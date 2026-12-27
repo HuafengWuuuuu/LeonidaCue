@@ -1,12 +1,12 @@
-Leonida Cue 0.8.71 · 手动安装说明
+Leonida Cue 0.8.72 · 手动安装说明
 
 Hosted 启动器需要 VISE 0.7.1 或更新版本。VODKA 和 LMB 0.8.1 已实机验证三种
 显示模式，其余 Hosted 启动器尚未逐一详测。
-Native 启动器必须使用 VISE 1.0.0 或更新版本。旧版 VISE 无法识别 Native 扩展节区
+Native 启动器必须使用 VISE 1.1.0 或更新版本。旧版 VISE 无法识别 Native 扩展节区
 镜像。使用 VISE 1.0.1 实机验证时，Darner Native v2026.12.25.01 的三种显示模式
 均正常。LMB 0.9.1 的原生字幕和自定义布局正常，原生通知受上游限制暂不可用，需等
 上游更新。CoinTosser、LarpSandwich Native、Coroq / Kelvaroq 等尚未逐一详测。
-两类启动器均推荐 VISE 1.0.1 或更新版本，并需安装 Luau 插件。
+两类启动器均推荐 VISE 1.1.0 或更新版本，并需安装 Luau 插件。
 安装前先退出游戏和启动器。请在资源管理器中打开「查看 → 显示 → 文件扩展名」，
 避免把配置保存为 .ini.txt 或者把字体命名为 Custom1.ttf.ttf。
 
