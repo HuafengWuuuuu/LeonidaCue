@@ -72,6 +72,10 @@ public:
         std::lock_guard guard(lock);
         return std::find(painted.begin(),painted.end(),token)!=painted.end();
     }
+    bool headVisible(uint64_t token)const{
+        std::lock_guard guard(lock);
+        return token&&std::find(paintedHeads.begin(),paintedHeads.end(),token)!=paintedHeads.end();
+    }
     void ensureConfigured(const std::filesystem::path& file){
         if(path!=file)configure(file);
     }
@@ -180,7 +184,12 @@ public:
 #ifdef LC_TEST
         if(!connected()){
             painted.clear();for(auto& row:current)painted.push_back(row.token);
-            for(auto& row:pendingOverhead)painted.push_back(row.row.token);
+            paintedHeads={};
+            for(size_t i=0;i<pendingOverhead.size();++i){
+                const auto token=pendingOverhead[i].row.token;
+                painted.push_back(token);
+                if(i<paintedHeads.size())paintedHeads[i]=token;
+            }
         }
 #endif
     }
@@ -252,6 +261,7 @@ private:
     std::vector<caption::OverheadRow> pendingOverhead;
     mutable std::mutex lock;
     std::vector<uint64_t> painted;
+    std::array<uint64_t,lc::overhead::slotLimit> paintedHeads{};
     struct Transition {const char* event;uint64_t token,ms;unsigned kind;};
     std::vector<Transition> changes;
     bool tracking{};
@@ -310,9 +320,13 @@ private:
     void replaceOverhead(std::vector<caption::OverheadRow> rows){
         for(const auto& old:pendingOverhead){
             const auto token=old.row.token;
-            if(std::none_of(rows.begin(),rows.end(),[&](const auto& r){return r.row.token==token;})&&
-               std::none_of(current.begin(),current.end(),[&](const auto& r){return r.token==token;}))
-                std::erase(painted,token);
+            if(std::none_of(rows.begin(),rows.end(),[&](const auto& r){
+                return r.row.token==token&&r.slot.generation==old.slot.generation;
+            })){
+                std::replace(paintedHeads.begin(),paintedHeads.end(),token,uint64_t{});
+                if(std::none_of(current.begin(),current.end(),[&](const auto& r){return r.token==token;}))
+                    std::erase(painted,token);
+            }
         }
         pendingOverhead=std::move(rows);
         ++overheadRevision;
@@ -422,7 +436,7 @@ private:
             emptyFrame=pending.empty()&&overheadRows.empty()&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
             if(emptyFrame){
-                panel.clearGeometry();updatePainted({},rows,now,false,0);
+                panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
                 // A retrying panel is only temporarily hidden.
                 if(panel.hidden())hudIdle=true;
             }
@@ -555,8 +569,17 @@ private:
         }
         std::lock_guard guard(lock);
         // A script clear or replacement may have arrived during host drawing.
-        if(pendingOverheadRevision!=overheadRevision)overheadRows.clear();
-        if(!overheadRows.empty())for(auto token:shownOverhead)if(token)shown.push_back(token);
+        if(pendingOverheadRevision!=overheadRevision){
+            std::erase_if(overheadRows,[&](const auto& drawn){
+                return std::none_of(pendingOverhead.begin(),pendingOverhead.end(),[&](const auto& pending){
+                    return pending.row.token==drawn.row.token&&pending.slot.generation==drawn.slot.generation;
+                });
+            });
+            for(auto& token:shownOverhead)if(token&&std::none_of(overheadRows.begin(),overheadRows.end(),
+                [&](const auto& drawn){return drawn.row.token==token;}))token=0;
+        }
+        paintedHeads=shownOverhead;
+        for(auto token:shownOverhead)if(token)shown.push_back(token);
         updatePainted(std::move(shown),rows,now,focus>=0,faults,overheadRows);
         panel.completeFrame(preview.generation,std::move(geometry),panelOk,model.page);
     }

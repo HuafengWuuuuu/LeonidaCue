@@ -108,14 +108,22 @@ inline std::optional<Box> overheadBox(float x,float y,float w,float h,float vw,f
     if(x<0||x>vw||y<0||y>vh||w>vw-2*inset||h>vh-2*inset)return {};
     const float left=std::round(std::clamp(x-w/2,inset,vw-w-inset));
     const float top=std::round(std::clamp(y-h-gap,inset,vh-h-inset));
-    const float dx=std::round(std::min(w+gap,96.f)),dy=std::round(std::min(h+gap,64.f));
+    const float dx=std::round(std::max(std::min(w+gap,160.f),96.f));
+    const float dy=std::round(std::max(h+gap,64.f));
     const Box reticle{vw*.45f,vh*.44f,vw*.10f,vh*.12f};
     const Box bottom{0,vh*.86f,vw,vh*.14f};
     std::optional<Box> result;
     float best=std::numeric_limits<float>::infinity();
-    for(float yy:{top,top-dy,top+dy,top-2*dy,std::floor(reticle.y-h-gap),
-                  std::ceil(reticle.y+reticle.h+gap),std::floor(bottom.y-h-gap)})
-    for(float xx:{left,left-dx,left+dx,std::floor(reticle.x-w-gap),std::ceil(reticle.x+reticle.w+gap)}){
+    std::vector<float> xs{left,left-dx,left+dx,std::floor(reticle.x-w-gap),std::ceil(reticle.x+reticle.w+gap)};
+    std::vector<float> ys{top,top-dy,top+dy,top-2*dy,std::floor(reticle.y-h-gap),
+                          std::ceil(reticle.y+reticle.h+gap),std::floor(bottom.y-h-gap)};
+    for(const auto& other:occupied){
+        xs.push_back(std::floor(other.x-w-gap));
+        xs.push_back(std::ceil(other.x+other.w+gap));
+        ys.push_back(std::floor(other.y-h-gap));
+        ys.push_back(std::ceil(other.y+other.h+gap));
+    }
+    for(float yy:ys)for(float xx:xs){
         const Box box{xx,yy,w,h};
         if(box.x<inset||box.y<inset||box.x+w>vw-inset||box.y+h>vh-inset)continue;
         const float ox=xx-left,oy=yy-top,cost=ox*ox+oy*oy;
@@ -747,7 +755,7 @@ struct Layer : Texture {
         const int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
         const int px=std::clamp(int(std::round(vh*a.overheadScale/4000.f)),12,108);
         const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
-        auto refresh=[&]{return upload(api,{line},px,limit,justify,vh/2,vh,vw/2,vw,a.type,false);};
+        auto refresh=[&]{return upload(api,{line},px,limit,justify,vh/2,vh,vw/2,vw,a.type,true);};
         if(!id||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||screen!=vh||viewport!=vw||
            !line.samePixels(cached.front())){
             if(!refresh()){clear(api);return false;}

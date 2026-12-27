@@ -1,4 +1,5 @@
 #pragma once
+#include "overhead.hpp"
 #include "live_radio.hpp"
 #include "level.hpp"
 #include "ped_position.hpp"
@@ -97,6 +98,8 @@ struct LiveSelection {
         U station{},control{};
         P overheadToken{};
         U overheadPool=NA;
+        P overheadVerified{},overheadReturned{};
+        bool overheadDetached{};
     };
     std::map<U,Source> states;
     // Police, pedestrians, radio programmes, lyrics. Reset and startup agree.
@@ -314,7 +317,7 @@ struct LiveSelection {
         trace.event(result.status,t.line,g.index,(key<<32)|result.distance);
     }
     void applyLevels(std::vector<Ticket*>& options,bool spatial,P previousScan,
-                     const std::vector<GroupLog>& groupLogs){
+                     const std::vector<GroupLog>& groupLogs,bool routeFirst=false){
         std::fill_n(levels,4,-121);
         measured=suppressed=unknown=0;
         for(auto t:options){
@@ -425,9 +428,9 @@ struct LiveSelection {
         }
         if(spatial){
             for(auto& g:groupLogs)reportGroup(g);
-            chooseParty(options);
+            if(!routeFirst)chooseParty(options);
         }else{pedVote={};listenerAt=0;}
-        chooseBroadcast(options);
+        if(!routeFirst)chooseBroadcast(options);
     }
     U programs{};
     P meterSerial{};
@@ -488,7 +491,7 @@ struct LiveSelection {
         }
         method="solo_unknown";return NA;
     }
-    void chooseParty(const std::vector<Ticket*>& options){
+    void chooseParty(const std::vector<Ticket*>& options,const overhead::Routing* routing=nullptr){
         struct Unit {
             P first{},group{};
             U cm=NA;
@@ -499,9 +502,13 @@ struct LiveSelection {
         std::vector<Member> members;
         std::vector<Unit> units;
         U prior=NA;
-        bool below=false;
+        bool below=false,routedTurn=routing&&pedVote.current&&routing->blocksBar(pedVote.current);
         for(auto& [j,s]:states){
             auto& t=s.ticket;
+            if(routing&&routing->blocksBar(t.line.token)){
+                routedTurn|=t.line.token==pedVote.current||(pedVote.group&&s.groupId==pedVote.group);
+                s.distant=false;continue;
+            }
             if(t.line.kind==1&&t.quiet&&!t.done&&s.groupId==pedVote.group&&grouped(s)&&
                std::find(options.begin(),options.end(),&t)!=options.end())below=true;
             if(!selectable(t,trace.now)||std::find(options.begin(),options.end(),&t)==options.end()){
@@ -527,6 +534,9 @@ struct LiveSelection {
             if(t.line.token==pedVote.current){prior=index;u.current=true;}
             members.push_back({&s,j,index});
         }
+        if(routedTurn&&prior==NA&&std::none_of(units.begin(),units.end(),[&](const auto& unit){
+            return pedVote.group&&unit.group==pedVote.group;
+        }))pedVote={};
         // Preserve a verified conversation through a short turn-taking pause.
         // Only a fresh roster can block a new line. Never synthesize speech
         // or renew the reservation from the roster itself.
@@ -603,7 +613,7 @@ struct LiveSelection {
         // A verified party wins new admissions. Otherwise fill spare rows only with
         // independent voices, without adding their powers to the primary vote.
         std::array<U,3> picks{best,NA,NA};
-        if(!units[best].group){
+        if(!routing&&!units[best].group){
             auto previous=[&](U i){
                 return !pedVote.group&&std::find(pedVote.overlap.begin(),pedVote.overlap.end(),
                     units[i].first)!=pedVote.overlap.end();
@@ -638,10 +648,33 @@ struct LiveSelection {
         pedVote.group=units[best].group;
         pedVote.overlap={};
         U n=0;
-        for(auto& m:members){
+        std::array<size_t,overhead::pedLimit> bar{};
+        size_t selected=0;
+        if(routing){
+            const size_t capacity=routing->barLimit();
+            std::vector<U> order;
+            for(U i=0;i<units.size();++i)if(i!=best)order.push_back(i);
+            std::sort(order.begin(),order.end(),[&](U a,U b){
+                return units[a].cm!=units[b].cm?units[a].cm<units[b].cm:louder(a,b);
+            });
+            order.insert(order.begin(),best);
+            for(U unit:order){
+                U seats=0;
+                for(size_t i=0;i<members.size()&&selected<capacity;++i){
+                    if(members[i].index!=unit)continue;
+                    bar[selected++]=i;
+                    if(units[unit].group&&++seats==3)break;
+                }
+                if(selected==capacity)break;
+            }
+        }
+        const auto barPicks=std::span(bar).first(selected);
+        for(size_t i=0;i<members.size();++i){
+            auto& m=members[i];
             auto& s=*m.s;
-            bool skip=std::find(picks.begin(),picks.end(),m.index)==picks.end();
-            if(!skip&&pedVote.group&&s.ticket.deadline>trace.now&&s.pedToken==s.ticket.line.token&&
+            bool skip=routing?std::find(barPicks.begin(),barPicks.end(),i)==barPicks.end():
+                std::find(picks.begin(),picks.end(),m.index)==picks.end();
+            if(!skip&&(!routing||m.index==best)&&pedVote.group&&s.ticket.deadline>trace.now&&s.pedToken==s.ticket.line.token&&
                s.pedAt&&trace.now-s.pedAt<=120&&s.volume.visible){
                 pedVote.slot=s.groupSlot;
                 pedVote.turnUntil=trace.now+level::releaseMs;

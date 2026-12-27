@@ -104,23 +104,31 @@ inline std::optional<Target> candidate(const LiveState& live,auto visible){
     return {};
 }
 
-inline std::optional<spatial::Point> world(P base,const Target& target,auto read){
+inline std::optional<spatial::Point> entityPosition(P base,U poolId,auto read,auto validate){
     spatial::Snapshot<decltype(read)> snap{base,read,{}};
     if(!read(base+0xabb6918,snap.pool)||!snap.pool||
        !read(snap.pool,snap.entities)||!snap.entities||
        !read(snap.pool+8,snap.stride)||snap.stride<0xa0||snap.stride>0x100000||
        !read(snap.pool+0x28,snap.flags)||!snap.flags||!read(snap.pool+0x30,snap.mask))return {};
     snap.ready=true;
-    const auto ped=snap.entity(target.poolId);
+    const auto ped=snap.entity(poolId);
     spatial::Packed pos{};
-    spatial::Member speaker{};
-    if(!snap.participant(ped,speaker)||speaker.id!=target.poolId||!read(ped+0x70,pos)||
-       !snap.playing(speaker,target.node,target.playback)||
+    if(!ped||!read(ped+0x70,pos)||!validate(snap,ped)||
        !snap.same(base+0xabb6918,snap.pool)||!snap.same(snap.pool,snap.entities)||
        !snap.same(snap.pool+8,snap.stride)||!snap.same(snap.pool+0x28,snap.flags)||
-       !snap.same(snap.pool+0x30,snap.mask)||snap.entity(target.poolId)!=ped)return {};
+       !snap.same(snap.pool+0x30,snap.mask)||snap.entity(poolId)!=ped)return {};
     const auto p=pos.world();
     return p.valid()?std::optional{p}:std::nullopt;
+}
+inline std::optional<spatial::Point> entityWorld(P base,U poolId,auto read){
+    return entityPosition(base,poolId,read,[](const auto&,P){return true;});
+}
+inline std::optional<spatial::Point> world(P base,const Target& target,auto read){
+    return entityPosition(base,target.poolId,read,[&](const auto& snap,P ped){
+        spatial::Member speaker{};
+        return snap.participant(ped,speaker)&&speaker.id==target.poolId&&
+               snap.playing(speaker,target.node,target.playback);
+    });
 }
 
 class Probe {

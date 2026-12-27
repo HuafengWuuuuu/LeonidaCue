@@ -2,6 +2,7 @@
 #include "display_panel.hpp"
 #include <cassert>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 using namespace lc;
@@ -2503,6 +2504,7 @@ int main(){
             std::vector<caption::Box>& boxes;
             std::vector<float> backdrops;
             CaptionDisplay* clearDuringDraw{};
+            std::function<void()> publishDuringDraw;
         } frameContext{display,api.draw,boxes};
         auto headApi=api;
         headApi.ctx=&frameContext;
@@ -2512,6 +2514,7 @@ int main(){
                 // Exclude transparent canvas padding when checking placement.
                 frame.boxes.push_back({x,y,w/layer->capacityW*layer->width,h/layer->capacityH*layer->height});
                 if(auto* display=std::exchange(frame.clearDuringDraw,nullptr))display->clearOverhead();
+                if(auto publish=std::exchange(frame.publishDuringDraw,{}))publish();
             }
             return frame.drawText(nullptr,id,x,y,w,h,r,g,b,alpha);
         };
@@ -2522,11 +2525,11 @@ int main(){
         configure(display);
         const auto now=CaptionDisplay::clockMs();
         constexpr float vw=1280,vh=720;
-        auto frame=[&]{
+        auto frame=[&](float width=1280.f,float height=720.f){
             boxes.clear();
             frameContext.backdrops.clear();
             vise_draw_api_v1 draw{};
-            draw.size=sizeof draw;draw.viewport_width=vw;draw.viewport_height=vh;draw.ctx=&frameContext;
+            draw.size=sizeof draw;draw.viewport_width=width;draw.viewport_height=height;draw.ctx=&frameContext;
             draw.draw_rect=[](void* ctx,float,float,float,float,float,float,float,float alpha,float){
                 static_cast<FrameContext*>(ctx)->backdrops.push_back(alpha);
             };
@@ -2576,6 +2579,30 @@ int main(){
         assert(boxes.size()==4&&created==rankedCreates&&uploads==rankedUploads);
         assert(!overheadBox(640,360,80,40,vw,vh,{{0,0,vw,vh}}));
         assert(!overheadBox(-1,360,80,40,vw,vh,{}));
+        {
+            std::vector<Box> occupied{{1050,1420,1750,330}};
+            for(unsigned person=0;person<4;++person){
+                const auto box=overheadBox(1900.f+person*24.f,1500.f,1200.f,290.f,3840.f,2160.f,occupied);
+                assert(box&&std::none_of(occupied.begin(),occupied.end(),[&](auto other){return overlap(*box,other);}));
+                occupied.push_back(*box);
+            }
+            auto heads=std::vector{nearest,middle,third,farthest};
+            for(size_t i=0;i<heads.size();++i){
+                heads[i].row.text+="\n双语字幕换行\nA second caption line";
+                heads[i].slot.sx=.49f+.01f*float(i);
+                heads[i].slot.sy=.67f;
+            }
+            display.publish({row(500)},now,nullptr,false,std::move(heads));
+            frame(3840.f,2160.f);
+            assert(boxes.size()==4&&display.visible(500));
+            const auto bar4k=display.geometry({}).captions[1];
+            for(size_t i=0;i<boxes.size();++i){
+                assert(!overlap(boxes[i],bar4k)&&boxes[i].y+boxes[i].h<=2160*.86f);
+                for(size_t j=0;j<i;++j)assert(!overlap(boxes[i],boxes[j]));
+            }
+            display.publish({row(500)},now,nullptr,false,{nearest,middle,third,farthest});
+            frame();
+        }
         display.preview(1);frame();
         assert(!display.visible(500)&&!display.visible(501)&&display.geometry({}).captions[1].w>0);
         display.preview(-1);frame();
@@ -2634,12 +2661,38 @@ int main(){
 
         publishHead();
         beforeDestroy=destroyed;
+        struct HeadJournal : cue::EventTap {
+            unsigned hides{};
+            void push(const char* name,const cue::Choice& c,U,P,P)override{
+                if(c.token==504&&std::string_view(name)=="hud_hide")++hides;
+            }
+        } headJournal;
+        cue::Trace headTrace;headTrace.tap=&headJournal;
+        display.drainHud(headTrace);
+        frame();
+        frameContext.publishDuringDraw=[&]{
+            nearest.slot.sx+=.01f;
+            ++nearest.slot.observedMs;
+            display.publish({},now,nullptr,false,{nearest});
+        };
+        frame();
+        display.drainHud(headTrace);
+        assert(!frameContext.publishDuringDraw&&display.visible(504)&&display.headVisible(504)&&!headJournal.hides);
         frameContext.clearDuringDraw=&display;
         frame();
         assert(!frameContext.clearDuringDraw&&!display.presenting(504)&&!display.visible(504));
         assert(destroyed==beforeDestroy&&countGdi()==baseline+3);
         frame();
         assert(boxes.empty()&&destroyed==beforeDestroy+1&&countGdi()==baseline);
+
+        auto wide=nearest;
+        wide.row.text=std::string(70,'W')+"\n双语字幕";
+        display.anchors[1].widthBP=1500;
+        display.publish({},now,nullptr,false,{wide});
+        frame();
+        assert(display.visible(504)&&boxes.size()==1&&boxes.front().w<=vw*.15f+20);
+        display.clear();frame();
+        display.anchors[1].widthBP=0;
 
         for(int mode:{0,1}){
             auto& style=display.anchors[1];

@@ -27,10 +27,12 @@ private:
 #endif
 
     // Detached copies, never pointers to a disappearing or recycled audio slot.
-    static constexpr size_t partyLimit=3, pedLimit=6;
+    static constexpr size_t partyLimit=3, pedLimit=lc::overhead::pedLimit;
     SpeakerLabels labels;
     uintptr_t labelManager{};
     std::vector<Ticket> heldPed;
+    struct HeadTicket {Ticket ticket;bool confirmed{};};
+    std::vector<HeadTicket> headTickets_;
     uintptr_t heldManager{};
     std::optional<dialogue::NotificationRow> previewNotice;
     // Keep preview IDs distinct from live tickets and exactly representable in Luau.
@@ -51,6 +53,7 @@ private:
     void clearOutputs(const dialogue::Events& events){
         native_.clearPedestrians();
         heldPed.clear();
+        headTickets_.clear();
         heldManager=0;
         custom_.clear();
         previewNotice.reset();
@@ -81,6 +84,11 @@ public:
 
     void clearPed(cue::Trace& trace){clearOutputs(dialogue::Events(trace));}
     bool confirmed(uint64_t token) const {return native_.confirmed(token)||custom_.confirmed(token);}
+    bool confirmedHead(const HeadTicket& head)const{
+        return head.confirmed||display.headVisible(head.ticket.line.token);
+    }
+    const auto& headTickets()const{return headTickets_;}
+    void clearHeads(){headTickets_.clear();display.clearOverhead();}
     bool presenting(uint64_t token) const {
         return native_.presenting(token)||custom_.presenting(token)||notifications_.presenting(token);
     }
@@ -94,16 +102,21 @@ public:
         // The tracker assigns head slots before the bar can claim its share.
         const size_t headCount=routing?std::count_if(routing->slots.begin(),routing->slots.end(),
                                                     [](const auto& slot){return slot.visible;}):0;
-        const size_t barLimit=pedLimit-headCount;
+        const size_t barLimit=routing?routing->barLimit():pedLimit;
         if(overheadOnly)heldPed.clear();
-        if(!native_.ready(events)){display.clearOverhead();return;}
-        if(!native_.hasOwner()&&options.empty()&&heldPed.empty()&&!custom_.hasPedestrians()&&
+        if(!native_.ready(events)){
+            clearHeads();return;
+        }
+        if(!native_.hasOwner()&&options.empty()&&heldPed.empty()&&headTickets_.empty()&&!custom_.hasPedestrians()&&
            notifications_.empty()&&!previewNotice&&!custom_.hasRows()){
             custom_.publishIdle(events.now());return;
         }
         dialogue::NativeOutput::Snapshot s;
-        if(!native_.snapshot(s,events)){display.clearOverhead();return;}
-        if(labelManager!=s.manager){labels={};labelManager=s.manager;}
+        if(!native_.snapshot(s,events))return;
+        if(labelManager!=s.manager){
+            if(!headTickets_.empty())clearHeads();
+            labels={};labelManager=s.manager;
+        }
         if(heldManager&&heldManager!=s.manager)clearOutputs(events);
         if(native_.resetForManager(s.manager,events))clearOutputs(events);
         // Head slots have their own current binding. A bar lease from an
@@ -132,7 +145,7 @@ public:
         }
         const bool queuedOther=s.pending>unsigned(s.own_pending_record!=0);
         dialogue::Originals originals;
-        if(native&&(custom_.hasRows()||!heldPed.empty()||!notifications_.empty()||std::any_of(options.begin(),options.end(),[](auto p){
+        if(native&&(custom_.hasRows()||!heldPed.empty()||!headTickets_.empty()||!notifications_.empty()||std::any_of(options.begin(),options.end(),[](auto p){
             return !p->done&&p->line.kind>=2;
         }))){
             native_.readOriginals(originals);
@@ -157,7 +170,24 @@ public:
         std::erase_if(heldPed,[&](auto& p){return !display.enabled(1)||p.deadline<=events.now();});
         std::vector<Ticket*> render;
         for(auto& p:heldPed)render.push_back(&p);
-        for(auto p:options)if(!holding(p->line.token))render.push_back(p);
+        for(auto p:options)if(!holding(p->line.token)&&!(routing&&routing->holdsHead(p->line.token)))
+            render.push_back(p);
+        std::vector<HeadTicket> nextHeads;
+        if(routing)for(auto& head:headTickets_){
+            auto& t=head.ticket;
+            if(!routing->retainsHead(t.line.token)||t.deadline<=events.now())continue;
+            if(native&&originals.contains(t.line.plain)){
+                events.emit("native_same_text",t.line);
+                for(auto p:options)if(p->line.token==t.line.token)p->done=true;
+                continue;
+            }
+            head.confirmed=confirmedHead(head);
+            if(routing->holdsHead(t.line.token)&&head.confirmed){
+                t.line.position=t.line.end-uint32_t(t.deadline-events.now());
+                render.push_back(&t);
+            }
+            if(!routing->slot(t.line.token)&&head.confirmed)nextHeads.push_back(head);
+        }
         // Reserve space for confirmed sentences in first-visible order. The
         // current distance vote only governs new admissions, never these tails.
         std::sort(render.begin()+heldPed.size(),render.end(),[](auto a,auto b){
@@ -183,7 +213,9 @@ public:
             auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
             if(c.kind==3)
                 events.emit("title_stage",c,uint32_t(display.titleCount()),display.showTitle?1:0);
-            bool keep=holding(c.token)||(slot&&custom_.confirmed(c.token));
+            const auto head=slot?std::find_if(headTickets_.begin(),headTickets_.end(),
+                [&](const auto& prior){return prior.ticket.line.token==c.token;}):headTickets_.end();
+            bool keep=holding(c.token)||(head!=headTickets_.end()&&confirmedHead(*head));
             if(slot&&keep&&native&&originals.contains(c.plain)){
                 events.emit("native_same_text",c);p->done=true;continue;
             }
@@ -206,10 +238,10 @@ public:
             if(!end)continue;
             if(c.kind==1&&!keep&&!slot){
                 if(!admitting)admitting=p->party;
-                if(*admitting!=p->party){titleSkip("title_skip_party");continue;}
+                if(!routing&&*admitting!=p->party){titleSkip("title_skip_party");continue;}
                 auto occupied=std::count_if(nextPed.begin(),nextPed.end(),
                     [&](const Ticket& q){return q.party==p->party;});
-                if(nextPed.size()>=barLimit||size_t(occupied)>=partyLimit){
+                if(nextPed.size()>=barLimit||((!routing||p->party)&&size_t(occupied)>=partyLimit)){
                     if(!p->waiting)events.emit("npc_limit",c);
                     p->waiting=true;titleSkip("title_skip_npc_limit");continue;
                 }
@@ -224,6 +256,7 @@ public:
             if(slot){
                 p->deadline=*end;
                 custom_.stageOverhead(overhead,line,*p,events,*slot);
+                nextHeads.push_back({*p,head!=headTickets_.end()&&head->confirmed});
                 continue;
             }
             if(line.kind==3){
@@ -290,6 +323,7 @@ public:
         custom_.publish(std::move(overlay),events.now(),originals,lyricsResolved,
                         [&](uint64_t token){return notifications_.presenting(token);},std::move(overhead),
                         headCount?&retention:routing);
+        headTickets_=std::move(nextHeads);
         for(auto p:options)if(p->line.kind>=2&&notifications_.presenting(p->line.token))p->noticeSent=true;
         if(display.notification(1)){
             // Reserve the NPC slots for successfully dispatched toasts, even
