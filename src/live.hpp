@@ -115,6 +115,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         return {c.returns[0],c.returns[1]};
     }
     static U one(P hash,std::initializer_list<P> args={}){return U(query(hash,args).a);}
+    static bool previewPaused(){return one(0x6f9a64f38e2b40a7ull)!=0||one(0xe140157f368c1995ull)==1;}
 
     Radio resolveStation(U ctrl){
         if(trace.f||trace.tap)return radio.resolveStation<true>(base,failures,ctrl,one);
@@ -744,7 +745,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         }
         Handle subject{};
         std::vector<Ticket*> options;
-        if(one(0x6f9a64f38e2b40a7ull)==0&&one(0xe140157f368c1995ull)!=1){
+        const bool gamePaused=previewPaused();
+        if(!gamePaused){
             auto player=query(0x6471f11ff69d8a77ull,{},2);
             if(player.a&&one(0xd1f0e9882bd42914ull,{player.a,player.b})==1){
                 subject=player;
@@ -752,6 +754,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 radio.stations();scan(options);retainProgram(options);
             }
         }
+        ui->setPaused(gamePaused||!subject.a);
         {
             StageTimer timer(Selection);
             for(auto it=states.begin();it!=states.end();)

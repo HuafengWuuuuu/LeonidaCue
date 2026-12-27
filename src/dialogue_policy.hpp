@@ -11,6 +11,7 @@ namespace dialogue {
 
 using Choice = cue::Choice;
 using Originals = std::unordered_set<std::string>;
+enum class BarLane { native, custom, notification };
 
 struct Ticket {
     Choice line;
@@ -20,6 +21,7 @@ struct Ticket {
     uint64_t party{},actor{};
     char letter{};
     bool named{},scannerRoute{},noticeGap{},noticeAdvancing{},noticeSent{};
+    BarLane barLane{};
     capture::ObservationSnapshot observation;
     void applyRoute(Choice& copy)const{
         constexpr std::string_view generic="~警务语音:~s~";
@@ -74,7 +76,7 @@ struct SpeakerLabels {
 // queried at the original gates because each channel owns its live state.
 template<class Presenting, class Rolling, class NotificationMode, class Notifying, class ContinuesNotification>
 std::optional<uint64_t> eligible(Ticket& ticket, bool keep, bool enabled, bool native,
-                                 bool queuedOther,
+                                 bool queuedOther, bool nativeChannel, bool storyUnknown,
                                  const Originals& originals, const std::vector<Choice>& nextLines,
                                  const Events& events, Presenting presenting, Rolling canRoll,
                                  NotificationMode notification, Notifying notifying,
@@ -82,20 +84,40 @@ std::optional<uint64_t> eligible(Ticket& ticket, bool keep, bool enabled, bool n
     const auto& c=ticket.line;
     auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
     if(ticket.done||!enabled){titleSkip("title_skip_done");return std::nullopt;}
+    if(storyUnknown&&!keep&&(nativeChannel||!presenting())){
+        titleSkip("title_skip_native");return std::nullopt;
+    }
     if(ticket.resume&&native){titleSkip("title_skip_resume");return std::nullopt;}
-    ticket.resume=false;
+    if(!native&&!storyUnknown){
+        ticket.resume=false;
+        if(c.kind>=2&&nativeChannel)ticket.blocked=false;
+    }
     if(native&&!keep){
-        if(!ticket.blocked)events.emit(c.kind<2?"native_priority":"native_overlap",c);
-        ticket.blocked=true;
-        if(c.kind<2)ticket.done=true;
-        else if(originals.contains(c.plain)){
-            events.emit("native_same_text",c);ticket.done=true;
+        if(c.kind<2){
+            if(!ticket.blocked)events.emit("native_priority",c);
+            ticket.blocked=true;
+            ticket.done=true;
+            titleSkip("title_skip_native");return std::nullopt;
         }
-        if(ticket.done){titleSkip("title_skip_native");return std::nullopt;}
+        if(originals.contains(c.plain)){
+            if(!ticket.blocked)events.emit("native_overlap",c);
+            ticket.blocked=true;
+            events.emit("native_same_text",c);
+            ticket.done=true;
+            titleSkip("title_skip_native");return std::nullopt;
+        }
+        if(nativeChannel){
+            if(!ticket.blocked)events.emit("native_priority",c);
+            ticket.blocked=true;
+            titleSkip("title_skip_native");return std::nullopt;
+        }
+        if(!ticket.blocked)events.emit("native_overlap",c);
+        ticket.blocked=true;
     }
     if(ticket.quiet){titleSkip("title_skip_quiet");return std::nullopt;}
-    // Wait for unrelated pending requests before adding a new line.
-    if(queuedOther&&!keep&&!presenting()){
+    // Only the native lane shares the game's pending subtitle queue.
+    // Custom HUD, notifications and overhead do not wait on unrelated native requests.
+    if(nativeChannel&&queuedOther&&!keep&&!presenting()){
         if(!ticket.waiting)events.emit("queue_wait",c);
         ticket.waiting=true;titleSkip("title_skip_queue");return std::nullopt;
     }

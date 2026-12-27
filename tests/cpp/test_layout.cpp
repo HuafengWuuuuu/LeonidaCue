@@ -2711,6 +2711,7 @@ int main(){
         press(NativePreview,0,.5f,true);
         press(NativePreview);
         assert(clicks.modes.size()==size_t(mode+1)&&clicks.modes.back()==U(mode));
+        assert(r.panelModel("ready").note==L"当前无法预览，请稍后重试");
     }
     r.setTap(nullptr);
     press(Cancel);

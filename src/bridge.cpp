@@ -605,8 +605,11 @@ struct Runtime {
      if(layout.active)layout.restore(action==Undo,d.anchors,live.selected);
      break;
     case NativePreview:
-     if(page==menu::Page::Editor&&!a.custom)
-      layout.message=live.ui->previewNative(live.selected,live.trace)?5:6;
+     if(page==menu::Page::Editor&&!a.custom){
+      live.trace.now=us()/1000;
+      const bool available=targetState=="ready"&&live.initialized&&!live.disabled&&!Live::previewPaused();
+      layout.message=live.ui->previewNative(live.selected,live.trace,available)?5:6;
+     }
      return;
     case FilterCategory:setLimit(0,false,false,false,true);break;
     case Filter:setLimit(0,true);break;
