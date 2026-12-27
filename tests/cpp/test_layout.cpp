@@ -640,6 +640,80 @@ int main(){
     testMenuHitBoundaries();
     testNativePreviews();
     {
+        // An up event must follow the owner of its down event, including
+        // buttons that were held when the settings panel opened.
+        auto game=HWND(1);
+        for(bool scoped:{false,true}){
+            MenuInput input;
+            auto& route=input.route;
+            input.capture=[](int state){assert(!state);};
+            input.menuOpen=[](int state){assert(!state);};
+            testForeground=game;
+            for(unsigned i=0;i<std::size(PanelMotion::buttons);++i){
+                const auto& b=PanelMotion::buttons[i];
+                const WORD side=i>=3?WORD(i-2):0;
+                const auto now=GetTickCount64();
+                route.window=game;route.nextCheck=now+1000;
+                route.motion.start(game,game,now);
+                route.scoped=route.motion.localButtons=scoped;
+                route.suppressRaw=!scoped;route.lastSample=now;
+                route.motion.gameHeld=route.motion.gameRawHeld=1u<<i;
+                MSLLHOOKSTRUCT packet{};
+                packet.mouseData=DWORD(side)<<16;
+                auto event=[&](UINT message){
+                    if(scoped)return route.routeButton(game,testForeground,GetTickCount64(),message,side);
+                    return route.lowMessage(HC_ACTION,message,reinterpret_cast<LPARAM>(&packet))==1;
+                };
+                auto rawEvent=[&](USHORT flags){
+                    RAWINPUT raw{};raw.header.dwType=RIM_TYPEMOUSE;raw.data.mouse.usButtonFlags=flags;
+                    return route.routeRaw(game,testForeground,GetTickCount64(),raw);
+                };
+                assert(!event(b.down)&&!event(b.up));
+                assert(!rawEvent(b.rawDown)&&!rawEvent(b.rawUp));
+                assert(event(b.down)&&rawEvent(b.rawDown));
+                if(scoped&&i==0){
+                    menu::Pointer pos;
+                    assert(route.sample(game,pos,{500,400},1000,800,true,false,1));
+                    // Released outside the window, so its queue got no up.
+                    assert(!route.sample(game,pos,{-20,400},1000,800,true,false,0));
+                    assert(!route.sample(game,pos,{500,400},1000,800,true,false,0));
+                }
+                input.state=MenuInput::State::Active;input.pressed=true;
+                input.drag.action=menu::Action::Move;
+                input.release();
+                assert(!input.owns()&&!input.pressed&&input.drag.action==menu::Action::None);
+                assert(route.releaseOnly&&!event(WM_MOUSEMOVE)&&!event(WM_MOUSEWHEEL));
+                assert(event(b.up)&&rawEvent(b.rawUp));
+                assert(!event(b.up)&&!rawEvent(b.rawUp));
+                assert(!event(b.down)&&!event(b.up));
+                route.reap(game,GetTickCount64(),0);
+                assert(!route.window&&!route.releaseOnly);
+            }
+            testForeground=nullptr;
+        }
+        MenuInput input;
+        auto& route=input.route;
+        input.capture=[](int){};input.menuOpen=[](int){};
+        for(bool blur:{false,true}){
+            const auto now=GetTickCount64();
+            route.window=game;route.scoped=true;
+            route.motion.start(game,game,now);route.motion.localButtons=true;route.lastSample=now;
+            input.claim(game,false,false);
+            assert(route.routeButton(game,game,now,WM_LBUTTONDOWN));
+            input.release();
+            if(blur){
+                assert(!route.routeButton(game,HWND(2),now,WM_LBUTTONUP));
+                route.reap(HWND(2),now,0);
+            }else{
+                route.reap(game,now,0);
+                assert(route.releaseOnly);
+                route.reap(game,now+250,0);
+            }
+            assert(!route.window&&!route.releaseOnly&&!input.pressed);
+        }
+        std::cout<<"PASS five mouse buttons, window-exterior release, drag close and repeated handoff\n";
+    }
+    {
         // The low-level hook may consume the down event before the async key
         // state changes. A drag must survive ticks without a second down.
         PanelMouseRoute route;
@@ -2680,7 +2754,12 @@ int main(){
     press(Undo);assert(style.custom);
     press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);
-    press(Layout);press(Align,2);press(Reset);locked=lockFile(L"Display.ini");
+    press(Layout);press(Align,2);press(Reset);
+    board=refresh();b=board.captions[r.selected];
+    r.pointer(board,b.x+b.w/2,b.y+b.h/2,true);
+    assert(r.mouse.drag.action==Text&&r.mouse.pressed);
+    r.pointer(board,b.x+b.w/2+48,b.y+b.h/2+24,true);
+    locked=lockFile(L"Display.ini");
     static int released,cleared;
     r.mouse.capture=[](int state){assert(!state);++released;};
     r.mouse.menuOpen=[](int state){assert(!state);++cleared;};
@@ -2693,6 +2772,7 @@ int main(){
         if(i==4)r.handleMouse(true,true);
         if(i==5)press(Save);
         assert(!r.panel&&!r.mouse.owns()&&!r.layout.active&&r.layout.message==3);
+        assert(!r.mouse.pressed&&r.mouse.drag.action==None);
         assert(released==i&&cleared==i&&d.anchors==draft);
         r.handleMouse(true,false);
         assert(!r.panel&&!r.mouse.owns()&&released==i&&cleared==i);
@@ -2705,6 +2785,15 @@ int main(){
     togglePanel();press(Layout);press(Align,2);
     locked=lockFile(L"Display.ini");togglePanel();CloseHandle(locked);
     togglePanel();press(Cancel);assert(d.anchors==draft&&!r.layout.active);
+    for(bool blur:{false,true}){
+        press(Layout);press(Align,(d.anchors[r.selected].align+1)%3);
+        auto expected=d.anchors;
+        if(blur)r.handleMouse(false,false);
+        else r.handleMouse(true,true);
+        reload.configure(dir/L"Display.ini");
+        assert(!r.panel&&!r.layout.active&&r.layout.message==1&&reload.anchors==expected);
+        r.handleMouse(true,false);togglePanel();refresh();
+    }
     std::cout<<"PASS locked layout releases input on hotkey, close, blur, escape and save; draft retry and discard\n";
     r.testMode=true;r.audioError=12;
     press(Diagnostics);assert(r.panelModel("ready").note.find(L"录音错误 12")!=std::wstring::npos);

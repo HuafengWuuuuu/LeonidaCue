@@ -745,7 +745,7 @@ struct Runtime {
   }
  }
  void handleMouse(bool local,bool esc){
-  bool cancel=esc&&!mouse.escape;mouse.escape=esc;
+  bool escapeEdge=esc&&!mouse.escape;mouse.escape=esc;
   if(!live.ui){mouse.release();return;}
   auto& d=live.ui->display;
   if(!panel||!local){
@@ -761,7 +761,7 @@ struct Runtime {
    if(testMode)activity.flags|=PanelActivity::Yielded;
    flushLevels();return;
   }
-  if(cancel){closePanel();return;}
+  if(escapeEdge){closePanel();return;}
   if(!valid){mouse.release();return;}
   // Read the deadline first. A successful draw publishes the new frame
   // before clearing it, so a first paint between reads cannot cause release.
@@ -947,12 +947,18 @@ struct Runtime {
  void tick(){
   auto now=us()/1000;
   bool down=(GetAsyncKeyState(hotkey.key)&0x8000)!=0;
-  DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+  auto foreground=GetForegroundWindow();
+  DWORD pid{};GetWindowThreadProcessId(foreground,&pid);
   bool old=panel,wasOwned=mouse.owns();
   bool local=pid==GetCurrentProcessId();
   controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
   handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
   if(isStopping())return;
+  unsigned buttons=0;
+  if(mouse.route.window||mouse.owns()||wasOwned||mouse.draining){
+   buttons=PanelMotion::physicalButtons();
+   mouse.route.reap(foreground,GetTickCount64(),buttons);
+  }
   bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
   bool available=host->target_image(host->ctx,&image)==VISE_OK;
@@ -968,8 +974,7 @@ struct Runtime {
    }
   }
   if(mouse.owns()||wasOwned||mouse.draining){
-   bool pressed=((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON)|GetAsyncKeyState(VK_MBUTTON))&0x8000)!=0;
-   mouse.blockGame(host,local,valid,wasOwned,pressed);
+   mouse.blockGame(host,local,valid,wasOwned,buttons||mouse.route.releasingLowButtons());
    if(isStopping())return;
   }
   if(testMode&&(panel||old)&&(panel!=old||mouse.owns()!=wasOwned||now>=nextMouseReport)){
