@@ -25,6 +25,13 @@ struct FakeUI {
         }
         assert(false);
     }
+    static auto headAcknowledgement(const CaptionDisplay& display){
+        return std::pair{display.overheadRevision,display.paintedHeads};
+    }
+    static const overhead::SlotSnapshot& pendingHead(const CaptionDisplay& display,P token){
+        for(const auto& entry:display.pendingOverhead)if(entry.slot.token==token)return entry.slot;
+        std::abort();
+    }
     static size_t held(const NativeDialogue& ui){return ui.heldPed.size();}
     static bool native(const NativeDialogue& ui,P token){return ui.native_.contains(token);}
     static bool notification(const NativeDialogue& ui,P token){return ui.notifications_.presenting(token);}
@@ -497,6 +504,34 @@ static void checkIndependentCrowd(P image,P manager,P entities,P flags,P raw,Ide
         const auto& source=live.states.at(index);
         assert(source.overheadToken==70+index&&source.overheadPool==0x40000+index);
     }
+    auto& tracked=live.states.at(2);
+    const auto refresh=[&]{
+        for(auto& [slot,source]:live.states)source.monitor=live.trace.now;
+        std::vector<Live::GroupLog> logs;
+        live.observeSpatial({1,0},options,&logs,true);
+        live.trace.now+=125;
+        const auto match=std::find_if(logs.begin(),logs.end(),[&](const auto& log){return log.source==&tracked;});
+        assert(match!=logs.end());
+        return std::string_view(match->result.status);
+    };
+    const P otherGroup=manager+0x14d0+15*0x420;
+    put(otherGroup,8,3u);
+    const U otherMember=*reinterpret_cast<U*>(otherGroup+0x70);
+    put(otherGroup,0x70,0x40061u);
+    tracked.overheadPool=NA;
+    assert(refresh()=="npc_provisional"&&tracked.overheadPool==0x40002);
+    const auto verifiedAt=tracked.overheadVerified;
+    assert(verifiedAt==live.trace.now-125);
+    put(image,0x9dc5c30,P{});
+    assert(refresh()=="npc_manager_gap"&&tracked.overheadPool==0x40002);
+    assert(tracked.overheadVerified==verifiedAt);
+    put(image,0x9dc5c30,manager);
+    put(manager+0x14d0,8,0u);
+    native.expire=true;
+    assert(refresh()=="npc_partial"&&tracked.overheadPool==0x40002);
+    native.expire=false;
+    put(otherGroup,8,0u);put(otherGroup,0x70,otherMember);
+    std::cout<<"PASS provisional overhead binding and retained pool on manager gap and nearby timeout\n";
     put(manager+0x14d0,8,0u);
     native.resolved[2]=0;put(raw+0x800,0x126,H(2));
     check("left-conversation-new-actor",{0x60005,0x40004},{3,4});
@@ -681,7 +716,9 @@ struct OverheadHost {
     Point view{1,2,3};
     float headOffset=1;
     float sx{},sy=1.f;
-    bool blocked{},clearHigh{},clearLow{},outside{},behind{},badPlayer{},badLos{},centered{};
+    float screenMin=-INFINITY;
+    float losErrorX=-INFINITY;
+    bool blocked{},clearHigh{},clearLow{},outside{},behind{},badPlayer{},badLos{},badHigh{},badCamera{},centered{};
     vise_hud_fn hud{};
     void* hudUser{};
 
@@ -700,6 +737,7 @@ struct OverheadHost {
             switch(hash){
             case camera:
                 assert(!ctx->arg_count);
+                if(h.badCamera)return VISE_ERR_UNAVAILABLE;
                 ctx->returns[0]=xy(h.view.x,h.view.y);ctx->returns[1]=std::bit_cast<U>(h.view.z);
                 break;
             case playerId:
@@ -715,13 +753,19 @@ struct OverheadHost {
                 h.projected.push_back(std::bit_cast<float>(U(a[0])));
                 *reinterpret_cast<float*>(a[2])=h.outside?1.20f:h.centered?.5f:h.sx;
                 *reinterpret_cast<float*>(a[3])=h.centered?.5f:h.sy;
-                ctx->returns[0]=!h.behind;
+                ctx->returns[0]=!h.behind&&h.projected.back()>=h.screenMin;
+                break;
+            case 0x6c660bb25792a0f9ull:
+                assert(ctx->arg_count==3&&a[0]==0x1234&&a[1]==0x5678&&a[2]==1);
+                ctx->returns[0]=xy(31,0);ctx->returns[1]=0;
                 break;
             case losCoord:{
                 const float z=std::bit_cast<float>(U(a[3]));
                 assert(ctx->arg_count==6&&a[0]==0x1234&&a[1]==0x5678&&!a[4]&&!a[5]);
                 h.checked.push_back(std::bit_cast<float>(U(a[2])));
                 h.losZ.push_back(z);
+                if(h.checked.back()==h.losErrorX)return VISE_ERR_UNAVAILABLE;
+                if(h.badHigh&&z==1.55f)return VISE_ERR_UNAVAILABLE;
                 ctx->returns[0]=!h.blocked||(h.clearHigh&&z==1.55f)||(h.clearLow&&z==.55f);
                 ctx->return_count=h.badLos?0:3;
                 break;
@@ -753,7 +797,7 @@ static void checkOverheadBudget(){
             ++reads;
             return std::optional{Point{float(line.poolId),0,0}};
         });
-        assert(h.projected.size()<=4&&h.checked.size()<=3);
+        assert(h.projected.size()<=12&&h.checked.size()<=3);
         if(!h.checked.empty())assert(std::all_of(h.checked.begin(),h.checked.end(),
                                                 [&](float x){return x==h.checked.front();}));
     };
@@ -776,12 +820,11 @@ static void checkOverheadBudget(){
     tick(1100);assert((h.checked==std::vector<float>{9}));
     tick(1110);assert((h.checked==std::vector<float>{11}));
     tick(1120);assert((h.checked==std::vector<float>{12}));
-    h.view.x+=.29f;
+    h.view.x+=.49f;
     tick(1121);assert(h.checked.empty()&&tracker.snapshots()[2].visible);
     h.view.x+=.01f;
     tick(1122);assert((h.checked==std::vector<float>{14}));
-    assert(tracker.snapshots()[0].visible&&!tracker.snapshots()[1].visible);
-    assert(tracker.snapshots()[0].poolId==14);
+    for(U i=1;i<lines.size();++i)assert(tracker.placement(lines[i])==Overhead);
     tick(1123);assert((h.checked==std::vector<float>{9}));
     h.blocked=h.clearHigh=true;
     tick(1124);assert((h.checked==std::vector<float>{11,11})&&(h.losZ==std::vector<float>{2.f,1.55f}));
@@ -790,8 +833,19 @@ static void checkOverheadBudget(){
     tick(1125);assert((h.checked==std::vector<float>{12,12,12})&&
                       (h.losZ==std::vector<float>{1.f,1.55f,.55f}));
     assert(tracker.placement(lines[3])==Overhead);
-    tick(1126,7);assert(h.calls.empty()&&!tracker.snapshots()[0].visible&&first[3].visible);
-    tick(1127);assert(h.calls.empty()&&!tracker.snapshots()[0].visible);
+    h.blocked=h.clearLow=false;
+    std::vector<float> refreshed;
+    for(P now=1185;now<=1605;now+=60){
+        h.view.x+=.55f;
+        tick(now);
+        assert(h.checked.size()==1);
+        refreshed.push_back(h.checked.front());
+        for(U i=1;i<lines.size();++i)assert(tracker.placement(lines[i])==Overhead);
+    }
+    std::sort(refreshed.begin(),refreshed.end());
+    assert((refreshed==std::vector<float>{9,9,11,11,12,12,14,14}));
+    tick(1606,7);assert(h.calls.empty()&&!tracker.snapshots()[0].visible&&first[3].visible);
+    tick(1607);assert(h.calls.empty()&&!tracker.snapshots()[0].visible);
 }
 
 static void checkHeadAnchor(){
@@ -806,6 +860,55 @@ static void checkHeadAnchor(){
     });
     assert((host.projected==std::vector<float>{9,11,12,14})&&host.losZ==std::vector<float>{4.f}&&
            std::count(host.calls.begin(),host.calls.end(),overhead_probe::bone)==0);
+}
+
+static void checkOverheadFairness(){
+    using namespace overhead;
+    using enum Placement;
+    OverheadHost host;
+    Tracker tracker;
+    const std::array lines{overheadLine(1,2,true),overheadLine(2,3,true),
+                           overheadLine(3,4,true),overheadLine(4,7,true)};
+    struct Journal : cue::EventTap {
+        unsigned expired{};
+        void push(const char* name,const cue::Choice&,U reason,P,P)override{
+            if(std::string_view(name)=="overhead_drop"&&reason==U(Drop::Expired))++expired;
+        }
+    } journal;
+    cue::Trace trace;trace.tap=&journal;
+    float move=0;
+    auto tick=[&](P now,size_t count){
+        host.reset();
+        tracker.update({true},now,6,std::span(lines).first(count),{},host.api,[&](const auto& line){
+            return std::optional{Point{float(line.poolId)+move,0,0}};
+        },&trace);
+        assert(host.checked.size()<=1);
+    };
+    tick(1000,2);tick(1020,2);
+    move=2.25f;
+    tick(1040,2);
+    assert((host.checked==std::vector<float>{4.25f}));
+    for(size_t i=0;i<2;++i)assert(tracker.placement(lines[i])==Overhead);
+    tick(1060,2);
+    assert((host.checked==std::vector<float>{5.25f}));
+    for(size_t i=0;i<2;++i)assert(tracker.placement(lines[i])==Overhead);
+    assert(!journal.expired);
+
+    tracker.clear();move=0;
+    tick(1100,3);tick(1120,3);tick(1140,3);
+    host.losErrorX=7;
+    std::array<unsigned,4> checks{};
+    for(P now=1160;now<=2060;now+=60){
+        tick(now,4);
+        if(!host.checked.empty()){
+            const auto x=host.checked.front();
+            ++checks[x==7?3:size_t(x)-2];
+        }
+        for(size_t i=0;i<3;++i)assert(tracker.placement(lines[i])==Overhead);
+        assert(tracker.placement(lines[3])==FallbackBar);
+    }
+    assert(!journal.expired&&std::all_of(checks.begin(),checks.end(),[](auto n){return n>=3;}));
+    std::cout<<"PASS simultaneous head jumps and fair LOS with a persistently failing target\n";
 }
 
 static void checkOverheadTransitions(){
@@ -944,6 +1047,118 @@ static void checkOverheadOnly(){
     assert(tick(3111)==Hidden);
 }
 
+static void checkOverheadDelays(){
+    using namespace overhead;
+    OverheadHost host;
+    Tracker tracker;
+    const std::array lines{overheadLine(1,1,true),overheadLine(2,2,true),
+                           overheadLine(3,3,true),overheadLine(4,4,true)};
+    auto tick=[&](P now){
+        tracker.update({true,15,1.f,true},now,6,lines,{},host.api,[](const auto& line){
+            return std::optional{Point{float(line.poolId),0,0}};
+        });
+    };
+    auto visible=[&](U i){return tracker.placement(lines[i])==Placement::Overhead;};
+    host.behind=true;tick(1000);host.behind=false;
+    for(P now=1060;now<=1420;now+=60){
+        tick(now);
+        for(U i=0;i<4;++i)assert(visible(i)==(now>=1240+60*i));
+    }
+    host.badCamera=true;tick(1480);host.badCamera=false;
+    for(U i=0;i<4;++i)assert(visible(i));
+    host.blocked=host.badHigh=true;
+    tick(1540);
+    for(U i=0;i<4;++i)assert(visible(i));
+    for(const auto& slot:tracker.snapshots())assert(!slot.fadeUntil);
+    host.blocked=host.badHigh=false;
+    for(P now=1600;now<=1780;now+=60)tick(now);
+    host.behind=true;
+    for(P now=1840;now<=2260;now+=60)tick(now);
+    host.behind=false;
+    for(P now=2320;now<=2800;now+=60){
+        tick(now);
+        for(U i=0;i<4;++i)assert(visible(i)==(now>=2620+60*i));
+    }
+    std::cout<<"PASS head LOS at 60 ms, clear delays, camera and fallback errors\n";
+}
+
+static void checkOverheadOrderHysteresis(){
+    using namespace overhead;
+    OverheadHost host;
+    Tracker tracker;
+    const std::array lines{overheadLine(1,1,true),overheadLine(2,2,true)};
+    float first=8.f,second=8.20f;
+    const auto tick=[&](P now){
+        tracker.update({true,15,1.f,true},now,6,lines,{},host.api,[&](const auto& line){
+            return std::optional{Point{line.poolId==1?first:second,0,0}};
+        });
+    };
+    tick(1000);tick(1060);
+    assert(tracker.hasVisible()&&tracker.snapshots()[0].token==1&&tracker.snapshots()[1].token==2);
+    for(P now=1080;now<=1240;now+=20){
+        std::swap(first,second);
+        tick(now);
+        assert(tracker.snapshots()[0].token==1&&tracker.snapshots()[1].token==2);
+    }
+    first=8.40f;second=8.f;
+    tick(1260);
+    assert(tracker.snapshots()[0].token==2&&tracker.snapshots()[1].token==1);
+    std::cout<<"PASS overhead drawing order stays stable with +/-10 cm and follows a clear distance lead\n";
+}
+
+static void checkOverheadBarPriority(){
+    using namespace overhead;
+    OverheadHost host;
+    host.screenMin=5;
+    Tracker tracker;
+    Live live;
+    std::array<CandidateInput,6> lines{};
+    std::vector<Live::Ticket*> options;
+    for(U i=0;i<6;++i){
+        lines[i]=overheadLine(i+1,i+1,true);
+        auto& s=live.states[i+1];
+        auto& t=s.ticket;
+        t.line.kind=1;t.line.token=i+1;t.line.end=4000;
+        s.partyToken=i+1;s.partyAt=1010;s.personal=100*(i+1);
+        options.push_back(&t);
+    }
+    auto position=[](const auto& line){return std::optional{Point{float(line.poolId),0,0}};};
+    for(P now:{1000,1010})tracker.update({true},now,6,lines,{},host.api,position);
+    Routing routing;
+    routing.slots=tracker.snapshots();
+    assert(routing.slot(5)&&routing.slot(6)&&routing.barLimit()==4);
+    live.trace.now=1010;
+    live.chooseParty(options,&routing);
+    for(auto t:options)assert(!t->quiet);
+
+    live.roster[1]={{},71,100,1010};
+    live.roster[2]={{},72,180,1010};
+    live.noteGroup(live.states[5],{"npc_unique",1,5,100,100});
+    live.noteGroup(live.states[6],{"npc_unique",1,6,100,100});
+    live.noteGroup(live.states[2],{"npc_unique",2,2,180,180});
+    live.noteGroup(live.states[3],{"npc_unique",2,3,180,180});
+    live.pedVote.current=5;live.pedVote.group=71;live.pedVote.slot=1;live.pedVote.turnUntil=1250;
+    live.chooseParty(options,&routing);
+    assert(live.pedVote.group!=71&&live.pedVote.current!=5);
+    for(auto t:options)assert(!t->quiet);
+
+    tracker.clear();host.screenMin=-INFINITY;
+    for(U i=0;i<6;++i){lines[i].pedMeasured=true;lines[i].pedPower=i+1;}
+    auto equal=[](const auto&){return std::optional{Point{6,0,0}};};
+    for(P now:{1050,1060,1070,1080})tracker.update({true},now,6,lines,{},host.api,equal);
+    const auto ranked=tracker.snapshots();
+    for(U i=0;i<4;++i)assert(ranked[i].visible&&ranked[i].token==6-i);
+    tracker.clear();
+    auto old=overheadLine(8,6,true),fresh=overheadLine(9,6,true);
+    fresh.node=7;
+    tracker.update({true},1100,6,std::span(&old,1),{},host.api,position);
+    old.held=true;
+    const std::array takeover{old,fresh};
+    tracker.update({true},1120,6,takeover,{},host.api,position);
+    assert(tracker.placement(fresh)==Placement::Overhead&&tracker.placement(old)==Placement::Hidden);
+    std::cout<<"PASS head priority, behind-player candidates, group reservation and loudness tie-break\n";
+}
+
 static void checkOverheadRouting(P image,P node){
     std::array<B,0x118> manager{};
     put(image,0xab7eca0,P(manager.data()));
@@ -1008,6 +1223,32 @@ static void checkOverheadRouting(P image,P node){
     assert(routing.slot(2)&&routing.slot(3)&&options[1]->quiet);
     assert(ui.confirmed(2)&&ui.confirmed(3)&&!FakeUI::bar(ui,2)&&!FakeUI::bar(ui,3));
     FakeUI::checkPedText(ui,2,true,"响亮\nLoud");
+    // At 60 Hz every other callback is inside the full scan's 20 ms gate.
+    live.initialized=live.overheadActive=true;
+    spatial_test::setHost(&host.api);
+    const auto acknowledgement=FakeUI::headAcknowledgement(ui.display);
+    host.centered=false;host.sy=.45f;
+    for(P elapsed:{40u,74u,108u}){
+        live.lastScan=now+elapsed;
+        const P refreshAt=live.lastScan+17;
+        host.sx=.2f+float(elapsed)*.001f;
+        host.reset();
+        live.tick({},image,refreshAt);
+        assert(live.lastScan==now+elapsed&&live.lastOverheadRefresh==refreshAt&&live.trace.now==now+40);
+        assert(host.calls.size()==2&&std::all_of(host.calls.begin(),host.calls.end(),[](P hash){
+            return hash==overhead_probe::screen;
+        }));
+        for(P token:{2u,3u}){
+            const auto& head=FakeUI::pendingHead(ui.display,token);
+            assert(head.sx==host.sx&&head.sy==host.sy&&head.observedMs==refreshAt);
+        }
+        assert(FakeUI::headAcknowledgement(ui.display)==acknowledgement);
+        live.tick({},image,refreshAt+1);
+        assert(host.calls.size()==2);
+    }
+    spatial_test::setHost(nullptr);
+    std::cout<<"PASS overhead 60 Hz throttled callbacks only reproject and preserve HUD acknowledgement\n";
+    host.centered=true;
     host.blocked=true;
     tick(120);
     routing=tick(140);
@@ -1098,6 +1339,133 @@ static void checkNativeHeadModes(P image,P node){
     std::cout<<"PASS T05 native and notification head modes, origin anchor, blocked fallbacks and exclusive leases\n";
 }
 
+static void checkHeadContinuity(P image,P node,P entities,P flags){
+    std::array<B,0x118> manager{};
+    put(image,0xab7eca0,P(manager.data()));
+    OverheadHost host;
+    host.centered=true;
+    Live live;
+    live.base=image;live.sessionGeneration=6;live.listener={31,0,0};
+    live.ui=std::make_unique<NativeDialogue>(&host.api);
+    auto& ui=*live.ui;
+    FakeUI::bind(ui,image);
+    ui.display.anchors[1].overhead=1;
+    struct Journal : cue::EventTap {
+        std::vector<std::pair<std::string,U>> transitions;
+        void push(const char* name,const cue::Choice&,U handle,P,P)override{
+            if(std::string_view(name).starts_with("overhead_"))transitions.emplace_back(name,handle);
+        }
+    } journal;
+    auto& s=live.states[2];
+    auto& t=s.ticket;
+    std::vector<Live::Ticket*> options;
+    auto start=[&](P token,P now){
+        s={};options={&t};
+        s.prev.id.bank=2;s.prev.id.ord=1;s.prev.id.node=node+0x400;s.prev.id.decoder=42;s.prev.id.clip=43;
+        s.overheadPool=0x40002;s.overheadToken=token;s.partyAt=now;
+        t.line.kind=1;t.line.token=token;t.line.cue=U(token);t.line.end=1200;
+        t.line.text=t.line.plain=t.line.id="路人台词";
+        t.observation={now,token,6,{}};
+    };
+    auto tick=[&](P now,bool monitored=true){
+        live.trace.now=now;
+        if(monitored)s.monitor=now;
+        auto routing=live.routeOverhead(options,host.api,{0x1234,0x5678});
+        ui.tick(options,live.trace,true,&routing);
+        return routing;
+    };
+    start(41,1000);
+    assert(tick(1000).slot(41)&&ui.display.headVisible(41));
+    assert(live.listenerAt==1000);
+    s.prev.id.decoder=84;put(node+0x400,0x60,P(84));
+    assert(tick(1020).slot(41)&&ui.display.headVisible(41));
+    put(node+0x400,0x60,P(42));s.prev.id.decoder=42;
+    s.advanced=1020;s.prev.id.length=20000;
+    Block<0x200> decoder{};
+    const P bytes=P(decoder.bytes.data());
+    put(bytes,0x60,P(42));put(bytes,0x70,P(43));
+    put(bytes,0x68,H(2));put(bytes,0x6a,H(1));put(bytes,0xc0,1u);
+    live.trace.now=1040;options.clear();
+    live.retry(2,decoder,options);
+    assert(options.size()==1&&tick(1040,false).slot(41));
+    live.trace.now=1060;options.clear();
+    live.recoverReadMiss(s,options);
+    assert(options.size()==1&&tick(1060,false).slot(41));
+    assert(tick(1080,false).slot(41)&&ui.display.headVisible(41));
+    put(node+0x400,0x70,P(44));
+    assert(tick(1100).slot(41)&&ui.display.headVisible(41));
+    put(node+0x400,0x70,P(43));
+    assert(tick(1270).slot(41)&&live.listenerAt==1270);
+    put(image,0xab7eca0,P{});
+    assert(tick(1290).slot(41)&&ui.display.headVisible(41));
+    put(image,0xab7eca0,P(manager.data()));
+    put(node+0x400,0x70,P(44));
+    assert(tick(1640).slot(41)); // Exactly 350 ms since complete validation.
+    assert(!tick(1641).slot(41)&&!ui.display.headVisible(41));
+    assert(journal.transitions.empty());
+    put(node+0x400,0x70,P(43));
+
+    live.trace.tap=&journal;
+    start(42,1700);
+    assert(tick(1700).slot(42)&&ui.display.headVisible(42)&&t.deadline==2900);
+    live.trace.now=1720;
+    s.last=1700;s.prev.source=true;s.prev.id.rate=48000;s.prev.id.length=20000;
+    put(bytes,8,H(0xffff));put(bytes,0x60,P{});put(bytes,0xac,960u);put(bytes,0x40,P(960));
+    put(bytes,0xbc,H(48000));put(bytes,0xd8,20000u);
+    options.clear();
+    assert(live.noteSilent(2,decoder,ui.confirmed(42)));
+    put(entities+0x400,0x70,Packed{{5,0,0},1,0});
+    auto hold=tick(1720,false);
+    assert(hold.slot(42)&&hold.holdsHead(42)&&hold.slot(42)->distanceCm==600&&!FakeUI::bar(ui,42));
+    s.silentRun=false;s.overheadReturned=42;t.done=true;options={&t};
+    assert(tick(1760).slot(42)&&ui.display.headVisible(42)&&t.deadline==2900);
+    assert(tick(2899).slot(42)&&ui.display.headVisible(42));
+    assert(!tick(2900).slot(42)&&!ui.presenting(42)&&!FakeUI::bar(ui,42));
+    using E=std::pair<std::string,U>;
+    assert((journal.transitions==std::vector<E>{{"overhead_hold",1},{"overhead_drop",7},{"overhead_hold",0}}));
+    journal.transitions.clear();
+    put(entities+0x400,0x70,Packed{{4,0,0},1,0});
+
+    start(43,3000);
+    assert(tick(3000).slot(43));
+    options.clear();s.silentRun=true;
+    assert(tick(3020,false).slot(43));
+    put(flags,8,0x60001u);
+    assert(!tick(3040,false).slot(43)&&!ui.presenting(43));
+    assert((journal.transitions==std::vector<E>{{"overhead_hold",1},{"overhead_drop",8},{"overhead_hold",0}}));
+    put(flags,8,0x40001u);
+
+    start(44,3100);
+    s.silentRun=true;
+    assert(!tick(3100).slot(44)&&!ui.presenting(44));
+    start(45,3120);
+    assert(tick(3120).slot(45));
+    options.clear();
+    assert(tick(3140,false).holdsHead(45));
+    start(46,3160);
+    const auto newer=tick(3160);
+    assert(newer.slot(46)&&!newer.slot(45)&&!ui.presenting(45));
+    assert(ui.display.headVisible(46));
+    options.clear();s.silentRun=true;
+    host.behind=true;
+    assert(tick(3180,false).retainsHead(46)&&!ui.headTickets().empty());
+    ui.display.categories[1]=false;
+    assert(tick(3200,false).retainsHead(46)&&ui.headTickets().empty());
+    ui.display.categories[1]=true;
+    host.behind=false;
+    assert(!tick(3220,false).slot(46)&&!ui.presenting(46));
+
+    put(node+0x400,0x70,P(44));
+    start(47,3240);
+    s.overheadVerified=3240;
+    assert(tick(3240).slot(47)&&ui.display.headVisible(47));
+    start(48,3260);
+    assert(!tick(3260).slot(48)&&!ui.display.headVisible(48));
+    put(node+0x400,0x70,P(43));
+    put(image,0xab7eca0,P{});
+    std::cout<<"PASS head decoder rotation, soft gaps, manager miss, entity tracking, output return, expiry and diagnostics\n";
+}
+
 static void checkOverheadPedLimit(P image,int mode){
     std::array<B,0x118> manager{};
     put(P(manager.data()),0x68,20u);
@@ -1159,7 +1527,9 @@ static void checkOverheadPedLimit(P image,int mode){
 }
 
 int main(){
+    checkOverheadFairness();
     checkOverheadBudget();checkHeadAnchor();checkOverheadTransitions();checkOverheadOnly();
+    checkOverheadDelays();checkOverheadBarPriority();checkOverheadOrderHysteresis();
     std::cout<<"PASS T05 tracker distance, visibility, native budget, cache, recovery and placement\n";
     checkOverheadProbe();
     distanceGate();
@@ -1294,6 +1664,14 @@ int main(){
         assert(target&&target->node==2&&target->poolId==a.person);
         const auto p=world(b,*target,read);
         assert(p&&p->x==36.f&&p->y==0&&p->z==0);
+        assert(entityWorld(b,a.person,read)->x==36.f);
+        auto recycled=[&](P addr,auto& value){
+            const bool ok=read(addr,value);
+            if(addr==entities+0x470)put(flags,8,0x60001u);
+            return ok;
+        };
+        assert(!entityWorld(b,a.person,recycled));
+        put(flags,8,0x40001u);
         OverheadHost host;
         overhead::Tracker tracker;
         const overhead::CandidateInput input{17,6,2000,ticket.line.cue,a.person,2,id,false,false};
@@ -1312,6 +1690,7 @@ int main(){
     }
     checkOverheadRouting(b,node);
     checkNativeHeadModes(b,node);
+    checkHeadContinuity(b,node,entities,flags);
     checkOverheadPedLimit(b,1);
     checkOverheadPedLimit(b,2);
     assert(s.nearest[15]==700);

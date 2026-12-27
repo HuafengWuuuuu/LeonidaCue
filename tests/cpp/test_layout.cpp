@@ -2,6 +2,7 @@
 #include "display_panel.hpp"
 #include <cassert>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 using namespace lc;
@@ -2503,6 +2504,7 @@ int main(){
             std::vector<caption::Box>& boxes;
             std::vector<float> backdrops;
             CaptionDisplay* clearDuringDraw{};
+            std::function<void()> publishDuringDraw;
         } frameContext{display,api.draw,boxes};
         auto headApi=api;
         headApi.ctx=&frameContext;
@@ -2512,6 +2514,7 @@ int main(){
                 // Exclude transparent canvas padding when checking placement.
                 frame.boxes.push_back({x,y,w/layer->capacityW*layer->width,h/layer->capacityH*layer->height});
                 if(auto* display=std::exchange(frame.clearDuringDraw,nullptr))display->clearOverhead();
+                if(auto publish=std::exchange(frame.publishDuringDraw,{}))publish();
             }
             return frame.drawText(nullptr,id,x,y,w,h,r,g,b,alpha);
         };
@@ -2522,11 +2525,11 @@ int main(){
         configure(display);
         const auto now=CaptionDisplay::clockMs();
         constexpr float vw=1280,vh=720;
-        auto frame=[&]{
+        auto frame=[&](float width=1280.f,float height=720.f){
             boxes.clear();
             frameContext.backdrops.clear();
             vise_draw_api_v1 draw{};
-            draw.size=sizeof draw;draw.viewport_width=vw;draw.viewport_height=vh;draw.ctx=&frameContext;
+            draw.size=sizeof draw;draw.viewport_width=width;draw.viewport_height=height;draw.ctx=&frameContext;
             draw.draw_rect=[](void* ctx,float,float,float,float,float,float,float,float alpha,float){
                 static_cast<FrameContext*>(ctx)->backdrops.push_back(alpha);
             };
@@ -2576,6 +2579,35 @@ int main(){
         assert(boxes.size()==4&&created==rankedCreates&&uploads==rankedUploads);
         assert(!overheadBox(640,360,80,40,vw,vh,{{0,0,vw,vh}}));
         assert(!overheadBox(-1,360,80,40,vw,vh,{}));
+        // Four bar boxes and three earlier heads can contribute edges.
+        std::vector<Box> fullObstacles(6,{10,10,10,10});
+        fullObstacles.push_back({250,6,500,675});
+        const auto beside=overheadBox(500,350,100,40,1000,800,fullObstacles);
+        assert(beside&&beside->x==144.f&&beside->y==304.f);
+        {
+            std::vector<Box> occupied{{1050,1420,1750,330}};
+            for(unsigned person=0;person<4;++person){
+                const auto box=overheadBox(1900.f+person*24.f,1500.f,1200.f,290.f,3840.f,2160.f,occupied);
+                assert(box&&std::none_of(occupied.begin(),occupied.end(),[&](auto other){return overlap(*box,other);}));
+                occupied.push_back(*box);
+            }
+            auto heads=std::vector{nearest,middle,third,farthest};
+            for(size_t i=0;i<heads.size();++i){
+                heads[i].row.text+="\n双语字幕换行\nA second caption line";
+                heads[i].slot.sx=.49f+.01f*float(i);
+                heads[i].slot.sy=.67f;
+            }
+            display.publish({row(500)},now,nullptr,false,std::move(heads));
+            frame(3840.f,2160.f);
+            assert(boxes.size()==4&&display.visible(500));
+            const auto bar4k=display.geometry({}).captions[1];
+            for(size_t i=0;i<boxes.size();++i){
+                assert(!overlap(boxes[i],bar4k)&&boxes[i].y+boxes[i].h<=2160*.86f);
+                for(size_t j=0;j<i;++j)assert(!overlap(boxes[i],boxes[j]));
+            }
+            display.publish({row(500)},now,nullptr,false,{nearest,middle,third,farthest});
+            frame();
+        }
         display.preview(1);frame();
         assert(!display.visible(500)&&!display.visible(501)&&display.geometry({}).captions[1].w>0);
         display.preview(-1);frame();
@@ -2588,7 +2620,12 @@ int main(){
         nearest.slot.sx=.5f;nearest.slot.sy=.3f;
         nearest.slot.distanceCm=100;
         auto publishHead=[&]{
-            display.publish({},now,nullptr,false,{nearest});frame();
+            display.publish({},now,nullptr,false,{nearest});
+            boxes.clear();
+            frameContext.backdrops.clear();
+            vise_draw_api_v1 draw{};
+            draw.size=sizeof draw;draw.viewport_width=vw;draw.viewport_height=vh;
+            FakeUI::render(display,draw,nearest.slot.observedMs);
             assert(boxes.size()==1&&frameContext.backdrops.empty());
         };
         publishHead();
@@ -2615,7 +2652,8 @@ int main(){
         const int warmCreates=created;
         auto close=[](float a,float b){return std::abs(a-b)<.001f;};
         for(auto [distance,scale]:{std::pair{601u,1.f-.35f/900}, {1050u,.825f}, {1500u,.65f}, {2000u,.65f}}){
-            nearest.slot.distanceCm=distance;publishHead();
+            nearest.slot.distanceCm=distance;
+            ++nearest.slot.motionEpoch;nearest.slot.observedMs+=20;publishHead();
             const auto box=boxes.front();
             assert(close(lastBox.w,nearDraw.w*scale)&&close(lastBox.h,nearDraw.h*scale));
             assert(close(box.w,nearBox.w*scale)&&close(box.h,nearBox.h*scale));
@@ -2634,12 +2672,38 @@ int main(){
 
         publishHead();
         beforeDestroy=destroyed;
+        struct HeadJournal : cue::EventTap {
+            unsigned hides{};
+            void push(const char* name,const cue::Choice& c,U,P,P)override{
+                if(c.token==504&&std::string_view(name)=="hud_hide")++hides;
+            }
+        } headJournal;
+        cue::Trace headTrace;headTrace.tap=&headJournal;
+        display.drainHud(headTrace);
+        frame();
+        frameContext.publishDuringDraw=[&]{
+            nearest.slot.sx+=.01f;
+            ++nearest.slot.observedMs;
+            display.publish({},now,nullptr,false,{nearest});
+        };
+        frame();
+        display.drainHud(headTrace);
+        assert(!frameContext.publishDuringDraw&&display.visible(504)&&display.headVisible(504)&&!headJournal.hides);
         frameContext.clearDuringDraw=&display;
         frame();
         assert(!frameContext.clearDuringDraw&&!display.presenting(504)&&!display.visible(504));
         assert(destroyed==beforeDestroy&&countGdi()==baseline+3);
         frame();
         assert(boxes.empty()&&destroyed==beforeDestroy+1&&countGdi()==baseline);
+
+        auto wide=nearest;
+        wide.row.text=std::string(70,'W')+"\n双语字幕";
+        display.anchors[1].widthBP=1500;
+        display.publish({},now,nullptr,false,{wide});
+        frame();
+        assert(display.visible(504)&&boxes.size()==1&&boxes.front().w<=vw*.15f+20);
+        display.clear();frame();
+        display.anchors[1].widthBP=0;
 
         for(int mode:{0,1}){
             auto& style=display.anchors[1];
@@ -2715,44 +2779,135 @@ int main(){
         std::cout<<"PASS T05 independent base size and proportional tiled GPU draws without texture uploads\n";
     }
     {
-        OverheadMotion motion;
-        lc::overhead::SlotSnapshot slot{1,1,1000,1,1,.3f,.3f,800,true};
-        motion.sample(slot,1000,800);
-        assert(!motion.vx&&!motion.vy&&motion.predict(1030).first==motion.x);
-        slot.observedMs=1020;slot.sx=.305f;
-        motion.sample(slot,1000,800);
-        assert(!motion.vx&&!motion.vy&&motion.x==300.f);
-        slot.observedMs=1120;slot.sx=.316f;
-        motion.sample(slot,1000,800);
-        assert(!motion.vx&&!motion.vy); // 11 px in 100 ms
-        assert(std::abs(motion.x-(300.f+16.f*(1.f-std::exp(-1.f))))<.001f);
-        const auto still=motion.predict(1120);
-        assert(still.first==310.f&&still.second==240.f&&motion.predict(1150)==still);
-        slot.observedMs=1140;slot.sx=.366f;slot.sy=.31f;
-        motion.sample(slot,1000,800);
-        assert(motion.vx>0&&motion.vy>0&&std::hypot(motion.vx,motion.vy)<=1.281f);
-        const auto ahead=motion.predict(1170);
-        assert(ahead.first==std::round(motion.x+30.f*motion.vx)&&
-               ahead.second==std::round(motion.y+30.f*motion.vy)&&
-               ahead.first>motion.predict(1150).first&&ahead==motion.predict(1200));
-        slot.observedMs=1160;
-        motion.sample(slot,1000,800);
-        assert(!motion.vx&&!motion.vy&&motion.predict(1160)==motion.predict(1190));
-        ++slot.motionEpoch;slot.observedMs=1180;slot.sx=.37f;
-        motion.sample(slot,1000,800);
-        assert(!motion.vx&&!motion.vy&&motion.x==370.f);
-        slot.observedMs=1200;slot.sx=.9f;
-        motion.sample(slot,1000,800);
-        assert(!motion.vx&&!motion.vy&&motion.x==900.f);
-        OverheadMotion boundary;
-        slot.observedMs=1250;slot.sx=0.f;slot.sy=0.f;
-        boundary.sample(slot,1000,800);
-        slot.observedMs=1300;slot.sx=.006f;
-        boundary.sample(slot,1000,800);
-        assert(boundary.x>0.f&&boundary.vx==0.f); // Exactly 6 px and 120 px/s.
+        const std::vector<Box> occupied{{800,250,100,40}};
+        const OverheadPlacement placement{1000,800,occupied};
+        for(const auto& obstacle:{placement.reticle(),occupied.front(),placement.bottom()}){
+            OverheadMotion motion;
+            const float edge=obstacle.y-30-placement.gap;
+            Box ideal{obstacle.x+10,edge+4,70,30};
+            const auto displaced=trackOverheadBox(placement,ideal,motion,0.f);
+            assert(displaced&&motion.avoiding&&placement.usable(*displaced));
+            for(int i=0;i<8;++i){
+                ideal.y=edge+(i%2?4.f:-4.f);
+                const auto box=trackOverheadBox(placement,ideal,motion,.026f);
+                assert(box&&motion.avoiding&&placement.usable(*box)&&box->y<ideal.y);
+            }
+            ideal.y=edge-25;
+            const float prior=motion.avoidOy;
+            const auto returning=trackOverheadBox(placement,ideal,motion,.026f);
+            assert(returning&&!motion.avoiding&&placement.usable(*returning));
+            assert(motion.avoidOy>prior&&motion.avoidOy<0.f);
+        }
+        std::cout<<"PASS overhead avoidance hysteresis and collision-safe return\n";
+    }
+    {
+        struct Journal : cue::EventTap {
+            struct Event {std::string name;P handle,value;};
+            std::vector<Event> events;
+            void push(const char* name,const cue::Choice& choice,U handle,P value,P)override{
+                if(choice.token==901)events.push_back({name,handle,value});
+            }
+        };
+        for(bool testMode:{false,true}){
+            CaptionDisplay display;
+            assert(display.connect(&host,api));
+            display.anchors[1].overhead=1;
+            cue::Trace trace;
+            Journal journal;
+            trace.start=1000;
+            if(testMode)trace.tap=&journal;
+            display.drainHud(trace);
+            cue::Choice choice{};
+            choice.token=901;choice.kind=1;choice.text=choice.plain="Motion";
+            caption::OverheadRow head{display.formatCurrent(choice,5000),{901,1,1100,1,7,.2f,.3f,800,true}};
+            display.publish({},1100,nullptr,false,{head});
+            vise_draw_api_v1 draw{};
+            draw.size=sizeof draw;draw.viewport_width=2560;draw.viewport_height=1440;
+            for(unsigned frame=0;frame<=44;++frame){
+                const auto now=1100+frame*26;
+                if(frame&&frame%2==0){
+                    head.slot.observedMs=now;
+                    head.slot.sx+=frame%4==0?.003f:.004f;
+                    display.updateOverheadPositions(std::span(&head.slot,1));
+                }
+                FakeUI::render(display,draw,now);
+            }
+            display.clearOverhead();
+            FakeUI::render(display,draw,2270);
+            trace.tap=&journal;
+            display.drainHud(trace);
+            if(!testMode)assert(journal.events.empty());
+            else{
+                assert(journal.events.size()==4);
+                assert(journal.events[0].name=="hud_show"&&journal.events[0].handle==0&&journal.events[0].value==100);
+                const auto& summary=journal.events[1];
+                assert(summary.name=="overhead_motion"&&summary.handle==(52u<<16|26u));
+                assert((summary.value>>16)>0&&(summary.value&65535)>0);
+                assert(journal.events[2].name=="hud_hide"&&journal.events[2].handle==0&&journal.events[2].value==1270);
+                assert(journal.events[3].name=="overhead_motion");
+            }
+            assert(display.disconnect(&host));
+        }
+        std::cout<<"PASS overhead_motion packing, timer, withdrawal and TestMode gating\n";
+    }
+    {
+        // Real cadence: 52 ms samples and a synthesized frame halfway between.
+        for(float speed:{0.f,55.f,135.f,1200.f}){
+            OverheadMotion motion;
+            lc::overhead::SlotSnapshot slot{1,1,1000,1,1,498.2f/2560,300.f/1440,800,true};
+            motion.sample(slot,2560,1440,1000);
+            const auto first=motion.predict(1000,false);
+            float last=first.first,lastDelta=0.f,jerk=0.f;
+            bool fractional=false;
+            for(unsigned frame=1;frame<=160;++frame){
+                const auto now=1000+frame*26;
+                if(frame%2==0){
+                    slot.observedMs=now;
+                    slot.sx=(500+speed*std::min(frame*.026f,1.04f)+(frame%4==2?1.8f:-1.8f))/2560;
+                    slot.distanceCm=frame%4==2?815:785;
+                    motion.sample(slot,2560,1440,now);
+                }
+                motion.advance(now);
+                const auto [x,y]=motion.predict(now,false);
+                assert(x>=last&&y==first.second&&motion.smoothDistanceCm==800.f);
+                const float delta=x-last;
+                jerk+=std::abs(delta-lastDelta);
+                last=x;lastDelta=delta;
+                fractional|=x!=std::round(x);
+            }
+            if(speed==0)assert(last==first.first&&motion.settled());
+            else assert(last>first.first+speed*.9f&&fractional);
+            if(speed<=135)assert(jerk/160<.8f);
+            if(speed==0||speed==1200)assert(motion.predict(5160).first==std::round(last));
+        }
+        for(unsigned step:{8u,11u,17u,26u}){
+            OverheadMotion motion;
+            lc::overhead::SlotSnapshot slot{1,1,1000,1,1,400.f/2560,300.f/1440,800,true};
+            motion.sample(slot,2560,1440,1000);
+            float last=motion.x;
+            for(unsigned ms=step;ms<=1500;ms+=step){
+                if(step!=26||ms%52==0){
+                    slot.observedMs=1000+ms;
+                    const float t=std::clamp(ms*.001f-.15f,0.f,1.f);
+                    slot.sx=(400+400*t*t*(3-2*t))/2560;
+                    motion.sample(slot,2560,1440,1000+ms);
+                }
+                const auto predicted=motion.predict(1000+ms,false);
+                motion.advance(1000+ms);
+                assert(predicted==motion.predict(1000+ms,false)&&motion.x>=last);
+                last=motion.x;
+            }
+            assert(last>790.f);
+            slot.observedMs+=step;++slot.motionEpoch;slot.sx=.37f;
+            motion.sample(slot,2560,1440,slot.observedMs);
+            assert(!motion.vx&&!motion.tvx&&motion.x==slot.sx*2560);
+            slot.observedMs+=step;slot.sx=.9f;
+            motion.sample(slot,2560,1440,slot.observedMs);
+            assert(!motion.vx&&!motion.tvx&&motion.x==slot.sx*2560);
+        }
         for(const auto [sx,sy]:{std::pair{-.16f,.4f},{1.16f,.4f},{.3f,-.10f},{.3f,1.14f}}){
             OverheadMotion edge;
-            slot.sx=sx;slot.sy=sy;
+            const lc::overhead::SlotSnapshot slot{1,1,1250,1,1,sx,sy,800,true};
             edge.sample(slot,1000,800);
             const auto [x,y]=edge.predict(slot.observedMs);
             const auto box=overheadBox(x,y,100,40,1000,800,{});
@@ -2762,7 +2917,7 @@ int main(){
             if(sy<0)assert(box->y==6.f);
             if(sy>1)assert(box->y==std::floor(800.f*.86f-40.f-6.f));
         }
-        std::cout<<"PASS T05 6px dead zone, 100ms smoothing, speed gate, rounded 30ms prediction and edge placement\n";
+        std::cout<<"PASS overhead spring, noisy slow motion and hard stops, subpixel output, scale hold, and reset\n";
     }
     assert(foregroundHits&&clipHits&&packetHits&&failedLowCalls>=2);
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";
