@@ -887,8 +887,11 @@ static void checkOverheadBudget(){
             return std::optional{Point{float(line.poolId),0,0}};
         });
         assert(h.projected.size()<=12&&h.checked.size()<=3);
-        if(!h.checked.empty())assert(std::all_of(h.checked.begin(),h.checked.end(),
-                                                [&](float x){return x==h.checked.front();}));
+        if(!h.checked.empty()){
+            assert(std::all_of(h.checked.begin(),h.checked.end(),[&](float x){return x==h.checked.front();}));
+            assert(std::count(h.calls.begin(),h.calls.end(),overhead_probe::playerId)==1);
+            assert(std::count(h.calls.begin(),h.calls.end(),overhead_probe::exists)==1);
+        }
     };
     tick(990);
     assert(h.calls.empty()&&!reads&&tracker.placement(lines[1])==Hidden&&tracker.placement(lines[0])==FallbackBar);
@@ -1829,6 +1832,94 @@ int main(){
         const auto p=world(b,*target,read);
         assert(p&&p->x==36.f&&p->y==0&&p->z==0);
         assert(entityWorld(b,a.person,read)->x==36.f);
+        const auto sample=[&](auto reader){return entityPosition(b,a.person,reader,&*target);};
+        const auto headerReads=[&](P header,bool failBatch){
+            U batches=0,fields=0;
+            const auto result=sample([&](P addr,auto& value){
+                if(addr>=header&&addr<header+0x34){
+                    if(sizeof value==0x34){
+                        ++batches;
+                        if(failBatch){
+                            std::memset(&value,0xff,sizeof value);
+                            return false;
+                        }
+                    }else ++fields;
+                }
+                return read(addr,value);
+            });
+            assert(result.binding==Binding::Current&&result.point&&result.point->x==36.f);
+            return std::pair{batches,fields};
+        };
+        assert((headerReads(pool,false)==std::pair{2u,0u}));
+        assert((headerReads(pool,true)==std::pair{2u,8u}));
+        const P page=b+0xf0000,split=page+4096-32;
+        std::memcpy((void*)split,(const void*)pool,0x34);
+        put(b,0xabb6918,split);
+        assert((headerReads(split,false)==std::pair{0u,8u}));
+        DWORD protection{};
+        assert(VirtualProtect((void*)(page+4096),4096,PAGE_NOACCESS,&protection));
+        assert(sample(read).binding==Binding::Unavailable);
+        DWORD oldProtection{};
+        assert(VirtualProtect((void*)(page+4096),4096,protection,&oldProtection));
+        put(b,0xabb6918,pool);
+        const auto checkPoolChange=[&](P field,auto before,auto after){
+            const auto result=sample([&](P addr,auto& value){
+                const bool ok=read(addr,value);
+                if(addr==entities+0x470)put(field,0,after);
+                return ok;
+            });
+            assert(result.binding==Binding::Unavailable&&!result.point&&!result.entity);
+            put(field,0,before);
+        };
+        checkPoolChange(b+0xabb6918,pool,split);
+        checkPoolChange(pool,entities,entities+0x200);
+        checkPoolChange(pool+8,0x200u,0x400u);
+        checkPoolChange(pool+0x28,flags,flags+0x100);
+        checkPoolChange(pool+0x30,1u,0u);
+        for(U miss:{1u,5u}){
+            U reads=0;
+            const auto result=sample([&](P addr,auto& value){
+                return !(addr==flags+8&&++reads==miss)&&read(addr,value);
+            });
+            assert(result.binding==Binding::Unavailable&&!result.point&&!result.entity);
+        }
+        const P speakerVoice=raw+0x400,playingNode=id.node;
+        U traversals=0;
+        const auto changedSpeech=sample([&](P addr,auto& value){
+            if(addr==b+0xabbeecc&&++traversals==2)put(speakerVoice,0x126,H(3));
+            return read(addr,value);
+        });
+        assert(traversals==2&&changedSpeech.binding==Binding::Unavailable);
+        assert(sample(read).binding==Binding::PlaybackChanged);
+        put(speakerVoice,0x126,H(2));
+        U nodeBatches=0;
+        const auto fallback=sample([&](P addr,auto& value){
+            if(addr==playingNode+0x60&&sizeof value==0x18){
+                ++nodeBatches;
+                std::memset(&value,0xff,sizeof value);
+                return false;
+            }
+            return read(addr,value);
+        });
+        assert(nodeBatches==1&&fallback.binding==Binding::Current);
+        put(playingNode,0x60,P(49));
+        assert(sample(read).binding==Binding::Unavailable);
+        put(playingNode,0x60,id.decoder);
+        put(playingNode,0x68,0x10004u);
+        assert(sample(read).binding==Binding::PlaybackChanged);
+        put(playingNode,0x68,0x10002u);
+        assert(sample(read).binding==Binding::Current);
+        const P splitNode=page+4096-0x70;
+        Identity splitId=id;splitId.node=splitNode;
+        const Target splitTarget{target->line,a.person,2,splitId};
+        std::memcpy((void*)(splitNode+0x60),(const void*)(playingNode+0x60),0x18);
+        put(b,0x9af29f8,Pool{splitNode-0x400,5,0x200});
+        assert(entityPosition(b,a.person,read,&splitTarget).binding==Binding::Current);
+        assert(VirtualProtect((void*)(page+4096),4096,PAGE_NOACCESS,&protection));
+        assert(entityPosition(b,a.person,read,&splitTarget).binding==Binding::Unavailable);
+        assert(VirtualProtect((void*)(page+4096),4096,protection,&oldProtection));
+        put(b,0x9af29f8,Pool{node,5,0x200});
+        std::cout<<"PASS T05 pool batches, page boundary, transient reads, layout and playback changes\n";
         auto recycled=[&](P addr,auto& value){
             const bool ok=read(addr,value);
             if(addr==entities+0x470)put(flags,8,0x60001u);

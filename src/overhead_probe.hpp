@@ -114,10 +114,11 @@ struct EntitySample {
 
 inline EntitySample entityPosition(P base,U poolId,auto read,const Target* target=nullptr){
     spatial::Snapshot<decltype(read)> snap{base,read,{}};
-    if(!read(base+0xabb6918,snap.pool)||!snap.pool||
-       !read(snap.pool,snap.entities)||!snap.entities||
-       !read(snap.pool+8,snap.stride)||snap.stride<0xa0||snap.stride>0x100000||
-       !read(snap.pool+0x28,snap.flags)||!snap.flags||!read(snap.pool+0x30,snap.mask))return {};
+    if(!read(base+0xabb6918,snap.pool)||!snap.pool)return {};
+    const auto header=voice::pageFields<0x34>(snap.pool,read);
+    if(!header.template get<0>(snap.entities)||!snap.entities||
+       !header.template get<8>(snap.stride)||snap.stride<0xa0||snap.stride>0x100000||
+       !header.template get<0x28>(snap.flags)||!snap.flags||!header.template get<0x30>(snap.mask))return {};
     snap.ready=true;
     const auto address=snap.entityAddress(poolId);
     if(!address)return {};
@@ -140,9 +141,15 @@ inline EntitySample entityPosition(P base,U poolId,auto read,const Target* targe
                 binding=Binding::PlaybackChanged;
         }
     }
-    if(!snap.same(base+0xabb6918,snap.pool)||!snap.same(snap.pool,snap.entities)||
-       !snap.same(snap.pool+8,snap.stride)||!snap.same(snap.pool+0x28,snap.flags)||
-       !snap.same(snap.pool+0x30,snap.mask))return {};
+    if(!snap.same(base+0xabb6918,snap.pool))return {};
+    // Re-read the pool layout before checking the entity's generation again.
+    const auto end=voice::pageFields<0x34>(snap.pool,snap.rd);
+    P entities{},flags{};
+    U stride{},mask{};
+    if(!end.template get<0>(entities)||entities!=snap.entities||
+       !end.template get<8>(stride)||stride!=snap.stride||
+       !end.template get<0x28>(flags)||flags!=snap.flags||
+       !end.template get<0x30>(mask)||mask!=snap.mask)return {};
     const auto rechecked=snap.entityAddress(poolId);
     if(!rechecked)return {};
     if(*rechecked!=ped)return {{},0,Binding::EntityGone};
