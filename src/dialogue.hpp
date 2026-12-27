@@ -85,7 +85,7 @@ public:
         if(!host_||!host_->emit_event)return false;
         sample.token=++previewToken;
         sample.text=examples[kind];
-        previewNotice=dialogue::NotificationRow{std::move(sample),previewToken,now+3000};
+        previewNotice=dialogue::NotificationRow{.line=std::move(sample),.key=previewToken,.until=now+3000,.preview=true};
         return true;
     }
 

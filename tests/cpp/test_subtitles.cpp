@@ -342,6 +342,168 @@ struct FakeUI {
         tick(290);assert(!ui.native_.presenting(501)&&ui.display.presenting(502));
         std::cout<<"PASS M4 isolated channel failure, custom-to-head-to-native and native eviction recovery\n";
     }
+    static void nativeStoryEviction(bool expires){
+        NativeFixture fixture;
+        NativeDialogue ui(nullptr);
+        ui.native_.base_=fixture.base();
+        auto ped=makeTicket(1,501,"pedestrian");
+        auto programme=makeTicket(2,502,"programme");
+        ui.display.anchors[2].mode(2);
+        std::vector<Ticket*> options{&ped,&programme};
+        const std::string text=ped.line.text, story="different story";
+        static unsigned adds, removes;
+        adds=removes=0;
+        ui.native_.testAdd_=[](uintptr_t,void*,uint8_t)->U{return 122+ ++adds;};
+        ui.native_.testRemove_=[](uintptr_t,U,U){++removes;};
+        cue::Trace trace;
+        auto tick=[&](U elapsed){
+            trace.now=1000+elapsed;
+            ped.line.position=programme.line.position=elapsed;
+            ui.tick(options,trace);
+        };
+        tick(0);
+        fixture.show({{123,&text}});
+        tick(20);assert(ui.native_.confirmed(501)&&ped.deadline==2000);
+        fixture.show({{900,&story}});
+        fixture.next(124);
+        tick(40);tick(189);assert(ui.native_.confirmed(501)&&adds==1);
+        tick(190);assert(!ui.native_.hasOwner()&&adds==1);
+        for(U elapsed:{210u,230u,300u}){
+            tick(elapsed);
+            if(adds!=1)std::cerr<<"M4 story eviction: unexpected Add at "<<elapsed<<" ms\n";
+            assert(adds==1&&removes==0&&ui.display.presenting(502));
+        }
+        if(expires)tick(1000);
+        fixture.show({});
+        tick(expires?1020:320);
+        if(expires)assert(adds==1&&!ui.native_.hasOwner());
+        else {
+            assert(adds==2&&ui.native_.presenting(501));
+            assert(ui.native_.own_->end_us==2000000);
+        }
+        assert(removes==0);
+        std::cout<<"PASS M4 story eviction, repeated story frames and "<<(expires?"expiry":"bounded recovery")<<'\n';
+    }
+    static void retiringCapacity(){
+        NativeFixture fixture;
+        NativeDialogue ui(nullptr);
+        ui.native_.base_=fixture.base();
+        std::array<Ticket,18> rows;
+        std::array<std::string,18> texts;
+        static unsigned adds,removes;
+        adds=removes=0;
+        ui.native_.testAdd_=[](uintptr_t,void*,uint8_t)->U{return 122+ ++adds;};
+        ui.native_.testRemove_=[](uintptr_t,U id,U){++removes;assert(id==122+removes);};
+        std::vector<Ticket*> options;
+        cue::Trace trace;
+        for(U i=0;i<rows.size();++i){
+            texts[i]="dispatch "+std::to_string(i);
+            rows[i]=makeTicket(0,501+i,texts[i].c_str());
+        }
+        auto tick=[&](U time,U index){
+            trace.now=time;
+            options={&rows[index]};
+            ui.tick(options,trace);
+        };
+        tick(1000,0);
+        for(U i=0;i<16;++i){
+            fixture.show({{123+i,&texts[i]}});
+            fixture.next(124+i);
+            tick(1001+i,i+1);
+        }
+        assert(adds==17&&removes==16&&ui.native_.retiring_.size()==16);
+        fixture.show({{139,&texts[16]}});
+        fixture.next(140);
+        tick(1017,17);
+        assert(removes==17&&adds==17&&ui.native_.own_->retiring);
+        fixture.show({});
+        tick(1018,17);
+        assert(adds==17&&ui.native_.own_&&ui.native_.own_->id==139);
+        tick(1251,17);
+        assert(adds==18&&removes==17&&ui.native_.own_->id==140);
+        fixture.show({{139,&texts[16]},{140,&texts[17]}});
+        dialogue::NativeOutput::Snapshot state{};
+        assert(ui.native_.snapshot(state,dialogue::Events(trace)));
+        assert(state.own_visible&&!state.story_visible&&!state.story_unknown);
+        std::cout<<"PASS M4 saturated retirement, removal, one-frame absence and tracked replacement\n";
+    }
+    static void broadcastPreviewCancellation(){
+        NativeFixture fixture;
+        std::vector<std::string> packets;
+        vise_host_api_v1 api{};
+        api.ctx=&packets;
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
+            return VISE_OK;
+        };
+        NativeDialogue ui(&api);
+        ui.native_.base_=fixture.base();
+        cue::Trace trace;
+        trace.now=1000;
+        std::vector<Ticket*> empty;
+        for(U kind:{2u,3u}){
+            ui.display.anchors[kind].mode(1);
+            assert(ui.previewNative(kind,trace));
+            ui.tick(empty,trace);
+            const auto token=ui.previewSent;
+            assert(ui.notifications_.presenting(token));
+            ui.setPaused(true);
+            ++trace.now;ui.tick(empty,trace);
+            assert(!ui.notifications_.presenting(token)&&packets.back()=="{\"items\":[]}");
+            ui.setPaused(false);
+            const auto count=packets.size();
+            ++trace.now;ui.tick(empty,trace);
+            assert(packets.size()==count);
+            assert(ui.previewNative(kind,trace));
+            ui.tick(empty,trace);
+            const auto expiryToken=ui.previewSent;
+            trace.now+=2999;ui.tick(empty,trace);
+            assert(ui.notifications_.presenting(expiryToken));
+            ++trace.now;ui.tick(empty,trace);
+            assert(!ui.notifications_.presenting(expiryToken)&&packets.back()=="{\"items\":[]}");
+        }
+        std::cout<<"PASS M4 programme and lyrics preview pause cancellation and exact expiry\n";
+    }
+    static void unreadableNativeSnapshot(){
+        NativeFixture fixture;
+        vise_host_api_v1 api{};
+        api.emit_event=[](void*,vise_str_view_t,vise_str_view_t,U){return VISE_OK;};
+        NativeDialogue ui(&api);
+        ui.native_.base_=fixture.base();
+        ui.display.anchors[0].mode(2);
+        ui.display.anchors[2].mode(1);
+        const char* texts[]={"dispatch", "pedestrian", "programme", "lyrics"};
+        std::array<Ticket,8> rows;
+        std::vector<Ticket*> options;
+        for(U i=0;i<rows.size();++i){
+            rows[i]=makeTicket(i%4,501+i,texts[i%4]);
+            if(i<4)options.push_back(&rows[i]);
+        }
+        overhead::Routing routing;
+        routing.slots[0]={502,1,1000,502,1,.5f,.5f,500,true};
+        cue::Trace trace;
+        auto tick=[&](U now){
+            trace.now=now;
+            for(auto& row:rows)row.line.position=now-1000;
+            ui.tick(options,trace,true,&routing);
+        };
+        tick(1000);
+        const std::string lyrics="lyrics";
+        fixture.show({{123,&lyrics}});
+        tick(1020);
+        assert(ui.native_.confirmed(504));
+        NativeFixture::put(fixture.image+dialogue::NativeOutput::manager_rva,P(0));
+        routing.slots[1]={506,2,1040,506,1,.4f,.4f,600,true};
+        for(U i=4;i<rows.size();++i)options.push_back(&rows[i]);
+        tick(1040);
+        assert(ui.display.presentingBar(501)&&ui.display.headVisible(502)&&ui.notifications_.presenting(503));
+        assert(!ui.display.presentingBar(505)&&!ui.display.headVisible(506)&&!ui.notifications_.presenting(507));
+        assert(ui.native_.confirmed(504)&&!ui.native_.presenting(508)&&ui.native_.own_->id==123);
+        fixture.use(fixture.manager);
+        tick(1060);
+        assert(ui.display.presentingBar(505)&&ui.display.headVisible(506)&&ui.notifications_.presenting(507));
+        std::cout<<"PASS M4 unknown snapshot retains current lanes and defers new admission\n";
+    }
     static void nativeRetry(P start,bool withLog){
         auto* image=static_cast<B*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
         assert(image);
@@ -2107,6 +2269,14 @@ static void checkDecoderReads(){
 
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
+    if(argc==1||(argc==2&&std::string_view(argv[1])=="m4a-repair")){
+        FakeUI::nativeStoryEviction(false);
+        FakeUI::nativeStoryEviction(true);
+        FakeUI::retiringCapacity();
+        FakeUI::broadcastPreviewCancellation();
+        FakeUI::unreadableNativeSnapshot();
+        if(argc==2)return 0;
+    }
     if(argc==1||(argc==2&&std::string_view(argv[1])=="m4a")){
         FakeUI::nativePreviewIdentity();
         FakeUI::nativeBroadcastYield(2);

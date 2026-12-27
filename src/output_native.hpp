@@ -637,12 +637,21 @@ public:
                         own_.reset();submitted.clear();sentPed_.clear();return;
                     }
                 }else{
+                    // Removal can temporarily hide a row before the renderer
+                    // releases it. Keep its identity even at tracker capacity.
+                    const auto until=uint64_t(o.last_removal/1000)+250;
+                    if(o.last_removal&&nowMs<until){
+                        if(retiring_.size()>=max_retiring)return;
+                        pushRetiring({o.manager,o.id,until,o.text,o.activeTextStorage});
+                    }
                     record(events,o.seen?"retired":"not_confirmed");
                 }
             }
             own_.reset();submitted.clear();sentPed_.clear();
         }
-        if(nowMs<retryAfterMs||s.story_unknown||nextLines.empty()||s.pending||
+        // A held ticket preserves timing, but only a visible owned row
+        // permits replacing that row while the story is already displayed.
+        if(nowMs<retryAfterMs||s.story_unknown||(native&&!s.own_visible)||nextLines.empty()||s.pending||
            !s.remove_queue_has_room||duration<30)return;
         uint32_t next{},queued{},id{};
         uintptr_t manager{};
