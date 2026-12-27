@@ -209,6 +209,59 @@ struct FakeUI {
     static void bindHud(NativeDialogue& ui,const NativeFixture& fixture){
         ui.native_.base_=fixture.base();
     }
+    static void nativeStoryReads(){
+        NativeFixture fixture;
+        dialogue::NativeOutput output(nullptr);
+        output.base_=fixture.base();
+        const std::string text(96,'s');
+        fixture.show({{900,&text}});
+        auto* pages=static_cast<B*>(VirtualAlloc(nullptr,8192,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        assert(pages);
+        dialogue::NativeOutput::Snapshot snapshot;
+        assert(output.inspect(snapshot,0)&&snapshot.story_visible&&!snapshot.story_unknown);
+        dialogue::Originals lines;
+        for(size_t offset : {3999u,4050u}){
+            std::memcpy(pages+offset,text.c_str(),text.size()+1);
+            NativeFixture::put(fixture.table+0x30,P(pages+offset));
+            output.readOriginals(lines,snapshot);
+            assert(lines==dialogue::Originals{text});
+        }
+        DWORD previous{};
+        assert(VirtualProtect(pages+4096,4096,PAGE_NOACCESS,&previous));
+        output.readOriginals(lines,snapshot);
+        assert(lines.empty()&&snapshot.story_visible);
+        pages[4052]=0; // An early terminator still rejects an invalid declared length.
+        output.readOriginals(lines,snapshot);
+        assert(lines.empty());
+        std::memcpy(pages+3999,text.c_str(),text.size()+1);
+        NativeFixture::put(fixture.table+0x30,P(pages+3999));
+        output.readOriginals(lines,snapshot);
+        assert(lines==dialogue::Originals{text});
+        fixture.use(fixture.replacement);
+        output.readOriginals(lines,snapshot);
+        assert(lines.empty());
+        assert(VirtualFree(pages,0,MEM_RELEASE));
+
+        // Change a display vector after the first full header read.
+        fixture.use(fixture.manager);
+        static B* descriptor{};
+        static unsigned ticks{};
+        descriptor=fixture.manager+16;
+        ticks=0;
+        lc::live_pool::ReadProfile profile;
+        {
+            lc::live_pool::ReadScope scope(&profile);
+            lc::live_pool::testProfileClock=+[]()->P{
+                if(++ticks==5)NativeFixture::put(descriptor,P(0));
+                return ticks;
+            };
+            snapshot={};
+            const bool valid=output.inspect(snapshot,0);
+            lc::live_pool::testProfileClock=nullptr;
+            assert(!valid&&ticks>=5);
+        }
+        std::cout<<"PASS native story text across page boundaries and display header recheck\n";
+    }
     static void nativePreviewIdentity(){
         NativeFixture fixture;
         std::vector<std::string> packets;
@@ -2661,6 +2714,7 @@ int main(int argc,char** argv){
         if(argc==2)return 0;
     }
     if(argc==1||(argc==2&&std::string_view(argv[1])=="m4a")){
+        FakeUI::nativeStoryReads();
         FakeUI::nativePreviewIdentity();
         FakeUI::nativeBroadcastYield(2);
         FakeUI::nativeBroadcastYield(3);

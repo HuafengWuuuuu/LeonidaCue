@@ -102,6 +102,21 @@ private:
         return read<bucket>(address, &value, sizeof(value));
     }
 
+    struct OriginalReader {
+        uintptr_t managerSlot, manager;
+
+        template <class T> bool operator()(uintptr_t address, T& value) const {
+            if constexpr (std::is_same_v<T, voice::B>) return read<Bucket::StringRead>(address, value);
+            else if constexpr (std::is_same_v<T, uintptr_t>)
+                return read(address, value) && (address != managerSlot || value == manager);
+            else return read(address, value);
+        }
+
+        bool operator()(uintptr_t address, char* buffer, size_t length) const {
+            return read<Bucket::StringRead>(address, buffer, length);
+        }
+    };
+
     template <typename T, size_t N> static T field(const std::array<uint8_t, N>& bytes, size_t offset) {
         T result{};
         std::memcpy(&result, bytes.data() + offset, sizeof(result));
@@ -284,11 +299,13 @@ private:
         // selecting native subtitles. Hash-table entries and pending count alone do not
         // mean a story line is visible, so only IDs in these vectors have priority.
         for (uint32_t category = 0; category < display_categories; ++category) {
-            const uintptr_t vector = manager + 0x08 + category * 0x10;
-            uint32_t capacity{}, count{};
-            uintptr_t ids{};
-            if (!read(vector, capacity) || !read(vector + 4, count) || !read(vector + 8, ids) ||
-                count > capacity || count > max_display_ids || (count && !ids)) return false;
+            // Use the first header's descriptors, all rechecked against the
+            // final header below before this snapshot can be published.
+            const auto offset = 0x08 + category * 0x10;
+            const auto capacity = field<uint32_t>(header, offset);
+            const auto count = field<uint32_t>(header, offset + 4);
+            const auto ids = field<uintptr_t>(header, offset + 8);
+            if (count > capacity || count > max_display_ids || (count && !ids)) return false;
             std::array<uint32_t, max_display_ids> displayed{};
             if (count && !read(ids, displayed.data(), count * sizeof(uint32_t))) return false;
             for (uint32_t i = 0; i < count; ++i) {
@@ -526,14 +543,7 @@ public:
         if(own_&&state.own_visible)ours.insert(own_->id);
         if(preview_&&state.preview_visible)ours.insert(preview_->id);
         ours.insert(state.verified_retiring.begin(),state.verified_retiring.begin()+state.verified_retiring_count);
-        voice::inspect(base_,[&]<class T>(uint64_t a,T& v){
-            // In inspect(), single-byte reads are the heap string payload.
-            if constexpr(std::is_same_v<T,voice::B>)return read<Bucket::StringRead>(a,v);
-            else if constexpr(std::is_same_v<T,uintptr_t>){
-                return read(a,v)&&(a!=base_+manager_rva||v==state.manager);
-            }
-            else return read(a,v);
-        },ours,&originals);
+        voice::inspect(base_,OriginalReader{base_+manager_rva,state.manager},ours,&originals);
     }
 
     bool preview(const char* text,int32_t duration,const Events& events){
