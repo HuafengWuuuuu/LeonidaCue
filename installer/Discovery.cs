@@ -10,6 +10,10 @@ internal sealed partial class Runner {
         ".leonida-install",".git","leonida-diagnostics","leonida-recordings","shader-cache",
         "cache","backups","backup","ViceSubNative-backups"
     };
+    internal sealed class ScanLimitException:InvalidOperationException {
+        internal ScanLimitException(string path)
+            :base("所选目录范围过大。请点击“选择…”并指定子目录或 vise_core.dll。 "+path){}
+    }
 
     static bool UsableDirectory(string path){
         return Directory.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)==0;
@@ -65,7 +69,7 @@ internal sealed partial class Runner {
                 if(dll||depth>=5||root.Parent==null)continue;
                 foreach(var child in folder.EnumerateDirectories()){
                     if(Skip.Contains(child.Name))continue;
-                    if(--budget==0)throw new InvalidOperationException("目录范围过大，请选择更具体的目录或 vise_core.dll。");
+                    if(--budget==0)throw new ScanLimitException(root.FullName);
                     pending.Enqueue(Tuple.Create(child,depth+1));
                 }
             }catch(UnauthorizedAccessException){if(depth==0)throw;}

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Windows.Forms;
 using System.Diagnostics;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 
@@ -29,27 +30,45 @@ internal sealed partial class Runner {
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"LeonidaCatalog","game_scarlett_master"};
         if(SelectedExe!=null)names.Add(Path.GetFileNameWithoutExtension(SelectedExe));
         foreach(string exe in Directory.EnumerateFiles(Root,"*.exe"))names.Add(Path.GetFileNameWithoutExtension(exe));
-        int self=Process.GetCurrentProcess().Id;
+        int self;
+        using(var current=Process.GetCurrentProcess())self=current.Id;
         foreach(string name in names){
             foreach(var proc in Process.GetProcessesByName(name))using(proc){
                 if(proc.Id==self)continue;
                 string path;
-                try{path=proc.MainModule.FileName;}catch(InvalidOperationException){continue;}
+                try{
+                    var module=proc.MainModule;
+                    path=module==null?null:module.FileName;
+                }catch(InvalidOperationException e){throw UnreadableProcess(name,proc.Id,e);}
+                 catch(Win32Exception e){throw UnreadableProcess(name,proc.Id,e);}
+                 catch(UnauthorizedAccessException e){throw UnreadableProcess(name,proc.Id,e);}
+                if(String.IsNullOrWhiteSpace(path))throw UnreadableProcess(name,proc.Id,null);
                 if(String.Equals(path,SelectedExe,StringComparison.OrdinalIgnoreCase)||path.StartsWith(Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase) || name=="game_scarlett_master")
                     throw new IOException("请先退出游戏和所选启动器。 "+name);
             }
         }
     }
+    static IOException UnreadableProcess(string name,int pid,Exception cause){
+        return new IOException("无法读取进程路径，已停止操作。请退出游戏和所选启动器后重试。 "+name+" (PID "+pid+")",cause);
+    }
     internal const string Requirement="需要 VISE 0.7.1 及以上版本";
+    const int ComponentJsonLimit=8*1024*1024;
     bool ComponentReady(string relative){
         var path=At(relative);
         Setup.Safe(path);
         try{
             if(!File.Exists(path))return false;
             if(relative==Luau)return IsModule(path);
-            var json=new JavaScriptSerializer();
-            if(new FileInfo(path).Length>json.MaxJsonLength*4L)return false;
-            var data=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(path));
+            // Cap the input in bytes and support the full character count
+            // of a valid file within that cap, including ASCII JSON.
+            Dictionary<string,object> data;
+            using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                if(stream.Length>ComponentJsonLimit)return false;
+                using(var reader=new StreamReader(stream,new System.Text.UTF8Encoding(false,true),true)){
+                    var json=new JavaScriptSerializer{MaxJsonLength=ComponentJsonLimit};
+                    data=json.Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
+                }
+            }
             object build,value;
             if(data==null||!data.TryGetValue("build",out build)||(build as string)!="1.0.2.1")return false;
             if(relative==Profile)

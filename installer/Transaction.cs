@@ -26,6 +26,10 @@ internal static partial class Setup {
                   "plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt"}).ToArray();
     const int TitlesIndex=26;
     const int UserFonts=15;
+    static readonly int[] LegacyCleanup={0,7,11,12,13,14,23,24,25};
+    // Keep the ASI first so uninstall disables it before removing its resources.
+    static readonly int[] RemovalFiles=new[]{3,2,1,5,6,9,10,27,28,TitlesIndex}.Concat(LegacyCleanup).ToArray();
+    static readonly int[] ResourceFiles={1,2,3,4,5,6,9,10,TitlesIndex,27,28};
     const string Store=".leonida-install";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
     internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null,string hotkey=null){
@@ -63,20 +67,21 @@ internal static partial class Setup {
     }
     static Dictionary<int,byte[]> Payload(Runner runner){
         var data=new Dictionary<int,byte[]>();
-        var resources=new Dictionary<int,int>{{0,1},{1,2},{2,3},{3,4},{4,5},{5,6},{6,9},{7,10},{8,26},{9,27},{10,28}};
-        foreach(var resource in resources){
+        for(int resource=0;resource<ResourceFiles.Length;resource++){
+            int index=ResourceFiles[resource];
             // Existing settings, comments and encoding are left byte-for-byte intact.
-            if(resource.Value==4 && File.Exists(runner.At(Files[resource.Value])))continue;
-            using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("file"+resource.Key))
+            if(index==4&&File.Exists(runner.At(Files[index])))continue;
+            using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("file"+resource))
             using(var m=new MemoryStream()){
-                if(s==null||s.Length==0)throw new IOException("安装文件不完整 "+Files[resource.Value]);
+                if(s==null||s.Length==0)throw new IOException("安装文件不完整 "+Files[index]);
                 s.CopyTo(m);
-                data[resource.Value]=m.ToArray();
+                data[index]=m.ToArray();
             }
         }
         return data;
     }
     public class Entry {
+        public Entry(){Index=-1;}
         public int Index {get;set;}
         public string Before {get;set;}
         public string After {get;set;}
@@ -119,19 +124,34 @@ internal static partial class Setup {
             return ReadId(dir,"pending")!=""||ReadId(dir,"latest")!="";
         }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
     }
+    static bool ValidDigest(string value){
+        return value==null||(value.Length==64&&value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')));
+    }
+    static bool ValidEntry(Entry item,bool removal){
+        if(item==null||item.Index<0||item.Index>=Files.Length||item.Before==item.After||
+           !ValidDigest(item.Before)||!ValidDigest(item.After))return false;
+        if(removal)return item.After==null&&RemovalFiles.Contains(item.Index);
+        if(item.After==null)return LegacyCleanup.Contains(item.Index);
+        // Earlier installers also wrote the legacy resources. Custom slots
+        // are only populated when empty, and Display.ini is player-owned.
+        if(item.Index>=UserFonts&&item.Index<UserFonts+UserFontCount)return item.Before==null;
+        return ResourceFiles.Contains(item.Index)||LegacyCleanup.Contains(item.Index);
+    }
     static void Restore(Runner runner,string dir,string id,bool interrupted){
         string folder=Path.Combine(dir,id), manifest=Path.Combine(folder,"manifest.json");
         Safe(manifest);
         var journal=new JavaScriptSerializer().Deserialize<Journal>(File.ReadAllText(manifest));
         Guid parent;
-        if(!String.Equals(journal.Target,runner.Root,StringComparison.OrdinalIgnoreCase)||
+        string latest=ReadId(dir,"latest");
+        if(journal==null||!String.Equals(journal.Target,runner.Root,StringComparison.OrdinalIgnoreCase)||
             (journal.Parent!=""&&!Guid.TryParseExact(journal.Parent,"N",out parent))||
-            journal.Items==null||journal.Items.Count==0||journal.Items.Select(e=>e.Index).Distinct().Count()!=journal.Items.Count)
+            String.Equals(journal.Parent,id,StringComparison.OrdinalIgnoreCase)||
+            (latest!=id&&(!interrupted||latest!=journal.Parent))||
+            journal.Items==null||journal.Items.Count==0||journal.Items.Count>Files.Length)
             throw new IOException("回滚记录与所选目录不符。");
+        var seen=new HashSet<int>();
         foreach(var item in journal.Items){
-            bool legacyCleanup=!journal.Removal&&(item.Index==0||item.Index==7)&&item.After==null;
-            if(item.Index<0||item.Index>=Files.Length||
-               (!legacyCleanup&&(journal.Removal?(item.After!=null||String.IsNullOrEmpty(item.Before)):String.IsNullOrEmpty(item.After))))
+            if(!ValidEntry(item,journal.Removal)||!seen.Add(item.Index))
                 throw new IOException("回滚项目无效。");
             string current=Snapshot(runner.At(Files[item.Index]));
             if(current!=item.After && current!=item.Before)throw new IOException("文件已被外部修改，保留现状 "+Files[item.Index]);
@@ -148,6 +168,7 @@ internal static partial class Setup {
                 string tmp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
                 File.Copy(Path.Combine(folder,item.Index+".bak"),tmp);
                 if(Hash(tmp)!=item.Before)throw new IOException("备份校验失败。");
+                if(Snapshot(dest)!=item.After)throw new IOException("回滚期间文件发生变化 "+dest);
                 Replace(tmp,dest);
             }
             if(Snapshot(dest)!=item.Before)throw new IOException("恢复校验失败 "+dest);
@@ -199,7 +220,7 @@ internal static partial class Setup {
                     throw new IOException("diagnostic.luau 属于其他程序，已保留原文件。请先确认文件归属。");
                 if(remove){
                     // Disable the ASI first. Keep both user INIs and unrelated files.
-                    foreach(int i in new[]{3,2,0,1,5,6,7,9,10,11,12,13,14,23,24,25,27,28,TitlesIndex}){
+                    foreach(int i in RemovalFiles){
                         string old=Snapshot(runner.At(Files[i]));
                         if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old});
                     }
@@ -214,21 +235,9 @@ internal static partial class Setup {
                         string next=Digest(pair.Value);
                         if(old!=next)journal.Items.Add(new Entry{Index=i,Before=old,After=next});
                     }
-                    // Remove the helper from older installations. New
-                    // releases use only the prebuilt catalog and never call
-                    // this executable. Keep the cleanup rollback-safe.
-                    string legacy=runner.At(Files[0]);
-                    string oldLegacy=Snapshot(legacy);
-                    if(oldLegacy!=null)journal.Items.Add(new Entry{Index=0,Before=oldLegacy,After=null});
-                    // The original subtitle pack is no longer read at runtime.
-                    // Remove it from upgraded installs while keeping the
-                    // transaction and rollback journal complete.
-                    string oldPack=Snapshot(runner.At(Files[7]));
-                    if(oldPack!=null)journal.Items.Add(new Entry{Index=7,Before=oldPack,After=null});
-                    // Fixed fonts belonged to older releases. Remove them on
-                    // upgrade while leaving user-imported Custom1..Custom8
-                    // files untouched.
-                    foreach(int i in new[]{11,12,13,14,23,24,25}){
+                    // The catalog helper, subtitle pack and fixed fonts are
+                    // retired. Record their backups with the rest of the upgrade.
+                    foreach(int i in LegacyCleanup){
                         string old=Snapshot(runner.At(Files[i]));
                         if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old,After=null});
                     }
