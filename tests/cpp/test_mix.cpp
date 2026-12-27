@@ -1,8 +1,126 @@
-#include "mix_probe.hpp"
+#include "live_radio.hpp"
 #include <cassert>
 #include <iostream>
 using namespace voice;
+
+static void checkStationIdentity(){
+    using namespace lc;
+    live_radio::StationTable stations;
+    P manager{};
+    const P base=P(&manager)-0xab5cdf8;
+    alignas(4096) Block<0x850> table;
+    alignas(4096) Block<0x640> a,b;
+    Block<16> assetA,assetB;
+    auto put=[](auto& block,U offset,auto value){
+        std::memcpy(block.bytes.data()+offset,&value,sizeof value);
+    };
+    manager=P(&table);
+    put(table,0,base+0x61da110);put(table,0x840,2u);
+    put(table,0x40,P(&a));put(table,0x48,P(&b));
+    put(a,8,H(10));put(b,8,H(11));
+    put(a,0x360,P(&assetA));put(b,0x360,P(&assetB));
+    put(a,0x638,1.f);put(b,0x638,1.f);
+    put(assetA,8,21u);put(assetB,8,22u);
+    U track=31,failures=0;
+    bool swapId=false;
+    auto one=[&](P hash,std::initializer_list<P> args)->U{
+        if(hash==0x82c12348be8ef532ull){
+            if(swapId){assert(*args.begin()==21);put(assetA,8,23u);}
+            return track;
+        }
+        return std::bit_cast<U>(hash==0x9f04fc8ddb7dc4caull?2.f:60.f);
+    };
+    auto resolve=[&](U control){return stations.resolveStation(base,failures,control,one);};
+    stations.stations();
+    swapId=true;assert(!resolve(10).station);swapId=false;
+    stations.stations();
+    assert(resolve(10).station==23&&resolve(10).track==31&&resolve(10).ms==2000);
+
+    // The manager, station objects and assets keep the same addresses.
+    put(table,0x40,P(&b));put(table,0x48,P(&a));track=32;
+    stations.stations();
+    assert(resolve(10).track==32&&resolve(11).station==22);
+    put(b,8,H(10));stations.stations();
+    assert(!resolve(10).station&&!resolve(11).station);
+    put(b,8,H(12));put(assetA,8,0u);stations.stations();
+    assert(!resolve(10).station&&resolve(12).station==22);
+    put(assetA,8,24u);stations.stations();
+    assert(resolve(10).station==24);
+    put(a,0x638,0.f);stations.stations();
+    assert(!resolve(10).station&&!failures);
+
+    // A new table starts with empty scan-local state after reload.
+    stations={};put(a,0x638,1.f);stations.stations();
+    assert(resolve(10).station==24&&resolve(12).station==22);
+    std::cout<<"PASS station revalidation, same-address changes, reorder, duplicate, miss, retune and reload\n";
+}
+
+static void checkNodeWindow(){
+    using namespace lc::live_pool;
+    alignas(4096) Block<8192> memory;
+    constexpr P sourceTable=0x12345678;
+    voice::Pool pool{P(&memory),5,0x200};
+    Block<256> active;
+    Block<2048> types;
+    active.bytes[0]=0x15; // Active slots 0, 2 and 4.
+    for(U i=0;i<pool.count;++i){
+        auto* p=memory.bytes.data()+i*pool.stride;
+        std::memcpy(p,&sourceTable,sizeof sourceTable);
+        p[0x117]=B(i+1);
+        p[0x1ff]=99;
+    }
+    std::vector<std::pair<P,size_t>> reads;
+    bool partial=false;
+    auto reader=[&](P address,void* out,size_t size){
+        reads.emplace_back(address,size);
+        if(partial&&size>0x200){
+            std::memset(out,0xff,0x118);
+            return false;
+        }
+        return readBytes(address,out,size);
+    };
+    auto sample=[&](NodeWindow& window,U index){
+        Block<0x200> node;
+        assert(window.get(pool,active,types,index,node,reader,sourceTable));
+        return node;
+    };
+    NodeWindow sparse;
+    assert(sample(sparse,0).bytes[0x117]==1);
+    assert(sample(sparse,2).bytes[0x117]==3);
+    assert(reads.size()==1&&reads[0].second==0x518);
+    assert(sample(sparse,4).bytes[0x117]==5&&reads.back().second==0x118);
+
+    NodeWindow fallback;
+    partial=true;reads.clear();
+    const auto full=sample(fallback,0);
+    assert(full.at<P>(0)==sourceTable&&full.bytes[0x1ff]==99);
+    assert(reads.size()==2&&reads[0].second==0x518&&reads[1].second==0x200);
+    partial=false;reads.clear();
+
+    // A foreign active slot ends a batch. A foreign object uses a full read
+    // even when the type snapshot still describes it as an ordinary source.
+    active.bytes[0]|=2;types.bytes[1]=2;
+    memory.bytes[0]=0;
+    NodeWindow foreign;
+    assert(sample(foreign,0).bytes[0x1ff]==99&&foreign.end==1);
+    assert(reads.size()==2&&reads[0].second==0x118&&reads[1].second==0x200);
+
+    reads.clear();pool.base=P(&memory)+0xe80;pool.count=1;
+    NodeWindow edge;
+    auto pageReader=[&](P address,void*,size_t size){
+        reads.emplace_back(address,size);
+        assert(!samePage(address,size));
+        return false;
+    };
+    Block<0x200> node;
+    assert(!edge.get(pool,active,types,0,node,pageReader,sourceTable));
+    assert(reads.size()==1&&reads[0].second==0x200);
+    std::cout<<"PASS node prefix, sparse same-page batches, partial fallback, foreign layout and page edge\n";
+}
+
 int main(){
+    checkStationIdentity();
+    checkNodeWindow();
     Block<0x600> v{};
     Block<12> masks{};
     auto put=[](auto& block,U offset,auto value){

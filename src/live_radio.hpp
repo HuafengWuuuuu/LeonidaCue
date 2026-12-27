@@ -98,7 +98,7 @@ struct StationTable {
         x.queried=true;
         if constexpr(Diagnose)++stats.first;
         Block<0x640> st;
-        P check{},asset{};U station{};H id{};
+        P check{},asset{};U station{},currentStation{};H id{};
         bool inactive{};
         if(!read<Bucket::RadioTable>(x.object,st)||st.at<H>(8)!=ctrl||
            (inactive=!receiverActive(st.at<float>(0x638)))||
@@ -114,7 +114,8 @@ struct StationTable {
             if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
         }
         if(!read<Bucket::RadioTable>(base+0xab5cdf8,check)||check!=manager||!read<Bucket::RadioTable>(x.address,check)||check!=x.object||
-           !read<Bucket::RadioTable>(x.object+8,id)||id!=ctrl||!read<Bucket::RadioTable>(x.object+0x360,check)||check!=asset)
+           !read<Bucket::RadioTable>(x.object+8,id)||id!=ctrl||!read<Bucket::RadioTable>(x.object+0x360,check)||check!=asset||
+           !read<Bucket::RadioTable>(asset+8,currentStation)||currentStation!=station)
             return finish({},native,&Stats::invalid);
         r.object=x.object;r.asset=asset;
         return finish(x.data=r,native);
