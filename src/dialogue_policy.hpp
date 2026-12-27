@@ -20,7 +20,7 @@ struct Ticket {
     bool resume{},quiet{},secondary{},farther{},deferred{};
     uint64_t party{},actor{};
     char letter{};
-    bool named{},scannerRoute{},noticeGap{},noticeAdvancing{},noticeSent{};
+    bool named{},scannerRoute{},noticeGap{},noticeAdvancing{},noticeSent{},resumedCue{};
     BarLane barLane{};
     capture::ObservationSnapshot observation;
     void applyRoute(Choice& copy)const{
@@ -134,6 +134,7 @@ std::optional<uint64_t> eligible(Ticket& ticket, bool keep, bool enabled, bool n
     // frames to a new ticket while the original toast is still alive.
     const auto remaining=end-events.now();
     constexpr uint32_t minTailMs=200;
+    if(ticket.resumedCue&&ticket.noticeSent&&notification()&&!notifying())return std::nullopt;
     // A cancelled broadcast returning for only its tail should not
     // pop a second toast. Original short lines still get a first show.
     if(c.kind>=2&&ticket.noticeSent&&notification()&&

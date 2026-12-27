@@ -464,6 +464,44 @@ struct FakeUI {
         }
         std::cout<<"PASS M4 programme and lyrics preview pause cancellation and exact expiry\n";
     }
+    static void resumedNotification(){
+        NativeFixture fixture;
+        std::vector<std::string> packets;
+        vise_host_api_v1 api{};
+        api.ctx=&packets;
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
+            return VISE_OK;
+        };
+        NativeDialogue ui(&api);
+        ui.native_.base_=fixture.base();
+        ui.display.anchors[2].mode(1);
+        cue::Trace trace;
+        trace.now=1000;
+        auto ticket=makeTicket(2,301,"programme");
+        std::vector<Ticket*> options{&ticket};
+        ui.tick(options,trace);
+        assert(ui.notified(301)&&ticket.noticeSent&&packets.size()==1);
+        ui.setPaused(true);
+        ui.clearPed(trace);
+        assert(!ui.notified(301)&&packets.size()==2&&packets.back()=="{\"items\":[]}");
+        ui.setPaused(false);
+        ticket.resumedCue=true;
+        trace.now+=100;ticket.line.position+=50;
+        ui.tick(options,trace);
+        assert(!ui.notified(301)&&packets.size()==2);
+        auto expired=makeTicket(2,302,"expired request");
+        expired.deadline=trace.now-1;
+        expired.resumedCue=true;
+        options={&expired};
+        ui.tick(options,trace);
+        assert(!ui.notified(302)&&packets.size()==2);
+        auto current=makeTicket(2,303,"new cue");
+        options={&current};
+        ui.tick(options,trace);
+        assert(ui.notified(303)&&packets.size()==3);
+        std::cout<<"PASS resume does not resend a toast or an expired request and admits the new cue\n";
+    }
     static void unreadableNativeSnapshot(){
         NativeFixture fixture;
         vise_host_api_v1 api{};
@@ -2017,9 +2055,13 @@ static void checkReadAndTickProfile(){
         }
     };
     vise_host_api_v1 api{};
-    api.invoke_native=[](void*,P hash,vise_native_ctx_v1* c)->vise_status_t{
+    U gameTime=20;
+    api.ctx=&gameTime;
+    api.invoke_native=[](void* ctx,P hash,vise_native_ctx_v1* c)->vise_status_t{
         c->return_count=2;
         c->returns[0]=hash==0x6471f11ff69d8a77ull||hash==0xd1f0e9882bd42914ull;
+        if(hash==0x030eff3e882056a7ull||hash==0x582c0998b0981713ull)
+            c->returns[0]=*static_cast<U*>(ctx);
         return VISE_OK;
     };
     api.target_image=[](void*,vise_target_image_info_v1*){return VISE_ERR_UNAVAILABLE;};
@@ -2039,13 +2081,16 @@ static void checkReadAndTickProfile(){
         live.initialized=true;
         live.ui=std::make_unique<NativeDialogue>(&api);
         live.overheadActive=true;
+        live.playback.update({1,0},0,0);
+        gameTime=20;
         if(mode==1)openTemporaryTrace(live.trace);
         if(mode==2)live.trace.tap=&tap;
         const P before=clock;
         live.tick("build",0,4980);
         auto& total=live.profile.reads.buckets[static_cast<size_t>(Bucket::PoolSnapshot)];
-        assert(tap.events.empty()&&total.calls==(mode?1:0)&&live.profile.nativeCalls==(mode?4:0));
+        assert(tap.events.empty()&&total.calls==(mode?1:0)&&live.profile.nativeCalls==(mode?5:0));
         assert((clock!=before)==bool(mode)&&!live_pool::activeProfile&&!Live::activeTickProfile);
+        gameTime=40;
         live.tick("build",0,5000);
         assert(!total.calls&&!live.profile.nativeCalls);
         for(P elapsed:live.profile.stageUs)assert(!elapsed);
@@ -2053,8 +2098,8 @@ static void checkReadAndTickProfile(){
         const std::vector<Event> expected{
             {"rpm_calls",pool,2},{"rpm_bytes",pool,2*sizeof empty},{"rpm_us",pool,14},
             {"tick_stage_us",1,42},{"tick_stage_us",2,14},{"tick_stage_us",3,28},
-            {"tick_stage_us",4,7},{"tick_stage_us",5,14},{"tick_stage_us",6,56},
-            {"tick_native_calls",0,8},
+            {"tick_stage_us",4,7},{"tick_stage_us",5,14},{"tick_stage_us",6,70},
+            {"tick_native_calls",0,10},
         };
         if(mode==1){
             rewind(live.trace.f);
@@ -2143,6 +2188,208 @@ static void checkLiveHost(){
     assert(live.sessionGeneration&&next.sessionGeneration==live.sessionGeneration+1);
     subtitles_test::setHost(saved);
     std::cout<<"PASS live host calls "<<first.order<<" / "<<secondOrder<<"\n";
+}
+static void checkPlaybackResume(const Frame& police){
+    using enum PlaybackGate::State;
+    PlaybackGate gate;
+    const Handle ped{7,9};
+    assert(gate.update(ped,UINT32_MAX-1,UINT32_MAX-20)==waiting);
+    assert(gate.update(ped,UINT32_MAX,UINT32_MAX-20)==repeated);
+    assert(gate.update(ped,UINT32_MAX,4)==advancing&&gate.elapsed()==25);
+    assert(gate.update(ped,0,20)==advancing&&gate.elapsed()==41);
+    assert(gate.update(ped,0,20)==repeated);
+    assert(gate.update(ped,0,20)==suspended);
+    gate.unavailable();
+    assert(gate.update(ped,0,20)==suspended);
+    assert(gate.update(ped,1,60)==advancing);
+    assert(gate.update(ped,0,0)==boundary&&gate.elapsed()==0);
+
+    Live live;
+    assert(live.catalog.open("build/catalog.bin"));
+    Frame a=police,b=police;
+    a.id.node=100;b.id.node=200;
+    a.id.capacity=b.id.capacity=65536;
+    a.ms=b.ms=1000;a.sample=b.sample=8000;a.total=b.total=8000;
+    std::vector<Live::Ticket*> options;
+    auto progress=[](Frame& f,P now){
+        f.ms=now;f.sample+=128;f.total+=128;f.head+=256;
+    };
+    live.observe(0,a,false,1,{},options);
+    live.observe(1,b,false,1,{},options);
+    progress(a,1040);progress(b,1040);
+    live.observe(0,a,false,1,{},options);
+    live.observe(1,b,false,1,{},options);
+    assert(options.size()==2);
+    const auto original=options.front()->line;
+    options.front()->deadline=2000;
+    options.front()->noticeSent=true;
+    live.lastActiveScan=1040;
+    live.playback.update(ped,10,100);
+    live.suspendSources(false);
+    assert(live.states.size()==2&&live.states.at(0).resumePending);
+    live.playback.update(ped,11,140);
+    options.clear();
+    a.ms=5000;
+    live.observe(0,a,false,1,{},options);
+    assert(options.empty()&&live.states.at(0).resumePending);
+    const auto lookups=live.resumeLookups,resolves=live.resumeResolves;
+    progress(a,5040);progress(b,5040);
+    ++b.id.decoder;
+    live.playback.update(ped,12,180);
+    live.observe(0,a,false,1,{},options);
+    live.observe(1,b,false,1,{},options);
+    assert(live.resumeLookups==lookups+1&&live.resumeResolves==resolves);
+    assert(options.size()==1&&options.front()->line.token==original.token&&
+           options.front()->line.text==original.text&&options.front()->line.position>original.position);
+    assert(options.front()->done&&options.front()->resumedCue&&options.front()->noticeSent);
+    const P observation=live.states.at(0).observationToken();
+    assert(observation&&observation!=original.token);
+    assert(!live.states.at(1).ticket.line.token);
+    Frame fresh=a;
+    fresh.id.node=300;
+    live.observe(2,fresh,false,1,{},options);
+    assert(live.states.size()==3&&!live.states.at(2).ticket.line.token);
+    live.lastActiveScan=5040;live.lastGameScan=live.playback.elapsed();
+    live.sourcesSuspended=false;
+    live.suspendSources(false);live.suspendSources(false);
+    assert(live.states.size()==1&&live.states.at(0).resumePending);
+    live.playback.update(ped,13,220);
+    progress(a,10040);options.clear();
+    live.observe(0,a,false,1,{},options);
+    assert(options.size()==1&&options.front()->line.token==original.token&&
+           options.front()->done&&live.states.size()==1);
+    assert(live.states.at(0).observationToken()!=observation);
+    live.invalidatePlayback(5080);
+    assert(live.states.empty()&&live.previewPaused());
+    std::cout<<"PASS playback wrap, repeat, reset, long resume, stationary cursor, unchanged cue and reused slot\n";
+}
+
+static void checkPauseCallbacks(){
+    struct Input {
+        U frame{},timer{},load{};
+        bool shortPed{},missingTimer{},hasPed=true;
+    } sample;
+    vise_host_api_v1 api{};
+    api.ctx=&sample;
+    api.invoke_native=[](void* ctx,P hash,vise_native_ctx_v1* call)->vise_status_t{
+        auto& in=*static_cast<Input*>(ctx);
+        call->return_count=1;
+        switch(hash){
+        case 0x6f9a64f38e2b40a7ull: call->returns[0]=in.load;break;
+        case 0x6471f11ff69d8a77ull:
+            call->return_count=in.shortPed?1:2;
+            call->returns[0]=7;break;
+        case 0xd1f0e9882bd42914ull: call->returns[0]=in.hasPed;break;
+        case 0x030eff3e882056a7ull: call->returns[0]=in.frame;break;
+        case 0x582c0998b0981713ull:
+            if(in.missingTimer)return VISE_ERR_UNAVAILABLE;
+            call->returns[0]=in.timer;break;
+        default:assert(false);
+        }
+        return VISE_OK;
+    };
+    auto saved=liveHost();
+    subtitles_test::setHost(&api);
+    Live live;
+    live.initialized=true;
+    live.ui=std::make_unique<NativeDialogue>(&api);
+    auto step=[&](P now,bool scans){
+        const auto failures=live.failures;
+        live.summary=now;
+        live.tick("build",0,now);
+        assert(live.failures==failures+U(scans));
+        assert(live.previewPaused()!=scans);
+    };
+    step(1000,false);
+    ++sample.frame;sample.timer=20;step(1020,true);
+    step(1040,false);assert(!live.sourcesSuspended);
+    ++sample.frame;sample.timer=40;step(1060,true);
+    // No callback for several seconds. The next tick sees current game time.
+    ++sample.frame;sample.timer=60;step(8040,true);
+    step(8060,false);step(8080,false);step(16000,false);
+    assert(live.sourcesSuspended);
+    ++sample.frame;sample.timer=80;step(16020,true);
+    sample.shortPed=true;step(16040,false);assert(live.playback.player().a==7);
+    sample.shortPed=false;sample.missingTimer=true;step(16060,false);
+    assert(live.playback.player().a==7);
+    sample.missingTimer=false;sample.hasPed=false;step(16080,false);
+    assert(!live.playback.player().a);
+    sample.hasPed=true;sample.load=1;step(16100,false);
+    sample.load=0;sample.frame=sample.timer=0;step(16120,false);
+    ++sample.frame;sample.timer=20;step(16620,true);
+    subtitles_test::setHost(saved);
+    std::cout<<"PASS script playback gate with stalled callbacks, no callbacks, load, short return and read failure\n";
+}
+
+static void checkResumeStation(){
+    for(U scenario=0;scenario<9;++scenario){
+        Live live;
+        assert(live.catalog.open("build/catalog.bin"));
+        Frame f{};
+        f.id.node=1;f.id.decoder=2;f.id.resource=3;f.id.clip=4;
+        f.id.ord=1;f.id.stream=49522517;f.id.length=28911370;f.id.rate=48000;
+        f.channels=2;f.enabled=f.source=true;
+        Live::Radio radio{4086899508u,476030366,13,46000,301160,true,5,6};
+        const bool transition=scenario==6||scenario==7;
+        if(transition){
+            f.id.stream=190744320;f.id.length=25256810;
+            radio.track=3905124391u;radio.duration=263091;
+        }
+        if(scenario==8){
+            live.ui=std::make_unique<NativeDialogue>(nullptr);
+            live.ui->display.anchors[3].custom=true;
+            live.ui->display.anchors[3].rolling=true;
+        }
+        std::vector<Live::Ticket*> options;
+        const Handle ped{7,9};
+        live.playback.update(ped,1,20);
+        auto observe=[&](P now,U pos){
+            f.ms=now;f.sample=pos*96;f.total=f.sample;radio.ms=pos;
+            options.clear();
+            live.observe(0,f,true,13,radio,options,255);
+        };
+        const U start=transition?31930:46000;
+        observe(1000,start);observe(1040,start+40);
+        assert(options.size()==1);
+        auto token=options.front()->line.token;
+        auto position=options.front()->line.position;
+        if(scenario==8){
+            assert(options.front()->line.rollingUntil);
+            options.front()->deadline=10070;
+        }
+        live.lastActiveScan=1040;
+        live.suspendSources(false);
+        live.playback.update(ped,2,60);
+        U lookups=live.resumeLookups,resolves=live.resumeResolves;
+        if(scenario==1)++radio.track;
+        if(scenario==2)++radio.station;
+        if(scenario==3)++radio.asset;
+        if(scenario==4)++f.id.resource;
+        observe(10000,scenario==5?90000:scenario==7?28000:start+80);
+        if(scenario==0||scenario==8){
+            assert(options.size()==1&&options.front()->line.token==token);
+            assert(options.front()->line.position>position);
+        }else if(scenario==6){
+            assert(options.size()==1&&options.front()->line.token!=token);
+            assert(options.front()->line.start==32000&&options.front()->line.position==32010);
+        }else{
+            assert(options.empty()&&!live.states.at(0).ticket.line.token);
+        }
+        assert(live.resumeLookups==lookups+U(scenario>=1&&scenario<=4));
+        assert(live.resumeResolves==resolves+U(scenario==6));
+        if(scenario==7){
+            observe(10040,28040);
+            assert(options.size()==1&&options.front()->line.token!=token);
+            assert(options.front()->line.start==28000&&options.front()->line.position==28040);
+        }
+        if(scenario==8){
+            assert(options.front()->deadline==10070);
+            observe(10040,start+120);
+            assert(options.size()==1&&options.front()->line.token==token&&
+                   !options.front()->deadline&&!options.front()->done);
+        }
+    }
+    std::cout<<"PASS station resume, retune, same-station track change, reused resource, next cue, seek and loop\n";
 }
 static void worldReplay(Live& live,const char* file){
     std::ifstream in(file);assert(in);
@@ -2375,6 +2622,10 @@ int main(int argc,char** argv){
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
     checkPoliceMix(police);
+    checkPlaybackResume(police);
+    checkPauseCallbacks();
+    checkResumeStation();
+    FakeUI::resumedNotification();
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);
     std::vector<NativeDialogue::Ticket*> opts;
     checkRejectedSpeech(live,npc);

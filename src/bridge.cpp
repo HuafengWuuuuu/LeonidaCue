@@ -577,7 +577,7 @@ struct Runtime {
   if(!dragging)flushLevels();
   notify=0;
  }
- void pointer(const menu::Frame& f,float x,float y,bool button){
+ void pointer(const menu::Frame& f,float x,float y,bool button,P tickNow=0){
   using enum menu::Action;
   auto& d=live.ui->display;
   bool edge=button&&!mouse.pressed;
@@ -607,7 +607,8 @@ struct Runtime {
     case NativePreview:
      if(page==menu::Page::Editor&&!a.custom){
       live.trace.now=us()/1000;
-      const bool available=targetState=="ready"&&live.initialized&&!live.disabled&&!Live::previewPaused();
+      const bool available=targetState=="ready"&&live.initialized&&!live.disabled&&
+                           !(tickNow?live.previewPaused(tickNow):live.previewPaused());
       layout.message=live.ui->previewNative(live.selected,live.trace,available)?5:6;
      }
      return;
@@ -747,7 +748,7 @@ struct Runtime {
    if(a!=before){layout.remember(live.selected,mouse.original,a);updatePreview();notify=0;}
   }
  }
- void handleMouse(bool local,bool esc){
+ void handleMouse(bool local,bool esc,P tickNow=0){
   bool escapeEdge=esc&&!mouse.escape;mouse.escape=esc;
   if(!live.ui){mouse.release();return;}
   auto& d=live.ui->display;
@@ -808,7 +809,7 @@ struct Runtime {
   // The scoped route already pairs both button edges. Polling the same
   // press before the queued message arrives can submit it twice.
   bool down=clicked||(!mouse.route.scoped&&(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
-  if(mouse.resume(down))pointer(f,pos.x*f.vw,pos.y*f.vh,down);
+  if(mouse.resume(down))pointer(f,pos.x*f.vw,pos.y*f.vh,down,tickNow);
   if(!panel)mouse.release();
  }
  menu::Model panelModel(std::string_view state){
@@ -955,7 +956,30 @@ struct Runtime {
   bool old=panel,wasOwned=mouse.owns();
   bool local=pid==GetCurrentProcessId();
   controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
-  handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
+  vise_target_image_info_v1 image{sizeof image};
+  bool available=host->target_image(host->ctx,&image)==VISE_OK;
+  if(isStopping())return;
+  bool valid=available&&supported(image)&&(!live.initialized||live.base==image.base_address);
+  const auto previousTarget=targetState;
+  targetState=valid?"ready":available?"unsupported":"waiting";
+  if(previousTarget!=targetState&&live.initialized){
+   if(!valid){
+    std::fill_n(live.levels,4,-121);
+    if(available)live.invalidatePlayback(now);
+    else live.unavailablePlayback(now);
+   }
+   if(testMode&&live.trace.f){
+    live.trace.now=now;
+    live.trace.event(valid?"target_restored":available?"target_unsupported":"target_waiting");
+   }
+  }
+  // Sample playback before dispatching a preview from this same script tick.
+  if(bootstrap.ready()&&valid){
+   try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
+   catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
+  }
+  if(isStopping())return;
+  handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0,now);
   if(isStopping())return;
   unsigned buttons=0;
   if(mouse.route.window||mouse.owns()||wasOwned||mouse.draining){
@@ -963,19 +987,6 @@ struct Runtime {
    mouse.route.reap(foreground,GetTickCount64(),buttons);
   }
   bool capture=captureClick;captureClick=false;
-  vise_target_image_info_v1 image{sizeof image};
-  bool available=host->target_image(host->ctx,&image)==VISE_OK;
-  if(isStopping())return;
-  bool valid=available&&supported(image);
-  const auto previousTarget=targetState;
-  targetState=valid?"ready":available?"unsupported":"waiting";
-  if(previousTarget!=targetState&&live.initialized){
-   if(!valid)std::fill_n(live.levels,4,-121);
-   if(testMode&&live.trace.f){
-    live.trace.now=now;
-    live.trace.event(valid?"target_restored":available?"target_unsupported":"target_waiting");
-   }
-  }
   if(mouse.owns()||wasOwned||mouse.draining){
    mouse.blockGame(host,local,valid,wasOwned,buttons||mouse.route.releasingLowButtons());
    if(isStopping())return;
@@ -987,11 +998,6 @@ struct Runtime {
   }
   if(testMode)audio(recordClick,local,valid);
   recordClick=false;
-  // Publish the independent catalog result even while the target is unavailable.
-  if(bootstrap.ready()&&valid){
-   try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
-   catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
-  }
   if(isStopping())return;
   process(now,capture);
   if(isStopping())return;

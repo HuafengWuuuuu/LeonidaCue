@@ -99,6 +99,11 @@ struct LiveSelection {
         Frame prev{};
         const cue::Entry* match{};
         Ticket ticket{};
+        bool resumePending{},resumeHud{};
+        P resumeGameAt{},resumeBinding{};
+        U resumeSpeaker=NA,routeChannel=NA;
+        U cueStyle{},cueTrackEnd{};
+        P observationToken()const{return ticket.resumedCue?resumeBinding:ticket.line.token;}
         P advanced{},last{},mixed{},measuredToken{};
         bool identified{},silentRun{};
         U station{},control{};
@@ -336,7 +341,7 @@ struct LiveSelection {
                 U cm=spatial?gateCm(index,s,c.kind):NA;
                 auto threshold=distanceLimit(thresholds[c.kind],cm);
                 const bool settingChanged=s.run&&s.revision!=threshold.revision;
-                P binding=c.kind>=2?s.binding(trace.now,meterSerial,threshold):c.token;
+                P binding=c.kind>=2?s.binding(trace.now,meterSerial,threshold):s.observationToken();
                 auto b=level::watches[index].pull(level::identify(s.prev,c.kind),binding,trace.now,threshold.db);
                 auto& d=s.volume;
                 bool newLine=s.lineToken!=c.token,was=d.visible,known=d.known;
@@ -491,7 +496,7 @@ struct LiveSelection {
         }
         pedpos::Sample point{};
         if(listenerAt&&trace.now-listenerAt<=250&&listener.valid()&&
-           pedpos::sample(j,s.ticket.line.token,pedpos::key(s.prev.id,s.control),trace.now,point)){
+           pedpos::sample(j,s.observationToken(),pedpos::key(s.prev.id,s.control),trace.now,point)){
             U d=listener.cm(point.position);
             if(d!=NA){method="solo_emitter";return d;}
         }

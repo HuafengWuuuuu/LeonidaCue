@@ -263,6 +263,10 @@ public:
             if(p->kind!=e->kind||p->first!=e->first)return nullptr;
         return e;
     }
+    bool current(const Entry& e,const Choice& line,U pos)const{
+        return line.cue>=e.first&&line.cue-e.first<e.count&&pos>=line.start&&pos<line.displayEnd()&&
+            (line.cue-e.first+1==e.count||pos<cues[line.cue+1].start);
+    }
     bool resolve(const Entry& e,U pos,Choice& out,bool bilingual=false,bool rolling=false,U trackEnd=0)const{
         auto first=cues+e.first;
         auto q=std::upper_bound(first,first+e.count,pos,[](U a,const Cue& b){return a<b.start;});
