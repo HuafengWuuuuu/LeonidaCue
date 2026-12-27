@@ -25,6 +25,13 @@ struct FakeUI {
         }
         assert(false);
     }
+    static auto headAcknowledgement(const CaptionDisplay& display){
+        return std::pair{display.overheadRevision,display.paintedHeads};
+    }
+    static const overhead::SlotSnapshot& pendingHead(const CaptionDisplay& display,P token){
+        for(const auto& entry:display.pendingOverhead)if(entry.slot.token==token)return entry.slot;
+        std::abort();
+    }
     static size_t held(const NativeDialogue& ui){return ui.heldPed.size();}
     static bool native(const NativeDialogue& ui,P token){return ui.native_.contains(token);}
     static bool notification(const NativeDialogue& ui,P token){return ui.notifications_.presenting(token);}
@@ -1075,6 +1082,30 @@ static void checkOverheadDelays(){
     std::cout<<"PASS head LOS at 60 ms, clear delays, camera and fallback errors\n";
 }
 
+static void checkOverheadOrderHysteresis(){
+    using namespace overhead;
+    OverheadHost host;
+    Tracker tracker;
+    const std::array lines{overheadLine(1,1,true),overheadLine(2,2,true)};
+    float first=8.f,second=8.20f;
+    const auto tick=[&](P now){
+        tracker.update({true,15,1.f,true},now,6,lines,{},host.api,[&](const auto& line){
+            return std::optional{Point{line.poolId==1?first:second,0,0}};
+        });
+    };
+    tick(1000);tick(1060);
+    assert(tracker.hasVisible()&&tracker.snapshots()[0].token==1&&tracker.snapshots()[1].token==2);
+    for(P now=1080;now<=1240;now+=20){
+        std::swap(first,second);
+        tick(now);
+        assert(tracker.snapshots()[0].token==1&&tracker.snapshots()[1].token==2);
+    }
+    first=8.40f;second=8.f;
+    tick(1260);
+    assert(tracker.snapshots()[0].token==2&&tracker.snapshots()[1].token==1);
+    std::cout<<"PASS overhead drawing order stays stable with +/-10 cm and follows a clear distance lead\n";
+}
+
 static void checkOverheadBarPriority(){
     using namespace overhead;
     OverheadHost host;
@@ -1192,6 +1223,32 @@ static void checkOverheadRouting(P image,P node){
     assert(routing.slot(2)&&routing.slot(3)&&options[1]->quiet);
     assert(ui.confirmed(2)&&ui.confirmed(3)&&!FakeUI::bar(ui,2)&&!FakeUI::bar(ui,3));
     FakeUI::checkPedText(ui,2,true,"响亮\nLoud");
+    // At 60 Hz every other callback is inside the full scan's 20 ms gate.
+    live.initialized=live.overheadActive=true;
+    spatial_test::setHost(&host.api);
+    const auto acknowledgement=FakeUI::headAcknowledgement(ui.display);
+    host.centered=false;host.sy=.45f;
+    for(P elapsed:{40u,74u,108u}){
+        live.lastScan=now+elapsed;
+        const P refreshAt=live.lastScan+17;
+        host.sx=.2f+float(elapsed)*.001f;
+        host.reset();
+        live.tick({},image,refreshAt);
+        assert(live.lastScan==now+elapsed&&live.lastOverheadRefresh==refreshAt&&live.trace.now==now+40);
+        assert(host.calls.size()==2&&std::all_of(host.calls.begin(),host.calls.end(),[](P hash){
+            return hash==overhead_probe::screen;
+        }));
+        for(P token:{2u,3u}){
+            const auto& head=FakeUI::pendingHead(ui.display,token);
+            assert(head.sx==host.sx&&head.sy==host.sy&&head.observedMs==refreshAt);
+        }
+        assert(FakeUI::headAcknowledgement(ui.display)==acknowledgement);
+        live.tick({},image,refreshAt+1);
+        assert(host.calls.size()==2);
+    }
+    spatial_test::setHost(nullptr);
+    std::cout<<"PASS overhead 60 Hz throttled callbacks only reproject and preserve HUD acknowledgement\n";
+    host.centered=true;
     host.blocked=true;
     tick(120);
     routing=tick(140);
@@ -1472,7 +1529,7 @@ static void checkOverheadPedLimit(P image,int mode){
 int main(){
     checkOverheadFairness();
     checkOverheadBudget();checkHeadAnchor();checkOverheadTransitions();checkOverheadOnly();
-    checkOverheadDelays();checkOverheadBarPriority();
+    checkOverheadDelays();checkOverheadBarPriority();checkOverheadOrderHysteresis();
     std::cout<<"PASS T05 tracker distance, visibility, native budget, cache, recovery and placement\n";
     checkOverheadProbe();
     distanceGate();

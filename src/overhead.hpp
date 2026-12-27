@@ -111,6 +111,8 @@ class Tracker {
     size_t visible_{};
     P losOrder_{};
     bool overheadOnly_{};
+    float headOffsetZ_{};
+    U maxDistanceCm_{};
 
     static bool sameBinding(const CandidateInput& a,const CandidateInput& b){
         return a.generation==b.generation&&a.cue==b.cue&&a.poolId==b.poolId&&
@@ -210,13 +212,44 @@ public:
         return input.barEligible&&!overheadOnly_?Placement::FallbackBar:Placement::Hidden;
     }
 
+    bool hasVisible()const{return visible_>0;}
+    bool refreshPositions(P now,Point listener,const vise_host_api_v1& api,auto entityWorldFn){
+        if(!api.invoke_native)return false;
+        bool refreshed=false;
+        for(auto& slot:std::span(slots_).first(visible_)){
+            const auto origin=entityWorldFn(slot.poolId);
+            if(!origin||!origin->valid())continue;
+            const U cm=listener.valid()?listener.cm(*origin):slot.distanceCm;
+            if(cm>maxDistanceCm_)continue;
+            auto& line=lines_.at(slot.token);
+            Point head=*origin;
+            head.z+=headOffsetZ_;
+            Target target{&line,*origin,head,cm};
+            if(!head.valid()||!project(api,target))continue;
+            if(line.lastOrigin&&origin->cm(*line.lastOrigin)>=entityJumpCm){
+                line.losDirty=true;
+                ++line.motionEpoch;
+            }
+            line.lastOrigin=*origin;
+            slot.sx=target.sx;slot.sy=target.sy;slot.distanceCm=cm;
+            slot.observedMs=now;slot.motionEpoch=line.motionEpoch;
+            refreshed=true;
+        }
+        return refreshed;
+    }
+
     // Supply the complete set of current NPC lines and the current listener
     // position, including lines that fail the bar's loudness filter. The
     // position callback must revalidate pool identity and current playback.
     void update(Settings settings,P now,P generation,std::span<const CandidateInput> candidates,
                 Point listener,const vise_host_api_v1& api,auto position,cue::Trace* trace=nullptr){
+        std::array<P,limit> prevTokens{};
+        const auto previous=std::span(prevTokens).first(visible_);
+        for(size_t i=0;i<previous.size();++i)previous[i]=slots_[i].token;
         slots_={};visible_=0;
         overheadOnly_=settings.overheadOnly;
+        headOffsetZ_=settings.headOffsetZ;
+        maxDistanceCm_=U(std::clamp(settings.distance,5,40))*100;
         for(auto& [token,line]:lines_){line.seen=false;line.suppressBar=false;}
         for(const auto& input:candidates){
             if(!input.token||input.deadlineMs<=now)continue;
@@ -249,7 +282,6 @@ public:
 
         std::array<Target,projectLimit> targets{};
         size_t count=0;
-        const U maxCm=U(std::clamp(settings.distance,5,40))*100;
         for(auto& [token,line]:lines_){
             if(!line.seen)lock(line,trace,Drop::Detached);
             if(line.phase==Phase::Locked||!settings.enabled||!listener.valid()||!api.invoke_native){
@@ -258,7 +290,7 @@ public:
             }
             const Position location=position(line.input);
             const U cm=location.point&&location.point->valid()?listener.cm(*location.point):NA;
-            if(cm>maxCm){
+            if(cm>maxDistanceCm_){
                 lock(line,trace,cm==NA?location.missing:Drop::OutOfRange);
                 continue;
             }
@@ -388,6 +420,27 @@ public:
             slots_[visible_++]={input.token,input.generation,now,input.cue,input.poolId,
                                 t.sx,t.sy,t.distanceCm,true,line.motionEpoch,
                                 line.blockedSince?*line.blockedSince+occlusionGrace:0};
+        }
+        // Only the rendering order receives hysteresis. Start each distance
+        // band at its nearest member so no pair over 24 cm can be reordered.
+        constexpr U orderBandCm=24;
+        const auto visible=std::span(slots_).first(visible_);
+        for(auto first=visible.begin();first!=visible.end();){
+            const auto last=std::find_if(first,visible.end(),[cm=first->distanceCm](const auto& slot){
+                return slot.distanceCm-cm>orderBandCm;
+            });
+            const auto rank=[&](P token){return std::find(previous.begin(),previous.end(),token)-previous.begin();};
+            // Insertion sort keeps the distance/power order when ranks tie.
+            for(auto slot=first+1;slot!=last;++slot){
+                const auto value=*slot;
+                auto position=slot;
+                while(position!=first&&rank(value.token)<rank((position-1)->token)){
+                    *position=*(position-1);
+                    --position;
+                }
+                *position=value;
+            }
+            first=last;
         }
     }
 private:

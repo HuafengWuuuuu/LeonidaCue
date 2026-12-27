@@ -42,7 +42,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     }
     U selected{};
 
-    P serial{},sessionGeneration{},lastScan{},previousScan{},summary{},cost{},peak{};
+    P serial{},sessionGeneration{},lastScan{},previousScan{},lastOverheadRefresh{},summary{},cost{},peak{};
     U scans{},reads{},hits{},progress{},lines{},failures{};
     bool initialized{},disabled{},positionAttempted{};
     U hookStatus=99;
@@ -649,6 +649,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         const auto pos=listenerAt&&now-listenerAt<=250?listener:spatial::Point{NAN,0,0};
         auto reader=[](P address,auto& value){return read<Bucket::OverheadWorld>(address,value);};
         const cue::Choice unused{};
+        lastOverheadRefresh=now;
         overheadTracker.update({true,style.overheadDistance,1.f,style.overheadOnly()},now,sessionGeneration,
             candidates,pos,api,[&](const overhead::CandidateInput& line)->overhead::Position{
                 auto entity=[&]()->overhead::Position{
@@ -674,8 +675,26 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         }
         return routing;
     }
+    void refreshOverhead(P now,const vise_host_api_v1& api){
+        lastOverheadRefresh=now;
+        const auto pos=listenerAt&&now-listenerAt<=250?listener:spatial::Point{NAN,0,0};
+        const auto entityWorld=[&](U poolId){
+            return overhead_probe::entityWorld(base,poolId,[](P address,auto& value){
+                return read<Bucket::OverheadWorld>(address,value);
+            });
+        };
+        if(overheadTracker.refreshPositions(now,pos,api,entityWorld))
+            ui->display.updateOverheadPositions(overheadTracker.snapshots());
+    }
     void tick(const fs::path& root,P image,P now,bool diagnostics=false){
-        if(disabled||now-lastScan<20)return;
+        if(disabled)return;
+        if(now-lastScan<20){
+            if(initialized&&overheadActive&&ui&&ui->display.overheadAvailable()&&base==image&&
+               overheadTracker.hasVisible()&&now>=lastOverheadRefresh+4){
+                if(const auto* api=liveHost())refreshOverhead(now,*api);
+            }
+            return;
+        }
         P began=us();previousScan=lastScan;lastScan=trace.now=now;
         if(!initialized){
             initialized=true;base=image;

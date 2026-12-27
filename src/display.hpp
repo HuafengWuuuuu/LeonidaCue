@@ -129,9 +129,30 @@ public:
         }
         for(auto& change:events){
             cue::Choice c;c.token=change.token;c.kind=change.kind;
-            trace.event(change.event,c,0,change.ms>=trace.start?change.ms-trace.start:0);
+            trace.event(change.event,c,change.handle,change.motionSummary?change.value:
+                        (change.ms>=trace.start?change.ms-trace.start:0));
         }
         if(lost)trace.event("hud_overflow",{},0,lost);
+    }
+    void updateOverheadPositions(std::span<const lc::overhead::SlotSnapshot> slots){
+        std::lock_guard guard(lock);
+        bool changed=false;
+        for(const auto& slot:slots){
+            if(!slot.visible)continue;
+            for(auto& entry:pendingOverhead){
+                auto& prior=entry.slot;
+                if(prior.token!=slot.token||prior.generation!=slot.generation||prior.poolId!=slot.poolId)
+                    continue;
+                if(prior.observedMs==slot.observedMs&&prior.sx==slot.sx&&prior.sy==slot.sy&&
+                   prior.distanceCm==slot.distanceCm&&prior.motionEpoch==slot.motionEpoch)break;
+                prior.sx=slot.sx;prior.sy=slot.sy;
+                prior.distanceCm=slot.distanceCm;prior.observedMs=slot.observedMs;
+                prior.motionEpoch=slot.motionEpoch;
+                changed=true;
+                break;
+            }
+        }
+        if(changed)hudIdle=false;
     }
     void publish(std::vector<Row> rows,uint64_t now,const std::unordered_set<std::string>* originals=nullptr,
                  bool lyricsResolved=false,std::vector<caption::OverheadRow> overhead={},
@@ -262,7 +283,14 @@ private:
     mutable std::mutex lock;
     std::vector<uint64_t> painted;
     std::array<uint64_t,lc::overhead::slotLimit> paintedHeads{};
-    struct Transition {const char* event;uint64_t token,ms;unsigned kind;};
+    struct Transition {
+        const char* event;
+        uint64_t token,ms;
+        unsigned kind;
+        uint32_t handle{};
+        uint64_t value{};
+        bool motionSummary{};
+    };
     std::vector<Transition> changes;
     bool tracking{};
     unsigned dropped{};
@@ -311,9 +339,23 @@ private:
     std::array<caption::OverheadMotion,overheadLimit> overheadMotion;
     uint64_t overheadRevision{};
     bool overheadLayersActive{};
-    void clearOverheadLayers(){
+    void flushOverheadMotion(caption::OverheadMotion& motion){
+        auto& stats=motion.stats;
+        if(!stats.since)return;
+        if(stats.raw.intervals||stats.draw.intervals){
+            const auto handle=stats.raw.intervalMs()<<16|stats.draw.intervalMs();
+            const auto value=stats.raw.jerkTenthPx()<<16|stats.draw.jerkTenthPx();
+            std::lock_guard guard(lock);
+            if(changes.size()<256)
+                changes.push_back({"overhead_motion",motion.token,0,1,handle,value,true});
+            else ++dropped;
+        }
+        stats={};
+    }
+    void clearOverheadLayers(bool trackMotion=false){
         if(!overheadLayersActive)return;
         for(auto& layer:overheadLayers)layer.clear(canvas);
+        if(trackMotion)for(auto& motion:overheadMotion)flushOverheadMotion(motion);
         overheadMotion={};
         overheadLayersActive=false;
     }
@@ -335,7 +377,7 @@ private:
     std::array<uint64_t,overheadLimit> paintOverhead(const vise_draw_api_v1& draw,const Anchor& style,
                                          uint64_t now,std::span<const caption::OverheadRow> overheadRows,
                                          std::vector<caption::Box>& occupied,
-                                         std::array<caption::Timing,overheadLimit>& timing,bool smooth){
+                                         std::array<caption::Timing,overheadLimit>& timing,bool smooth,bool trackMotion){
         overheadLayersActive=true;
         std::array<uint64_t,overheadLimit> shown{};
         const size_t count=std::min(overheadRows.size(),overheadLayers.size());
@@ -368,16 +410,32 @@ private:
             }
             line->opacity=style.opacity;
             auto& motion=overheadMotion[index];
-            motion.sample(slot,draw.viewport_width,draw.viewport_height);
+            if(trackMotion){
+                if(!motion.sameActor(slot))flushOverheadMotion(motion);
+                else if(!motion.continuousWith(slot,draw.viewport_width,draw.viewport_height)){
+                    motion.stats.raw.breakHistory();
+                    motion.stats.draw.breakHistory();
+                }
+            }
+            motion.sample(slot,draw.viewport_width,draw.viewport_height,now);
+            const float rdt=motion.advance(now);
+            if(trackMotion){
+                if(!motion.stats.since)motion.stats.since=now;
+                motion.stats.raw.record(slot.observedMs,motion.sampleX,motion.sampleY);
+            }
             timing[i].start=std::max(timing[i].start,motion.start);
             if(smooth&&slot.fadeUntil)timing[i].until=std::min(timing[i].until,slot.fadeUntil);
             const float alpha=smooth?timing[i].overheadAlpha(now):1.f;
-            if(alpha<=0)continue;
-            if(overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,slot.distanceCm,occupied,
-                                                   alpha,now))shown[i]=slot.token;
+            if(alpha>0&&overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,
+                    slot.distanceCm,occupied,alpha,now,rdt)){
+                shown[i]=slot.token;
+                if(trackMotion)motion.stats.draw.record(now,occupied.back().x,occupied.back().y);
+            }
+            if(trackMotion&&now>=motion.stats.since+1000)flushOverheadMotion(motion);
         }
         for(size_t i=0;i<none;++i)if(!used[i]){
             overheadLayers[i].clear(canvas);
+            if(trackMotion)flushOverheadMotion(overheadMotion[i]);
             overheadMotion[i]={};
         }
         return shown;
@@ -416,7 +474,7 @@ private:
         std::vector<Row> rows;
         std::vector<caption::OverheadRow> overheadRows;
         caption::PreviewSnapshot preview{};
-        bool panelOk=false,emptyFrame=false,smooth=false,resetFonts=false;
+        bool panelOk=false,emptyFrame=false,smooth=false,resetFonts=false,trackMotion=false;
         uint64_t pendingOverheadRevision{};
         std::vector<caption::Timing> rowTiming;
         std::array<caption::Timing,overheadLimit> overheadTiming{};
@@ -432,6 +490,7 @@ private:
             smooth=hudSmoothMotion&&preview.edit.selected<0;
             revisions=motionRevision;
             overheadRows=pendingOverhead;
+            trackMotion=tracking;
             pendingOverheadRevision=overheadRevision;
             emptyFrame=pending.empty()&&overheadRows.empty()&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
@@ -462,7 +521,7 @@ private:
         if(emptyFrame){
             for(auto& layer:layers)layer.stopMotion();
             lyrics.stop();
-            clearOverheadLayers();
+            clearOverheadLayers(trackMotion);
             return;
         }
         const auto& style=preview.edit.style;
@@ -548,8 +607,8 @@ private:
                 headStyle.widthBP=0;
             }
             headStyle.backdrop=0;
-            shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth);
-        }else clearOverheadLayers();
+            shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion);
+        }else clearOverheadLayers(trackMotion);
         if(model.page!=menu::Page::Hidden){
             try{
                 panelOk=panelLayer.draw(canvas,model,cursor,geometry);
