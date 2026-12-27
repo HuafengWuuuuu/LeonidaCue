@@ -175,7 +175,7 @@ public:
         std::vector<HeadTicket> nextHeads;
         if(routing)for(auto& head:headTickets_){
             auto& t=head.ticket;
-            if(!routing->retainsHead(t.line.token)||t.deadline<=events.now())continue;
+            if(!display.enabled(1)||!routing->retainsHead(t.line.token)||t.deadline<=events.now())continue;
             if(native&&originals.contains(t.line.plain)){
                 events.emit("native_same_text",t.line);
                 for(auto p:options)if(p->line.token==t.line.token)p->done=true;

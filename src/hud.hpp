@@ -114,26 +114,38 @@ inline std::optional<Box> overheadBox(float x,float y,float w,float h,float vw,f
     const Box bottom{0,vh*.86f,vw,vh*.14f};
     std::optional<Box> result;
     float best=std::numeric_limits<float>::infinity();
-    std::vector<float> xs{left,left-dx,left+dx,std::floor(reticle.x-w-gap),std::ceil(reticle.x+reticle.w+gap)};
-    std::vector<float> ys{top,top-dy,top+dy,top-2*dy,std::floor(reticle.y-h-gap),
-                          std::ceil(reticle.y+reticle.h+gap),std::floor(bottom.y-h-gap)};
-    for(const auto& other:occupied){
-        xs.push_back(std::floor(other.x-w-gap));
-        xs.push_back(std::ceil(other.x+other.w+gap));
-        ys.push_back(std::floor(other.y-h-gap));
-        ys.push_back(std::ceil(other.y+other.h+gap));
-    }
-    for(float yy:ys)for(float xx:xs){
-        const Box box{xx,yy,w,h};
-        if(box.x<inset||box.y<inset||box.x+w>vw-inset||box.y+h>vh-inset)continue;
-        const float ox=xx-left,oy=yy-top,cost=ox*ox+oy*oy;
-        if(cost>=best)continue;
-        const auto overlaps=[&](const Box& other){
-            return box.x<other.x+other.w+gap&&other.x<box.x+w+gap&&
-                   box.y<other.y+other.h+gap&&other.y<box.y+h+gap;
-        };
-        if(overlaps(reticle)||overlaps(bottom)||std::any_of(occupied.begin(),occupied.end(),overlaps))continue;
-        result=box;best=cost;
+    const std::array xs{left,left-dx,left+dx,std::floor(reticle.x-w-gap),std::ceil(reticle.x+reticle.w+gap)};
+    const std::array ys{top,top-dy,top+dy,top-2*dy,std::floor(reticle.y-h-gap),
+                        std::ceil(reticle.y+reticle.h+gap),std::floor(bottom.y-h-gap)};
+    const auto xAt=[&](size_t i){
+        if(i<xs.size())return xs[i];
+        i-=xs.size();
+        const auto& other=occupied[i/2];
+        return i%2?std::ceil(other.x+other.w+gap):std::floor(other.x-w-gap);
+    };
+    const auto yAt=[&](size_t i){
+        if(i<ys.size())return ys[i];
+        i-=ys.size();
+        const auto& other=occupied[i/2];
+        return i%2?std::ceil(other.y+other.h+gap):std::floor(other.y-h-gap);
+    };
+    const size_t edges=2*occupied.size();
+    for(size_t yi=0;yi<ys.size()+edges;++yi){
+        const float yy=yAt(yi);
+        if(yy<inset||yy+h>vh-inset)continue;
+        for(size_t xi=0;xi<xs.size()+edges;++xi){
+            const float xx=xAt(xi);
+            const Box box{xx,yy,w,h};
+            if(box.x<inset||box.x+w>vw-inset)continue;
+            const float ox=xx-left,oy=yy-top,cost=ox*ox+oy*oy;
+            if(cost>=best)continue;
+            const auto overlaps=[&](const Box& other){
+                return box.x<other.x+other.w+gap&&other.x<box.x+w+gap&&
+                       box.y<other.y+other.h+gap&&other.y<box.y+h+gap;
+            };
+            if(overlaps(reticle)||overlaps(bottom)||std::any_of(occupied.begin(),occupied.end(),overlaps))continue;
+            result=box;best=cost;
+        }
     }
     return result;
 }

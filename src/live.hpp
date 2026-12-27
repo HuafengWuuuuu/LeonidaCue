@@ -531,7 +531,10 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                         s.overheadPool=NA;
                         s.overheadVerified=0;
                     }
-                    if(verified&&result.person!=NA)s.overheadPool=result.person;
+                    if(verified&&result.person!=NA){
+                        s.overheadPool=result.person;
+                        s.overheadVerified=trace.now;
+                    }
                 }
                 if((overheadEnabled||(!s.ticket.named&&!s.ticket.actor))&&
                    (!strcmp(result.status,"npc_unlinked")||!strcmp(result.status,"npc_partial")))
@@ -658,7 +661,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                     s.overheadVerified=now;
                     return world;
                 }
-                if(!overheadTracker.binding(line.token)||!s.overheadVerified||now-s.overheadVerified>transientGrace)
+                if(!s.overheadVerified||now-s.overheadVerified>transientGrace||
+                   (s.overheadVerified!=now&&!overheadTracker.binding(line.token)))
                     return {std::nullopt};
                 return entity();
             },diagnostics);

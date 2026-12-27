@@ -2579,6 +2579,11 @@ int main(){
         assert(boxes.size()==4&&created==rankedCreates&&uploads==rankedUploads);
         assert(!overheadBox(640,360,80,40,vw,vh,{{0,0,vw,vh}}));
         assert(!overheadBox(-1,360,80,40,vw,vh,{}));
+        // Four bar boxes and three earlier heads can contribute edges.
+        std::vector<Box> fullObstacles(6,{10,10,10,10});
+        fullObstacles.push_back({250,6,500,675});
+        const auto beside=overheadBox(500,350,100,40,1000,800,fullObstacles);
+        assert(beside&&beside->x==144.f&&beside->y==304.f);
         {
             std::vector<Box> occupied{{1050,1420,1750,330}};
             for(unsigned person=0;person<4;++person){

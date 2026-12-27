@@ -304,6 +304,7 @@ public:
         size_t selectedCount=0;
         for(auto& t:std::span(targets).first(count)){
             auto& line=*t.line;
+            if(selectedCount==limit){evict(line,trace);continue;}
             t.inScreen=project(api,t);
             if(!t.inScreen){
                 line.invalidate();
@@ -316,22 +317,21 @@ public:
                     continue;
                 }
             }
-            if(selectedCount==limit){evict(line,trace);continue;}
             selected[selectedCount++]=&t;
         }
         if(!selectedCount)return;
         const auto view=camera(api);
         Target* due=nullptr;
-        const auto priority=[](const Line& line){return !line.los||line.offscreenSince.has_value();};
         const auto picked=std::span(selected).first(selectedCount);
         for(auto* t:picked){
             auto& line=*t->line;
             if(!t->inScreen)continue;
             if(line.los){
                 const auto& last=*line.los;
-                if(now<last.at||t->origin.cm(last.origin)>=entityJumpCm||now-last.at>=losExpireMs)
+                const bool jumped=t->origin.cm(last.origin)>=entityJumpCm;
+                if(now<last.at||now-last.at>=losExpireMs||(jumped&&!line.active))
                     line.invalidate();
-                else if(now-last.at>=losRefreshMs||(view&&view->cm(last.camera)>=cameraMoveCm))
+                else if(jumped||now-last.at>=losRefreshMs||(view&&view->cm(last.camera)>=cameraMoveCm))
                     line.losDirty=true;
             }
             if(!view){
@@ -339,8 +339,8 @@ public:
                 else line.losDirty=true;
                 continue;
             }
-            if((!line.los||line.losDirty)&&(!due||priority(line)>priority(*due->line)||
-               (priority(line)==priority(*due->line)&&line.lastLos<due->line->lastLos)))due=t;
+            // Every attempt advances the queue, including errors and returning heads.
+            if((!line.los||line.losDirty)&&(!due||line.lastLos<due->line->lastLos))due=t;
         }
         if(due){
             auto& line=*due->line;
