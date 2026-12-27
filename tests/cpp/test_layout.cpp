@@ -32,6 +32,20 @@ struct FakeUI {
     static void render(CaptionDisplay& display,const vise_draw_api_v1& draw,uint64_t now){
         display.render(draw,now);
     }
+    static uint64_t laneRetry(const CaptionDisplay& display,unsigned lane){
+        return display.laneRetryAt[lane].load();
+    }
+    static bool connectAt(CaptionDisplay& display,const vise_host_api_v1& host,uint64_t now,
+                          CaptionDisplay::CanvasProbe probe){
+        display.hudHost=&host;
+        return display.serviceConnection(now,nullptr,probe);
+    }
+    static bool disabled(const CaptionDisplay& display){
+        return display.connection==CaptionDisplay::Connection::Disabled;
+    }
+    static bool missing(const CaptionDisplay& display){
+        return display.connection==CaptionDisplay::Connection::Missing;
+    }
     static void bindNative(NativeDialogue& ui,uintptr_t base){ui.native_.base_=base;}
     static void prepareNative(NativeDialogue& ui,uint8_t* image,uint8_t* manager){
         auto put=[&](auto address,auto value){std::memcpy(address,&value,sizeof value);};
@@ -348,7 +362,7 @@ static void testRasterResources(){
     {
         caption::Layer layer;
         auto narrow=[&](uint64_t token){
-            return layer.upload(api,{{token,L"路语 "+std::to_wstring(token)}},48,18,1,100,240,160,320);
+            return layer.upload(api,{{token,L"路语 "+std::to_wstring(token)}},48.f,18,1,100,240,160,320);
         };
         assert(narrow(1)&&layer.rasterSize<48);
         const auto kept=gdiCount();
@@ -1159,7 +1173,8 @@ int main(){
         a.scale=140;repaint();
         a.widthBP=1600;repaint();
         a.align=VISE_TEXT_ALIGN_LEFT;repaint();
-        const int fixedWrap=layer.wrap,fixedSize=layer.pixels;
+        const int fixedWrap=layer.wrap;
+        const float fixedSize=layer.pixels;
         --hud.viewport_width;
         assert(a.textLimit(hud.viewport_width)==fixedWrap);
         repaint(0);
@@ -1445,23 +1460,94 @@ int main(){
             gold|=pixels[i]==255&&pixels[i+1]==212&&pixels[i+2]==105;
         }
         assert(cyan&&gold);
+        d.fonts.select(style,0);
+        wcscpy_s(style.family.data(),style.family.size(),L"LC missing Chinese face");
+        Bitmap fallback;
+        assert(fallback.render(L"路人：你好",32,940,1,w,h,pixels,0,0xffffff,style));
+        wchar_t actual[LF_FACESIZE]{};
+        assert(BitmapTest::face(fallback,Bitmap::samples(32)*32,actual)&&
+               !_wcsicmp(actual,d.fonts.faces[0].name.c_str()));
         std::cout<<"PASS bundled Noto font, private face selection, separate body and label colors\n";
     }
     assert(!d.fonts.faces[0].file.empty()&&d.fonts.faces[0].file.filename()==L"NotoSansSC-Regular.otf");
     std::cout<<"PASS private Noto Sans SC font registration in isolated fixture\n";
-    assert(!d.connect(&host,{}));
-    static int notices;
-    host.log=[](void*,vise_log_level_t level,vise_str_view_t text){
-        assert(level==VISE_LOG_WARN&&std::string_view(text.data,text.len).find("overlay_draw")!=std::string_view::npos);
-        ++notices;
-    };
-    host.query_capability=[](void*,vise_str_view_t name,int32_t* out){
-        assert(std::string_view(name.data,name.len)=="overlay_draw");
-        *out=0;return VISE_OK;
-    };
-    assert(!d.connect(&host,api)&&!hudCallback);
-    assert(!d.connect(&host,api)&&!hudCallback&&notices==1);
-    host.query_capability=[](void*,vise_str_view_t,int32_t* out){*out=1;return VISE_OK;};
+    {
+        using Status=CanvasApi::Status;
+        static CanvasApi supplied;
+        static unsigned probes,registrations,notices;
+        static Status probeStatus;
+        supplied=api;
+        auto probe=[](CanvasApi& result){
+            ++probes;
+            if(probeStatus==Status::Available)result=supplied;
+            return probeStatus;
+        };
+        auto unsupported=host;
+        unsupported.size=offsetof(vise_host_api_v1,unregister_hud);
+        CaptionDisplay shortHost;
+        assert(!FakeUI::connectAt(shortHost,unsupported,1000,probe)&&FakeUI::missing(shortHost)&&!probes);
+        assert(!FakeUI::connectAt(shortHost,unsupported,9000,probe)&&!probes);
+
+        CanvasApi blank{};
+        assert(CanvasApi::probe(nullptr,blank)==Status::Pending);
+        assert(CanvasApi::probe(GetModuleHandleW(nullptr),blank)==Status::Missing);
+        auto oldBridge=[](void* out,uint32_t size){
+            assert(size==sizeof(CanvasApi));
+            auto& result=*static_cast<CanvasApi*>(out);
+            result=supplied;
+            result.size=offsetof(CanvasApi,destroy);
+            return 1;
+        };
+        assert(CanvasApi::probeExport(oldBridge,blank)==Status::Missing);
+        assert(CanvasApi::probeExport([](void*,uint32_t){return 0;},blank)==Status::Pending);
+        CaptionDisplay unsupportedCanvas;
+        probeStatus=Status::Missing;
+        assert(!FakeUI::connectAt(unsupportedCanvas,host,1000,probe)&&FakeUI::missing(unsupportedCanvas));
+        assert(!FakeUI::connectAt(unsupportedCanvas,host,9000,probe)&&probes==1&&!hudCallback);
+
+        auto disabledHost=host;
+        disabledHost.log=[](void*,vise_log_level_t level,vise_str_view_t text){
+            assert(level==VISE_LOG_WARN&&std::string_view(text.data,text.len).find("overlay_draw")!=std::string_view::npos);
+            ++notices;
+        };
+        disabledHost.query_capability=[](void*,vise_str_view_t name,int32_t* out){
+            assert(std::string_view(name.data,name.len)=="overlay_draw");
+            *out=0;return VISE_OK;
+        };
+        CaptionDisplay disabled;
+        assert(!FakeUI::connectAt(disabled,disabledHost,1000,probe)&&FakeUI::disabled(disabled));
+        assert(!FakeUI::connectAt(disabled,disabledHost,9000,probe)&&notices==1&&probes==1&&!hudCallback);
+
+        CaptionDisplay pending;
+        auto reconnecting=host;
+        reconnecting.register_hud=[](void*,vise_hud_fn fn,void* user,vise_handle_t* out){
+            if(++registrations==1){
+                vise_draw_api_v1 frame{};
+                frame.size=sizeof frame;frame.viewport_width=1920;frame.viewport_height=1080;
+                fn(user,&frame);
+                return VISE_ERR_UNAVAILABLE;
+            }
+            hudCallback=fn;hudUser=user;*out={42,1};return VISE_OK;
+        };
+        probeStatus=Status::Pending;
+        assert(!FakeUI::connectAt(pending,reconnecting,1000,probe)&&probes==2&&!registrations);
+        probeStatus=Status::Available;
+        assert(!FakeUI::connectAt(pending,reconnecting,2999,probe)&&probes==2&&!registrations);
+        assert(!FakeUI::connectAt(pending,reconnecting,3000,probe)&&probes==3&&registrations==1&&!pending.ready());
+        assert(!FakeUI::connectAt(pending,reconnecting,4999,probe)&&probes==3&&registrations==1);
+        assert(FakeUI::connectAt(pending,reconnecting,5000,probe)&&probes==4&&registrations==2);
+        assert(FakeUI::connectAt(pending,reconnecting,9000,probe)&&registrations==2&&!pending.ready());
+        auto verifyFrame=[&](uint32_t size){
+            vise_draw_api_v1 frame{};
+            frame.size=size;frame.viewport_width=1920;frame.viewport_height=1080;
+            hudCallback(hudUser,&frame);
+        };
+        verifyFrame(sizeof(vise_draw_api_v1));assert(pending.ready());
+        verifyFrame(offsetof(vise_draw_api_v1,measure_text));assert(!pending.ready());
+        verifyFrame(sizeof(vise_draw_api_v1));assert(pending.ready()&&!pending.interactive());
+        assert(pending.disconnect(&reconnecting)&&!hudCallback);
+        std::cout<<"PASS delayed HUD registration, rate limits, capability states and short draw table recovery\n";
+    }
     assert(d.connect(&host,api)&&!d.ready()&&!d.interactive());
     assert(d.connect(&host,api)); // already registered, no duplicate subscription
     for(int i=0;i<120;++i)drawFrame();
@@ -1536,6 +1622,54 @@ int main(){
         frame(1550);assert(!group.started&&seen.size()==2);
         group.clear(recording);seen.clear();
         std::cout<<"PASS rolling lyric handoff, fixed title, fading and no per-frame upload\n";
+
+        caption::Layer compact;
+        draw.viewport_width=320;
+        style.widthBP=1500;style.scale=200;style.nextScale=100;
+        Line narrow{1,L".",0,0xffffff,L"WW"};
+        narrow.nextScale=style.nextScale;
+        assert(compact.paint(api,draw,style,{narrow},false,box));
+        const float nextFit=compact.rasterSize;
+        compact.clear(api);
+        std::swap(narrow.text,narrow.next);
+        assert(compact.paint(api,draw,style,{narrow},false,box));
+        assert(nextFit<54&&nextFit==compact.rasterSize);
+        compact.clear(api);
+
+        narrow={1,L"T\n.",1,0xffffff,L"WW"};
+        narrow.nextScale=100;
+        auto paintNarrow=[&](uint64_t when){
+            return group.paint(api,draw,style,narrow,false,box,nullptr,when);
+        };
+        assert(!paintNarrow(1600)&&group.compactLayout);
+        assert(compact.paint(api,draw,style,{narrow},false,box));
+        int warmCreates=created,warmUploads=uploads;
+        for(uint64_t when=1601;when<1661;++when){
+            assert(!paintNarrow(when));
+            assert(compact.paint(api,draw,style,{narrow},false,box));
+        }
+        assert(created==warmCreates&&uploads==warmUploads);
+        auto verifyInvalidation=[&]{
+            const int before=created;
+            assert(!paintNarrow(1670)&&group.compactLayout&&created>before);
+        };
+        narrow.next+=L'W';verifyInvalidation();
+        --style.nextScale;verifyInvalidation();
+        ++style.type.weight;verifyInvalidation();
+        group.invalidateFont();verifyInvalidation();
+        ++draw.viewport_width;verifyInvalidation();
+        draw.viewport_width=1920;
+        rejectUpload=1;
+        assert(!paintNarrow(1710)&&!group.compactLayout&&!rejectUpload);
+        assert(paintNarrow(1720));
+        warmCreates=created;warmUploads=uploads;
+        assert(paintNarrow(1730)&&created==warmCreates&&uploads==warmUploads);
+        rejectDraw=1;
+        assert(!paintNarrow(1740)&&!group.compactLayout&&!rejectDraw);
+        assert(paintNarrow(1750));
+        group.clear(api);
+        compact.clear(api);
+        std::cout<<"PASS equal lyric width fitting, stable narrow fallback, invalidation and device retry\n";
     }
     auto togglePanel=[&](){r.controls(true,true);r.controls(true,false);};
     r.selected=0;
@@ -2393,12 +2527,22 @@ int main(){
     drawFrame();drawFrame();assert(!d.custom(0)&&d.custom(3)&&d.ready());
     d.drainHud(hudTrace);
     assert((journal.events==std::vector<std::string>{"hud_show","hud_draw_error","hud_draw_error","hud_draw_error"}));
-    failLeft=false;d.preview(0);drawFrame();assert(d.custom(0)&&!d.visible(91));
-    d.preview(-1);drawFrame();drawFrame();d.drainHud(hudTrace);
-    assert(journal.events.size()==5&&journal.events.back()=="hud_show");
+    vise_draw_api_v1 laneFrame{};
+    laneFrame.size=sizeof laneFrame;laneFrame.viewport_width=1920;laneFrame.viewport_height=1080;
+    const auto retry=FakeUI::laneRetry(d,0);
+    const auto beforeProbe=draws;
+    FakeUI::render(d,laneFrame,retry-1);
+    assert(!d.visible(91)&&d.visible(94)&&draws==beforeProbe+1);
+    FakeUI::render(d,laneFrame,retry);
+    assert(!d.visible(91)&&d.visible(94)&&FakeUI::laneRetry(d,0)>retry);
+    failLeft=false;
+    FakeUI::render(d,laneFrame,FakeUI::laneRetry(d,0));
+    assert(d.custom(0)&&d.visible(91)&&d.visible(94));
+    d.drainHud(hudTrace);
+    assert(journal.events.size()==6&&journal.events.back()=="hud_show");
     d.clear();drawFrame();assert(!d.visible(91)&&!d.visible(94)&&d.titleTableLoaded()&&d.titleCount()==2);
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
-    d.drainHud(hudTrace);assert(journal.events.size()==6&&journal.events.back()=="hud_hide");
+    d.drainHud(hudTrace);assert(journal.events.size()==7&&journal.events.back()=="hud_hide");
     for(int i=0;i<120;++i)drawFrame();
     const auto beforeWake=draws;
     d.preview(0);drawFrame();assert(draws>beforeWake);
@@ -2707,12 +2851,20 @@ int main(){
 
         for(int mode:{0,1}){
             auto& style=display.anchors[1];
-            style.mode(mode);style.backdrop=50;
+            style.mode(mode);style.backdrop=50;style.opacity=0;
+            drawnAlpha.clear();
             publishHead();
             assert(display.visible(504)&&boxes.front().w>0&&style.backdrop==50);
+            assert(drawnAlpha.size()==1&&drawnAlpha.back()>0&&style.opacity==0);
             display.clear();frame();
         }
-        publishHead();
+        auto& style=display.anchors[1];
+        style.mode(2);style.opacity=100;style.x=1;style.align=VISE_TEXT_ALIGN_LEFT;
+        failLeft=true;
+        display.publish({row(500)},now,nullptr,false,{nearest});
+        for(int i=0;i<3;++i)frame();
+        assert(!display.custom(1)&&!display.visible(500)&&display.headVisible(504));
+        failLeft=false;
         beforeDestroy=destroyed;
         display.publish({},now);
         assert(!display.visible(504)&&destroyed==beforeDestroy);

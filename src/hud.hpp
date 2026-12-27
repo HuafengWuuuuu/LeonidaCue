@@ -26,6 +26,7 @@ struct Typeface {
     int slot{},weight=600,ink{};
     float outline=2.0f;
     std::array<wchar_t,LF_FACESIZE> family{};
+    std::array<wchar_t,LF_FACESIZE> fallback{};
     bool operator==(const Typeface&)const=default;
 };
 inline constexpr std::array<uint32_t,8> palette{
@@ -307,6 +308,8 @@ inline Box place(const Anchor& a,float width,float height,float w,float h){
 // Size-checked prefix of vise_luau_ui_bridge_v1. The canvas operations
 // predate their addition to the optional tail of vise_draw_api_v1.
 struct CanvasApi {
+    enum class Status { Pending, Missing, Available };
+    using Query=int (VISE_CALL*)(void*,uint32_t);
     uint32_t size;
     void* ctx;
     void (VISE_CALL *widgets[20])();
@@ -315,12 +318,18 @@ struct CanvasApi {
     int (VISE_CALL *draw)(void*,uint32_t,float,float,float,float,float,float,float,float);
     void (VISE_CALL *destroy)(void*,uint32_t);
     bool valid()const{return size>=sizeof(CanvasApi)&&create&&update&&draw&&destroy;}
-    static CanvasApi resolve(){
-        CanvasApi out{};
-        auto module=GetModuleHandleW(L"vise_core.dll");
-        using Query=int (VISE_CALL*)(void*,uint32_t);
-        auto query=module?reinterpret_cast<Query>(GetProcAddress(module,"vise_core_get_ui_bridge")):nullptr;
-        return query&&query(&out,sizeof out)&&out.valid()?out:CanvasApi{};
+    static Status probeExport(Query query,CanvasApi& out){
+        out={};
+        if(!query)return Status::Missing;
+        if(!query(&out,sizeof out))return Status::Pending;
+        return out.valid()?Status::Available:Status::Missing;
+    }
+    static Status probe(HMODULE module,CanvasApi& out){
+        if(!module)return Status::Pending;
+        return probeExport(reinterpret_cast<Query>(GetProcAddress(module,"vise_core_get_ui_bridge")),out);
+    }
+    static Status resolve(CanvasApi& out){
+        return probe(GetModuleHandleW(L"vise_core.dll"),out);
     }
 };
 static_assert(offsetof(CanvasApi,create)==176 && sizeof(CanvasApi)==208);
@@ -333,6 +342,7 @@ struct Line {
     std::wstring next;
     int opacity=100,nextScale=80,nextOpacity=65;
     uint32_t track{},station{},cue{};
+    static float nextSize(float size,int scale){return std::max(.25f,size*scale/100.f);}
     bool samePixels(const Line& other)const{
         return text==other.text&&prefix==other.prefix&&rgb==other.rgb&&next==other.next&&
             nextScale==other.nextScale;
@@ -400,15 +410,14 @@ struct Bitmap {
             entry={};
         }
         if(dc)DeleteDC(dc);
-        dc=nullptr;owner=0;nextFont=0;family={};tooWide=false;
+        dc=nullptr;owner=0;nextFont=0;family={};fallback={};tooWide=false;
     }
 private:
     friend struct BitmapTest;
     HDC dc{};
     DWORD owner{};
-    // A family change clears the context, so entries only need the height
-    // within this requested family's fallback chain.
-    std::array<wchar_t,LF_FACESIZE> family{};
+    // A change in either candidate clears the height-indexed font cache.
+    std::array<wchar_t,LF_FACESIZE> family{},fallback{};
     struct FontEntry {int height{};HFONT font{};};
     std::array<FontEntry,maxFonts> fonts{};
     size_t nextFont{};
@@ -422,7 +431,8 @@ private:
         for(const auto& entry:fonts)if(entry.font&&entry.height==height)return entry.font;
         // Native mode delegates text to the game. For custom positions use a
         // locally installed Chinese face, never the Latin-only HUD atlas.
-        for(auto name:{static_cast<const wchar_t*>(family.data()),L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans SC"}){
+        for(const wchar_t* name:{std::as_const(family).data(),std::as_const(fallback).data(),
+                                 L"Microsoft YaHei UI",L"Microsoft YaHei",L"Noto Sans SC"}){
             if(!*name)continue;
             auto font=CreateFontW(-height,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                 OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,name);
@@ -458,11 +468,11 @@ public:
         tooWide=false;
         if(limit<=0)return false;
         const DWORD thread=GetCurrentThreadId();
-        if(dc&&(owner!=thread||family!=type.family))clear();
+        if(dc&&(owner!=thread||family!=type.family||fallback!=type.fallback))clear();
         if(!dc){
             dc=CreateCompatibleDC(nullptr);
             if(!dc)return false;
-            owner=thread;family=type.family;
+            owner=thread;family=type.family;fallback=type.fallback;
         }
         const int ss=samples(px);
         const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
@@ -731,7 +741,8 @@ struct Timing {
 
 struct Layer : Texture {
     int shift{};
-    int width{},height{},pixels{},wrap{},align{};
+    int width{},height{},wrap{},align{};
+    float pixels{};
     int center{},screen{},anchorX{},viewport{};
     std::vector<Line> cached;
     struct Image {int w{},h{};std::vector<uint8_t> data;int mainHeight{};};
@@ -806,13 +817,13 @@ struct Layer : Texture {
         invalidateFont();
         stopMotion();
     }
-    bool upload(const CanvasApi& api,const std::vector<Line>& lines,int px,int limit,int justify,int cy,int vh,int cx,int vw,
-                const Typeface& type={},bool fit=true,bool separate=false,bool compact=false){
+    bool upload(const CanvasApi& api,const std::vector<Line>& lines,float px,int limit,int justify,int cy,int vh,int cx,int vw,
+                const Typeface& type={},bool separate=false,bool compact=false,bool* exactLayoutFailed=nullptr){
         std::vector<std::shared_ptr<Image>> images(lines.size());
         std::vector<Seat> next;
         int w=0,h=0;
         int room=std::min(vh,1024);
-        float size=float(px);
+        float size=px;
         for(;;){
             next.clear();w=h=0;
             bool tooWide=false;
@@ -836,8 +847,9 @@ struct Layer : Texture {
                         fresh.mainHeight=fresh.h;
                         if(!line.next.empty()){
                             Image below;
-                            if(!bitmap->render(line.next,std::max(.25f,size*line.nextScale/100.f),limit,justify,
+                            if(!bitmap->render(line.next,Line::nextSize(size,line.nextScale),limit,justify,
                                               below.w,below.h,below.data,0,0xffffff,type)){
+                                if(bitmap->tooWide){tooWide=true;break;}
                                 if(below.h<=1024)return false;
                                 fresh.h+=below.h;
                             }else if(fresh.h+below.h>room)fresh.h+=below.h;
@@ -852,7 +864,10 @@ struct Layer : Texture {
                 h+=im.h;
             }
             if(!tooWide&&h<=room)break;
-            if(!fit)return false;
+            if(exactLayoutFailed){
+                *exactLayoutFailed=true;
+                return false;
+            }
             // Preserve the usual 12px floor if possible. In a very narrow
             // column fit all rows together instead of dropping the lane.
             if(size<=.25f)return false;
@@ -915,7 +930,7 @@ struct Layer : Texture {
         const int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
         const int px=std::clamp(int(std::round(vh*a.overheadScale/4000.f)),12,108);
         const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
-        auto refresh=[&]{return upload(api,{line},px,limit,justify,vh/2,vh,vw/2,vw,a.type,true);};
+        auto refresh=[&]{return upload(api,{line},float(px),limit,justify,vh/2,vh,vw/2,vw,a.type);};
         if(!id||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||screen!=vh||viewport!=vw||
            !line.samePixels(cached.front())){
             if(!refresh()){clear(api);return false;}
@@ -1025,7 +1040,7 @@ struct Layer : Texture {
         if(compact)for(const auto& time:timing)
             from.push_back(topAt(oldPosition(time.token)-seats.begin(),now));
         const auto priorRasterSize=rasterSize;
-        auto refresh=[&]{return upload(api,lines,px,limit,a.align,cy,int(vh),cx,int(vw),a.type,true,separate,compact);};
+        auto refresh=[&]{return upload(api,lines,float(px),limit,a.align,cy,int(vh),cx,int(vw),a.type,separate,compact);};
         if(!needsUpload&&lines!=cached){
             needsUpload=!std::equal(lines.begin(),lines.end(),cached.begin(),cached.end(),
                 [](const Line& line,const Line& old){return line.samePixels(old);})||
@@ -1101,12 +1116,13 @@ struct Layer : Texture {
 struct LyricGroup {
     Layer title,current,upcoming,departing;
     Line previous;
+    bool compactLayout{};
     Anchor style;
     Box last{},from{},priorLine{},priorNext{},lastLine{},lastNext{};
     int viewport{},screen{};
     uint64_t started{};
     static constexpr int duration=340;
-    void stop(){started=0;previous={};}
+    void stop(){started=0;previous={};compactLayout=false;}
     void invalidateFont(){
         for(auto layer:{&title,&current,&upcoming,&departing})layer->invalidateFont();
         viewport=0;
@@ -1134,8 +1150,23 @@ struct LyricGroup {
         int cx=a.anchorX(float(vw)),cy=int(std::round(vh*a.y/100.f));
         int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
         int limit=a.textLimit(float(vw));
-        if(style.type.family!=a.type.family)invalidateFont();
+        if(style.type.family!=a.type.family||style.type.fallback!=a.type.fallback)invalidateFont();
         bool same=a==style&&viewport==vw&&screen==vh;
+        // A measured overflow can reuse the compact layout. A failed device
+        // operation leaves the next frame free to try the rolling layout again.
+        if(compactLayout&&same&&previous.samePixels(line))return false;
+        auto fail=[&](bool layoutFailure){
+            clear(api);
+            if(layoutFailure){
+                compactLayout=true;
+                previous=line;style=a;viewport=vw;screen=vh;
+            }
+            return false;
+        };
+        if(compactLayout){
+            stop();
+            same=false;
+        }
         if(!same||previous!=line){
             bool named=line.prefix&&line.prefix<line.text.size()&&line.text[line.prefix]==L'\n';
             auto body=named?line.text.substr(line.prefix+1):line.text;
@@ -1149,14 +1180,17 @@ struct LyricGroup {
                 std::swap(current,departing);
                 priorLine=lastLine;priorNext=lastNext;from=last;
             }
-            auto prepare=[&](Layer& layer,const std::wstring& text,int size,bool label=false){
+            bool layoutFailure=false;
+            auto prepare=[&](Layer& layer,const std::wstring& text,float size,bool label=false){
                 if(text.empty()){if(layer.id)layer.clear(api);return true;}
                 Line item{0,text,label?text.size():0,label?line.rgb:0xffffff};
                 if(same&&layer.id&&layer.cached.size()==1&&layer.cached[0]==item&&layer.pixels==size)return true;
-                return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type);
+                return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type,
+                                    false,false,&layoutFailure);
             };
-            if(!prepare(title,name,std::max(10,(px*84+50)/100),true)||
-               !prepare(current,body,px)||!prepare(upcoming,line.next,(px*a.nextScale+50)/100))return false;
+            if(!prepare(title,name,float(std::max(10,(px*84+50)/100)),true)||
+               !prepare(current,body,float(px))||
+               !prepare(upcoming,line.next,Line::nextSize(float(px),a.nextScale)))return fail(layoutFailure);
             previous=line;style=a;viewport=vw;screen=vh;
         }
         if(!busy||now<started||now-started>=duration)started=0;
@@ -1168,7 +1202,7 @@ struct LyricGroup {
         int width=std::max({title.id?title.width:0,current.width,upcoming.id?upcoming.width:0});
         int height=header+current.height+next;
         // The compact painter fits exceptionally tall, narrow columns.
-        if(height>vh||width>vw)return false;
+        if(height>vh||width>vw)return fail(true);
         int left=std::clamp(cx-width*a.align/2,0,vw-width);
         int top=std::clamp(cy-height/2,0,vh-height);
         Box target{float(left),float(top),float(width),float(height)};
@@ -1181,22 +1215,22 @@ struct LyricGroup {
         if(hud.draw_rect&&a.backdrop)
             hud.draw_rect(hud.ctx,box.x-3,box.y,box.w+6,box.h,.02f,.03f,.05f,a.backdrop*.01f,4);
         float alpha=a.opacity*.01f,dim=a.nextOpacity*.01f;
-        if(title.id&&!draw(api,title,place(title,0),alpha))return false;
+        if(title.id&&!draw(api,title,place(title,0),alpha))return fail(false);
         auto active=place(current,header);
         auto below=place(upcoming,header+current.height+gap);
         if(started){
             // Fade the outgoing line before it touches the stationary title.
             float out=ease(t/.53f);
             auto old=priorLine;old.y-=out*gap;
-            if(!draw(api,departing,old,alpha*(1-out)))return false;
+            if(!draw(api,departing,old,alpha*(1-out)))return fail(false);
             auto rising=blend(priorNext,active,move);
-            if(!draw(api,current,rising,dim+(alpha-dim)*move))return false;
-        }else if(!draw(api,current,active,alpha))return false;
+            if(!draw(api,current,rising,dim+(alpha-dim)*move))return fail(false);
+        }else if(!draw(api,current,active,alpha))return fail(false);
         if(upcoming.id){
             float enter=ease((t-.38f)/.62f);
             auto pos=below;
             pos.y+=std::min(px*.32f*(1-enter),std::max(0.f,vh-pos.y-pos.h));
-            if(!draw(api,upcoming,pos,dim*enter))return false;
+            if(!draw(api,upcoming,pos,dim*enter))return fail(false);
         }
         lastLine=active;lastNext=below;last=box;
         if(selected){

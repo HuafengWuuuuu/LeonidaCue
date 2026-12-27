@@ -53,13 +53,25 @@ public:
     }
     bool ready()const{
 #ifdef LC_TEST
-        if(!connected())return !failed;
+        if(!hudHost)return !closed;
 #endif
+        if(!connected())return false;
         const auto lastBeat=beat.load();
-        return !failed&&lastBeat&&lastBeat+1000>=clockMs();
+        return !closed&&lastBeat&&lastBeat+1000>=clockMs();
     }
-    unsigned available()const{return ready()?15u&~failedLanes.load():0u;}
-    bool overheadAvailable()const{return ready();}
+    unsigned available()const{
+        if(!ready())return 0;
+        const auto now=clockMs();
+        unsigned lanes=0;
+        for(size_t i=0;i<laneRetryAt.size();++i)
+            if(now>=laneRetryAt[i].load())lanes|=1u<<i;
+        return lanes;
+    }
+    bool overheadAvailable(){
+        // Dialogue checks this on the script thread, including with a closed panel.
+        if(!connected())serviceConnection(clockMs());
+        return ready();
+    }
     bool custom(unsigned kind)const{return enabled(kind)&&anchors[kind].custom&&(available()&(1u<<kind));}
     bool notification(unsigned kind)const{return enabled(kind)&&!anchors[kind].custom&&anchors[kind].notification;}
     bool native(unsigned kind)const{return enabled(kind)&&!anchors[kind].custom&&!anchors[kind].notification;}
@@ -96,7 +108,7 @@ public:
         panel.submit(caption::PreviewCommand{panel.nextGeneration(),caption::EditPreview{anchors,selected}});
         if(auto focus=panel.selected();focus>=0){
             hudIdle=false;
-            failedLanes.fetch_and(~(1u<<focus));
+            laneRetryAt[focus]=0;
         }
     }
     bool setPanel(menu::Model model){
@@ -234,35 +246,23 @@ public:
             hudIdle=false;
         }
     }
-    bool connect(const vise_host_api_v1* host,caption::CanvasApi api=caption::CanvasApi::resolve()){
-        if(connected())return true;
-        if(!host||host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(void*)||
-           !host->register_hud||!host->unregister_hud||!api.valid())return false;
-        // VISE 0.9.5 also reports overlay_draw=false when frame generation
-        // compatibility disables the overlay. No HUD can show a warning then.
-        return hud.attach(*this,[&](void* user,vise_handle_t* handle){
-            int32_t available=0;
-            if(host->query_capability&&
-               host->query_capability(host->ctx,{"overlay_draw",12},&available)==VISE_OK&&!available){
-                if(!overlayWarned&&host->log){
-                    constexpr char reason[]="Leonida Cue: overlay_draw unavailable. Check VISE overlay and frame_gen_compat. Panel input disabled.";
-                    host->log(host->ctx,VISE_LOG_WARN,{reason,sizeof(reason)-1});
-                    overlayWarned=true;
-                }
-                return false;
-            }
-            canvas=api;
-            return host->register_hud(host->ctx,callback,user,handle)==VISE_OK;
-        });
+    bool connect(const vise_host_api_v1* host){
+        if(!hudHost)hudHost=host;
+        return serviceConnection(clockMs());
     }
-    void closeCallbacks(){hud.close();}
+#ifdef LC_TEST
+    bool connect(const vise_host_api_v1* host,caption::CanvasApi api){
+        if(!hudHost)hudHost=host;
+        return serviceConnection(clockMs(),&api);
+    }
+#endif
+    void closeCallbacks(){closed=true;hud.close();}
     bool drainCallbacks(lc::ContextGate<CaptionDisplay>::Clock::time_point until){return hud.drain(until);}
     bool disconnect(const vise_host_api_v1* host){
         closeCallbacks();
         if(!hud.drain(HudGate::deadline())||!hud.detach([&](vise_handle_t handle){
             return host->unregister_hud(host->ctx,handle)==VISE_OK;
         }))return false;
-        failed=true;
         for(auto& layer:layers)layer.clear(canvas);
         lyrics.clear(canvas);
         panelLayer.clear(canvas);
@@ -274,6 +274,53 @@ private:
 #ifdef LC_TEST
     friend struct FakeUI;
 #endif
+    enum class Connection { Pending, Disabled, Missing };
+    Connection connection=Connection::Pending;
+    const vise_host_api_v1* hudHost{};
+    uint64_t nextConnectionAttempt{};
+    using CanvasProbe=caption::CanvasApi::Status(*)(caption::CanvasApi&);
+    bool serviceConnection(uint64_t now,const caption::CanvasApi* supplied=nullptr,
+                           CanvasProbe probe=caption::CanvasApi::resolve){
+        if(connected())return true;
+        if(closed||!hudHost||connection!=Connection::Pending||now<nextConnectionAttempt)return false;
+        nextConnectionAttempt=now+2000;
+        const auto* host=hudHost;
+        if(host->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof(host->unregister_hud)||
+           !host->register_hud||!host->unregister_hud){
+            connection=Connection::Missing;
+            return false;
+        }
+        if(host->query_capability){
+            int32_t available=0;
+            const auto status=host->query_capability(host->ctx,{"overlay_draw",12},&available);
+            if(status==VISE_ERR_UNAVAILABLE)return false;
+            if(status==VISE_OK&&!available){
+                connection=Connection::Disabled;
+                if(host->log){
+                    constexpr char reason[]="Leonida Cue: overlay_draw unavailable. Check VISE overlay and frame_gen_compat. Panel input disabled.";
+                    host->log(host->ctx,VISE_LOG_WARN,{reason,sizeof(reason)-1});
+                }
+                return false;
+            }
+        }
+        caption::CanvasApi api{};
+        if(supplied){
+            if(!supplied->valid())return false;
+            api=*supplied;
+        }else{
+            const auto status=probe(api);
+            if(status==caption::CanvasApi::Status::Missing)connection=Connection::Missing;
+            if(status!=caption::CanvasApi::Status::Available)return false;
+        }
+        return hud.attach(*this,[&](void* user,vise_handle_t* handle){
+            beat=0;
+            canvas=api;
+            const auto status=host->register_hud(host->ctx,callback,user,handle);
+            if(status==VISE_ERR_ABI_MISMATCH||status==VISE_ERR_NOT_SUPPORTED||status==VISE_ERR_ALREADY_REGISTERED)
+                connection=Connection::Missing;
+            return status==VISE_OK;
+        });
+    }
     std::vector<Row> current,pending;
     std::unordered_map<uint64_t,uint64_t> pendingStarts;
     std::array<unsigned,4> motionRevision{},renderedMotionRevision{};
@@ -321,13 +368,13 @@ private:
         painted=std::move(shown);
     }
     std::array<unsigned,4> misses{};
-    std::atomic<unsigned> failedLanes{};
-    std::atomic_bool failed{};
+    static constexpr uint64_t laneRetryMs=1000;
+    std::array<std::atomic<uint64_t>,4> laneRetryAt{};
+    std::atomic_bool closed{};
     std::atomic<uint64_t> drawRetryUntil{};
     std::atomic<uint64_t> beat{};
     using HudGate=lc::ContextGate<CaptionDisplay>;
     lc::ContextRegistration<CaptionDisplay,vise_handle_t> hud;
-    bool overlayWarned{};
     // Writers wake the HUD under lock. Only a fully cleared frame can park it.
     std::atomic_bool hudIdle{};
     caption::CanvasApi canvas{};
@@ -459,9 +506,10 @@ private:
                 !std::isfinite(draw->viewport_width)||!std::isfinite(draw->viewport_height)||
                 draw->viewport_width<320||draw->viewport_height<200||
                draw->viewport_width>32768||draw->viewport_height>32768){
+                self.beat=0;
                 self.panel.invalidatePaint();return;
             }
-            if(!self.failed)self.render(*draw);
+            if(!self.closed)self.render(*draw);
             self.drawRetryUntil=0;
         }catch(...){self.panel.invalidatePaint();self.drawRetryUntil=clockMs()+250;}
     }
@@ -519,6 +567,7 @@ private:
             lyrics.invalidateFont();
         }
         if(emptyFrame){
+            misses.fill(0);
             for(auto& layer:layers)layer.stopMotion();
             lyrics.stop();
             clearOverheadLayers(trackMotion);
@@ -564,8 +613,10 @@ private:
         renderedMotionRevision=revisions;
         for(int pass=0;pass<5;pass++){
             int i=pass==4?focus:pass;
-            if(i<0||(pass<4&&i==focus)||!style[i].custom)continue;
-            if(lines[i].empty()){misses[i]=0;continue;}
+            if(i<0||(pass<4&&i==focus))continue;
+            if(!style[i].custom||lines[i].empty()){misses[i]=0;continue;}
+            const auto retryAt=laneRetryAt[i].load();
+            if(now<retryAt)continue;
             caption::Box box;
             for(auto& line:lines[i]){
                 line.opacity=style[i].opacity;
@@ -578,16 +629,16 @@ private:
             auto busy=focus<0?&occupied:nullptr;
             if(i==3&&style[i].rolling&&lines[i].size()==1){
                 drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now);
-                if(!drawn)lyrics.clear(canvas);
-                else layers[i].stopMotion();
+                if(drawn)layers[i].stopMotion();
             }
             if(!drawn&&!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy,timing[i],now)){
                 // A lost texture must not disable the settings panel or other lanes.
                 faults|=1u<<i;
-                if(++misses[i]>=3)failedLanes.fetch_or(1u<<i);
+                if(retryAt||++misses[i]>=3)laneRetryAt[i]=now+laneRetryMs;
                 continue;
             }
             misses[i]=0;
+            if(retryAt)laneRetryAt[i]=0;
             if(focus<0)for(auto& line:lines[i])shown.push_back(line.token);
             if(focus<0)occupied.push_back(box);
             geometry.captions[i]=box;
@@ -602,9 +653,11 @@ private:
             for(auto& box:occupied){box.x-=3;box.w+=6;}
             auto headStyle=style[1];
             if(!headStyle.custom){
-                // GDI selects a built-in fallback family for the default typeface.
+                auto fallback=headStyle.type.fallback;
                 headStyle.type={};
+                headStyle.type.fallback=fallback;
                 headStyle.widthBP=0;
+                headStyle.opacity=100;
             }
             headStyle.backdrop=0;
             shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion);
