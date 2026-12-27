@@ -66,6 +66,136 @@ static void drawFrame(float vw=1920,float vh=1080){
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
 }
+static void testOverheadPublication(const vise_host_api_v1& host,const caption::CanvasApi& api){
+    CaptionDisplay display;
+    display.anchors[1].custom=true;
+    display.anchors[1].overhead=1;
+    dialogue::CustomOutput output(display);
+    overhead::Tracker tracker;
+    vise_host_api_v1 spatialHost{};
+    spatialHost.invoke_native=[](void*,P hash,vise_native_ctx_v1* call)->vise_status_t{
+        using namespace overhead_probe;
+        call->return_count=3;
+        call->returns[0]=1;
+        if(hash==camera){
+            call->returns[0]=xy(0,0);
+            call->returns[1]=0;
+        }else if(hash==screen){
+            *reinterpret_cast<float*>(call->args[2])=.5f;
+            *reinterpret_cast<float*>(call->args[3])=.35f;
+        }else assert(hash==playerId||hash==exists||hash==losCoord);
+        return VISE_OK;
+    };
+
+    struct DrawLog {
+        CaptionDisplay& display;
+        std::vector<P> tokens;
+        std::vector<caption::Box> boxes;
+    } log{display};
+    auto canvas=api;
+    canvas.ctx=&log;
+    canvas.draw=[](void* ctx,U id,float x,float y,float,float,float,float,float,float){
+        auto& log=*static_cast<DrawLog*>(ctx);
+        const auto* layer=FakeUI::overheadLayer(log.display,id);
+        assert(layer&&layer->cached.size()==1);
+        log.tokens.push_back(layer->cached.front().token);
+        log.boxes.push_back({x,y,float(layer->width),float(layer->height)});
+        return 1;
+    };
+    assert(display.connect(&host,canvas));
+    constexpr float vw=1280,vh=720;
+    vise_draw_api_v1 draw{};
+    draw.size=sizeof draw;draw.viewport_width=vw;draw.viewport_height=vh;
+    cue::Trace trace;
+    dialogue::Events events(trace);
+    auto now=CaptionDisplay::clockMs();
+    const auto end=now+10000;
+    std::vector<overhead::CandidateInput> lines{{501,1,end,1,1,1,{}},{502,1,end,2,2,2,{}}};
+    std::array<U,3> distances{250,251,290};
+    auto world=[&](U pool){return std::optional{spatial::Point{distances.at(pool-1)/100.f,0,0}};};
+    auto track=[&]{
+        now+=20;
+        tracker.update({true},now,1,lines,{},spatialHost,[&](const auto& line){return world(line.poolId);});
+    };
+    auto publish=[&]{
+        trace.now=now;
+        const auto slots=tracker.snapshots();
+        std::vector<caption::OverheadRow> rows;
+        // Stage in reverse order to exercise publication independently of ticket order.
+        for(auto it=slots.rbegin();it!=slots.rend();++it){
+            if(!it->visible)continue;
+            cue::Choice line;
+            line.kind=1;line.token=it->token;line.text=line.plain="Speaker "+std::to_string(line.token);
+            dialogue::Ticket ticket;
+            ticket.deadline=end;
+            output.stageOverhead(rows,line,ticket,events,*it);
+        }
+        output.publish({},now,{},false,[](P){return false;},std::move(rows));
+    };
+    auto check=[&](const char* scenario,std::initializer_list<P> expected,bool settle=false){
+        const auto frame=[&](P at){
+            log.tokens.clear();log.boxes.clear();
+            FakeUI::render(display,draw,at);
+            if(!std::ranges::equal(log.tokens,expected)){
+                std::cerr<<scenario<<" expected canvas:";
+                for(P token:expected)std::cerr<<' '<<token;
+                std::cerr<<" actual:";
+                for(P token:log.tokens)std::cerr<<' '<<token;
+                std::cerr<<'\n';
+            }
+            assert(std::ranges::equal(log.tokens,expected));
+            for(size_t i=0;i<log.boxes.size();++i)for(size_t j=0;j<i;++j){
+                const auto& box=log.boxes[i];
+                const auto& before=log.boxes[j];
+                assert(box.x>=before.x+before.w||before.x>=box.x+box.w||
+                       box.y>=before.y+before.h||before.y>=box.y+box.h);
+            }
+        };
+        frame(now);
+        // A newly promoted head may still be returning from its former offset.
+        if(settle)for(int ms=20;ms<=400;ms+=20)frame(now+ms);
+        for(size_t i=0;i<log.boxes.size();++i){
+            const auto& box=log.boxes[i];
+            const auto ideal=caption::overheadBox(vw*.5f,vh*.35f,box.w,box.h,vw,vh,{});
+            assert(ideal);
+            const float shift=std::hypot(box.x-ideal->x,box.y-ideal->y);
+            assert(i==0?shift<=1.f:shift>1.f);
+        }
+        if(settle)now+=400;
+    };
+
+    track();track();publish();check("seed",{501,502});
+    distances={251,250,290};
+    track();publish();check("M0: 501 at 251 cm vs 502 at 250 cm",{501,502});
+    for(U jitter:{1u,10u}){
+        distances={260-jitter,260+jitter,290};
+        for(int i=0;i<4;++i){
+            std::swap(distances[0],distances[1]);
+            track();publish();check(jitter==1?"+/-1 cm jitter":"+/-10 cm jitter",{501,502});
+        }
+    }
+    distances={274,250,290};
+    track();publish();check("24 cm boundary",{501,502});
+    distances={275,250,290};
+    track();publish();check("25 cm crossing",{502,501},true);
+    distances={250,251,290};
+    now+=4;
+    assert(tracker.refreshPositions(now,{},spatialHost,world));
+    display.updateOverheadPositions(tracker.snapshots());
+    check("position-only refresh",{502,501});
+    track();publish();check("farther, numerically larger token keeps priority inside the band",{502,501});
+
+    lines.push_back({503,1,end,3,3,3,{}});
+    distances={270,292,252};
+    for(int i=0;i<3;++i)track();
+    publish();check("three adjacent distances with separate bands",{501,503,502},true);
+    lines[2]={504,1,end,4,3,4,{}};
+    track();track();publish();check("speaker replacement in reused pool slot",{501,504,502});
+    assert(!display.headVisible(503)&&display.headVisible(504));
+    assert(display.disconnect(&host));
+    std::cout<<"PASS Tracker to canvas order and overlap priority: M0 251/250 cm, +/-1 cm, +/-10 cm, "
+                "24/25 cm boundary, position refresh, adjacent bands and reused pool slot\n";
+}
 static void testNativePreviews(){
     struct Journal : cue::EventTap {
         unsigned requests{},subtitles{};
@@ -1297,6 +1427,7 @@ int main(){
         assert(display.disconnect(&host));
         std::cout<<"PASS HUD timing, independent row alpha, natural seat motion, immediate clear and motion off\n";
     }
+    testOverheadPublication(host,api);
     {
         NativeDialogue::Ticket t;
         cue::Choice generic;generic.text="~HC_0x142600a0~警务语音:~s~ 收到。";

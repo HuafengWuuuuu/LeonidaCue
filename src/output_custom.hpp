@@ -53,8 +53,8 @@ public:
                  const lc::overhead::Routing* routing=nullptr) {
         std::erase_if(rows,[&](const auto& row){return suppressed(row.token);});
         std::erase_if(overhead,[&](const auto& entry){return suppressed(entry.row.token);});
-        std::sort(overhead.begin(),overhead.end(),[](const auto& a,const auto& b){
-            return std::tie(a.slot.distanceCm,a.slot.token)<std::tie(b.slot.distanceCm,b.slot.token);
+        std::stable_sort(overhead.begin(),overhead.end(),[](const auto& a,const auto& b){
+            return a.slot.rank<b.slot.rank;
         });
         display_.publish(std::move(rows),now,&originals,lyricsResolved,std::move(overhead),routing);
     }

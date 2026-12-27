@@ -19,6 +19,7 @@ struct SlotSnapshot {
     U distanceCm{};
     bool visible{};
     P motionEpoch{},fadeUntil{};
+    size_t rank=slotLimit;
     bool operator==(const SlotSnapshot&)const=default;
 };
 struct CandidateInput {
@@ -183,8 +184,8 @@ public:
         bool overheadOnly{};
     };
 
-    // A returned snapshot is a value copy in nearest-first order. Only the
-    // visible prefix is populated. Consume placement after each script tick.
+    // The visible prefix is in stable rendering order. Position refreshes
+    // update the samples in place; only a full update assigns ranks.
     std::array<SlotSnapshot,limit> snapshots()const{return slots_;}
     const CandidateInput* binding(P token)const{
         const auto it=lines_.find(token);
@@ -442,6 +443,7 @@ public:
             }
             first=last;
         }
+        for(size_t i=0;i<visible.size();++i)visible[i].rank=i;
     }
 private:
     void withdraw(Line& line,cue::Trace* trace,Drop reason){

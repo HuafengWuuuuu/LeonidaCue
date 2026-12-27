@@ -432,8 +432,8 @@ private:
         std::array<size_t,overheadLimit> indices;
         indices.fill(none);
         std::array<bool,overheadLimit> used{};
-        // Reserve existing textures before filling free layers. Distance can
-        // reorder the rows without changing their glyphs or motion history.
+        // Reserve textures by actor identity. The published Tracker order
+        // still determines draw order and which rows get first use of the space.
         for(size_t i=0;i<count;++i){
             if(overheadRows[i].row.until<=now)continue;
             const auto& slot=overheadRows[i].slot;
