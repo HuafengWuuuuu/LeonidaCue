@@ -115,6 +115,28 @@ static void decoupledCycles(){
     std::puts("PASS 200 gate cycles, held-lease timeout, and 100000 steady observations");
 }
 
+static void reentrantDrain(){
+    static Owner owner;
+    Registration registration;
+    void* token{};
+    assert(registration.attach(owner,[&](void* user,unsigned*){
+        token=user;
+        return true;
+    }));
+    {
+        auto lease=Gate::enter(token);
+        assert(lease);
+        registration.close();
+        // The held lease can only complete after this call returns.
+        const auto until=Gate::Clock::now()+1s;
+        assert(!registration.drain(until)&&Gate::Clock::now()<until);
+        assert(!Gate::enter(token));
+    }
+    assert(registration.drain(Gate::deadline()));
+    assert(!registration.detach([](unsigned){assert(false);return true;}));
+    std::puts("PASS same-thread shutdown rejects its own drain without waiting");
+}
+
 static void concurrentCycles(){
     lc::DecoupledGate gate;
     using Word=lc::DecoupledGate::Word;
@@ -181,6 +203,7 @@ static void concurrentCycles(){
 
 int main(){
     contextCallbacks();
+    reentrantDrain();
     decoupledCycles();
     concurrentCycles();
 }

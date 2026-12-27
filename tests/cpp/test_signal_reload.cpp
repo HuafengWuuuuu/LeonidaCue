@@ -102,15 +102,27 @@ extern "C" __declspec(dllexport) void probe(int step,int mode){
 #include <cassert>
 #include <cstdio>
 #include <string_view>
+#include <thread>
 
 int wmain(int argc,wchar_t** argv){
     _set_error_mode(_OUT_TO_STDERR);
     assert(argc==4);
     const int mode=_wtoi(argv[1]);
+    // A separate fixture image provides only the input capture setters used by
+    // the plugin. Its startup entry point is never invoked.
+    assert(CopyFileW(argv[2],L"vise_core.dll",TRUE));
+    const auto core=LoadLibraryW(L".\\vise_core.dll");
+    assert(core);
+    const auto inputProbe=reinterpret_cast<int(*)()>(GetProcAddress(core,"input_probe"));
+    assert(inputProbe&&inputProbe()==0);
     static vise_tick_fn tick;
     static void* tickUser;
     static int notices,clears;
     static bool queried;
+    static void (*lifecycle)(int);
+    static HANDLE entered=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    static HANDLE finish=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    assert(entered&&finish);
     static void* mem=VirtualAlloc(nullptr,184995840,MEM_RESERVE,PAGE_READWRITE);
     assert(mem);
     vise_host_api_v1 api{};
@@ -132,6 +144,12 @@ int wmain(int argc,wchar_t** argv){
         return VISE_OK;
     };
     api.target_image=[](void*,vise_target_image_info_v1* image){
+        if(lifecycle){
+            lifecycle(0);
+            assert(SetEvent(entered));
+            assert(WaitForSingleObject(finish,5000)==WAIT_OBJECT_0);
+            return VISE_ERR_UNAVAILABLE;
+        }
         if(queried)return VISE_ERR_UNAVAILABLE;
         queried=true;image->base_address=(uintptr_t)mem;image->image_size=184995840;
         image->coff_timestamp=0x6af783d4;image->build={"1.0.2.1",7};return VISE_OK;
@@ -141,12 +159,14 @@ int wmain(int argc,wchar_t** argv){
         vise_plugin_entry_fn init;
         vise_plugin_shutdown_fn stop;
         void (*probe)(int,int);
+        void (*lifecycleProbe)(int);
         explicit Copy(const wchar_t* path){
             dll=LoadLibraryW(path);assert(dll);
             init=(vise_plugin_entry_fn)GetProcAddress(dll,"vise_plugin_init");
             stop=(vise_plugin_shutdown_fn)GetProcAddress(dll,"vise_plugin_shutdown");
             probe=(void(*)(int,int))GetProcAddress(dll,"probe");
-            assert(init&&stop&&probe);
+            lifecycleProbe=(void(*)(int))GetProcAddress(dll,"lifecycle_probe");
+            assert(init&&stop&&probe&&lifecycleProbe);
         }
     };
     auto run=[&](Copy& copy){
@@ -161,9 +181,34 @@ int wmain(int argc,wchar_t** argv){
     Copy first(argv[2]);run(first);
     Copy next(argv[3]);assert(first.dll!=next.dll);
     next.probe(0,mode);
+    const auto oldTick=tick;
+    const auto oldUser=tickUser;
+    first.stop(&api);assert(!tick);first.probe(0,mode);
+    run(first);
+    queried=false;
+    oldTick(oldUser,.016);assert(!queried);
     first.stop(&api);assert(!tick);first.probe(0,mode);
     run(next);
-    next.stop(&api);assert(!tick);next.probe(0,mode);
-    printf("PASS TestMode=%d cold/control=2 shadow/control=2 NPC notifications, missing, silent, fresh, stale, unmapped, recovery\n",mode);
+    lifecycle=next.lifecycleProbe;
+    std::thread callback([&]{
+        tick(tickUser,.016);
+        lifecycle(2);
+        assert(inputProbe()==0);
+    });
+    assert(WaitForSingleObject(entered,5000)==WAIT_OBJECT_0);
+    next.stop(&api);assert(tick);
+    lifecycle(1);
+    assert(inputProbe()==3);
+    assert(SetEvent(finish));
+    callback.join();
+    lifecycle=nullptr;
+    queried=false;
+    tick(tickUser,.016);assert(!queried);
+    vise_plugin_info_v1 info{};
+    assert(next.init(&api,&info)==VISE_ERR_UNAVAILABLE);
+    CloseHandle(entered);CloseHandle(finish);
+    FreeLibrary(core);
+    assert(DeleteFileW(L"vise_core.dll"));
+    printf("PASS TestMode=%d cold, same-image, shadow reload, NPC notifications and signal recovery, timeout and deferred shutdown\n",mode);
 }
 #endif
