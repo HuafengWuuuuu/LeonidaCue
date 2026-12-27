@@ -157,6 +157,125 @@ static void traceWriter(){
 }
 struct FakeUI {
     static void lyrics(B* mem);
+    static void nativeRetry(P start,bool withLog){
+        auto* image=static_cast<B*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
+        assert(image);
+        auto put=[](B* p,auto value){std::memcpy(p,&value,sizeof value);};
+        auto map=[&](U rva){assert(VirtualAlloc(image+rva,8,MEM_COMMIT,PAGE_READWRITE));};
+        alignas(16) B manager[0x118]{},table[0x710]{};
+        constexpr U id=123;
+        map(dialogue::NativeOutput::manager_rva);
+        map(dialogue::NativeOutput::next_id_rva);
+        put(image+dialogue::NativeOutput::manager_rva,P(manager));
+        put(image+dialogue::NativeOutput::next_id_rva,id);
+        put(manager+0x68,20u);
+
+        static unsigned adds,removes;
+        adds=removes=0;
+        struct Host {
+            unsigned logs{};
+            std::string notice;
+        } host;
+        vise_host_api_v1 api{};
+        api.ctx=&host;
+        if(withLog)api.log=[](void* ctx,vise_log_level_t,vise_str_view_t){
+            ++static_cast<Host*>(ctx)->logs;
+        };
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            static_cast<Host*>(ctx)->notice.assign(payload.data,payload.len);
+            return VISE_OK;
+        };
+        NativeDialogue ui(&api);
+        ui.native_.base_=P(image);
+        ui.native_.testAdd_=[](uintptr_t,void*,uint8_t)->uint32_t{
+            if(++adds<=2)RaiseException(0xe04c0001,0,0,nullptr);
+            return id;
+        };
+        ui.native_.testRemove_=[](uintptr_t,uint32_t owned,uint32_t){
+            assert(owned==id);
+            if(++removes!=3)RaiseException(0xe04c0001,0,0,nullptr);
+        };
+        ui.display.anchors[2].mode(2);
+        ui.display.anchors[3].notification=true;
+        cue::Trace trace; // No trace file or event tap.
+        dialogue::Events events(trace);
+        NativeDialogue::Ticket police{},npc{},radio{},lyrics{};
+        auto setup=[](NativeDialogue::Ticket& ticket,U kind,P token,const char* text){
+            ticket={};
+            ticket.line.kind=kind;
+            ticket.line.token=token;
+            ticket.line.end=1000;
+            ticket.line.id=ticket.line.text=ticket.line.plain=text;
+        };
+        setup(police,0,901,"dispatch");
+        setup(npc,1,902,"pedestrian");
+        setup(radio,2,903,"programme");
+        setup(lyrics,3,904,"lyrics");
+        std::vector<NativeDialogue::Ticket*> options{&police};
+        auto scan=[&](P elapsed,const overhead::Routing* routing=nullptr){
+            trace.now=start+elapsed;
+            ui.tick(options,trace,false,routing);
+        };
+        scan(0);assert(adds==1&&!ui.native_.hasOwner());
+        scan(249);assert(adds==1&&!ui.native_.hasOwner());
+        scan(250);assert(adds==2&&!ui.native_.hasOwner());
+        scan(499);assert(adds==2&&!ui.native_.hasOwner());
+        scan(500);assert(adds==3&&ui.native_.presenting(901));
+
+        auto showOwned=[&]{
+            const auto& text=ui.native_.own_->text;
+            U hash=id;
+            hash=(hash^(hash>>16))*0x85ebca6b;
+            hash=(hash^(hash>>13))*0xc2b2ae35;
+            hash^=hash>>16;
+            table[0]=hash&127;
+            put(table+16,id);put(table+48,P(text.data()));put(table+56,H(text.size()));
+            put(manager+0x58,1u);put(manager+0x5c,1u);put(manager+0x60,P(table));
+            put(manager+4,1u);put(manager+8,1u);put(manager+12,1u);put(manager+16,P(&id));
+        };
+        showOwned();
+        scan(501);assert(ui.native_.confirmed(901));
+        options.clear();
+        scan(600);assert(removes==1&&!ui.native_.own_->last_removal);
+        scan(849);assert(removes==1&&!ui.native_.ready(events));
+        scan(850);
+        if(removes!=2)std::cerr<<"Remove retry missed 250 ms at uptime "<<start<<" ms\n";
+        assert(removes==2&&!ui.native_.own_->last_removal);
+        scan(1099);assert(removes==2&&!ui.native_.ready(events));
+        scan(1100);assert(removes==3&&ui.native_.ready(events));
+        assert(ui.native_.own_->last_removal==int64_t(start+1100)*1000);
+        scan(1159);assert(removes==3);
+        // A fresh fault must take precedence over the earlier successful removal.
+        setup(police,0,905,"replacement");
+        options={&police};
+        scan(1160);assert(removes==4&&adds==3&&!ui.native_.ready(events));
+        scan(1409);assert(removes==4&&adds==3&&!ui.native_.ready(events));
+        assert(host.logs==(withLog?4u:0u));
+
+        // The manager retires the original row. All four routes must admit fresh lines.
+        put(manager+12,0u);put(manager+0x5c,0u);
+        options={&police,&npc,&radio,&lyrics};
+        overhead::Routing routing;
+        routing.slots[0]={902,1,start+1410,1,1,0.5f,0.5f,500,true};
+        scan(1410,&routing);
+        assert(adds==4&&ui.native_.presenting(905)&&!ui.native_.presenting(901));
+        assert(ui.display.current.size()==1&&ui.display.current.front().token==903);
+        assert(ui.headTickets().size()==1&&ui.headTickets().front().ticket.line.token==902);
+        assert(ui.display.headVisible(902)&&ui.notifications_.presenting(904));
+        assert(host.notice.find("\"token\":904")!=std::string::npos);
+        showOwned();
+        scan(1411,&routing);assert(ui.native_.confirmed(905)&&adds==4&&removes==4);
+        assert(VirtualFree(image,0,MEM_RELEASE));
+    }
+
+    static void nativeRetry(){
+        for(P ms:{1000ULL,86400000ULL,1ULL<<40}){
+            nativeRetry(ms,true);
+            nativeRetry(ms,false);
+        }
+        std::cout<<"PASS native add/remove SEH retries at 249/250 ms, removal throttling and four-route recovery with optional logging\n";
+    }
+
     static void nativeImageBinding(){
         auto* mem=static_cast<B*>(VirtualAlloc(nullptr,0x02aad000,MEM_RESERVE,PAGE_READWRITE));
         assert(mem);
@@ -193,6 +312,8 @@ struct FakeUI {
         assert(!binds(184995839));
         assert(binds(1ull<<30));
         assert(!binds((1ull<<30)+1));
+        api.log=nullptr;
+        assert(binds(190074880)); // Both bind diagnostics support an absent host logger.
         ++image.coff_timestamp;
         assert(!binds(190074880));
         --image.coff_timestamp;
@@ -1799,6 +1920,11 @@ static void checkDecoderReads(){
 
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
+    if(argc==2&&std::string_view(argv[1])=="native-retry"){
+        FakeUI::nativeRetry();
+        return 0;
+    }
+    if(argc==1)FakeUI::nativeRetry();
     if(argc==2&&std::string_view(argv[1])=="trace-writer"){
         traceWriter();
         return 0;

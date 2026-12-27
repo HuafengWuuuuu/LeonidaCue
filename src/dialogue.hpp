@@ -88,6 +88,9 @@ public:
         return head.confirmed||display.headVisible(head.ticket.line.token);
     }
     const auto& headTickets()const{return headTickets_;}
+    bool presentingBar(uint64_t token)const{
+        return holding(token)||native_.presenting(token)||notifications_.presenting(token)||display.presentingBar(token);
+    }
     void clearHeads(){headTickets_.clear();display.clearOverhead();}
     bool presenting(uint64_t token) const {
         return native_.presenting(token)||custom_.presenting(token)||notifications_.presenting(token);

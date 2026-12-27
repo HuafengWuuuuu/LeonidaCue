@@ -32,6 +32,20 @@ struct FakeUI {
     static void render(CaptionDisplay& display,const vise_draw_api_v1& draw,uint64_t now){
         display.render(draw,now);
     }
+    static uint64_t laneRetry(const CaptionDisplay& display,unsigned lane){
+        return display.laneRetryAt[lane].load();
+    }
+    static bool connectAt(CaptionDisplay& display,const vise_host_api_v1& host,uint64_t now,
+                          CaptionDisplay::CanvasProbe probe){
+        display.hudHost=&host;
+        return display.serviceConnection(now,nullptr,probe);
+    }
+    static bool disabled(const CaptionDisplay& display){
+        return display.connection==CaptionDisplay::Connection::Disabled;
+    }
+    static bool missing(const CaptionDisplay& display){
+        return display.connection==CaptionDisplay::Connection::Missing;
+    }
     static void bindNative(NativeDialogue& ui,uintptr_t base){ui.native_.base_=base;}
     static void prepareNative(NativeDialogue& ui,uint8_t* image,uint8_t* manager){
         auto put=[&](auto address,auto value){std::memcpy(address,&value,sizeof value);};
@@ -51,6 +65,140 @@ static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
+}
+static void testOverheadPublication(const vise_host_api_v1& host,const caption::CanvasApi& api){
+    CaptionDisplay display;
+    display.anchors[1].custom=true;
+    display.anchors[1].overhead=1;
+    dialogue::CustomOutput output(display);
+    overhead::Tracker tracker;
+    vise_host_api_v1 spatialHost{};
+    spatialHost.invoke_native=[](void*,P hash,vise_native_ctx_v1* call)->vise_status_t{
+        using namespace overhead_probe;
+        call->return_count=3;
+        call->returns[0]=1;
+        if(hash==camera){
+            call->returns[0]=xy(0,0);
+            call->returns[1]=0;
+        }else if(hash==screen){
+            *reinterpret_cast<float*>(call->args[2])=.5f;
+            *reinterpret_cast<float*>(call->args[3])=.35f;
+        }else assert(hash==playerId||hash==exists||hash==losCoord);
+        return VISE_OK;
+    };
+
+    struct DrawLog {
+        CaptionDisplay& display;
+        std::vector<P> tokens;
+        std::vector<caption::Box> boxes;
+    } log{display};
+    auto canvas=api;
+    canvas.ctx=&log;
+    canvas.draw=[](void* ctx,U id,float x,float y,float,float,float,float,float,float){
+        auto& log=*static_cast<DrawLog*>(ctx);
+        const auto* layer=FakeUI::overheadLayer(log.display,id);
+        assert(layer&&layer->cached.size()==1);
+        log.tokens.push_back(layer->cached.front().token);
+        log.boxes.push_back({x,y,float(layer->width),float(layer->height)});
+        return 1;
+    };
+    assert(display.connect(&host,canvas));
+    constexpr float vw=1280,vh=720;
+    vise_draw_api_v1 draw{};
+    draw.size=sizeof draw;draw.viewport_width=vw;draw.viewport_height=vh;
+    cue::Trace trace;
+    dialogue::Events events(trace);
+    auto now=CaptionDisplay::clockMs();
+    const auto end=now+10000;
+    std::vector<overhead::CandidateInput> lines{{501,1,end,1,1,1,{}},{502,1,end,2,2,2,{}}};
+    std::array<U,3> distances{250,251,290};
+    auto world=[&](U pool){return std::optional{spatial::Point{distances.at(pool-1)/100.f,0,0}};};
+    auto track=[&]{
+        now+=20;
+        tracker.update({true},now,1,lines,{},spatialHost,[&](const auto& line){return world(line.poolId);});
+    };
+    auto publish=[&]{
+        trace.now=now;
+        const auto slots=tracker.snapshots();
+        std::vector<caption::OverheadRow> rows;
+        // Stage in reverse order to exercise publication independently of ticket order.
+        for(auto it=slots.rbegin();it!=slots.rend();++it){
+            if(!it->visible)continue;
+            cue::Choice line;
+            line.kind=1;line.token=it->token;line.text=line.plain="Speaker "+std::to_string(line.token);
+            dialogue::Ticket ticket;
+            ticket.deadline=end;
+            output.stageOverhead(rows,line,ticket,events,*it);
+        }
+        output.publish({},now,{},false,[](P){return false;},std::move(rows));
+    };
+    auto check=[&](const char* scenario,std::initializer_list<P> expected,bool settle=false){
+        const auto frame=[&](P at){
+            log.tokens.clear();log.boxes.clear();
+            FakeUI::render(display,draw,at);
+            if(!std::ranges::equal(log.tokens,expected)){
+                std::cerr<<scenario<<" expected canvas:";
+                for(P token:expected)std::cerr<<' '<<token;
+                std::cerr<<" actual:";
+                for(P token:log.tokens)std::cerr<<' '<<token;
+                std::cerr<<'\n';
+            }
+            assert(std::ranges::equal(log.tokens,expected));
+            for(size_t i=0;i<log.boxes.size();++i)for(size_t j=0;j<i;++j){
+                const auto& box=log.boxes[i];
+                const auto& before=log.boxes[j];
+                assert(box.x>=before.x+before.w||before.x>=box.x+box.w||
+                       box.y>=before.y+before.h||before.y>=box.y+box.h);
+            }
+        };
+        frame(now);
+        // A newly promoted head may still be returning from its former offset.
+        if(settle)for(int ms=20;ms<=400;ms+=20)frame(now+ms);
+        for(size_t i=0;i<log.boxes.size();++i){
+            const auto& box=log.boxes[i];
+            const auto ideal=caption::overheadBox(vw*.5f,vh*.35f,box.w,box.h,vw,vh,{});
+            assert(ideal);
+            const float shift=std::hypot(box.x-ideal->x,box.y-ideal->y);
+            assert(i==0?shift<=1.f:shift>1.f);
+        }
+        if(settle)now+=400;
+    };
+
+    track();track();publish();check("seed",{501,502});
+    distances={251,250,290};
+    track();publish();check("M0: 501 at 251 cm vs 502 at 250 cm",{501,502});
+    for(U jitter:{1u,10u}){
+        distances={260-jitter,260+jitter,290};
+        for(int i=0;i<4;++i){
+            std::swap(distances[0],distances[1]);
+            track();publish();check(jitter==1?"+/-1 cm jitter":"+/-10 cm jitter",{501,502});
+        }
+    }
+    distances={274,250,290};
+    track();publish();check("24 cm boundary",{501,502});
+    distances={275,250,290};
+    track();publish();check("25 cm crossing",{502,501},true);
+    distances={250,251,290};
+    now+=4;
+    assert(tracker.refreshPositions(now,spatialHost,world));
+    display.updateOverheadPositions(tracker.snapshots());
+    check("position-only refresh",{502,501});
+    track();publish();check("farther, numerically larger token keeps priority inside the band",{502,501});
+
+    lines.push_back({503,1,end,3,3,3,{}});
+    distances={270,292,252};
+    for(int i=0;i<3;++i)track();
+    publish();check("three adjacent distances with separate bands",{501,503,502},true);
+    lines[2]={504,1,end,4,3,4,{}};
+    track();publish();
+    assert(!display.headVisible(503)&&display.headVisible(501)&&display.headVisible(502));
+    // After the render-only interval, the two continuing rows can use the
+    // first LOS turns to renew their samples. The replacement then gets its turn.
+    track();track();publish();check("speaker replacement in reused pool slot",{501,504,502});
+    assert(!display.headVisible(503)&&display.headVisible(504));
+    assert(display.disconnect(&host));
+    std::cout<<"PASS Tracker to canvas order and overlap priority: M0 251/250 cm, +/-1 cm, +/-10 cm, "
+                "24/25 cm boundary, position refresh, adjacent bands and reused pool slot\n";
 }
 static void testNativePreviews(){
     struct Journal : cue::EventTap {
@@ -120,6 +268,34 @@ static void testSongTitleCache(const std::filesystem::path& dir){
     assert(titles.withTitle(202,"lyric",false)=="Track B: lyric");
     assert(titles.withTitle(101,"lyric",false)=="歌曲一: lyric");
 
+    const auto formatted=dir/L"song-titles-formatted.tsv";
+    for(std::string prefix:{"","\xef\xbb\xbf"}){
+        for(const char* ending:{"\n","\r\n"}){
+            std::ofstream(formatted,std::ios::binary)<<prefix<<"00000065\t歌曲一"<<ending
+                <<"000000ca\tTrack B"<<ending;
+            titles.load(formatted);
+            assert(titles.loaded&&titles.size()==2);
+            assert(titles.withTitle(101,"lyric",false)=="歌曲一: lyric");
+            assert(titles.withTitle(202,"lyric",false)=="Track B: lyric");
+        }
+    }
+    for(std::string row:{
+        std::string("00000065\tDuplicate\r\n"),std::string("\xef\xbb\xbf""000000ca\tLate BOM\n"),
+        std::string("000000ca\tEmbedded\rCR\n"),std::string("000000ca\tBare CR\r"),
+        std::string("000000ca\tTab\tinside\n"),std::string("000000ca\t")+std::string(129,'x')+"\n",
+        std::string("000000ca\t")+std::string(504,'x')+"\r\n"}){
+        std::ofstream(formatted,std::ios::binary)<<"\xef\xbb\xbf""00000065\tUncommitted\r\n"<<row;
+        titles.load(formatted);
+        assert(!titles.loaded&&titles.size()==0&&titles.withTitle(101,"lyric",false)=="lyric");
+    }
+    {
+        std::ofstream oversized(formatted,std::ios::binary);
+        for(int id=1;id<=2048;++id)oversized<<std::format("{:08x}\t",id)<<std::string(128,'x')<<'\n';
+    }
+    titles.load(formatted);
+    assert(!titles.loaded&&titles.size()==0);
+    assert(std::filesystem::remove(formatted));
+
     titles.load(second);
     assert(titles.loaded&&titles.size()==1&&!titles.has(202));
     assert(titles.withTitle(101,"lyric",true)=="新歌名 🎵\nlyric");
@@ -147,6 +323,35 @@ static void testSongTitleCache(const std::filesystem::path& dir){
     assert(std::filesystem::remove(empty));
     assert(std::filesystem::remove(invalid));
     std::cout<<"PASS song title formats, reload invalidation and public names fallback\n";
+}
+static void testMenuHitBoundaries(){
+    using namespace menu;
+    menu::Frame frame;
+    frame.page=Page::Editor;
+    frame.captionHandles=true;
+    frame.panel={0,0,50,50};
+    frame.controls.push_back({{10,10,20,20},Action::Select,3});
+    frame.captions[0]=frame.captions[3]={100,100,120,40};
+    frame.captions[1]={30,30,30,30};
+    const auto check=[&](float x,float y,int selected,Action action,int index){
+        const auto hit=frame.hit(x,y,selected);
+        assert(hit.action==action&&hit.index==index);
+    };
+    check(30,30,-1,Action::Select,3);
+    check(45,45,1,Action::None,0);
+    check(220,140,0,Action::Corner,0);
+    check(90,120,0,Action::WidthLeft,0);
+    check(230,120,3,Action::WidthRight,3);
+    check(160,120,0,Action::Text,0);
+    check(160,120,3,Action::Text,3);
+    check(160,120,2,Action::Text,3); // Selected box is empty.
+    for(int selected:{-1,4,100}){
+        check(160,120,selected,Action::Text,3);
+        check(90,120,selected,Action::None,0);
+    }
+    frame.captionHandles=false;
+    check(160,120,3,Action::None,0);
+    std::cout<<"PASS menu caption hit bounds, panel precedence and selection priority\n";
 }
 static void testPanelTextureCache(){
     using namespace menu;
@@ -348,7 +553,7 @@ static void testRasterResources(){
     {
         caption::Layer layer;
         auto narrow=[&](uint64_t token){
-            return layer.upload(api,{{token,L"路语 "+std::to_wstring(token)}},48,18,1,100,240,160,320);
+            return layer.upload(api,{{token,L"路语 "+std::to_wstring(token)}},48.f,18,1,100,240,160,320);
         };
         assert(narrow(1)&&layer.rasterSize<48);
         const auto kept=gdiCount();
@@ -432,7 +637,82 @@ int main(){
     testPreviewCommands();
     testRasterResources();
     testPanelTextureCache();
+    testMenuHitBoundaries();
     testNativePreviews();
+    {
+        // An up event must follow the owner of its down event, including
+        // buttons that were held when the settings panel opened.
+        auto game=HWND(1);
+        for(bool scoped:{false,true}){
+            MenuInput input;
+            auto& route=input.route;
+            input.capture=[](int state){assert(!state);};
+            input.menuOpen=[](int state){assert(!state);};
+            testForeground=game;
+            for(unsigned i=0;i<std::size(PanelMotion::buttons);++i){
+                const auto& b=PanelMotion::buttons[i];
+                const WORD side=i>=3?WORD(i-2):0;
+                const auto now=GetTickCount64();
+                route.window=game;route.nextCheck=now+1000;
+                route.motion.start(game,game,now);
+                route.scoped=route.motion.localButtons=scoped;
+                route.suppressRaw=!scoped;route.lastSample=now;
+                route.motion.gameHeld=route.motion.gameRawHeld=1u<<i;
+                MSLLHOOKSTRUCT packet{};
+                packet.mouseData=DWORD(side)<<16;
+                auto event=[&](UINT message){
+                    if(scoped)return route.routeButton(game,testForeground,GetTickCount64(),message,side);
+                    return route.lowMessage(HC_ACTION,message,reinterpret_cast<LPARAM>(&packet))==1;
+                };
+                auto rawEvent=[&](USHORT flags){
+                    RAWINPUT raw{};raw.header.dwType=RIM_TYPEMOUSE;raw.data.mouse.usButtonFlags=flags;
+                    return route.routeRaw(game,testForeground,GetTickCount64(),raw);
+                };
+                assert(!event(b.down)&&!event(b.up));
+                assert(!rawEvent(b.rawDown)&&!rawEvent(b.rawUp));
+                assert(event(b.down)&&rawEvent(b.rawDown));
+                if(scoped&&i==0){
+                    menu::Pointer pos;
+                    assert(route.sample(game,pos,{500,400},1000,800,true,false,1));
+                    // Released outside the window, so its queue got no up.
+                    assert(!route.sample(game,pos,{-20,400},1000,800,true,false,0));
+                    assert(!route.sample(game,pos,{500,400},1000,800,true,false,0));
+                }
+                input.state=MenuInput::State::Active;input.pressed=true;
+                input.drag.action=menu::Action::Move;
+                input.release();
+                assert(!input.owns()&&!input.pressed&&input.drag.action==menu::Action::None);
+                assert(route.releaseOnly&&!event(WM_MOUSEMOVE)&&!event(WM_MOUSEWHEEL));
+                assert(event(b.up)&&rawEvent(b.rawUp));
+                assert(!event(b.up)&&!rawEvent(b.rawUp));
+                assert(!event(b.down)&&!event(b.up));
+                route.reap(game,GetTickCount64(),0);
+                assert(!route.window&&!route.releaseOnly);
+            }
+            testForeground=nullptr;
+        }
+        MenuInput input;
+        auto& route=input.route;
+        input.capture=[](int){};input.menuOpen=[](int){};
+        for(bool blur:{false,true}){
+            const auto now=GetTickCount64();
+            route.window=game;route.scoped=true;
+            route.motion.start(game,game,now);route.motion.localButtons=true;route.lastSample=now;
+            input.claim(game,false,false);
+            assert(route.routeButton(game,game,now,WM_LBUTTONDOWN));
+            input.release();
+            if(blur){
+                assert(!route.routeButton(game,HWND(2),now,WM_LBUTTONUP));
+                route.reap(HWND(2),now,0);
+            }else{
+                route.reap(game,now,0);
+                assert(route.releaseOnly);
+                route.reap(game,now+250,0);
+            }
+            assert(!route.window&&!route.releaseOnly&&!input.pressed);
+        }
+        std::cout<<"PASS five mouse buttons, window-exterior release, drag close and repeated handoff\n";
+    }
     {
         // The low-level hook may consume the down event before the async key
         // state changes. A drag must survive ticks without a second down.
@@ -1159,7 +1439,8 @@ int main(){
         a.scale=140;repaint();
         a.widthBP=1600;repaint();
         a.align=VISE_TEXT_ALIGN_LEFT;repaint();
-        const int fixedWrap=layer.wrap,fixedSize=layer.pixels;
+        const int fixedWrap=layer.wrap;
+        const float fixedSize=layer.pixels;
         --hud.viewport_width;
         assert(a.textLimit(hud.viewport_width)==fixedWrap);
         repaint(0);
@@ -1282,6 +1563,7 @@ int main(){
         assert(display.disconnect(&host));
         std::cout<<"PASS HUD timing, independent row alpha, natural seat motion, immediate clear and motion off\n";
     }
+    testOverheadPublication(host,api);
     {
         NativeDialogue::Ticket t;
         cue::Choice generic;generic.text="~HC_0x142600a0~警务语音:~s~ 收到。";
@@ -1347,18 +1629,43 @@ int main(){
         assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nSmoothMotion=1\r\nShowSpeaker=1\r\n"));
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY));
         saved.showTitle=true;saved.showNotes=false;
+        auto noTemps=[&]{
+            const auto prefix=ini.filename().wstring()+L".";
+            for(const auto& entry:fs::directory_iterator(dir))
+                assert(!entry.path().filename().wstring().starts_with(prefix));
+        };
         assert(!saved.save()&&bytes()==previous&&saved.showTitle&&!saved.showNotes);
-        auto temp=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
-        assert(!fs::exists(temp));
+        noTemps();
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_NORMAL));
+        auto lockedTarget=CreateFileW(ini.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        assert(lockedTarget!=INVALID_HANDLE_VALUE);
+        assert(!saved.save()&&bytes()==previous&&saved.showTitle&&!saved.showNotes);
+        assert(CloseHandle(lockedTarget));
+        noTemps();
         CaptionDisplay reopened;
         reopened.configure(ini);
         assert(reopened.anchors==saved.anchors&&!reopened.showTitle&&reopened.showNotes);
         assert(reopened.labels==saved.labels&&reopened.categories==saved.categories);
+        const auto leftover=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+        std::ofstream(leftover,std::ios::binary)<<"leftover";
         assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nSmoothMotion=1\r\nShowSpeaker=1\r\n"));
+        auto lockedTemp=CreateFileW(leftover.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+        assert(lockedTemp!=INVALID_HANDLE_VALUE);
+        for(int i=0;i<16;++i){
+            saved.showTitle=i%2!=0;
+            assert(saved.save());
+            assert(bytes().find(saved.showTitle?"MusicTitle=1\r\n":"MusicTitle=0\r\n")!=std::string::npos);
+        }
+        assert(CloseHandle(lockedTemp));
+        {
+            std::ifstream residue(leftover,std::ios::binary);
+            assert(std::string(std::istreambuf_iterator<char>{residue},std::istreambuf_iterator<char>{})=="leftover");
+        }
+        assert(fs::remove(leftover));
+        noTemps();
         reopened.configure(ini);assert(reopened.showTitle&&!reopened.showNotes);
         assert(fs::remove(ini));
-        std::cout<<"PASS Display.ini canonical bytes, legacy parsing and read-only save protection\n";
+        std::cout<<"PASS Display.ini round trip, locked target, stale and locked temp, and rapid saves\n";
     }
     {
         auto legacy=dir/L"old.ini";
@@ -1445,23 +1752,94 @@ int main(){
             gold|=pixels[i]==255&&pixels[i+1]==212&&pixels[i+2]==105;
         }
         assert(cyan&&gold);
+        d.fonts.select(style,0);
+        wcscpy_s(style.family.data(),style.family.size(),L"LC missing Chinese face");
+        Bitmap fallback;
+        assert(fallback.render(L"路人：你好",32,940,1,w,h,pixels,0,0xffffff,style));
+        wchar_t actual[LF_FACESIZE]{};
+        assert(BitmapTest::face(fallback,Bitmap::samples(32)*32,actual)&&
+               !_wcsicmp(actual,d.fonts.faces[0].name.c_str()));
         std::cout<<"PASS bundled Noto font, private face selection, separate body and label colors\n";
     }
     assert(!d.fonts.faces[0].file.empty()&&d.fonts.faces[0].file.filename()==L"NotoSansSC-Regular.otf");
     std::cout<<"PASS private Noto Sans SC font registration in isolated fixture\n";
-    assert(!d.connect(&host,{}));
-    static int notices;
-    host.log=[](void*,vise_log_level_t level,vise_str_view_t text){
-        assert(level==VISE_LOG_WARN&&std::string_view(text.data,text.len).find("overlay_draw")!=std::string_view::npos);
-        ++notices;
-    };
-    host.query_capability=[](void*,vise_str_view_t name,int32_t* out){
-        assert(std::string_view(name.data,name.len)=="overlay_draw");
-        *out=0;return VISE_OK;
-    };
-    assert(!d.connect(&host,api)&&!hudCallback);
-    assert(!d.connect(&host,api)&&!hudCallback&&notices==1);
-    host.query_capability=[](void*,vise_str_view_t,int32_t* out){*out=1;return VISE_OK;};
+    {
+        using Status=CanvasApi::Status;
+        static CanvasApi supplied;
+        static unsigned probes,registrations,notices;
+        static Status probeStatus;
+        supplied=api;
+        auto probe=[](CanvasApi& result){
+            ++probes;
+            if(probeStatus==Status::Available)result=supplied;
+            return probeStatus;
+        };
+        auto unsupported=host;
+        unsupported.size=offsetof(vise_host_api_v1,unregister_hud);
+        CaptionDisplay shortHost;
+        assert(!FakeUI::connectAt(shortHost,unsupported,1000,probe)&&FakeUI::missing(shortHost)&&!probes);
+        assert(!FakeUI::connectAt(shortHost,unsupported,9000,probe)&&!probes);
+
+        CanvasApi blank{};
+        assert(CanvasApi::probe(nullptr,blank)==Status::Pending);
+        assert(CanvasApi::probe(GetModuleHandleW(nullptr),blank)==Status::Missing);
+        auto oldBridge=[](void* out,uint32_t size){
+            assert(size==sizeof(CanvasApi));
+            auto& result=*static_cast<CanvasApi*>(out);
+            result=supplied;
+            result.size=offsetof(CanvasApi,destroy);
+            return 1;
+        };
+        assert(CanvasApi::probeExport(oldBridge,blank)==Status::Missing);
+        assert(CanvasApi::probeExport([](void*,uint32_t){return 0;},blank)==Status::Pending);
+        CaptionDisplay unsupportedCanvas;
+        probeStatus=Status::Missing;
+        assert(!FakeUI::connectAt(unsupportedCanvas,host,1000,probe)&&FakeUI::missing(unsupportedCanvas));
+        assert(!FakeUI::connectAt(unsupportedCanvas,host,9000,probe)&&probes==1&&!hudCallback);
+
+        auto disabledHost=host;
+        disabledHost.log=[](void*,vise_log_level_t level,vise_str_view_t text){
+            assert(level==VISE_LOG_WARN&&std::string_view(text.data,text.len).find("overlay_draw")!=std::string_view::npos);
+            ++notices;
+        };
+        disabledHost.query_capability=[](void*,vise_str_view_t name,int32_t* out){
+            assert(std::string_view(name.data,name.len)=="overlay_draw");
+            *out=0;return VISE_OK;
+        };
+        CaptionDisplay disabled;
+        assert(!FakeUI::connectAt(disabled,disabledHost,1000,probe)&&FakeUI::disabled(disabled));
+        assert(!FakeUI::connectAt(disabled,disabledHost,9000,probe)&&notices==1&&probes==1&&!hudCallback);
+
+        CaptionDisplay pending;
+        auto reconnecting=host;
+        reconnecting.register_hud=[](void*,vise_hud_fn fn,void* user,vise_handle_t* out){
+            if(++registrations==1){
+                vise_draw_api_v1 frame{};
+                frame.size=sizeof frame;frame.viewport_width=1920;frame.viewport_height=1080;
+                fn(user,&frame);
+                return VISE_ERR_UNAVAILABLE;
+            }
+            hudCallback=fn;hudUser=user;*out={42,1};return VISE_OK;
+        };
+        probeStatus=Status::Pending;
+        assert(!FakeUI::connectAt(pending,reconnecting,1000,probe)&&probes==2&&!registrations);
+        probeStatus=Status::Available;
+        assert(!FakeUI::connectAt(pending,reconnecting,2999,probe)&&probes==2&&!registrations);
+        assert(!FakeUI::connectAt(pending,reconnecting,3000,probe)&&probes==3&&registrations==1&&!pending.ready());
+        assert(!FakeUI::connectAt(pending,reconnecting,4999,probe)&&probes==3&&registrations==1);
+        assert(FakeUI::connectAt(pending,reconnecting,5000,probe)&&probes==4&&registrations==2);
+        assert(FakeUI::connectAt(pending,reconnecting,9000,probe)&&registrations==2&&!pending.ready());
+        auto verifyFrame=[&](uint32_t size){
+            vise_draw_api_v1 frame{};
+            frame.size=size;frame.viewport_width=1920;frame.viewport_height=1080;
+            hudCallback(hudUser,&frame);
+        };
+        verifyFrame(sizeof(vise_draw_api_v1));assert(pending.ready());
+        verifyFrame(offsetof(vise_draw_api_v1,measure_text));assert(!pending.ready());
+        verifyFrame(sizeof(vise_draw_api_v1));assert(pending.ready()&&!pending.interactive());
+        assert(pending.disconnect(&reconnecting)&&!hudCallback);
+        std::cout<<"PASS delayed HUD registration, rate limits, capability states and short draw table recovery\n";
+    }
     assert(d.connect(&host,api)&&!d.ready()&&!d.interactive());
     assert(d.connect(&host,api)); // already registered, no duplicate subscription
     for(int i=0;i<120;++i)drawFrame();
@@ -1536,6 +1914,54 @@ int main(){
         frame(1550);assert(!group.started&&seen.size()==2);
         group.clear(recording);seen.clear();
         std::cout<<"PASS rolling lyric handoff, fixed title, fading and no per-frame upload\n";
+
+        caption::Layer compact;
+        draw.viewport_width=320;
+        style.widthBP=1500;style.scale=200;style.nextScale=100;
+        Line narrow{1,L".",0,0xffffff,L"WW"};
+        narrow.nextScale=style.nextScale;
+        assert(compact.paint(api,draw,style,{narrow},false,box));
+        const float nextFit=compact.rasterSize;
+        compact.clear(api);
+        std::swap(narrow.text,narrow.next);
+        assert(compact.paint(api,draw,style,{narrow},false,box));
+        assert(nextFit<54&&nextFit==compact.rasterSize);
+        compact.clear(api);
+
+        narrow={1,L"T\n.",1,0xffffff,L"WW"};
+        narrow.nextScale=100;
+        auto paintNarrow=[&](uint64_t when){
+            return group.paint(api,draw,style,narrow,false,box,nullptr,when);
+        };
+        assert(!paintNarrow(1600)&&group.compactLayout);
+        assert(compact.paint(api,draw,style,{narrow},false,box));
+        int warmCreates=created,warmUploads=uploads;
+        for(uint64_t when=1601;when<1661;++when){
+            assert(!paintNarrow(when));
+            assert(compact.paint(api,draw,style,{narrow},false,box));
+        }
+        assert(created==warmCreates&&uploads==warmUploads);
+        auto verifyInvalidation=[&]{
+            const int before=created;
+            assert(!paintNarrow(1670)&&group.compactLayout&&created>before);
+        };
+        narrow.next+=L'W';verifyInvalidation();
+        --style.nextScale;verifyInvalidation();
+        ++style.type.weight;verifyInvalidation();
+        group.invalidateFont();verifyInvalidation();
+        ++draw.viewport_width;verifyInvalidation();
+        draw.viewport_width=1920;
+        rejectUpload=1;
+        assert(!paintNarrow(1710)&&!group.compactLayout&&!rejectUpload);
+        assert(paintNarrow(1720));
+        warmCreates=created;warmUploads=uploads;
+        assert(paintNarrow(1730)&&created==warmCreates&&uploads==warmUploads);
+        rejectDraw=1;
+        assert(!paintNarrow(1740)&&!group.compactLayout&&!rejectDraw);
+        assert(paintNarrow(1750));
+        group.clear(api);
+        compact.clear(api);
+        std::cout<<"PASS equal lyric width fitting, stable narrow fallback, invalidation and device retry\n";
     }
     auto togglePanel=[&](){r.controls(true,true);r.controls(true,false);};
     r.selected=0;
@@ -2328,7 +2754,12 @@ int main(){
     press(Undo);assert(style.custom);
     press(Align,1);assert(!r.panelModel("ready").canRedo);
     press(Cancel);assert(!r.layout.active&&d.anchors==reload.anchors);
-    press(Layout);press(Align,2);press(Reset);locked=lockFile(L"Display.ini");
+    press(Layout);press(Align,2);press(Reset);
+    board=refresh();b=board.captions[r.selected];
+    r.pointer(board,b.x+b.w/2,b.y+b.h/2,true);
+    assert(r.mouse.drag.action==Text&&r.mouse.pressed);
+    r.pointer(board,b.x+b.w/2+48,b.y+b.h/2+24,true);
+    locked=lockFile(L"Display.ini");
     static int released,cleared;
     r.mouse.capture=[](int state){assert(!state);++released;};
     r.mouse.menuOpen=[](int state){assert(!state);++cleared;};
@@ -2341,6 +2772,7 @@ int main(){
         if(i==4)r.handleMouse(true,true);
         if(i==5)press(Save);
         assert(!r.panel&&!r.mouse.owns()&&!r.layout.active&&r.layout.message==3);
+        assert(!r.mouse.pressed&&r.mouse.drag.action==None);
         assert(released==i&&cleared==i&&d.anchors==draft);
         r.handleMouse(true,false);
         assert(!r.panel&&!r.mouse.owns()&&released==i&&cleared==i);
@@ -2353,6 +2785,15 @@ int main(){
     togglePanel();press(Layout);press(Align,2);
     locked=lockFile(L"Display.ini");togglePanel();CloseHandle(locked);
     togglePanel();press(Cancel);assert(d.anchors==draft&&!r.layout.active);
+    for(bool blur:{false,true}){
+        press(Layout);press(Align,(d.anchors[r.selected].align+1)%3);
+        auto expected=d.anchors;
+        if(blur)r.handleMouse(false,false);
+        else r.handleMouse(true,true);
+        reload.configure(dir/L"Display.ini");
+        assert(!r.panel&&!r.layout.active&&r.layout.message==1&&reload.anchors==expected);
+        r.handleMouse(true,false);togglePanel();refresh();
+    }
     std::cout<<"PASS locked layout releases input on hotkey, close, blur, escape and save; draft retry and discard\n";
     r.testMode=true;r.audioError=12;
     press(Diagnostics);assert(r.panelModel("ready").note.find(L"录音错误 12")!=std::wstring::npos);
@@ -2393,12 +2834,22 @@ int main(){
     drawFrame();drawFrame();assert(!d.custom(0)&&d.custom(3)&&d.ready());
     d.drainHud(hudTrace);
     assert((journal.events==std::vector<std::string>{"hud_show","hud_draw_error","hud_draw_error","hud_draw_error"}));
-    failLeft=false;d.preview(0);drawFrame();assert(d.custom(0)&&!d.visible(91));
-    d.preview(-1);drawFrame();drawFrame();d.drainHud(hudTrace);
-    assert(journal.events.size()==5&&journal.events.back()=="hud_show");
+    vise_draw_api_v1 laneFrame{};
+    laneFrame.size=sizeof laneFrame;laneFrame.viewport_width=1920;laneFrame.viewport_height=1080;
+    const auto retry=FakeUI::laneRetry(d,0);
+    const auto beforeProbe=draws;
+    FakeUI::render(d,laneFrame,retry-1);
+    assert(!d.visible(91)&&d.visible(94)&&draws==beforeProbe+1);
+    FakeUI::render(d,laneFrame,retry);
+    assert(!d.visible(91)&&d.visible(94)&&FakeUI::laneRetry(d,0)>retry);
+    failLeft=false;
+    FakeUI::render(d,laneFrame,FakeUI::laneRetry(d,0));
+    assert(d.custom(0)&&d.visible(91)&&d.visible(94));
+    d.drainHud(hudTrace);
+    assert(journal.events.size()==6&&journal.events.back()=="hud_show");
     d.clear();drawFrame();assert(!d.visible(91)&&!d.visible(94)&&d.titleTableLoaded()&&d.titleCount()==2);
     std::cout<<"PASS integer placement, 60 frames, canvas reuse, padding, stale reads, recovery and lane isolation\n";
-    d.drainHud(hudTrace);assert(journal.events.size()==6&&journal.events.back()=="hud_hide");
+    d.drainHud(hudTrace);assert(journal.events.size()==7&&journal.events.back()=="hud_hide");
     for(int i=0;i<120;++i)drawFrame();
     const auto beforeWake=draws;
     d.preview(0);drawFrame();assert(draws>beforeWake);
@@ -2707,12 +3158,20 @@ int main(){
 
         for(int mode:{0,1}){
             auto& style=display.anchors[1];
-            style.mode(mode);style.backdrop=50;
+            style.mode(mode);style.backdrop=50;style.opacity=0;
+            drawnAlpha.clear();
             publishHead();
             assert(display.visible(504)&&boxes.front().w>0&&style.backdrop==50);
+            assert(drawnAlpha.size()==1&&drawnAlpha.back()>0&&style.opacity==0);
             display.clear();frame();
         }
-        publishHead();
+        auto& style=display.anchors[1];
+        style.mode(2);style.opacity=100;style.x=1;style.align=VISE_TEXT_ALIGN_LEFT;
+        failLeft=true;
+        display.publish({row(500)},now,nullptr,false,{nearest});
+        for(int i=0;i<3;++i)frame();
+        assert(!display.custom(1)&&!display.visible(500)&&display.headVisible(504));
+        failLeft=false;
         beforeDestroy=destroyed;
         display.publish({},now);
         assert(!display.visible(504)&&destroyed==beforeDestroy);

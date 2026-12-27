@@ -54,6 +54,9 @@ struct Fonts {
             for(int i=0;i<int(faces.size());++i)if(!faces[i].label.empty()){type.slot=i;break;}
         type.family={};
         wcscpy_s(type.family.data(),type.family.size(),faces[type.slot].name.c_str());
+        type.fallback={};
+        if(!faces[0].file.empty())
+            wcscpy_s(type.fallback.data(),type.fallback.size(),faces[0].name.c_str());
     }
     void cycle(Typeface& type,int dir)const{
         int slot=type.slot,n=int(faces.size());

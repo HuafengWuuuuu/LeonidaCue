@@ -388,8 +388,13 @@ internal sealed class InstallerForm:Form {
             await Task.Run(()=>update.Replace(exe,stage,InstallerUpdate.Launch));
             owned=false;restarting=true;
         }catch(OperationCanceledException){Note("已取消下载，当前安装器保持不变。");}
+        catch(InstallerUpdate.RecoveryRequired e){
+            owned=false;
+            Note("更新未完成。请按提示从备份启动原安装器。",true);
+            MessageBox.Show(this,e.Message,"恢复 Leonida Cue 安装器",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        }
         catch(Exception e){
-            Note("更新未完成。"+e.GetBaseException().Message+" 仍可使用本地安装功能。",true);
+            Note("更新未完成。"+e.Message+" 仍可使用本地安装功能。",true);
         }finally{
             if(owned)try{File.Delete(stage);}catch(IOException){}catch(UnauthorizedAccessException){}
             Busy(false);
@@ -582,6 +587,10 @@ internal sealed class InstallerForm:Form {
             entries=await Task.Run(()=>Runner.Discover(path).ToList());
             if(entries.Count==0)throw new IOException("未找到 VISE，请选择含 vise_core.dll 的目录或直接拖入该文件。");
             foreach(var r in entries)Add(r);
+        }catch(Runner.ScanLimitException e){
+            Badge("待选择",Yellow);
+            HostStatus("请选择子目录或 VISE 核心文件",Muted);
+            Note(e.Message,true);return;
         }catch(Exception e){
             Badge("待选择",Yellow);
             HostStatus("请重新选择 VISE 目录",Muted);

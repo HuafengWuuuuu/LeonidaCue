@@ -10,6 +10,12 @@
 #include <utility>
 
 namespace lc {
+namespace detail {
+// Context leases are thread-affine. A callback can reenter shutdown across
+// roles, including through a callback that uses a different ContextGate.
+inline thread_local unsigned contextCallbackDepth{};
+}
+
 // The controller serializes start/close. Registration is unconditional;
 // a rejected entrant still balances its count before returning.
 class DecoupledGate {
@@ -121,6 +127,7 @@ public:
         Lease(Lease&& other) noexcept:slot(std::exchange(other.slot,nullptr)){}
         ~Lease(){
             if(!slot)return;
+            --detail::contextCallbackDepth;
             std::lock_guard lock(mutex);
             if(!--slot->inFlight&&!slot->open)drained.notify_all();
         }
@@ -129,16 +136,16 @@ public:
         T& operator*()const noexcept{return *slot->object;}
     private:
         friend class ContextGate;
-        explicit Lease(Slot& bound):slot(&bound){}
+        explicit Lease(Slot& bound):slot(&bound){++detail::contextCallbackDepth;}
         Slot* slot{};
     };
-    static Lease enter(void* user,unsigned role=0){
+    static Lease enter(void* user,unsigned role=0) noexcept try{
         std::lock_guard lock(mutex);
         auto slot=find(reinterpret_cast<Id>(user));
         if(!slot||!slot->open||slot->role!=role)return {};
         ++slot->inFlight;
         return Lease(*slot);
-    }
+    }catch(...){return {};}
     static void* start(T& object,unsigned role=0){
         std::lock_guard lock(mutex);
         if(sequence==std::numeric_limits<Id>::max())return nullptr;
@@ -155,10 +162,12 @@ public:
     static bool drain(void* user,Clock::time_point until){
         std::unique_lock lock(mutex);
         const auto id=reinterpret_cast<Id>(user);
-        return drained.wait_until(lock,until,[&]{
+        auto idle=[&]{
             auto slot=find(id);
             return !slot||!slot->inFlight;
-        });
+        };
+        if(detail::contextCallbackDepth)return idle();
+        return drained.wait_until(lock,until,idle);
     }
     static void retire(void* user){
         std::lock_guard lock(mutex);

@@ -15,6 +15,204 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def exercise_recovery(target, invoke, check) -> None:
+    mod = target / "plugins/LeonidaCue"
+    legacy = {
+        0: "LeonidaCatalog.exe", 7: "pack.zh-Hans.zip",
+        11: "fonts/LXGWWenKaiGBLite-Regular.ttf", 12: "fonts/LXGWWenKaiGBLite-OFL.txt",
+        13: "fonts/ChillRoundGothic-Regular.ttf", 14: "fonts/ChillRoundGothic-OFL.txt",
+        23: "fonts/MiSans.ttf", 24: "fonts/MicrosoftYaHeiUI.ttf", 25: "fonts/SimSun.ttf",
+    }
+    managed = {index: mod / path for index, path in legacy.items()}
+    managed[2] = target / "scripts/diagnostic.luau"
+    managed[6] = mod / "THIRD_PARTY_NOTICES.md"
+    untouched = [mod / "LeonidaCue.ini", mod / "Display.ini"]
+    untouched.extend(mod / f"fonts/Custom{n}.ttf" for n in range(1, 9))
+    for path in [*managed.values(), *untouched]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"-- leonida.bridge.status\r\n" if path == managed[2] else
+                         b"\xff\x00fixture\r\n" + path.name.encode())
+    managed[6].unlink()
+
+    def contents(path):
+        return path.read_bytes() if path.exists() else None
+
+    before = {index: contents(path) for index, path in managed.items()}
+    personal = {path: contents(path) for path in untouched}
+
+    def matches(expected):
+        return (all(contents(managed[i]) == value for i, value in expected.items())
+                and all(contents(path) == value for path, value in personal.items()))
+
+    store = target / ".leonida-install"
+    latest, pending = store / "latest", store / "pending"
+    parent = latest.read_text()
+    output = invoke(0, "--install")
+    txid = latest.read_text()
+    manifest = store / txid / "manifest.json"
+    original = manifest.read_bytes()
+    journal = json.loads(original)
+    items = journal["Items"]
+    check({entry["Index"] for entry in items} == set(managed)
+          and all(contents(managed[i]) is None for i in legacy),
+          "upgrade records and removes every legacy file", output)
+    after = {index: contents(path) for index, path in managed.items()}
+    output = invoke(0, "--rollback")
+    check(matches(before) and latest.read_text() == parent and pending.read_text() == "",
+          "manual rollback restores legacy files, settings and Custom1–8 byte for byte", output)
+
+    def interrupt(applied, pointer):
+        for position, entry in enumerate(items):
+            index = entry["Index"]
+            value = (after if position < applied else before)[index]
+            path = managed[index]
+            if value is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(value)
+        latest.write_text(pointer)
+        pending.write_text(txid)
+
+    for applied in range(len(items) + 1):
+        interrupt(applied, parent)
+        output = invoke(0, "--rollback")
+        check(matches(before) and latest.read_text() == parent and pending.read_text() == "",
+              f"recover pending after {applied}/{len(items)} operations", output)
+    for applied in (len(items), 1, 0):
+        interrupt(applied, txid if applied else parent)
+        output = invoke(0, "--rollback")
+        check(matches(before) and latest.read_text() == parent and pending.read_text() == "",
+              f"resume recovery around latest/pending writes ({applied} live operations)", output)
+
+    interrupt(len(items), txid)
+    managed[23].write_bytes(b"external edit")
+    output = invoke(1, "--rollback")
+    check(matches({**after, 23: b"external edit"}) and pending.read_text() == txid,
+          "external edit aborts recovery before changing any files", output)
+    interrupt(len(items), txid)
+    backup = store / txid / "25.bak"
+    saved = backup.read_bytes()
+    for invalid in (None, b"corrupt"):
+        if invalid is None:
+            backup.unlink()
+        else:
+            backup.write_bytes(invalid)
+        output = invoke(1, "--rollback")
+        check(matches(after) and pending.read_text() == txid,
+              "invalid legacy backup aborts recovery before changing any files", output)
+    backup.write_bytes(saved)
+
+    for label, changes in (
+        ("out-of-range index", {"Index": 999}),
+        ("personal file deletion", {"Index": 8}),
+        ("empty deletion", {"Before": None}),
+        ("malformed digest", {"After": "bad"}),
+    ):
+        journal["Items"] = items[:-1] + [{**items[-1], **changes}]
+        manifest.write_text(json.dumps(journal), encoding="utf-8")
+        output = invoke(1, "--rollback")
+        check(matches(after) and pending.read_text() == txid,
+              f"{label} aborts recovery before changing any files", output)
+    journal["Items"] = items
+    journal["Target"] = str(target.parent)
+    manifest.write_text(json.dumps(journal), encoding="utf-8")
+    output = invoke(1, "--rollback")
+    check(matches(after) and pending.read_text() == txid,
+          "foreign target aborts recovery before changing any files", output)
+    manifest.write_bytes(original)
+    output = invoke(0, "--rollback")
+    check(matches(before), "recovery succeeds after correcting the journal and backups", output)
+
+
+def exercise_self_update(root: Path) -> None:
+    # Compile the local updater into a console test with deterministic launch
+    # failures and real Windows file-sharing locks, without a GitHub request.
+    source = root / "SelfUpdateProbe.cs"
+    source.write_text(r"""
+using System;
+using System.IO;
+using System.Threading;
+
+static class SelfUpdateProbe {
+    static void Check(bool ok,string label){
+        if(!ok)throw new Exception(label);
+        Console.WriteLine("PASS installer self-update "+label);
+    }
+
+    static void Main(){
+        string root=Path.GetDirectoryName(typeof(SelfUpdateProbe).Assembly.Location);
+        string path=Path.Combine(root,"current.exe"),stage=Path.Combine(root,"candidate.tmp");
+        Action reset=delegate{
+            File.WriteAllText(path,"old");
+            File.WriteAllText(stage,"new");
+        };
+        reset();
+        string json="{\"tag_name\":\"v2.0.0\",\"draft\":false,\"prerelease\":false,\"assets\":"+
+            "[{\"name\":\"LeonidaInstaller.exe\",\"size\":3,\"digest\":\"sha256:"+Setup.Hash(stage)+"\"}]}";
+        var update=InstallerUpdate.Parse(json,new Version(1,0));
+        int attempts=0;
+        string backup=null;
+        update.Replace(path,stage,(next,previous)=>{
+            if(++attempts==1)throw new IOException("startup failure");
+            backup=previous;
+        });
+        Check(attempts==2&&File.ReadAllText(path)=="new"&&File.ReadAllText(backup)=="old",
+              "transient startup failure is retried");
+        File.Delete(backup);
+
+        reset();
+        attempts=0;
+        try{update.Replace(path,stage,(next,previous)=>{attempts++;throw new IOException("startup failure");});}
+        catch(IOException e){Check(e.Message=="startup failure","update preserves launch error");}
+        Check(attempts==4&&File.ReadAllText(path)=="old"&&File.ReadAllText(stage)=="new"&&
+              Directory.GetFiles(root,"current.exe.*.bak").Length==0,"persistent startup failure restores original");
+
+        using(var held=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
+            var release=new Thread(()=>{Thread.Sleep(350);held.Dispose();});
+            release.Start();
+            try{update.Replace(path,stage,(next,previous)=>backup=previous);}
+            finally{release.Join();}
+        }
+        Check(File.ReadAllText(path)=="new"&&File.ReadAllText(backup)=="old","temporary original-file lock clears");
+        File.Delete(backup);
+
+        reset();
+        bool refused=false;
+        attempts=0;
+        using(var held=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
+            try{update.Replace(path,stage,(next,previous)=>{attempts++;});}
+            catch(IOException e){refused=e.Message.Contains(path);}
+        }
+        Check(refused&&attempts==0&&File.ReadAllText(path)=="old"&&File.ReadAllText(stage)=="new",
+              "persistent original-file lock keeps original in place");
+
+        FileStream blocker=null;
+        bool recovery=false;
+        try{
+            update.Replace(path,stage,(next,previous)=>{
+                backup=previous;
+                if(blocker==null)blocker=new FileStream(next,FileMode.Open,FileAccess.Read,FileShare.Read);
+                throw new IOException("startup failure");
+            });
+        }catch(InstallerUpdate.RecoveryRequired e){
+            recovery=e.Message.Contains(path)&&e.Message.Contains(backup);
+        }finally{if(blocker!=null)blocker.Dispose();}
+        Check(recovery&&File.ReadAllText(backup)=="old"&&File.ReadAllText(path)=="new",
+              "blocked rollback preserves original and reports both recovery paths");
+    }
+}
+""", encoding="utf-8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    production = Path(__file__).resolve().parents[1] / "installer"
+    probe = root / "SelfUpdateProbe.exe"
+    subprocess.run([str(compiler), "/nologo", "/platform:x64", "/codepage:65001",
+                    "/main:SelfUpdateProbe", "/r:System.Web.Extensions.dll",
+                    "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
+                    f"/out:{probe}", str(source), *map(str, sorted(production.glob("*.cs")))],
+                   check=True, cwd=root)
+    subprocess.run([str(probe)], check=True, cwd=root, timeout=30)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runner", required=True, type=Path)
@@ -161,6 +359,47 @@ def main() -> None:
         output = invoke(1, "--verify", invalid)
         check("VISE" in output or "未找到" in output,
               "invalid VISE core rejected", output)
+
+        exercise_recovery(target, invoke, check)
+
+        def verify_native(data: bytes, ready: bool, label: str) -> None:
+            native.write_bytes(data)
+            output = invoke(0, "--verify")
+            check(("natives.1.0.2.1.json" not in output) == ready and native.read_bytes() == data,
+                  label, output)
+
+        header = '{"build":"1.0.2.1","natives":[{}],"padding":"'
+        verify_native((header + 'a' * (3 * 1024 * 1024) + '"}').encode(),
+                      True, "valid large ASCII profile")
+        verify_native((header + '中' * 600_000 + '"}').encode("utf-16"),
+                      True, "valid UTF-16 profile with BOM")
+        verify_native((header + '中' * (3 * 1024 * 1024) + '"}').encode(),
+                      False, "multibyte profile above byte limit")
+        verify_native((header + 'a' * (8 * 1024 * 1024) + '"}').encode(),
+                      False, "ASCII profile above byte limit")
+        native.write_bytes(original_native)
+
+        crowded = root / "broad selection"
+        crowded.mkdir()
+        shutil.copy2(core, crowded / core.name)
+        for i in range(2048):
+            (crowded / str(i)).mkdir()
+        output = invoke(1, "--list", crowded)
+        check("选择" in output and "vise_core.dll" in output and str(crowded) in output and "VISE   ·" not in output,
+              "scan budget reports direct DLL selection without listing partial matches", output)
+        output = invoke(0, "--verify", crowded / core.name)
+        check(str(crowded) in output and "OK --verify" in output,
+              "direct DLL selection bypasses the directory scan", output)
+
+        system_marker = target / "System.exe"
+        system_marker.touch()  # Runner checks the system process by name. This file is never executed.
+        before = digest(settings)
+        output = invoke(1, "--install", key="F10")
+        check("无法读取进程路径" in output and digest(settings) == before,
+              "unreadable process path aborts installation before writing", output)
+        system_marker.unlink()
+
+        exercise_self_update(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

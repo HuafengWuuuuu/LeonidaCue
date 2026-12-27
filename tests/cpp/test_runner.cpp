@@ -15,16 +15,28 @@ int wmain(int argc,wchar_t** argv){
     assert(init && shutdown);
     static vise_tick_fn tick;
     static void* tickUser;
-    static bool failUnregister,stopFromTick;
+    static bool failUnregister,stopFromTick,stopWhileRegistering;
     static vise_plugin_shutdown_fn stop;
     static const vise_host_api_v1* api;
-    static int queries;
+    static int queries,keyRegistrations;
     vise_host_api_v1 host{};
     stop=shutdown;
     api=&host;
     host.size=sizeof host;host.abi_major=VISE_ABI_MAJOR;host.abi_minor=VISE_ABI_MINOR;
     host.register_tick=[](void*,vise_tick_fn fn,void* user,vise_handle_t* token){
-        assert(user);tick=fn;tickUser=user;*token={42,1};return VISE_OK;
+        assert(user);tick=fn;tickUser=user;*token={42,1};
+        if(stopWhileRegistering){
+            stop(api);
+            tick(tickUser,0.016);
+            assert(!queries);
+        }
+        return VISE_OK;
+    };
+    host.register_key=[](void*,vise_key_fn,void*,vise_handle_t* token){
+        ++keyRegistrations;*token={43,1};return VISE_OK;
+    };
+    host.unregister_key=[](void*,vise_handle_t token){
+        assert(token.id==43);return VISE_OK;
     };
     host.unregister_tick=[](void*,vise_handle_t token){
         assert(token.id==42 && token.generation==1);
@@ -51,8 +63,15 @@ int wmain(int argc,wchar_t** argv){
     host.size=v15;host.abi_minor=4;rejected();
     host.abi_minor=5;host.abi_major=2;rejected();
     host.abi_major=1;
+    stopWhileRegistering=true;
+    rejected();
+    assert(!queries&&!keyRegistrations);
+    stopWhileRegistering=false;
     assert(init(&host,&info)==VISE_OK && tick);
     assert(info.abi_major==1&&info.abi_minor==5);
+    assert(keyRegistrations==1&&init(&host,&info)==VISE_ERR_UNAVAILABLE);
+    shutdown(&full);
+    assert(tick);
     const auto firstTick=tick;
     const auto firstUser=tickUser;
     shutdown(&host);assert(!tick);
@@ -70,7 +89,7 @@ int wmain(int argc,wchar_t** argv){
     }
     assert(tick&&init(&host,&info)==VISE_ERR_UNAVAILABLE);
     tick(tickUser,0.016);assert(queries==1);
-    printf("PASS %.*s ABI %u.%u on host %u.%u init, late identity, reentry, retained shutdown\n",
+    printf("PASS %.*s ABI %u.%u on host %u.%u startup shutdown, reload, late identity, reentry, retained shutdown\n",
         (int)info.version.len,info.version.data,info.abi_major,info.abi_minor,host.abi_major,host.abi_minor);
     FreeLibrary(dll);
 }

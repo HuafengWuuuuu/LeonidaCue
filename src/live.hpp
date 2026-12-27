@@ -496,17 +496,17 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         }
         if(!npc&&!broadcast)return;
         P start=us();
-        auto xyz=query(0x6c660bb25792a0f9ull,{player.a,player.b,1},2);
+        auto xyz=query(overhead_probe::entityCoords,{player.a,player.b,1},2);
         spatial::Point pos{std::bit_cast<float>(U(xyz.a)),std::bit_cast<float>(U(xyz.a>>32)),
                            std::bit_cast<float>(U(xyz.b))};
         if(!pos.valid()||(!xyz.a&&!U(xyz.b)))pos.x=NAN;
+        listener=pos;listenerAt=trace.now;
         auto reader=[&](P addr,auto& value,size_t size=0){
             return us()-start<3000&&live_pool::readBytes<Bucket::Spatial>(addr,&value,size?size:sizeof value);
         };
         spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
         std::vector<std::pair<U,Source*>> unlinked;
         if(npc){
-            listener=pos;listenerAt=trace.now;
             snap.scan();
             for(U i=0;i<roster.size();i++){
                 auto ids=snap.groups[i].ids;
@@ -617,7 +617,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             candidates.push_back({t.line.token,t.observation.generation(),
                 t.deadline?std::min(t.deadline,deadline):deadline,t.line.cue,s.overheadPool,node,s.prev.id,
                 barEligible,s.overheadDetached||(!binding&&s.monitor!=now),
-                s.pedPower,s.pedToken==t.line.token&&s.pedAt&&now-s.pedAt<=120});
+                s.pedPower,s.pedToken==t.line.token&&s.pedAt&&now-s.pedAt<=120,
+                false,ui->presentingBar(t.line.token)});
         }
         // The dialogue cache contains only staged rows. Require HUD confirmation
         // before retaining a ticket whose decoder no longer supplies an option.
@@ -640,32 +641,35 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             held.deadlineMs=std::min(held.deadlineMs,t.deadline);
             candidates.push_back(held);
         }
-        if(!candidates.empty()&&player.a&&(!listenerAt||now-listenerAt>150||!listener.valid())){
-            const auto call=overhead_probe::invoke(api,0x6c660bb25792a0f9ull,{player.a,player.b,1});
+        if(!candidates.empty()&&player.a&&listenerAt!=now){
+            const auto call=overhead_probe::invoke(api,overhead_probe::entityCoords,{player.a,player.b,1});
             if(call.result(2)==overhead_probe::True&&overhead_probe::useful(call.vector())){
                 listener=call.vector();listenerAt=now;
             }
         }
-        const auto pos=listenerAt&&now-listenerAt<=250?listener:spatial::Point{NAN,0,0};
+        const auto pos=listenerAt==now?listener:spatial::Point{NAN,0,0};
         auto reader=[](P address,auto& value){return read<Bucket::OverheadWorld>(address,value);};
         const cue::Choice unused{};
         lastOverheadRefresh=now;
         overheadTracker.update({true,style.overheadDistance,1.f,style.overheadOnly()},now,sessionGeneration,
             candidates,pos,api,[&](const overhead::CandidateInput& line)->overhead::Position{
-                auto entity=[&]()->overhead::Position{
-                    return {overhead_probe::entityWorld(base,line.poolId,reader),overhead::Drop::EntityGone};
-                };
-                if(line.held)return entity();
+                const overhead_probe::Target target{unused,line.poolId,line.node,line.playback};
+                const auto sample=overhead_probe::entityPosition(base,line.poolId,reader,line.held?nullptr:&target);
+                using enum overhead_probe::Binding;
+                if(sample.binding==EntityGone)return {std::nullopt,overhead::Drop::EntityGone};
+                if(sample.binding==PlaybackChanged)return {std::nullopt,overhead::Drop::Detached};
+                if(line.held)return {sample.point,overhead::Drop::WorldMiss,sample.entity};
                 auto& s=states.at(line.node);
-                const auto world=overhead_probe::world(base,{unused,line.poolId,line.node,line.playback},reader);
-                if(world){
+                if(sample.binding==Current){
                     s.overheadVerified=now;
-                    return world;
+                    return {sample.point,overhead::Drop::WorldMiss,sample.entity};
                 }
-                if(!s.overheadVerified||now-s.overheadVerified>transientGrace||
-                   (s.overheadVerified!=now&&!overheadTracker.binding(line.token)))
+                if(!s.overheadVerified||now-s.overheadVerified>transientGrace){
+                    if(sample.entity)return {std::nullopt,overhead::Drop::Detached};
                     return {std::nullopt};
-                return entity();
+                }
+                if(!overheadTracker.binding(line.token))return {std::nullopt};
+                return {sample.point,overhead::Drop::WorldMiss,sample.entity};
             },diagnostics);
         routing.slots=overheadTracker.snapshots();
         for(const auto& input:candidates){
@@ -677,13 +681,13 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     }
     void refreshOverhead(P now,const vise_host_api_v1& api){
         lastOverheadRefresh=now;
-        const auto pos=listenerAt&&now-listenerAt<=250?listener:spatial::Point{NAN,0,0};
         const auto entityWorld=[&](U poolId){
-            return overhead_probe::entityWorld(base,poolId,[](P address,auto& value){
+            const auto sample=overhead_probe::entityPosition(base,poolId,[](P address,auto& value){
                 return read<Bucket::OverheadWorld>(address,value);
             });
+            return overhead::Position{sample.point,overhead::Drop::WorldMiss,sample.entity};
         };
-        if(overheadTracker.refreshPositions(now,pos,api,entityWorld))
+        if(overheadTracker.refreshPositions(now,api,entityWorld))
             ui->display.updateOverheadPositions(overheadTracker.snapshots());
     }
     void tick(const fs::path& root,P image,P now,bool diagnostics=false){

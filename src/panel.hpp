@@ -6,16 +6,75 @@ namespace lc {
 // Only the active editor owns these movements. Never register a replacement
 // raw device: doing that can shut down VODKA's dedicated input thread.
 struct PanelMotion {
+    struct Button {UINT down,up,doubleClick;int key;USHORT rawDown,rawUp;};
+    inline static constexpr Button buttons[]{
+        {WM_LBUTTONDOWN,WM_LBUTTONUP,WM_LBUTTONDBLCLK,VK_LBUTTON,RI_MOUSE_LEFT_BUTTON_DOWN,RI_MOUSE_LEFT_BUTTON_UP},
+        {WM_RBUTTONDOWN,WM_RBUTTONUP,WM_RBUTTONDBLCLK,VK_RBUTTON,RI_MOUSE_RIGHT_BUTTON_DOWN,RI_MOUSE_RIGHT_BUTTON_UP},
+        {WM_MBUTTONDOWN,WM_MBUTTONUP,WM_MBUTTONDBLCLK,VK_MBUTTON,RI_MOUSE_MIDDLE_BUTTON_DOWN,RI_MOUSE_MIDDLE_BUTTON_UP},
+        {WM_XBUTTONDOWN,WM_XBUTTONUP,WM_XBUTTONDBLCLK,VK_XBUTTON1,RI_MOUSE_BUTTON_4_DOWN,RI_MOUSE_BUTTON_4_UP},
+        {WM_XBUTTONDOWN,WM_XBUTTONUP,WM_XBUTTONDBLCLK,VK_XBUTTON2,RI_MOUSE_BUTTON_5_DOWN,RI_MOUSE_BUTTON_5_UP},
+    };
+    static unsigned physicalButtons(){
+        unsigned mask=0;
+        for(unsigned i=0;i<std::size(buttons);++i)
+            if(GetAsyncKeyState(buttons[i].key)&0x8000)mask|=1u<<i;
+        return mask;
+    }
+    static unsigned buttonMask(UINT message,WORD xbutton,bool& up){
+        for(unsigned i=0;i<std::size(buttons);++i){
+            if(i>=3&&xbutton!=i-2)continue;
+            auto& b=buttons[i];
+            if(message==b.down||message==b.doubleClick||message==b.up){
+                up=message==b.up;return 1u<<i;
+            }
+        }
+        return 0;
+    }
     HWND game{},sink{};
     ULONGLONG refreshed{};
     int64_t dx{},dy{},lowDx{},lowDy{};
     unsigned packets{};
     bool initialized{},relative{},clicked{},lowInitialized{},leftHeld{},pinned{},rawMoved{};
     POINT lowPoint{},lastPoint{};
-    bool localButtons{},rightHeld{},middleHeld{};
+    bool localButtons{};
     bool freeCursor{};
+    unsigned held{},gameHeld{},rawHeld{},gameRawHeld{};
     void start(HWND window,HWND target,ULONGLONG now){
         *this={};game=window;sink=target;refreshed=now;
+    }
+    bool button(UINT message,WORD xbutton,bool releaseOnly=false){
+        bool up=false;
+        auto mask=buttonMask(message,xbutton,up);
+        if(!mask)return !releaseOnly&&(message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL);
+        if(up){
+            bool owned=(held&mask)!=0;
+            held&=~mask;
+            gameHeld&=~mask;
+            if(mask==1)leftHeld=false;
+            return owned;
+        }
+        if(releaseOnly||(gameHeld&mask)){
+            held&=~mask;gameHeld|=mask;
+            return false;
+        }
+        held|=mask;
+        if(mask==1)clicked=leftHeld=true;
+        return true;
+    }
+    bool suppressPacket(USHORT flags,bool releaseOnly){
+        unsigned down=0,up=0;
+        for(unsigned i=0;i<std::size(buttons);++i){
+            if(flags&buttons[i].rawDown)down|=1u<<i;
+            if(flags&buttons[i].rawUp)up|=1u<<i;
+        }
+        // The packet is indivisible. A game-owned release takes precedence
+        // even when the packet also contains movement or other button edges.
+        bool suppress=releaseOnly?up&&(up&~rawHeld)==0&&!down:!((up|down)&gameRawHeld);
+        rawHeld&=~(up|down);
+        gameRawHeld&=~(up|down);
+        if(suppress)rawHeld|=down&~up;
+        else gameRawHeld|=down&~up;
+        return suppress;
     }
     bool accept(HWND target,HWND foreground,ULONGLONG now,const RAWINPUT& packet){
         if(!game||game!=foreground||sink!=target||now-refreshed>500||
@@ -34,14 +93,17 @@ struct PanelMotion {
            packet.pt.x==lowPoint.x&&packet.pt.y==lowPoint.y)return false;
         if(!lowInitialized){lowPoint=packet.pt;lowInitialized=true;}
         lowDx+=packet.pt.x-lowPoint.x;lowDy+=packet.pt.y-lowPoint.y;lowPoint=packet.pt;
-        if(message==WM_LBUTTONDOWN)clicked=leftHeld=true;
-        if(message==WM_LBUTTONUP)leftHeld=false;
+        button(UINT(message),HIWORD(packet.mouseData));
         refreshed=now;return true;
     }
-    bool interceptLow(WPARAM message)const{
+    bool interceptLow(WPARAM message,WORD xbutton=0)const{
         // A 1x1 clip fixes the legacy cursor. Let movement reach WM_INPUT.
         // A press that predates capture still needs its matching release.
-        return !((pinned||freeCursor)&&message==WM_MOUSEMOVE)&&!(message==WM_LBUTTONUP&&!leftHeld);
+        bool up=false;
+        auto mask=buttonMask(UINT(message),xbutton,up);
+        if(mask)return up?(held&mask)!=0:!(gameHeld&mask);
+        if(message==WM_MOUSEMOVE)return !(pinned||freeCursor);
+        return message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL;
     }
     void frame(menu::Pointer& pos,POINT point,LONG width,LONG height,bool visible){
         // A visible unlocked cursor on a dedicated raw route needs legacy
@@ -75,6 +137,7 @@ struct PanelMouseRoute {
     inline static std::mutex guard;
     inline static PanelMotion motion;
     inline static bool suppressRaw{};
+    inline static bool releaseOnly{};
     // Both callbacks can outlive UnhookWindowsHookEx. Only the panel tick
     // can renew suppression, never incoming mouse messages.
     inline static ULONGLONG lastSample{};
@@ -94,32 +157,18 @@ struct PanelMouseRoute {
     DWORD lastLowError{};
     unsigned lowFailures{};
     HWND window{},receiver{};
-    ULONGLONG nextCheck{};
+    ULONGLONG nextCheck{},releasedAt{};
     static bool routeRaw(HWND target,HWND foreground,ULONGLONG now,const RAWINPUT& raw){
         if(!active(foreground,now)||raw.header.dwType!=RIM_TYPEMOUSE)return false;
-        if(target==motion.sink)return motion.accept(target,foreground,now,raw);
-        return suppressRaw&&target==motion.game;
+        if(target!=motion.sink)return !releaseOnly&&suppressRaw&&target==motion.game;
+        if(!motion.suppressPacket(raw.data.mouse.usButtonFlags,releaseOnly))return false;
+        return releaseOnly||motion.accept(target,foreground,now,raw);
     }
     // The LMB raw sink receives motion; its title window consumes button
     // messages. Keep this route inside those two process-owned threads.
-    static bool routeButton(HWND target,HWND foreground,ULONGLONG now,UINT msg){
+    static bool routeButton(HWND target,HWND foreground,ULONGLONG now,UINT msg,WORD xbutton=0){
         if(!motion.localButtons||target!=motion.game||!active(foreground,now))return false;
-        auto paired=[](bool& held,bool down){
-            if(!down&&!held)return false;
-            held=down;
-            return true;
-        };
-        switch(msg){
-        case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:
-            motion.clicked=true;return paired(motion.leftHeld,true);
-        case WM_LBUTTONUP:return paired(motion.leftHeld,false);
-        case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK:return paired(motion.rightHeld,true);
-        case WM_RBUTTONUP:return paired(motion.rightHeld,false);
-        case WM_MBUTTONDOWN:case WM_MBUTTONDBLCLK:return paired(motion.middleHeld,true);
-        case WM_MBUTTONUP:return paired(motion.middleHeld,false);
-        case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:return true;
-        default:return false;
-        }
+        return motion.button(msg,xbutton,releaseOnly);
     }
     static LRESULT CALLBACK message(int code,WPARAM removed,LPARAM param){
         if(code==HC_ACTION&&removed==PM_REMOVE&&param){
@@ -129,7 +178,7 @@ struct PanelMouseRoute {
             if(msg.message>=WM_LBUTTONDOWN&&msg.message<=WM_MOUSELAST){
                 auto foreground=GetForegroundWindow();
                 std::lock_guard lock(guard);
-                if(routeButton(msg.hwnd,foreground,GetTickCount64(),msg.message)){
+                if(routeButton(msg.hwnd,foreground,GetTickCount64(),msg.message,HIWORD(msg.wParam))){
                     msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
                 }
             }else if(msg.message==WM_INPUT){
@@ -166,12 +215,21 @@ struct PanelMouseRoute {
             HWND foreground=GetForegroundWindow();
             std::lock_guard lock(guard);
             auto now=GetTickCount64();
-            if(suppressRaw&&active(foreground,now)&&motion.interceptLow(message)){
-                motion.acceptLow(foreground,now,message,packet);
-                // A panel owns the pointer while it is visible. Returning a
-                // nonzero value prevents legacy mouse messages from reaching
-                // the camera or mapped controls in the game.
-                return 1;
+            if(suppressRaw){
+                auto xbutton=HIWORD(packet.mouseData);
+                if(!active(foreground,now)){
+                    // The other window receives its input normally. Retire a
+                    // matching edge locally if focus returns before the tick.
+                    motion.button(UINT(message),xbutton,true);
+                    motion.clicked=false;
+                }else if(releaseOnly){
+                    if(motion.button(UINT(message),xbutton,true))return 1;
+                }else if(motion.interceptLow(message,xbutton)){
+                    motion.acceptLow(foreground,now,message,packet);
+                    return 1;
+                }else{
+                    motion.button(UINT(message),xbutton);
+                }
             }
         }
         return CallNextHookEx(nullptr,code,message,param);
@@ -202,6 +260,7 @@ struct PanelMouseRoute {
         {
             std::lock_guard lock(guard);
             suppressRaw=false;
+            releaseOnly=false;
             lastSample=0;
             motion={};
         }
@@ -209,16 +268,47 @@ struct PanelMouseRoute {
         buttonFilter=nullptr;scoped=false;routeError=0;
         if(filter)UnhookWindowsHookEx(filter);
         if(lowFilter)UnhookWindowsHookEx(lowFilter);
-        filter=nullptr;receiver=window=nullptr;nextCheck=0;
+        filter=nullptr;receiver=window=nullptr;nextCheck=releasedAt=0;
         lowFilter=nullptr;
         lastLowError=0;
         lowFailures=0;
+    }
+    void release(){
+        {
+            std::lock_guard lock(guard);
+            if(motion.held||motion.rawHeld){
+                releaseOnly=true;
+                motion.leftHeld=motion.clicked=false;
+                return;
+            }
+        }
+        stop();
+    }
+    void reap(HWND foreground,ULONGLONG now,unsigned physical){
+        {
+            std::lock_guard lock(guard);
+            if(!releaseOnly)return;
+            if(active(foreground,now)&&(motion.held||motion.rawHeld)){
+                // An up outside the title window may never reach its queue.
+                // Allow an already queued up time to arrive before unhooking.
+                // Low-level hooks see the up directly, even outside the window.
+                if(!releasedAt&&!((motion.held|motion.rawHeld)&physical)&&
+                   (!lowFilter||!motion.held))releasedAt=now;
+                if(!releasedAt||now-releasedAt<250){lastSample=now;return;}
+            }
+        }
+        stop();
+    }
+    bool releasingLowButtons()const{
+        std::lock_guard lock(guard);
+        return lowFilter&&releaseOnly&&motion.held;
     }
     void refresh(HWND game,ULONGLONG now){
         if(window==game&&now<nextCheck)return;
         DWORD lookupError{};
         HWND target=registeredMouse(game,&lookupError);
         if(!filter||routeError||game!=window||target!=receiver){
+            auto physical=PanelMotion::physicalButtons();
             stop();
             window=game;
             routeError=lookupError;
@@ -248,6 +338,7 @@ struct PanelMouseRoute {
                     std::lock_guard lock(guard);
                     motion.start(game,target,now);
                     motion.localButtons=scoped;
+                    motion.gameHeld=motion.gameRawHeld=physical;
                     lastSample=now;
                 }
             }else if(target)routeError=ERROR_INVALID_WINDOW_HANDLE;
@@ -267,17 +358,33 @@ struct PanelMouseRoute {
         }
         nextCheck=now+250;
     }
-    bool sample(HWND game,menu::Pointer& pos,POINT point,LONG width,LONG height,bool visible,bool pinned=false){
+    void resume(){
+        std::lock_guard lock(guard);
+        if(!releaseOnly)return;
+        releaseOnly=false;releasedAt=0;lastSample=motion.refreshed=GetTickCount64();
+        auto physical=PanelMotion::physicalButtons();
+        motion.gameHeld=physical&~motion.held;
+        motion.gameRawHeld=physical&~motion.rawHeld;
+        motion.initialized=motion.lowInitialized=false;
+        motion.dx=motion.dy=motion.lowDx=motion.lowDy=0;
+    }
+    bool sample(HWND game,menu::Pointer& pos,POINT point,LONG width,LONG height,bool visible,bool pinned=false,
+                unsigned physical=PanelMotion::physicalButtons()){
         auto now=GetTickCount64();
         refresh(game,now);
         std::lock_guard lock(guard);
         if(now-lastSample>500){
             motion.start(motion.game,motion.sink,now);
             motion.localButtons=scoped;
+            motion.gameHeld=motion.gameRawHeld=physical;
         }
         lastSample=motion.refreshed=now;
         motion.pinned=pinned;
         motion.frame(pos,point,width,height,visible);
+        if(scoped){
+            motion.gameHeld&=physical;
+            if(!(physical&1))motion.leftHeld=false;
+        }
         bool click=motion.clicked||motion.leftHeld;
         motion.clicked=false;
         return click;
@@ -398,7 +505,7 @@ struct MenuInput {
         for(auto action:buttons)block(action);
     }
     void release(){
-        if(route.window||route.filter||route.lowFilter)route.stop();
+        if(route.window||route.filter||route.lowFilter)route.release();
         if(owns()){capture(0);menuOpen(0);}
         state=State::Idle;pressed=false;drag={};retryAt=0;
     }
@@ -436,6 +543,7 @@ struct MenuInput {
     void claim(HWND window,bool pinned,bool down){
         focus={window,pinned};
         pressed=down;failedRoute=0;
+        route.resume();
         capture(1);menuOpen(1);state=State::Active;
     }
     void acquire(const vise_host_api_v1* host,HWND window,bool pinned){
@@ -455,7 +563,7 @@ struct MenuInput {
             unavailable(now);
             return;
         }
-        claim(window,pinned,(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
+        claim(window,pinned,(PanelMotion::physicalButtons()&1)!=0);
     }
 };
 inline const wchar_t* catalogMessage(U code){

@@ -2,6 +2,7 @@
 #include "fonts.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <string>
@@ -52,8 +53,19 @@ struct DisplayConfig {
     static bool writeConfig(const std::filesystem::path& path,const std::wstring& text){
         std::string data;
         for(auto ch:text)data.push_back(static_cast<char>(ch)); // ASCII keys and numbers only
-        auto temp=path.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
-        auto f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        static std::atomic<unsigned long long> serial{};
+        const auto prefix=path.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+
+            L"."+std::to_wstring(GetTickCount64())+L".";
+        std::wstring temp;
+        HANDLE f=INVALID_HANDLE_VALUE;
+        // CREATE_NEW reserves the name without opening or deleting a stale file.
+        for(int attempt=0;attempt<16;++attempt){
+            temp=prefix+std::to_wstring(serial.fetch_add(1,std::memory_order_relaxed))+L".tmp";
+            f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+            if(f!=INVALID_HANDLE_VALUE)break;
+            const auto error=GetLastError();
+            if(error!=ERROR_FILE_EXISTS&&error!=ERROR_ALREADY_EXISTS&&error!=ERROR_SHARING_VIOLATION)return false;
+        }
         if(f==INVALID_HANDLE_VALUE)return false;
         DWORD count{};
         bool ok=WriteFile(f,data.data(),DWORD(data.size()),&count,nullptr)&&count==data.size()&&FlushFileBuffers(f);

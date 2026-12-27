@@ -12,6 +12,7 @@ static bool compatibleHost(const vise_host_api_v1* api){
  return api&&api->size>=prefix&&api->abi_major==VISE_ABI_MAJOR&&api->abi_minor>=requiredMinor;
 }
 static const vise_host_api_v1* host;
+static std::atomic_bool shutdownRequested;
 static vise_str_view_t sv(std::string_view s){return {s.data(),s.size()};}
 const vise_host_api_v1* liveHost() noexcept{return host;}
 }
@@ -227,6 +228,7 @@ struct Runtime {
  ContextRegistration<Runtime,vise_handle_t,Receipt> receiptRegistration;
  std::atomic_flag ticking{};
  std::atomic_bool stopping{},deferredStop{};
+ bool isStopping()const noexcept{return stopping||shutdownRequested;}
  CaptionDisplay* callbackDisplay{};
  Live live;
  // The callback owner can be retained when unregister or drain fails.
@@ -246,12 +248,15 @@ struct Runtime {
   }
   ~TraceUse(){
    if(active&&runtime.traceUsers.fetch_sub(1)==(TraceStopping|1))
-    runtime.live.trace.close();
+    runtime.closeTrace();
   }
   TraceUse(const TraceUse&)=delete;
  };
- void stopTrace(){
-  if(testMode&&!traceUsers.fetch_or(TraceStopping))live.trace.close();
+ void closeTrace() noexcept{
+  try{live.trace.close();}catch(...){}
+ }
+ void stopTrace() noexcept{
+  if(testMode&&!traceUsers.fetch_or(TraceStopping))closeTrace();
  }
  overhead_probe::Probe overheadProbe;
  std::unique_ptr<calibration::Recorder> rec;
@@ -300,13 +305,13 @@ struct Runtime {
  bool testMode{};
  // VISE delivers this on the script thread. The payload is a JSON string
  // "stableKey:kind:gameHandle". Zero means the UI call returned no handle.
- static void VISE_CALL receipt(void* user,vise_str_view_t,vise_str_view_t payload) noexcept{
+ static void VISE_CALL receipt(void* user,vise_str_view_t,vise_str_view_t payload) noexcept try{
   auto lease=Callbacks::enter(user,Receipt);
-  if(!lease)return;
+  if(!lease||lease->isStopping())return;
   TraceUse traceUse(*lease);
   if(!traceUse.allowed)return;
-  try{lease->receive(payload);}catch(...){}
- }
+  lease->receive(payload);
+ }catch(...){}
  void receive(vise_str_view_t payload){
   auto& self=*this;
   auto& trace=self.live.trace;
@@ -330,11 +335,11 @@ struct Runtime {
  std::array<KeyTransition,64> keys{};
  std::mutex keyMutex;
  std::atomic<unsigned> keyCount{};
- static void VISE_CALL keyEvent(void* user,uint32_t key,int32_t down,uint32_t mods) noexcept{
+ static void VISE_CALL keyEvent(void* user,uint32_t key,int32_t down,uint32_t mods) noexcept try{
   auto lease=Callbacks::enter(user,KeyCallback);
-  if(!lease)return;
-  try{lease->queueKey(key,down,mods);}catch(...){}
- }
+  if(!lease||lease->isStopping())return;
+  lease->queueKey(key,down,mods);
+ }catch(...){}
  void queueKey(uint32_t key,int32_t down,uint32_t mods){
   auto& r=*this;
   if(key!=uint32_t(r.hotkey.key)||(down&&(mods&VISE_KEY_MOD_REPEAT)))return;
@@ -349,12 +354,15 @@ struct Runtime {
   r.keyCount.store(count+1);
  }
  void listen(const vise_host_api_v1* api){
+  if(shutdownRequested)return;
   if(api->register_key&&api->unregister_key)
    keyRegistration.attach(*this,[&](void* user,vise_handle_t* handle){
+    if(shutdownRequested)return false;
     return api->register_key(api->ctx,keyEvent,user,handle)==VISE_OK;
    });
-  if(testMode&&api->subscribe_event&&api->unsubscribe_event)
+  if(!shutdownRequested&&testMode&&api->subscribe_event&&api->unsubscribe_event)
    receiptRegistration.attach(*this,[&](void* user,vise_handle_t* handle){
+    if(shutdownRequested)return false;
     return api->subscribe_event(api->ctx,sv("leonida.caption.receipt"),receipt,user,handle)==VISE_OK;
    });
  }
@@ -386,13 +394,13 @@ struct Runtime {
   // A shutdown reentered from a leased callback may be running on the
   // very thread the host's unregister would wait for.
   if(!tickIdle){
-   // Finish stopping the observers once a timed-out tick leaves its body.
+   // Finish tick-owned cleanup once a timed-out tick leaves its body.
    // It may be the thread that is currently calling shutdown.
    deferredStop=true;
    if(!ticking.test_and_set(std::memory_order_acquire))leaveTick();
    return false;
   }
-  stopObservers();
+  stopTickWork();
   if(!keyIdle||!receiptIdle||!hudIdle)return false;
   const bool tickRemoved=tickRegistration.detach([&](vise_handle_t handle){
    return api->unregister_tick(api->ctx,handle)==VISE_OK;
@@ -403,14 +411,35 @@ struct Runtime {
   const bool hudRemoved=!callbackDisplay||callbackDisplay->disconnect(api);
   return tickRemoved&&inputRemoved&&hudRemoved;
  }
- void stopObservers(){
+ void releaseShutdownInput() noexcept{
+  // The hooks use pinned code and static state. Release them even if the
+  // VISE core that granted input capture is already unavailable.
+  try{mouse.route.stop();}catch(...){}
+  HMODULE core{};
+  if(mouse.owns()&&GetModuleHandleExW(0,L"vise_core.dll",&core)){
+   auto clear=[&](const char* name,MenuInput::Set owned){
+    auto fn=reinterpret_cast<MenuInput::Set>(GetProcAddress(core,name));
+    try{if(fn&&fn==owned)fn(0);}catch(...){}
+   };
+   clear("vise_core_set_input_capture",mouse.capture);
+   clear("vise_core_set_menu_open",mouse.menuOpen);
+   FreeLibrary(core);
+  }
+  mouse.state=MenuInput::State::Idle;
+  mouse.pressed=false;mouse.drag={};mouse.retryAt=0;
+  mouse.draining=false;mouse.drainUntil=0;
+ }
+ void stopTickWork() noexcept{
+  releaseShutdownInput();
   pedpos::stop();receiver::stop();level::stop();
   if(rec)rec->stopping=true;
   if(session)session->stop=true;
+  // Only the lifecycle controller or the last tick can reach this point.
+  host=nullptr;
  }
- void leaveTick(){
+ void leaveTick() noexcept{
   ticking.clear(std::memory_order_release);
-  if(deferredStop.exchange(false))stopObservers();
+  if(deferredStop.exchange(false))stopTickWork();
  }
  void configure(){
   wchar_t setting[16]{};
@@ -716,7 +745,7 @@ struct Runtime {
   }
  }
  void handleMouse(bool local,bool esc){
-  bool cancel=esc&&!mouse.escape;mouse.escape=esc;
+  bool escapeEdge=esc&&!mouse.escape;mouse.escape=esc;
   if(!live.ui){mouse.release();return;}
   auto& d=live.ui->display;
   if(!panel||!local){
@@ -732,7 +761,7 @@ struct Runtime {
    if(testMode)activity.flags|=PanelActivity::Yielded;
    flushLevels();return;
   }
-  if(cancel){closePanel();return;}
+  if(escapeEdge){closePanel();return;}
   if(!valid){mouse.release();return;}
   // Read the deadline first. A successful draw publishes the new frame
   // before clearing it, so a first paint between reads cannot cause release.
@@ -875,6 +904,7 @@ struct Runtime {
    if(panel&&!display.connected()&&now>=nextHudAttempt){
     nextHudAttempt=now+2000;
     display.connect(host);
+    if(isStopping())return;
    }
    auto model=panelModel(state);
    page=model.page;
@@ -917,15 +947,22 @@ struct Runtime {
  void tick(){
   auto now=us()/1000;
   bool down=(GetAsyncKeyState(hotkey.key)&0x8000)!=0;
-  DWORD pid{};GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+  auto foreground=GetForegroundWindow();
+  DWORD pid{};GetWindowThreadProcessId(foreground,&pid);
   bool old=panel,wasOwned=mouse.owns();
   bool local=pid==GetCurrentProcessId();
   controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
   handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
+  if(isStopping())return;
+  unsigned buttons=0;
+  if(mouse.route.window||mouse.owns()||wasOwned||mouse.draining){
+   buttons=PanelMotion::physicalButtons();
+   mouse.route.reap(foreground,GetTickCount64(),buttons);
+  }
   bool capture=captureClick;captureClick=false;
   vise_target_image_info_v1 image{sizeof image};
   bool available=host->target_image(host->ctx,&image)==VISE_OK;
-  if(stopping)return;
+  if(isStopping())return;
   bool valid=available&&supported(image);
   const auto previousTarget=targetState;
   targetState=valid?"ready":available?"unsupported":"waiting";
@@ -937,8 +974,8 @@ struct Runtime {
    }
   }
   if(mouse.owns()||wasOwned||mouse.draining){
-   bool pressed=((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON)|GetAsyncKeyState(VK_MBUTTON))&0x8000)!=0;
-   mouse.blockGame(host,local,valid,wasOwned,pressed);
+   mouse.blockGame(host,local,valid,wasOwned,buttons||mouse.route.releasingLowButtons());
+   if(isStopping())return;
   }
   if(testMode&&(panel||old)&&(panel!=old||mouse.owns()!=wasOwned||now>=nextMouseReport)){
    if(mouse.owns())mouse.route.report(live.trace);
@@ -952,17 +989,21 @@ struct Runtime {
    try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
    catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
   }
+  if(isStopping())return;
   process(now,capture);
+  if(isStopping())return;
   if(panel!=old&&!panel)status(now,"off");
   else if((panel||rec)&&!session&&now>=notify)status(now,hide>now?(displayError?"error":"saved"):"ready");
-  if(testMode&&valid&&!(live.overheadActive&&live.lastScan==now)&&(live.trace.f||live.trace.tap))
+  if(!isStopping()&&testMode&&valid&&!(live.overheadActive&&live.lastScan==now)&&(live.trace.f||live.trace.tap))
    overheadProbe.tick(live,image.base_address,now,*host);
  }
  void process(P now,bool edge){
   if(!testMode)return;
   if(!session&&!edge){if(hide&&now>=hide){status(now,"off");hide=0;}return;}
   vise_target_image_info_v1 t{sizeof t};
-  if(host->target_image(host->ctx,&t)!=VISE_OK||!supported(t)){
+  const auto result=host->target_image(host->ctx,&t);
+  if(isStopping())return;
+  if(result!=VISE_OK||!supported(t)){
    if(session){session->stop=true;if(session->finished){session.reset();probe.reset();}}
    if(edge||now>=notify){displayError=5;status(now,"unsupported");hide=now+5000;}return;
   }
@@ -994,35 +1035,38 @@ struct Runtime {
  }
 };
 static Runtime* rt;
-static void VISE_CALL sample(void* user,double) noexcept{
+static void VISE_CALL sample(void* user,double) noexcept try{
  auto lease=Runtime::Callbacks::enter(user,Runtime::Tick);
  if(!lease||lease->ticking.test_and_set(std::memory_order_acquire))return;
  struct TickExit {
   Runtime& owner;
   ~TickExit(){owner.leaveTick();}
  } tickExit{*lease};
- if(lease->stopping)return;
+ if(lease->isStopping())return;
  Runtime::TraceUse traceUse(*lease);
  if(!traceUse.allowed)return;
  try{lease->tick();}
  catch(...){if(lease->session){lease->session->error=6;lease->session->stop=true;}}
-}
+}catch(...){}
 enum class PluginState {Idle,Starting,Running,Stopping,Retained};
 static std::mutex lifecycleMutex;
 static PluginState pluginState=PluginState::Idle;
-static bool shutdownRequested;
-static void finishShutdown(const vise_host_api_v1* api) noexcept{
+// Identity for the lifecycle protocol, guarded by lifecycleMutex. Runtime
+// callbacks borrow host separately, and a retained Runtime never owns the API.
+static const vise_host_api_v1* lifecycleHost;
+static void finishShutdown(const vise_host_api_v1* api){
  bool safe=false;
  try{safe=!rt||rt->disconnectCallbacks(api);}catch(...){}
  if(rt)rt->stopTrace();
  if(safe){delete rt;rt=nullptr;}
  std::lock_guard lock(lifecycleMutex);
+ lifecycleHost=nullptr;
  pluginState=safe?PluginState::Idle:PluginState::Retained;
 }
 }
-VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info) try{
  using namespace lc;
- if(!compatibleHost(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
+ if(!info||!compatibleHost(api)||!api->target_image||!api->emit_event||!api->register_tick||!api->unregister_tick||!api->invoke_native)return VISE_ERR_UNAVAILABLE;
  // Match the installer's VISE root even if the game executable lives elsewhere.
  wchar_t name[32768];auto n=GetModuleFileNameW(GetModuleHandleW(L"vise_core.dll"),name,32768);
  if(!n||n>=32768)return VISE_ERR_INTERNAL;
@@ -1030,6 +1074,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
   std::lock_guard lock(lifecycleMutex);
   if(pluginState!=PluginState::Idle)return VISE_ERR_UNAVAILABLE;
   pluginState=PluginState::Starting;
+  lifecycleHost=api;
   shutdownRequested=false;
  }
  auto result=VISE_ERR_INTERNAL;
@@ -1039,31 +1084,36 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
   HMODULE pinned{};
   if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
        reinterpret_cast<LPCWSTR>(&sample),&pinned)){
-   host=api;rt=new Runtime;rt->root=fs::path(name).parent_path();rt->configure();
+   rt=new Runtime;host=api;rt->root=fs::path(name).parent_path();rt->configure();
    *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv("0.8.72"),sv("Leonida")};
-   rt->bootstrap.start(rt->root,rt->live.catalog);
-   rt->callbackDisplay->connect(api);
-   if(rt->tickRegistration.attach(*rt,[&](void* user,vise_handle_t* handle){
+   if(!shutdownRequested)rt->bootstrap.start(rt->root,rt->live.catalog);
+   if(!shutdownRequested)rt->callbackDisplay->connect(api);
+   if(!shutdownRequested&&rt->tickRegistration.attach(*rt,[&](void* user,vise_handle_t* handle){
+    if(shutdownRequested)return false;
     result=api->register_tick(api->ctx,sample,user,handle);
     return result==VISE_OK;
    }))rt->listen(api);
+   else if(result==VISE_OK)result=VISE_ERR_INTERNAL;
   }
  }catch(...){result=VISE_ERR_INTERNAL;}
+ bool cancelled;
  {
   std::lock_guard lock(lifecycleMutex);
-  if(result==VISE_OK&&!shutdownRequested){pluginState=PluginState::Running;return result;}
+  cancelled=shutdownRequested;
+  if(result==VISE_OK&&!cancelled){pluginState=PluginState::Running;return result;}
   pluginState=PluginState::Stopping;
  }
  finishShutdown(api);
- return result==VISE_OK?VISE_ERR_UNAVAILABLE:result;
-}
-VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
+ return cancelled?VISE_ERR_UNAVAILABLE:result;
+}catch(...){return VISE_ERR_INTERNAL;}
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api) try{
  using namespace lc;
  {
   std::lock_guard lock(lifecycleMutex);
+  if(api!=lifecycleHost)return;
   if(pluginState==PluginState::Starting){shutdownRequested=true;return;}
-  if(pluginState!=PluginState::Running||api!=host)return;
+  if(pluginState!=PluginState::Running)return;
   pluginState=PluginState::Stopping;
  }
  finishShutdown(api);
-}
+}catch(...){}
