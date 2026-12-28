@@ -2974,6 +2974,63 @@ int main(){
     assert(!reenterDraw&&d.disconnect(&host)&&!hudCallback&&created==destroyed);
     lateHud(lateUser,nullptr);
     {
+        CaptionDisplay display;
+        struct ClearOnDraw {
+            CaptionDisplay& display;
+            decltype(api.draw) draw;
+            bool armed=true;
+            unsigned calls{};
+        } context{display,api.draw};
+        auto clearingApi=api;
+        clearingApi.ctx=&context;
+        clearingApi.draw=[](void* ctx,uint32_t id,float x,float y,float w,float h,float red,float green,float blue,float alpha){
+            auto& state=*static_cast<ClearOnDraw*>(ctx);
+            ++state.calls;
+            if(std::exchange(state.armed,false))state.display.clear();
+            return state.draw(nullptr,id,x,y,w,h,red,green,blue,alpha);
+        };
+        assert(display.connect(&host,clearingApi));
+        display.anchors[0].mode(2);
+        const auto traceDirectory=dir/L"bar-clear-during-draw";
+        constexpr uint64_t now=1000;
+        cue::Trace trace;
+        trace.open(traceDirectory,now);
+        assert(trace.f&&!trace.tap);
+        trace.event("bar_clear_fixture");
+        display.drainHud(trace);
+        vise_draw_api_v1 draw{};
+        draw.size=sizeof draw;draw.viewport_width=1920;draw.viewport_height=1080;
+        display.publish({{601,now+5000,0,"旧字幕"}},now);
+        FakeUI::render(display,draw,now+20);
+        assert(!context.armed&&context.calls>0&&!display.presentingBar(601)&&display.visible(601));
+        const auto paintedCalls=context.calls;
+        FakeUI::render(display,draw,now+40);
+        assert(context.calls==paintedCalls&&!display.visible(601));
+        display.publish({{602,now+5000,0,"新字幕"}},now+40);
+        assert(display.presentingBar(602)&&!display.visible(602));
+        FakeUI::render(display,draw,now+60);
+        assert(context.calls>paintedCalls&&!display.visible(601)&&display.visible(602));
+        display.drainHud(trace);
+        trace.close();
+        assert(!trace.dropped());
+        const auto file=std::filesystem::directory_iterator(traceDirectory)->path();
+        std::ifstream events(file);
+        std::vector<std::string> rows;
+        for(std::string row;std::getline(events,row);)rows.push_back(row);
+        const std::vector<std::string> expected{
+            "ms\tevent\ttoken\tkind\tasset\tcue\tpos\tstart\tend\tstation\ttrack\thandle\tvalue",
+            "0\tbar_clear_fixture\t0\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t0",
+            "0\thud_show\t601\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t20",
+            "0\thud_hide\t601\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t40",
+            "0\thud_show\t602\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t60",
+        };
+        assert(rows==expected);
+        events.close();
+        assert(std::filesystem::remove(file)&&std::filesystem::remove(traceDirectory));
+        assert(display.disconnect(&host)&&!hudCallback&&created==destroyed);
+        std::cout<<"PASS in-flight bar clear, next-frame withdrawal and file-only ticket diagnostics\n";
+    }
+    {
         auto countGdi=[] {return GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);};
         const DWORD baseline=countGdi();
         CaptionDisplay reloaded;

@@ -1855,7 +1855,18 @@ int main(){
         const P page=b+0xf0000,split=page+4096-32;
         std::memcpy((void*)split,(const void*)pool,0x34);
         put(b,0xabb6918,split);
-        assert((headerReads(split,false)==std::pair{0u,8u}));
+        std::vector<std::pair<P,size_t>> splitReads;
+        const auto splitSample=sample([&](P addr,auto& value){
+            if(addr>=split&&addr<split+0x34)splitReads.emplace_back(addr-split,sizeof value);
+            return read(addr,value);
+        });
+        const std::vector<std::pair<P,size_t>> expectedSplitReads{
+            {0,sizeof(P)},{8,sizeof(U)},{0x28,sizeof(P)},{0x30,sizeof(U)},
+            {0,sizeof(P)},{8,sizeof(U)},{0x28,sizeof(P)},{0x30,sizeof(U)},
+        };
+        assert(splitReads==expectedSplitReads);
+        assert(splitSample.binding==Binding::Current&&splitSample.point&&splitSample.point->x==36.f);
+        std::cout<<"PASS cross-page overhead header uses only the four scalar fields in both reads\n";
         DWORD protection{};
         assert(VirtualProtect((void*)(page+4096),4096,PAGE_NOACCESS,&protection));
         assert(sample(read).binding==Binding::Unavailable);
