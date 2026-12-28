@@ -72,7 +72,7 @@
 
 ## 鸣谢
 
-- [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.4.0) — 提供 v1.4.0 的简体中文译文、原文和时间轴。
+- [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.4.1) — 提供 v1.4.1 的简体中文译文、原文和时间轴。
 - [LeonidaSub](https://github.com/Rakanrkk/LeonidaSub) — 本项目在字幕展示与路人头顶字幕等功能实现中参考了该项目的相关思路。
 - [VISE](https://github.com/letilav0/VISE) 提供插件运行环境和绘制接口。
 - [MinHook](https://github.com/TsudaKageyu/minhook) 提供观察游戏音频处理的底层支持。
@@ -84,4 +84,4 @@
 
 ## 开源协议
 
-本项目源代码和文档采用 [MIT License](LICENSE)。第三方依赖和字幕译文等遵循各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)及[字幕库许可](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.4.0/LICENSE-TRANSLATIONS.md)。
+本项目源代码和文档采用 [MIT License](LICENSE)。第三方依赖和字幕译文等遵循各自的许可，详见[第三方声明](THIRD_PARTY_NOTICES.md)及[字幕库许可](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.4.1/LICENSE-TRANSLATIONS.md)。
