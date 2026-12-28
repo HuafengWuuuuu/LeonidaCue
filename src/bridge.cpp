@@ -577,7 +577,7 @@ struct Runtime {
   if(!dragging)flushLevels();
   notify=0;
  }
- void pointer(const menu::Frame& f,float x,float y,bool button){
+ void pointer(const menu::Frame& f,float x,float y,bool button,P tickNow=0){
   using enum menu::Action;
   auto& d=live.ui->display;
   bool edge=button&&!mouse.pressed;
@@ -605,8 +605,12 @@ struct Runtime {
      if(layout.active)layout.restore(action==Undo,d.anchors,live.selected);
      break;
     case NativePreview:
-     if(page==menu::Page::Editor&&!a.custom)
-      layout.message=live.ui->previewNative(live.selected,live.trace)?5:6;
+     if(page==menu::Page::Editor&&!a.custom){
+      live.trace.now=us()/1000;
+      const bool available=targetState=="ready"&&live.initialized&&!live.disabled&&
+                           !(tickNow?live.previewPaused(tickNow):live.previewPaused());
+      layout.message=live.ui->previewNative(live.selected,live.trace,available)?5:6;
+     }
      return;
     case FilterCategory:setLimit(0,false,false,false,true);break;
     case Filter:setLimit(0,true);break;
@@ -744,7 +748,7 @@ struct Runtime {
    if(a!=before){layout.remember(live.selected,mouse.original,a);updatePreview();notify=0;}
   }
  }
- void handleMouse(bool local,bool esc){
+ void handleMouse(bool local,bool esc,P tickNow=0){
   bool escapeEdge=esc&&!mouse.escape;mouse.escape=esc;
   if(!live.ui){mouse.release();return;}
   auto& d=live.ui->display;
@@ -805,7 +809,7 @@ struct Runtime {
   // The scoped route already pairs both button edges. Polling the same
   // press before the queued message arrives can submit it twice.
   bool down=clicked||(!mouse.route.scoped&&(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
-  if(mouse.resume(down))pointer(f,pos.x*f.vw,pos.y*f.vh,down);
+  if(mouse.resume(down))pointer(f,pos.x*f.vw,pos.y*f.vh,down,tickNow);
   if(!panel)mouse.release();
  }
  menu::Model panelModel(std::string_view state){
@@ -894,7 +898,7 @@ struct Runtime {
  }
  void status(P now,const char* state){
   auto p=probe.get();auto s=session.get();
-  char buf[2048],vol[32]="n/a";
+  char buf[2048];
   auto row=live.ui?live.ui->display.anchors[live.selected]:caption::defaults[live.selected];
   bool chinese=false;
   menu::Page page=menu::Page::Hidden;
@@ -922,10 +926,17 @@ struct Runtime {
   if(!panel||chinese)panelPendingSince=0;
   else if(!panelPendingSince)panelPendingSince=now;
   const bool unavailable=panelPendingSince&&now-panelPendingSince>=600;
-  if(p&&p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
-  sprintf_s(buf,R"({"version":"0.8.72","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"target":"%s","policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
-   state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,p?p->nodes:0,p?p->voices:0,p?p->decs:0,p?p->categories:0,
-   p?p->stationId:0,p?p->track:0,vol,p?int(p->wanted):-1,wall/1000.,s?s->queue.pending():0,
+  const char* probeStatus=R"(0,"voices":0,"decoders":0,"categories":0,"station":"00000000","track":"00000000","volume":"n/a","wanted":-1)";
+  char probeFields[256];
+  if(p){
+   char vol[32]="n/a";
+   if(p->loudness!=NA&&std::isfinite(std::bit_cast<float>(p->loudness)))sprintf_s(vol,"%.4g",std::bit_cast<float>(p->loudness));
+   sprintf_s(probeFields,R"(%u,"voices":%u,"decoders":%u,"categories":%u,"station":"%08x","track":"%08x","volume":"%s","wanted":%d)",
+    p->nodes,p->voices,p->decs,p->categories,p->stationId,p->track,vol,int(p->wanted));
+   probeStatus=probeFields;
+  }
+  const int length=sprintf_s(buf,R"({"version":"0.8.72","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%s,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"target":"%s","policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
+   state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,probeStatus,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
    U(panel),live.thresholds[live.selected].db,live.selected,U(testMode),bootstrap.status,targetState.data(),
    live.thresholds[0].db,live.thresholds[1].db,live.thresholds[2].db,live.thresholds[3].db,
@@ -935,7 +946,8 @@ struct Runtime {
    rec?(rec->stopping?3u:rec->ready?2u:1u):audioSaved?4u:0u,
    rec?rec->seconds.load():0u,audioError,rec?rec->dropped.load():audioDrops,rec?rec->signal.load():0u,rec?rec->savedFrames.load():audioFrames,
    U(layout.active),layout.message,U(row.custom),row.x,row.y,row.scale,row.align,row.backdrop,U(live.ui&&live.ui->display.ready()),U(chinese),U(unavailable));
-  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(buf),0);notify=now+(layout.active?50:panel?150:250);
+  host->emit_event(host->ctx,sv("leonida.bridge.status"),sv(std::string_view(buf,std::max(0,length))),0);
+  notify=now+(layout.active?50:panel?150:250);
  }
  bool toggle(bool down,bool local){
   bool edge=down&&!held&&local;held=down;return edge;
@@ -952,7 +964,30 @@ struct Runtime {
   bool old=panel,wasOwned=mouse.owns();
   bool local=pid==GetCurrentProcessId();
   controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
-  handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0);
+  vise_target_image_info_v1 image{sizeof image};
+  bool available=host->target_image(host->ctx,&image)==VISE_OK;
+  if(isStopping())return;
+  bool valid=available&&supported(image)&&(!live.initialized||live.base==image.base_address);
+  const auto previousTarget=targetState;
+  targetState=valid?"ready":available?"unsupported":"waiting";
+  if(previousTarget!=targetState&&live.initialized){
+   if(!valid){
+    std::fill_n(live.levels,4,-121);
+    if(available)live.invalidatePlayback(now);
+    else live.unavailablePlayback(now);
+   }
+   if(testMode&&live.trace.f){
+    live.trace.now=now;
+    live.trace.event(valid?"target_restored":available?"target_unsupported":"target_waiting");
+   }
+  }
+  // Sample playback before dispatching a preview from this same script tick.
+  if(bootstrap.ready()&&valid){
+   try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
+   catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
+  }
+  if(isStopping())return;
+  handleMouse(local,(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0,now);
   if(isStopping())return;
   unsigned buttons=0;
   if(mouse.route.window||mouse.owns()||wasOwned||mouse.draining){
@@ -960,19 +995,6 @@ struct Runtime {
    mouse.route.reap(foreground,GetTickCount64(),buttons);
   }
   bool capture=captureClick;captureClick=false;
-  vise_target_image_info_v1 image{sizeof image};
-  bool available=host->target_image(host->ctx,&image)==VISE_OK;
-  if(isStopping())return;
-  bool valid=available&&supported(image);
-  const auto previousTarget=targetState;
-  targetState=valid?"ready":available?"unsupported":"waiting";
-  if(previousTarget!=targetState&&live.initialized){
-   if(!valid)std::fill_n(live.levels,4,-121);
-   if(testMode&&live.trace.f){
-    live.trace.now=now;
-    live.trace.event(valid?"target_restored":available?"target_unsupported":"target_waiting");
-   }
-  }
   if(mouse.owns()||wasOwned||mouse.draining){
    mouse.blockGame(host,local,valid,wasOwned,buttons||mouse.route.releasingLowButtons());
    if(isStopping())return;
@@ -984,11 +1006,6 @@ struct Runtime {
   }
   if(testMode)audio(recordClick,local,valid);
   recordClick=false;
-  // Publish the independent catalog result even while the target is unavailable.
-  if(bootstrap.ready()&&valid){
-   try{live.tick(root,image.base_address,now,testMode);if(live.disabled)bootstrap.status=10;}
-   catch(...){bootstrap.status=10;live.disabled=true;live.trace.event("live_exception");}
-  }
   if(isStopping())return;
   process(now,capture);
   if(isStopping())return;

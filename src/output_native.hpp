@@ -41,7 +41,18 @@ class NativeOutput {
         bool seen{};
         uint64_t missing_since_us{};
         std::string text;
+        uintptr_t activeTextStorage{};
     };
+
+    struct TrackedHandle {
+        uintptr_t manager{};
+        uint32_t id{};
+        uint64_t until{};
+        std::string text;
+        uintptr_t activeTextStorage{};
+    };
+
+    static constexpr size_t max_retiring = 16;
 
 public:
     struct Snapshot {
@@ -51,9 +62,20 @@ public:
         uint32_t next_id{};
         uintptr_t own_active_record{};
         uintptr_t own_pending_record{};
+        uint32_t own_pending_count{};
         bool own_visible{};
+        bool own_text_mismatch{};
+        uintptr_t own_active_text_storage{};
+        bool story_unknown{};
+        bool preview_visible{};
+        bool preview_reused{};
+        uintptr_t preview_active_text_storage{};
         bool story_visible{};
         bool remove_queue_has_room{};
+        std::array<uint32_t, max_retiring> verified_retiring{};
+        uint32_t verified_retiring_count{};
+        std::array<uint32_t, max_retiring> reused_retiring{};
+        uint32_t reused_retiring_count{};
     };
 
 private:
@@ -61,9 +83,8 @@ private:
     bool unavailable_{};
     uintptr_t base_{};
     std::optional<Owner> own_;
-    uint32_t outgoing{};
-    uintptr_t outgoingManager{};
-    uint64_t outgoingUntil{};
+    std::optional<TrackedHandle> preview_;
+    std::vector<TrackedHandle> retiring_;
     uint64_t retryAfterMs{};
 
     void log(std::string_view message) const {
@@ -80,6 +101,21 @@ private:
     static bool read(uintptr_t address, T& value) {
         return read<bucket>(address, &value, sizeof(value));
     }
+
+    struct OriginalReader {
+        uintptr_t managerSlot, manager;
+
+        template <class T> bool operator()(uintptr_t address, T& value) const {
+            if constexpr (std::is_same_v<T, voice::B>) return read<Bucket::StringRead>(address, value);
+            else if constexpr (std::is_same_v<T, uintptr_t>)
+                return read(address, value) && (address != managerSlot || value == manager);
+            else return read(address, value);
+        }
+
+        bool operator()(uintptr_t address, char* buffer, size_t length) const {
+            return read<Bucket::StringRead>(address, buffer, length);
+        }
+    };
 
     template <typename T, size_t N> static T field(const std::array<uint8_t, N>& bytes, size_t offset) {
         T result{};
@@ -150,7 +186,39 @@ private:
         return true;
     }
 
-    bool inspect(Snapshot& state) const {
+    static bool find_pending_record(uintptr_t manager, uint32_t pending, uint32_t id, uintptr_t& record) {
+        for (uint32_t i = 0; i < pending; ++i) {
+            const uintptr_t queued = manager + 0x120 + i * row_size;
+            uint32_t queuedId{};
+            if (!read(queued, queuedId)) return false;
+            if (queuedId == id) { record = queued + 0x10; return true; }
+        }
+        return true;
+    }
+
+    enum class TrackedIdentity { ours, reused, unknown };
+
+    static bool verify_tracked(uintptr_t manager, uint32_t pending, uint32_t live, uintptr_t table,
+                               uint32_t groups, const TrackedHandle& tracked,
+                               TrackedIdentity& identity, bool& inPending, bool& inActive,
+                               uintptr_t& storage) {
+        uintptr_t activeRec{}, pendingRec{};
+        if (live && !find_own_record(table, groups, tracked.id, activeRec)) return false;
+        if (pending && !find_pending_record(manager, pending, tracked.id, pendingRec)) return false;
+        inActive = activeRec != 0;
+        inPending = pendingRec != 0;
+        const auto active = record_text(activeRec, tracked.text, &storage, tracked.activeTextStorage);
+        const auto queued = record_text(pendingRec, tracked.text);
+        if (active == TextCheck::different || queued == TextCheck::different)
+            identity = TrackedIdentity::reused;
+        else if ((activeRec || pendingRec) && (!activeRec || active == TextCheck::match) &&
+                 (!pendingRec || queued == TextCheck::match))
+            identity = TrackedIdentity::ours;
+        else identity = TrackedIdentity::unknown;
+        return true;
+    }
+
+    bool inspect(Snapshot& state, uint64_t nowMs) const {
         uintptr_t manager{};
         std::array<uint8_t, 0x118> header{};
         if (!read(base_ + manager_rva, manager) || !read(manager, header)) return false;
@@ -168,31 +236,107 @@ private:
             display_categories > max_display_categories ||
             !read(base_ + next_id_rva, state.next_id)) return false;
 
+        if (own_ && manager == own_->manager) {
+            if (state.pending && !find_pending_record(manager, state.pending, own_->id, state.own_pending_record))
+                return false;
+            if (state.live && !find_own_record(table, groups, own_->id, state.own_active_record))
+                return false;
+            const auto active = record_text(state.own_active_record, own_->text,
+                                            &state.own_active_text_storage, own_->activeTextStorage);
+            const auto pending = record_text(state.own_pending_record, own_->text);
+            if (active == TextCheck::different || pending == TextCheck::different)
+                state.own_text_mismatch = true;
+            else if (pending == TextCheck::match)
+                ++state.own_pending_count;
+            if (active != TextCheck::match) state.own_active_record = 0;
+        }
+
+        const bool previewValid = preview_ && preview_->manager == manager && nowMs < preview_->until;
+        TrackedIdentity previewIdentity = TrackedIdentity::unknown;
+        bool previewInPending = false, previewInActive = false;
+        if (previewValid) {
+            if (!verify_tracked(manager, state.pending, state.live, table, groups, *preview_,
+                                previewIdentity, previewInPending, previewInActive,
+                                state.preview_active_text_storage)) return false;
+            if (previewIdentity == TrackedIdentity::reused) state.preview_reused = true;
+            else if (previewIdentity == TrackedIdentity::ours) {
+                if (previewInPending && (!own_ || manager != own_->manager || own_->id != preview_->id || state.own_text_mismatch))
+                    ++state.own_pending_count;
+            }
+        }
+
+        auto noteReusedRetiring = [&](uint32_t id) {
+            for (uint32_t i = 0; i < state.reused_retiring_count; ++i)
+                if (state.reused_retiring[i] == id) return;
+            if (state.reused_retiring_count < max_retiring)
+                state.reused_retiring[state.reused_retiring_count++] = id;
+        };
+
+        std::array<TrackedIdentity, max_retiring> retiringIdentities{};
+        std::array<bool, max_retiring> retiringActive{};
+        const size_t retiringCount = std::min(retiring_.size(), max_retiring);
+        for (size_t i = 0; i < retiringCount; ++i) {
+            const auto& r = retiring_[i];
+            if (r.manager != manager || nowMs >= r.until) {
+                retiringIdentities[i] = TrackedIdentity::unknown;
+                continue;
+            }
+            bool inPending = false;
+            uintptr_t storage{};
+            if (!verify_tracked(manager, state.pending, state.live, table, groups, r,
+                                retiringIdentities[i], inPending, retiringActive[i], storage)) return false;
+            if (retiringIdentities[i] == TrackedIdentity::reused) {
+                noteReusedRetiring(r.id);
+            } else if (retiringIdentities[i] == TrackedIdentity::ours) {
+                state.verified_retiring[state.verified_retiring_count++] = r.id;
+                const bool dupOwn = own_ && manager == own_->manager && own_->id == r.id && !state.own_text_mismatch;
+                const bool dupPreview = previewValid && !state.preview_reused && preview_->id == r.id;
+                if (inPending && !dupOwn && !dupPreview) ++state.own_pending_count;
+            }
+        }
+
         // The renderer builds this manager's five category vectors immediately before
         // selecting native subtitles. Hash-table entries and pending count alone do not
         // mean a story line is visible, so only IDs in these vectors have priority.
         for (uint32_t category = 0; category < display_categories; ++category) {
-            const uintptr_t vector = manager + 0x08 + category * 0x10;
-            uint32_t capacity{}, count{};
-            uintptr_t ids{};
-            if (!read(vector, capacity) || !read(vector + 4, count) || !read(vector + 8, ids) ||
-                count > capacity || count > max_display_ids || (count && !ids)) return false;
+            // Use the first header's descriptors, all rechecked against the
+            // final header below before this snapshot can be published.
+            const auto offset = 0x08 + category * 0x10;
+            const auto capacity = field<uint32_t>(header, offset);
+            const auto count = field<uint32_t>(header, offset + 4);
+            const auto ids = field<uintptr_t>(header, offset + 8);
+            if (count > capacity || count > max_display_ids || (count && !ids)) return false;
             std::array<uint32_t, max_display_ids> displayed{};
             if (count && !read(ids, displayed.data(), count * sizeof(uint32_t))) return false;
             for (uint32_t i = 0; i < count; ++i) {
-                if (own_ && manager == own_->manager && displayed[i] == own_->id)
-                    state.own_visible = true;
-                else if(manager!=outgoingManager||displayed[i]!=outgoing) state.story_visible = true;
+                const uint32_t id = displayed[i];
+                if (own_ && manager == own_->manager && id == own_->id) {
+                    if (state.own_text_mismatch) state.story_visible = true;
+                    else if (state.own_active_record) state.own_visible = true;
+                    else state.story_unknown = true;
+                    continue;
+                }
+                if (previewValid && id == preview_->id) {
+                    if (previewIdentity == TrackedIdentity::ours && previewInActive) {
+                        state.preview_visible = true;
+                    } else {
+                        if (previewIdentity == TrackedIdentity::reused) state.story_visible = true;
+                        else state.story_unknown = true;
+                    }
+                    continue;
+                }
+                bool matchedRetiring = false;
+                for (size_t j = 0; j < retiringCount; ++j) {
+                    const auto& r = retiring_[j];
+                    if (r.manager != manager || nowMs >= r.until || r.id != id) continue;
+                    matchedRetiring = true;
+                    if (retiringIdentities[j] == TrackedIdentity::reused) state.story_visible = true;
+                    else if (retiringIdentities[j] != TrackedIdentity::ours || !retiringActive[j])
+                        state.story_unknown = true;
+                    break;
+                }
+                if (!matchedRetiring) state.story_visible = true;
             }
-        }
-        if (own_ && manager == own_->manager) {
-            for (uint32_t i = 0; i < state.pending; ++i) {
-                const uintptr_t queued = manager + 0x120 + i * row_size;
-                uint32_t id{};
-                if (!read(queued, id)) return false;
-                if (id == own_->id) { state.own_pending_record = queued + 0x10; break; }
-            }
-            if (state.live && !find_own_record(table, groups, own_->id, state.own_active_record)) return false;
         }
         std::array<uint8_t, 0x118> checked{};
         uint32_t checked_id{};
@@ -238,11 +382,16 @@ private:
     }
 
     void remove_ours(const Snapshot& state, uint64_t nowMs) {
+        if (nowMs < retryAfterMs) return;
         const auto nowUs = int64_t(nowMs) * 1000;
         if (!own_ || state.manager != own_->manager || !state.remove_queue_has_room ||
             (own_->last_removal && nowUs - own_->last_removal < 60000)) return;
         const auto record = state.own_active_record ? state.own_active_record : state.own_pending_record;
-        if (record_text(record, own_->text) != TextCheck::match) return;
+        uintptr_t manager{};
+        uint32_t nextId{};
+        if (!read(base_ + manager_rva, manager) || manager != state.manager ||
+            !read(base_ + next_id_rva, nextId) || nextId != state.next_id ||
+            record_text(record, own_->text, nullptr, own_->activeTextStorage) != TextCheck::match) return;
         if (game_remove(base_, state.manager, own_->id)) {
             own_->last_removal = nowUs;
             retryAfterMs = 0;
@@ -258,20 +407,25 @@ private:
 
     enum class TextCheck { unknown, match, different };
 
-    static TextCheck record_text(uintptr_t record, std::string_view expected) {
+    static TextCheck record_text(uintptr_t record, std::string_view expected,
+                                 uintptr_t* storage = nullptr, uintptr_t previousStorage = 0) {
         // The native queue stores the decoded UTF-8 in the game's own string object.
         std::array<uint8_t, 16> string{};
         std::array<char, 1000> bytes{};
         if (!record || !read<Bucket::StringRead>(record + 0x10, string)) return TextCheck::unknown;
         if (string[15] & 0x80) {
             const size_t size = string[15] & 0x7f;
-            if (size > 14) return TextCheck::unknown;
+            if (size > 14 || string[size]) return TextCheck::unknown;
+            if (previousStorage) return TextCheck::different;
             return std::string_view(reinterpret_cast<const char*>(string.data()), size) == expected
                 ? TextCheck::match : TextCheck::different;
         }
         const auto size = field<uint16_t>(string, 8);
         const auto data = field<uintptr_t>(string, 0);
-        if (!size || size >= bytes.size() || !read<Bucket::StringRead>(data, bytes.data(), size)) return TextCheck::unknown;
+        if (!size || size >= bytes.size() ||
+            !read<Bucket::StringRead>(data, bytes.data(), size + 1) || bytes[size]) return TextCheck::unknown;
+        if (previousStorage && data != previousStorage) return TextCheck::different;
+        if (storage) *storage = data;
         return std::string_view(bytes.data(), size) == expected ? TextCheck::match : TextCheck::different;
     }
 
@@ -286,16 +440,30 @@ private:
 
     std::vector<Ticket> sentPed_;
 
+    void pushRetiring(TrackedHandle entry) {
+        std::erase_if(retiring_, [&](const TrackedHandle& existing) {
+            return existing.manager == entry.manager && existing.id == entry.id;
+        });
+        retiring_.push_back(std::move(entry));
+    }
+
 public:
     explicit NativeOutput(const vise_host_api_v1* host) : host_(host) {}
 
     bool confirmed(uint64_t token) const { return contains(token)&&own_->seen&&!own_->retiring; }
     bool presenting(uint64_t token) const { return contains(token)&&!own_->retiring; }
     bool hasOwner() const { return own_.has_value(); }
+    bool hasTracked() const { return own_.has_value() || preview_.has_value() || !retiring_.empty(); }
+    bool holdingPedestrian(const std::vector<Ticket>& held,const std::vector<Ticket>& next) const {
+        return own_ && !own_->retiring && own_->seen && std::any_of(held.begin(), held.end(), [&](const Ticket& p) {
+            return p.barLane==BarLane::native && contains(p.line.token) &&
+                std::any_of(next.begin(),next.end(),[&](const Ticket& q){return q.line.token==p.line.token;});
+        });
+    }
     void clearPedestrians() { sentPed_.clear(); }
 
-    bool ready(const Events& events) {
-        if(unavailable_||events.now()<retryAfterMs)return false;
+    bool bound(const Events& events) {
+        if(unavailable_)return false;
         const bool first=!base_;
         if(!bind()){
             if(unavailable_)events.emit("signature_error");
@@ -305,33 +473,63 @@ public:
         return true;
     }
 
+    bool ready(const Events& events) {
+        if(events.now()<retryAfterMs)return false;
+        return bound(events);
+    }
+
     bool snapshot(Snapshot& state,const Events& events) {
-        if(events.now()>outgoingUntil)outgoingManager=0;
-        if(inspect(state))return true;
-        if(!lastError||events.now()-lastError>=1000){
+        const auto nowMs=events.now();
+        if(preview_&&nowMs>=preview_->until)preview_.reset();
+        std::erase_if(retiring_,[&](const TrackedHandle& r){return nowMs>=r.until;});
+        if(inspect(state,nowMs)){
+            if(preview_&&(preview_->manager!=state.manager||state.preview_reused)){
+                preview_.reset();
+            }else if(preview_&&state.preview_visible){
+                preview_->activeTextStorage=state.preview_active_text_storage;
+            }
+            std::erase_if(retiring_,[&](const TrackedHandle& r){
+                if(r.manager!=state.manager)return true;
+                for(uint32_t i=0;i<state.reused_retiring_count;++i)
+                    if(state.reused_retiring[i]==r.id)return true;
+                return false;
+            });
+            return true;
+        }
+        if(!lastError||nowMs-lastError>=1000){
             events.emit("unstable_manager");
-            lastError=events.now();
+            lastError=nowMs;
         }
         return false;
     }
 
     bool resetForManager(uintptr_t manager,const Events& events) {
+        if(preview_&&preview_->manager!=manager)preview_.reset();
+        std::erase_if(retiring_,[&](const TrackedHandle& r){return r.manager!=manager;});
         if(!own_||manager==own_->manager)return false;
         record(events,"reset");
         own_.reset();
+        submitted.clear();
+        sentPed_.clear();
         return true;
     }
 
-    // Return false when a reused presentation ID requires a full output reset.
+    // Return false when a reused presentation ID invalidates our active row.
     template<class Confirm>
     bool observe(const Snapshot& s,const Events& events,Confirm confirm) {
-        if(own_&&!own_->seen&&s.own_visible&&s.own_active_record){
-            auto check=record_text(s.own_active_record,own_->text);
-            if(check==TextCheck::match){
+        if(own_&&s.own_text_mismatch){
+            record(events,"text_mismatch");
+            own_.reset();
+            submitted.clear();
+            sentPed_.clear();
+            return false;
+        }
+        if(own_&&s.own_visible){
+            own_->activeTextStorage=s.own_active_text_storage;
+            if(!own_->seen){
                 record(events,"visible");own_->seen=true;
                 if(!own_->retiring)confirm(sentPed_);
             }
-            if(check==TextCheck::different){record(events,"text_mismatch");own_.reset();return false;}
         }
         // Native requests can be cancelled or rejected without ever entering
         // a display vector. A queued ID must not retire an active line.
@@ -340,27 +538,34 @@ public:
         return true;
     }
 
-    void readOriginals(Originals& originals) const {
+    void readOriginals(Originals& originals, const Snapshot& state) const {
         std::unordered_set<uint32_t> ours;
-        if(own_)ours.insert(own_->id);
-        voice::inspect(base_,[]<class T>(uint64_t a,T& v){
-            // In inspect(), single-byte reads are the heap string payload.
-            if constexpr(std::is_same_v<T,voice::B>)return read<Bucket::StringRead>(a,v);
-            else return read(a,v);
-        },ours,&originals);
+        if(own_&&state.own_visible)ours.insert(own_->id);
+        if(preview_&&state.preview_visible)ours.insert(preview_->id);
+        ours.insert(state.verified_retiring.begin(),state.verified_retiring.begin()+state.verified_retiring_count);
+        voice::inspect(base_,OriginalReader{base_+manager_rva,state.manager},ours,&originals);
     }
 
     bool preview(const char* text,int32_t duration,const Events& events){
         Snapshot state;
-        if(hasOwner()||!ready(events)||!snapshot(state,events)||state.story_visible||
-           state.pending||!state.remove_queue_has_room)return false;
+        if(hasOwner()||!ready(events)||!snapshot(state,events)||state.story_visible||state.story_unknown||
+           state.pending||!state.remove_queue_has_room||
+           (preview_&&retiring_.size()>=max_retiring))return false;
         uint32_t next{},queued{},id{};
         uintptr_t manager{};
         if(!read(base_+next_id_rva,next)||next!=state.next_id||
            !read(base_+manager_rva,manager)||manager!=state.manager||
            !read(manager+0x114,queued)||queued)return false;
         id=next;
-        if(!game_add(base_,manager,text,duration,id))return false;
+        const auto nowMs=events.now();
+        if(!game_add(base_,manager,text,duration,id)){
+            retryAfterMs=nowMs+retryDelayMs;
+            return false;
+        }
+        if(preview_&&preview_->manager==manager&&nowMs<preview_->until)
+            pushRetiring(*preview_);
+        preview_=TrackedHandle{manager,id,nowMs+uint64_t(duration),text};
+        retryAfterMs=0;
         events.emit("panel_subtitle_preview",{},id,duration);
         return true;
     }
@@ -388,20 +593,22 @@ public:
                     [](auto& a,auto& b){return a.token==b.token;});
             bool present=s.own_active_record||s.own_pending_record;
             if(present)o.missing_since_us=0;
+            const bool yieldBroadcast=(native||s.story_unknown)&&
+                std::any_of(submitted.begin(),submitted.end(),[](const auto& c){return c.kind>=2;});
             if(present&&!o.retiring&&now<o.end_us&&
-               (same||(holdingPedestrians&&duration&&duration<30)))return;
+               (same||(holdingPedestrians&&!yieldBroadcast&&duration&&duration<30)))return;
             if(!present&&same&&!o.retiring&&o.seen&&now<o.end_us){
                 if(!o.missing_since_us)o.missing_since_us=uint64_t(now);
-                // A confirmed line remains valid through a native-table gap.
-                // Held pedestrian copies also prove that its original deadline
-                // is still active, so do not retire or re-add it here.
-                if(holdingPedestrians||uint64_t(now)-o.missing_since_us<150000)return;
+                // A confirmed line remains valid through a short native-table gap.
+                // Beyond 150 ms, treat it as genuinely evicted so native recovery
+                // or story yield can proceed instead of wedging until expiry.
+                if(uint64_t(now)-o.missing_since_us<150000)return;
             }
             if(present){
                 if(!o.retiring){
                     for(const auto& old:submitted){
                         bool kept=std::any_of(nextLines.begin(),nextLines.end(),[&](auto& x){return x.token==old.token;});
-                        if(!kept)events.emit(native&&old.kind<2?"end_native":
+                        if(!kept)events.emit(native?"end_native":
                             now>=o.end_us?"end_timer":"end_selection",old,o.id);
                     }
                 }
@@ -409,13 +616,14 @@ public:
                 if(s.own_pending_record)return;
                 remove_ours(s,nowMs);
                 if(unavailable_){record(events,"remove_fault");return;}
-                if(nowMs<retryAfterMs||!o.last_removal||nextLines.empty()||s.pending)return;
+                if(nowMs<retryAfterMs||!o.last_removal||nextLines.empty()||s.pending||
+                   s.story_unknown||retiring_.size()>=max_retiring)return;
                 // Removal and replacement go to separate native queues in this
-                // callback. Ignore only the exact outgoing ID during the swap.
-                outgoing=o.id;outgoingManager=o.manager;outgoingUntil=events.now()+250;
+                // callback. Track every retiring ID with its manager, text and TTL.
+                pushRetiring({o.manager,o.id,nowMs+250,o.text,o.activeTextStorage});
                 record(events,"replaced");
             }else{
-                if(same&&!o.retiring&&!holdingPedestrians){
+                if(same&&!o.retiring){
                     if(!o.missing_since_us)o.missing_since_us=uint64_t(now);
                     // The native manager can expose a consistent snapshot in
                     // which our record is absent for one tick while the queue
@@ -426,17 +634,35 @@ public:
                         // If the game evicts a background row, do not fight it.
                         // Retry on the current position after the story ends.
                         for(auto p:options)if(contains(p->line.token))p->resume=true;
-                        own_.reset();return;
+                        own_.reset();submitted.clear();sentPed_.clear();return;
                     }
-                    for(auto p:options)if(contains(p->line.token))p->done=true;
+                    if(holdingPedestrians||std::all_of(nextLines.begin(),nextLines.end(),
+                                                       [](const auto& c){return c.kind>=2;})){
+                        record(events,"retired");
+                        own_.reset();submitted.clear();sentPed_.clear();
+                        if(native)return;
+                    }else{
+                        for(auto p:options)if(contains(p->line.token))p->done=true;
+                        record(events,o.seen?"retired":"not_confirmed");
+                        own_.reset();submitted.clear();sentPed_.clear();return;
+                    }
+                }else{
+                    // Removal can temporarily hide a row before the renderer
+                    // releases it. Keep its identity even at tracker capacity.
+                    const auto until=uint64_t(o.last_removal/1000)+250;
+                    if(o.last_removal&&nowMs<until){
+                        if(retiring_.size()>=max_retiring)return;
+                        pushRetiring({o.manager,o.id,until,o.text,o.activeTextStorage});
+                    }
                     record(events,o.seen?"retired":"not_confirmed");
-                    own_.reset();return;
                 }
-                record(events,o.seen?"retired":"not_confirmed");
             }
-            own_.reset();
+            own_.reset();submitted.clear();sentPed_.clear();
         }
-        if(nextLines.empty()||s.pending||!s.remove_queue_has_room||duration<30)return;
+        // A held ticket preserves timing, but only a visible owned row
+        // permits replacing that row while the story is already displayed.
+        if(nowMs<retryAfterMs||s.story_unknown||(native&&!s.own_visible)||nextLines.empty()||s.pending||
+           !s.remove_queue_has_room||duration<30)return;
         uint32_t next{},queued{},id{};
         uintptr_t manager{};
         if(!read(base_+next_id_rva,next)||next!=s.next_id||

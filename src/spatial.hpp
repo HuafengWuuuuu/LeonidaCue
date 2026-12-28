@@ -306,10 +306,15 @@ template<class Reader> struct Snapshot {
     bool playing(const Member& m,U j,const Identity& id)const{
         Speech check{};Pool nodes{};
         U packed=U(id.bank)|(U(id.ord)<<16);
-        return m.link.node==j&&entity(m.id)==m.ped&&same(m.ped+0x9c,m.component)&&
+        if(!(m.link.node==j&&entity(m.id)==m.ped&&same(m.ped+0x9c,m.component)&&
             speech(m.component,check)&&check==m.link&&packed==check.bankOrd&&
-            rd(base+0x9af29f8,nodes)&&j<nodes.count&&nodes.base+P(j)*nodes.stride==id.node&&
-            same(id.node+0x68,packed)&&same(id.node+0x60,id.decoder)&&same(id.node+0x70,id.clip);
+            rd(base+0x9af29f8,nodes)&&j<nodes.count&&nodes.base+P(j)*nodes.stride==id.node))return false;
+        const auto node=voice::pageFields<0x18>(id.node+0x60,rd);
+        U bankOrd{};
+        P decoder{},clip{};
+        return node.template get<8>(bankOrd)&&bankOrd==packed&&
+            node.template get<0>(decoder)&&decoder==id.decoder&&
+            node.template get<16>(clip)&&clip==id.clip;
     }
     P independent(const std::vector<Member>& nearby,U j,const Identity& id)const{
         const Member* only=nullptr;

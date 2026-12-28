@@ -1,4 +1,5 @@
 #include "lifecycle_gate.hpp"
+#include "cue.hpp"
 #include <cassert>
 #include <cstdio>
 #include <latch>
@@ -201,9 +202,31 @@ static void concurrentCycles(){
     std::puts("PASS four writers, two readers, and 200 concurrent cycles with coherent cells");
 }
 
+static void emptyTraceEvent(){
+    struct Tap final : cue::EventTap {
+        unsigned calls{};
+        void push(const char* name,const cue::Choice& choice,cue::U handle,cue::P value,cue::P sample) override{
+            assert(std::strcmp(name,"ready")==0&&choice.token==0&&choice.kind==0);
+            assert(choice.id.empty()&&choice.text.empty()&&choice.original.empty());
+            assert(handle==0&&value==0&&sample==0);
+            ++calls;
+        }
+    } tap;
+    cue::Trace trace;
+    trace.event("ready");
+    trace.tap=&tap;
+    trace.event("ready");
+    assert(tap.calls==1);
+    trace.tap=nullptr;
+    trace.event("ready");
+    assert(tap.calls==1);
+    std::puts("PASS empty trace event with and without an event tap");
+}
+
 int main(){
     contextCallbacks();
     reentrantDrain();
     decoupledCycles();
     concurrentCycles();
+    emptyTraceEvent();
 }

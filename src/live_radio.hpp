@@ -7,6 +7,8 @@ using live_pool::read;
 using live_pool::Bucket;
 struct Radio {
     U station{},track{},control=NA,ms=NA,duration{};
+    bool trackKnown=true;
+    P object{},asset{};
 };
 inline bool receiverActive(float value){
     // Aggregate receiver activity is a zero check only, never source dB.
@@ -96,7 +98,7 @@ struct StationTable {
         x.queried=true;
         if constexpr(Diagnose)++stats.first;
         Block<0x640> st;
-        P check{},asset{};U station{};H id{};
+        P check{},asset{};U station{},currentStation{};H id{};
         bool inactive{};
         if(!read<Bucket::RadioTable>(x.object,st)||st.at<H>(8)!=ctrl||
            (inactive=!receiverActive(st.at<float>(0x638)))||
@@ -104,7 +106,7 @@ struct StationTable {
             return finish({},&Stats::native0,Diagnose&&inactive?&Stats::inactive:&Stats::invalid);
         Radio r{station,one(0x82c12348be8ef532ull,{station}),ctrl};
         auto native=&Stats::native1;
-        if(r.track==NA)r.track=0;
+        if(r.track==NA){r.track=0;r.trackKnown=false;}
         if(r.track){
             float t=std::bit_cast<float>(one(0x9f04fc8ddb7dc4caull,{station}));
             float d=std::bit_cast<float>(one(0xbd161dcea2827a85ull,{station}));
@@ -112,8 +114,10 @@ struct StationTable {
             if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
         }
         if(!read<Bucket::RadioTable>(base+0xab5cdf8,check)||check!=manager||!read<Bucket::RadioTable>(x.address,check)||check!=x.object||
-           !read<Bucket::RadioTable>(x.object+8,id)||id!=ctrl||!read<Bucket::RadioTable>(x.object+0x360,check)||check!=asset)
+           !read<Bucket::RadioTable>(x.object+8,id)||id!=ctrl||!read<Bucket::RadioTable>(x.object+0x360,check)||check!=asset||
+           !read<Bucket::RadioTable>(asset+8,currentStation)||currentStation!=station)
             return finish({},native,&Stats::invalid);
+        r.object=x.object;r.asset=asset;
         return finish(x.data=r,native);
     }
 };
@@ -135,6 +139,7 @@ inline bool stem(P banks,P node,P now,const Block<0x200>& n,auto& readMeta,Frame
        !readMeta(refs.at<P>(16)+4,word)||!readMeta(bank,resource)||resource!=id.resource)return false;
     auto end=voice::pageFields<16>(node+0x68,readMeta);
     if(!end.template get<8>(clip)||clip!=id.clip||!end.template get<0>(index)||index!=n.at<U>(0x68))return false;
+    f.total=n.at<P>(0x40);
     id.stream=word&0x1fffffff;
     f.enabled=f.source=true;f.ms=now;return true;
 }

@@ -3,6 +3,7 @@
 #include "brief.hpp"
 #include "dialogue.hpp"
 #include "host.hpp"
+#include "playback_gate.hpp"
 #include <initializer_list>
 
 namespace lc {
@@ -14,6 +15,9 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     bool overheadActive{};
     unsigned overheadMode{};
     Meters meters{};
+    PlaybackGate playback;
+    P lastGameScan{},lastActiveScan{};
+    bool sourcesSuspended{};
     P mixInactiveAt{};
     live_radio::StationTable radio;
     std::filesystem::path levelsPath;
@@ -103,7 +107,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     };
     template<Bucket bucket=Bucket::Other>
     static bool read(P addr,auto& v){return live_pool::read<bucket>(addr,v);}
-    static Handle query(P hash,std::initializer_list<P> args={},U count=1){
+    static std::optional<Handle> queryResult(P hash,std::initializer_list<P> args={},U count=1){
         vise_native_ctx_v1 c{sizeof c,U(args.size())};
         std::copy(args.begin(),args.end(),c.args);
         const auto* api=liveHost();
@@ -111,10 +115,94 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             StageTimer timer(NativeQuery);
             return api->invoke_native(api->ctx,hash,&c);
         }();
-        if(status!=VISE_OK||c.return_count<count)return {count==1?P(NA):0,0};
-        return {c.returns[0],c.returns[1]};
+        if(status!=VISE_OK||c.return_count<count)return {};
+        return Handle{c.returns[0],c.returns[1]};
+    }
+    static Handle query(P hash,std::initializer_list<P> args={},U count=1){
+        return queryResult(hash,args,count).value_or(Handle{count==1?P(NA):0,0});
     }
     static U one(P hash,std::initializer_list<P> args={}){return U(query(hash,args).a);}
+    bool previewPaused()const{return !playback.advancing();}
+    bool previewPaused(P now){
+        if(now==lastScan)return previewPaused();
+        const auto state=samplePlayback();
+        if(state==PlaybackGate::State::boundary)invalidatePlayback(now);
+        if(state==PlaybackGate::State::suspended)unavailablePlayback(now);
+        return state!=PlaybackGate::State::advancing;
+    }
+
+    PlaybackGate::State samplePlayback(){
+        using enum PlaybackGate::State;
+        const auto unavailable=[&]{playback.unavailable();return suspended;};
+        const auto invalid=[&]{playback.reset();return boundary;};
+        const auto loading=queryResult(0x6f9a64f38e2b40a7ull);
+        if(!loading||U(loading->a)>1)return unavailable();
+        if(U(loading->a))return invalid();
+        const auto ped=queryResult(0x6471f11ff69d8a77ull,{},2);
+        if(!ped)return unavailable();
+        if(!ped->a)return invalid();
+        const auto exists=queryResult(0xd1f0e9882bd42914ull,{ped->a,ped->b});
+        if(!exists||U(exists->a)>1)return unavailable();
+        if(!U(exists->a))return invalid();
+        const bool replaced=playback.player().a&&playback.player()!=*ped;
+        if(replaced)playback.reset();
+        const auto frame=queryResult(0x030eff3e882056a7ull);
+        const auto timer=queryResult(0x582c0998b0981713ull);
+        if(!frame||!timer)return replaced?boundary:unavailable();
+        const auto state=playback.update(*ped,U(frame->a),U(timer->a));
+        return replaced?boundary:state;
+    }
+
+    void invalidatePlayback(P now){
+        playback.reset();
+        trace.now=now;
+        suspendSources(true);
+    }
+    void unavailablePlayback(P now){
+        playback.unavailable();
+        trace.now=now;
+        suspendSources(false);
+    }
+
+    void suspendSources(bool discard){
+        if(!discard&&sourcesSuspended)return;
+        sourcesSuspended=true;
+        if(discard)lastGameScan=lastActiveScan=0;
+        focus={};leaders={NA,NA};pedVote={};roster={};
+        listenerAt=nextRange=lastOverheadRefresh=0;
+        overheadTracker.clear();overheadActive=false;overheadMode=0;
+        std::fill_n(levels,4,-121);
+        for(auto it=states.begin();it!=states.end();){
+            auto& [index,s]=*it;
+            pedpos::watch(index,0);
+            if(discard||!s.match||s.last!=lastActiveScan||s.silentRun||
+               (!s.resumePending&&s.advanced!=s.last&&s.monitor!=s.last)){
+                it=states.erase(it);
+                continue;
+            }
+            const auto location=s.ticket.observation.location();
+            const U speaker=s.resumePending?s.resumeSpeaker:
+                location&&s.ticket.observation.generation()==sessionGeneration?location->entityHandle():NA;
+            const bool notified=ui&&ui->notified(s.ticket.line.token);
+            Source saved{};
+            saved.match=s.match;saved.prev=s.prev;saved.last=s.last;
+            saved.clock=s.clock;saved.station=s.station;saved.control=s.control;
+            saved.routeChannel=s.routeChannel;saved.resumeSpeaker=speaker;
+            saved.resumePending=true;saved.resumeGameAt=s.resumePending?s.resumeGameAt:lastGameScan;
+            saved.resumeHud=s.resumeHud||
+                (ui&&s.ticket.line.token&&ui->display.visible(s.ticket.line.token));
+            saved.cueStyle=s.cueStyle;saved.cueTrackEnd=s.cueTrackEnd;
+            saved.ticket.line=std::move(s.ticket.line);
+            saved.ticket.done=s.ticket.done;
+            saved.ticket.deadline=s.ticket.deadline;
+            saved.ticket.noticeSent=notified||s.ticket.noticeSent;
+            s=std::move(saved);
+            ++it;
+        }
+        if(!ui)return;
+        ui->setPaused(true);
+        ui->clearPed(trace);
+    }
 
     Radio resolveStation(U ctrl){
         if(trace.f||trace.tap)return radio.resolveStation<true>(base,failures,ctrl,one);
@@ -129,13 +217,63 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         StageTimer timer(Selection);
         LiveSelection::applyLevels(options,bool(player.a),previousScan,groupLogs,overheadEnabled);
     }
-    void observe(U j,const Frame& f,bool layered,U control,Radio r,std::vector<Ticket*>& options){
+    void observe(U j,const Frame& f,bool layered,U control,Radio r,std::vector<Ticket*>& options,U routeChannel=NA){
         auto& s=states[j];auto& old=s.prev;
+        // The renderer can expire a HUD row while script callbacks are absent.
+        // Keep an acknowledgment with this ticket before that can happen.
+        if(ui&&!s.resumeHud&&s.ticket.line.token&&s.ticket.deadline&&
+           f.ms<s.ticket.deadline&&ui->display.visible(s.ticket.line.token))
+            s.resumeHud=true;
         auto previous=s.clock;
-        auto entry=s.last&&f.id==old.id&&f.channels==old.channels?s.match:catalog.lookup(live_radio::key(f,layered));
+        bool resuming=s.resumePending;
+        bool sameAsset=s.last&&f.id==old.id&&f.channels==old.channels;
+        if(resuming&&sameAsset)sameAsset=s.match&&s.match->key==live_radio::key(f,layered);
+        auto entry=sameAsset?s.match:lookup(f,layered);
         if(entry&&entry->kind>=2&&!r.station)r=resolveStation(control);
+        bool resumeMoving=false;
+        if(resuming){
+            const bool sameRadio=entry&&entry->kind>=2&&r.station&&r.station==previous.station&&
+                r.control==previous.control&&r.trackKnown&&previous.trackKnown&&r.track==previous.track&&
+                r.object==previous.object&&r.asset==previous.asset&&
+                (r.ms==NA)==(previous.ms==NA);
+            const bool routeMatches=s.control==control&&s.routeChannel==routeChannel;
+            if(sameAsset&&(!routeMatches||(entry->kind>=2&&!sameRadio)))
+                entry=lookup(f,layered);
+            const bool sameInstance=sameAsset&&routeMatches&&(entry->kind<2||sameRadio);
+            const bool clocked=sameRadio&&live_radio::usesStationClock(layered,*entry,r);
+            const P interval=playback.elapsed()-s.resumeGameAt;
+            const bool stationary=sameInstance&&old.sample==f.sample&&old.total==f.total&&
+                old.head==f.head&&(!clocked||previous.ms==r.ms);
+            if(stationary&&interval<=600){s.last=f.ms;return;}
+            if(sameInstance&&interval&&f.sample>old.sample&&interval<=150){
+                if(layered){
+                    const P delta=f.sample-old.sample;
+                    resumeMoving=f.total>=old.total&&f.total-old.total==delta&&
+                        delta<=1024+interval*f.id.rate*f.channels*2/1000&&
+                        (!clocked||(r.ms>previous.ms&&r.ms-previous.ms<=interval+40));
+                }else{
+                    Frame proof=f;
+                    proof.ms=old.ms+std::min<P>(100,interval);
+                    resumeMoving=!strcmp(classify(&old,proof),"read");
+                }
+                if(resumeMoving&&entry->kind==1){
+                    const overhead_probe::Target target{s.ticket.line,s.resumeSpeaker,j,f.id};
+                    const auto reader=[](P address,auto& value){return read<Bucket::Spatial>(address,value);};
+                    resumeMoving=s.resumeSpeaker!=NA&&overhead_probe::entityPosition(
+                        base,s.resumeSpeaker,reader,&target).binding==overhead_probe::Binding::Current;
+                }
+            }
+            if(!resumeMoving){
+                s={};s.last=f.ms;s.prev=f;s.match=entry;s.clock=r;
+                s.station=r.station;s.control=control;s.routeChannel=routeChannel;
+                return;
+            }
+            s.resumePending=false;
+            s.identified=true;
+        }
         bool reset=!s.last||f.id!=old.id||f.channels!=old.channels||f.sample<old.sample||
             f.ms-s.last>150||s.control!=control;
+        if(resumeMoving)reset=false;
         if(layered&&s.continuousCue(f,r,control,entry)&&ui&&ui->confirmed(s.ticket.line.token)&&
            ui->display.presenting(s.ticket.line.token)&&s.advanced==s.last&&s.last==previousScan&&
            leaders[entry->kind-2]==j&&s.revision==thresholds[entry->kind].revision){
@@ -171,9 +309,10 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             s.match=entry;s.control=control;
         }
         s.clock=r;
+        s.routeChannel=routeChannel;
         auto e=s.match;
         bool moving=!reset&&f.sample>old.sample;
-        if(moving&&!layered)moving=!strcmp(classify(&old,f),"read");
+        if(moving&&!layered&&!resumeMoving)moving=!strcmp(classify(&old,f),"read");
         U oldSample=old.sample;P oldTime=old.ms;
         old=f;s.last=f.ms;
         s.overheadDetached=false;
@@ -227,25 +366,58 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             s.identified=true;
         }
         cue::Choice c;
-        const auto* style=ui&&ui->display.custom(e->kind)?&ui->display.anchors[e->kind]:nullptr;
-        const U trackEnd=live_radio::usesStationClock(layered,*e,r)?r.duration:0;
-        if(!catalog.resolve(*e,pos,c,style&&style->bilingual,style&&style->rolling,trackEnd))return;
-        if(e->kind>=2){c.station=r.station;c.track=e->track;}
         auto& t=s.ticket;
+        const auto* style=ui&&ui->display.custom(e->kind)?&ui->display.anchors[e->kind]:nullptr;
+        const U cueStyle=(style&&style->bilingual?1u:0u)|(style&&style->rolling?2u:0u);
+        const U trackEnd=live_radio::usesStationClock(layered,*e,r)?r.duration:0;
+        if(resumeMoving&&t.line.token&&s.cueStyle==cueStyle&&s.cueTrackEnd==trackEnd&&
+           catalog.current(*e,t.line,pos)){
+            c=t.line;c.position=pos;
+        }else if(!resolveCue(*e,pos,c,cueStyle,trackEnd))return;
+        s.cueStyle=cueStyle;s.cueTrackEnd=trackEnd;
+        if(e->kind>=2){c.station=r.station;c.track=e->track;}
         // During a short decoder stall the station clock can cross a lyric
         // boundary. Only an already presented line may survive that gap.
         if(e->kind==3&&!moving&&(!t.line.token||t.line.cue!=c.cue||
            (ui&&!ui->presenting(t.line.token))))return;
         if(!t.line.token||t.line.cue!=c.cue){
             t={};c.token=++serial;trace.event("candidate",c);++lines;
-        }else c.token=t.line.token;
+            s.resumeHud=false;
+        }else{
+            c.token=t.line.token;
+            if(resumeMoving){
+                t.resumedCue=true;
+                s.resumeBinding=(P(1)<<63)|++meterSerial;
+                // Requalify an already painted HUD cue at its verified
+                // audio position. Queued or notified requests keep expiry.
+                if(s.resumeHud&&style&&!t.done&&!t.noticeSent)t.deadline=0;
+                if(t.deadline&&t.deadline<=f.ms)t.done=true;
+                s.resumeHud=false;
+            }
+        }
         // An advancing decoder renews the short HUD lease. A stopped
         // decoder, station change or missing source cannot renew it.
-        if(moving&&bool(c.rollingUntil)!=bool(t.line.rollingUntil)){
+        const bool renewRolling=!t.resumedCue||(!resumeMoving&&!t.done);
+        if(moving&&renewRolling&&bool(c.rollingUntil)!=bool(t.line.rollingUntil)){
             t.deadline=0;t.done=false;
-        }else if(moving&&c.rollingUntil&&t.deadline<f.ms+250)t.deadline=0;
+        }else if(moving&&renewRolling&&c.rollingUntil&&t.deadline<f.ms+250)t.deadline=0;
         t.observation={f.ms,c.token,sessionGeneration,t.observation.location()};
         t.line=std::move(c);options.push_back(&t);
+    }
+#ifdef LC_TEST
+    U resumeLookups{},resumeResolves{};
+#endif
+    const cue::Entry* lookup(const Frame& f,bool layered){
+#ifdef LC_TEST
+        ++resumeLookups;
+#endif
+        return catalog.lookup(live_radio::key(f,layered));
+    }
+    bool resolveCue(const cue::Entry& entry,U pos,cue::Choice& c,U style,U trackEnd){
+#ifdef LC_TEST
+        ++resumeResolves;
+#endif
+        return catalog.resolve(entry,pos,c,style&1,style&2,trackEnd);
     }
     // Bridge an inconclusive read for an existing line only. This cannot create
     // a candidate, extend a deadline, or overrule pause, seek, reuse or stop.
@@ -330,7 +502,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         trace.event("hud_read_gap",t.line);
     }
     template<class MixProbe=Mix>
-    void scan(std::vector<Ticket*>& options){
+    bool scan(std::vector<Ticket*>& options){
         // A scan without consumers makes earlier diagnostic samples stale.
         if(!trace.f&&!trace.tap)mixInactiveAt=trace.now;
         live_pool::PoolSnapshot snapshot;
@@ -338,7 +510,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         if(!snapshot.load(base)){
             ++failures;
             for(auto& [index,s]:states)recoverReadMiss(s,options);
-            return;
+            return false;
         }
         MixProbe mix;bool sampled=false;live_pool::NodeWindow nodes;
         const auto& [pool,bits,types,banks]=snapshot;
@@ -391,8 +563,17 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 }
                 continue;
             }
+            if(layered){
+                const auto prior=states.find(j);
+                if(prior!=states.end()&&prior->second.resumePending){
+                    Block<0x78> current;
+                    if(!reader(node+0x40,current)||current.at<P>(0)!=f.total||
+                       current.at<P>(0x20)!=f.id.decoder||current.at<U>(0x28)!=n.at<U>(0x68)||
+                       current.at<P>(0x30)!=f.id.clip||current.at<U>(0x6c)!=f.sample)continue;
+                }
+            }
             auto before=options.size();
-            ++reads;observe(j,f,layered,ctrl,{},options);
+            ++reads;observe(j,f,layered,ctrl,{},options,link.channel);
             if(options.size()!=before&&options.back()->line.kind==0&&(trace.f||trace.tap)){
                 auto& state=states[j];
                 auto& line=options.back()->line;
@@ -411,6 +592,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 }
             }
         }
+        return true;
     }
     P nextRange{},nextGroupId{};
     // Same handle lookup used by the game's speech-context native (1.0.2.1).
@@ -486,7 +668,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         for(auto& [j,s]:states){
             bool watch=s.ticket.line.kind==1&&s.ticket.line.token&&!s.ticket.done&&
                 std::find(options.begin(),options.end(),&s.ticket)!=options.end();
-            pedpos::watch(j,watch?s.ticket.line.token:0);
+            pedpos::watch(j,watch?s.observationToken():0);
             npc|=due(s);
             if(!s.match||s.match->kind<2||s.match->kind>3)continue;
             bool visibleOption=std::find(options.begin(),options.end(),&s.ticket)!=options.end();
@@ -693,7 +875,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     void tick(const fs::path& root,P image,P now,bool diagnostics=false){
         if(disabled)return;
         if(now-lastScan<20){
-            if(initialized&&overheadActive&&ui&&ui->display.overheadAvailable()&&base==image&&
+            if(initialized&&!playback.holding()&&overheadActive&&ui&&ui->display.overheadAvailable()&&base==image&&
                overheadTracker.hasVisible()&&now>=lastOverheadRefresh+4){
                 if(const auto* api=liveHost())refreshOverhead(now,*api);
             }
@@ -742,28 +924,48 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             ui->display.drainHud(trace);
             if(trace.f)brief.poll(base,now,[](P p,auto& v){return read(p,v);},trace);
         }
-        Handle subject{};
         std::vector<Ticket*> options;
-        if(one(0x6f9a64f38e2b40a7ull)==0&&one(0xe140157f368c1995ull)!=1){
-            auto player=query(0x6471f11ff69d8a77ull,{},2);
-            if(player.a&&one(0xd1f0e9882bd42914ull,{player.a,player.b})==1){
-                subject=player;
-                StageTimer timer(ScanRetain);
-                radio.stations();scan(options);retainProgram(options);
+        const auto state=samplePlayback();
+        using enum PlaybackGate::State;
+        if(state==repeated||state==waiting){
+            reportTick(began,now,diagnostics,profilingEnabled);
+            return;
+        }
+        if(state!=advancing){
+            suspendSources(state==boundary);
+            {
+                StageTimer timer(UiTick);
+                ui->tick(options,trace,/*lyricsResolved=*/true);
             }
+            reportTick(began,now,diagnostics,profilingEnabled);
+            return;
+        }
+        const Handle subject=playback.player();
+        // A callback gap may contain no script work at all. Only retain
+        // candidates when game time also shows a short interval across it.
+        if(lastActiveScan&&now-lastActiveScan>150&&playback.elapsed()-lastGameScan<=100&&!sourcesSuspended){
+            suspendSources(false);
+            ui->tick(options,trace,/*lyricsResolved=*/true);
+        }
+        sourcesSuspended=false;
+        ui->setPaused(false);
+        bool sampledPool;
+        {
+            StageTimer timer(ScanRetain);
+            radio.stations();sampledPool=scan(options);retainProgram(options);
+        }
+        if(sampledPool){
+            lastGameScan=playback.elapsed();
+            lastActiveScan=now;
         }
         {
             StageTimer timer(Selection);
             for(auto it=states.begin();it!=states.end();)
-                if(now-it->second.last>600){
+                if(now-it->second.last>600||
+                   (sampledPool&&it->second.resumePending&&it->second.last!=now)){
                     pedpos::watch(it->first,0);
                     it=states.erase(it);
                 }else ++it;
-            if(!subject.a){
-                ui->clearPed(trace);
-                focus={};leaders={NA,NA};
-                for(auto& [j,s]:states)s.run=0;
-            }
         }
         const auto& npcStyle=ui->display.anchors[1];
         const bool overheadEnabled=subject.a&&npcStyle.overhead&&liveHost()&&ui->display.overheadAvailable();
@@ -793,6 +995,9 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             StageTimer timer(UiTick);
             ui->tick(options,trace,/*lyricsResolved=*/true);
         }
+        reportTick(began,now,diagnostics,profilingEnabled);
+    }
+    void reportTick(P began,P now,bool diagnostics,bool profilingEnabled){
         P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
         if(now-summary>=5000){
             if(pedpos::faults)trace.event("ped_position_fault",{},0,pedpos::faults.load());

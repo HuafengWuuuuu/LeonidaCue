@@ -60,11 +60,70 @@ struct FakeUI {
         for(const auto& layer:display.overheadLayers)if(layer.id==id)return &layer;
         return nullptr;
     }
+    static const caption::Layer& barLayer(const CaptionDisplay& display,unsigned lane){
+        return display.layers[lane];
+    }
 };
 static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
+}
+static void testBarSnapshot(const vise_host_api_v1& host,caption::CanvasApi api){
+    CaptionDisplay display;
+    display.anchors[2].mode(2);
+    display.smoothMotion=false;
+    struct DrawContext {
+        CaptionDisplay& display;
+        caption::CaptionRow* replacement{};
+    } context{display};
+    api.ctx=&context;
+    api.draw=[](void* ctx,uint32_t,float,float,float,float,float,float,float,float){
+        auto& state=*static_cast<DrawContext*>(ctx);
+        if(auto* row=std::exchange(state.replacement,nullptr)){
+            state.display.publish({*row},CaptionDisplay::clockMs());
+        }
+        return 1;
+    };
+    assert(display.connect(&host,api));
+    const auto now=CaptionDisplay::clockMs(),until=now+10000;
+    constexpr uint64_t token=802;
+    caption::CaptionRow original{token,until,2,"台🎵: 沿着海岸\nAlong the coast",8,0x82f1e7};
+    auto replacement=original;
+    replacement.text="台🎵: 下一站\nComing up next";
+    auto line=[&]() -> const caption::Line& {
+        return FakeUI::barLayer(display,2).cached.at(0);
+    };
+    display.publish({original},now);
+    context.replacement=&replacement;
+    drawFrame();
+    assert(!context.replacement&&display.visible(token)&&line().text==L"台🎵: 沿着海岸\nAlong the coast");
+    assert(line().prefix==4&&line().rgb==original.rgb);
+    drawFrame();
+    assert(display.visible(token)&&line().text==L"台🎵: 下一站\nComing up next");
+    const auto pixels=uploaded;
+    int before=uploads;
+    replacement.observation={now+1,token,3};
+    display.publish({replacement},now+1);
+    drawFrame();
+    assert(uploads==before&&uploaded==pixels);
+    drawFrame(1280,720);
+    assert(uploads==before+1&&display.visible(token)&&line().prefix==4&&uploaded!=pixels);
+
+    // A cached failed conversion must not hide valid text from a later publication.
+    auto invalid=replacement;
+    invalid.text="\xff";
+    display.publish({invalid},now+2);
+    drawFrame();drawFrame();
+    assert(!display.visible(token));
+    display.publish({replacement},now+3);
+    drawFrame();
+    assert(display.visible(token)&&line().text==L"台🎵: 下一站\nComing up next");
+    display.clear();
+    drawFrame();
+    assert(!display.visible(token));
+    assert(display.disconnect(&host));
+    std::cout<<"PASS bar snapshot survives publication during draw, preserves UTF-16 styling, and refreshes text and viewport\n";
 }
 static void testOverheadPublication(const vise_host_api_v1& host,const caption::CanvasApi& api){
     CaptionDisplay display;
@@ -1564,6 +1623,7 @@ int main(){
         std::cout<<"PASS HUD timing, independent row alpha, natural seat motion, immediate clear and motion off\n";
     }
     testOverheadPublication(host,api);
+    testBarSnapshot(host,api);
     {
         NativeDialogue::Ticket t;
         cue::Choice generic;generic.text="~HC_0x142600a0~警务语音:~s~ 收到。";
@@ -2711,6 +2771,7 @@ int main(){
         press(NativePreview,0,.5f,true);
         press(NativePreview);
         assert(clicks.modes.size()==size_t(mode+1)&&clicks.modes.back()==U(mode));
+        assert(r.panelModel("ready").note==L"当前无法预览，请稍后重试");
     }
     r.setTap(nullptr);
     press(Cancel);
@@ -2912,6 +2973,63 @@ int main(){
     const auto lateUser=hudUser;
     assert(!reenterDraw&&d.disconnect(&host)&&!hudCallback&&created==destroyed);
     lateHud(lateUser,nullptr);
+    {
+        CaptionDisplay display;
+        struct ClearOnDraw {
+            CaptionDisplay& display;
+            decltype(api.draw) draw;
+            bool armed=true;
+            unsigned calls{};
+        } context{display,api.draw};
+        auto clearingApi=api;
+        clearingApi.ctx=&context;
+        clearingApi.draw=[](void* ctx,uint32_t id,float x,float y,float w,float h,float red,float green,float blue,float alpha){
+            auto& state=*static_cast<ClearOnDraw*>(ctx);
+            ++state.calls;
+            if(std::exchange(state.armed,false))state.display.clear();
+            return state.draw(nullptr,id,x,y,w,h,red,green,blue,alpha);
+        };
+        assert(display.connect(&host,clearingApi));
+        display.anchors[0].mode(2);
+        const auto traceDirectory=dir/L"bar-clear-during-draw";
+        constexpr uint64_t now=1000;
+        cue::Trace trace;
+        trace.open(traceDirectory,now);
+        assert(trace.f&&!trace.tap);
+        trace.event("bar_clear_fixture");
+        display.drainHud(trace);
+        vise_draw_api_v1 draw{};
+        draw.size=sizeof draw;draw.viewport_width=1920;draw.viewport_height=1080;
+        display.publish({{601,now+5000,0,"旧字幕"}},now);
+        FakeUI::render(display,draw,now+20);
+        assert(!context.armed&&context.calls>0&&!display.presentingBar(601)&&display.visible(601));
+        const auto paintedCalls=context.calls;
+        FakeUI::render(display,draw,now+40);
+        assert(context.calls==paintedCalls&&!display.visible(601));
+        display.publish({{602,now+5000,0,"新字幕"}},now+40);
+        assert(display.presentingBar(602)&&!display.visible(602));
+        FakeUI::render(display,draw,now+60);
+        assert(context.calls>paintedCalls&&!display.visible(601)&&display.visible(602));
+        display.drainHud(trace);
+        trace.close();
+        assert(!trace.dropped());
+        const auto file=std::filesystem::directory_iterator(traceDirectory)->path();
+        std::ifstream events(file);
+        std::vector<std::string> rows;
+        for(std::string row;std::getline(events,row);)rows.push_back(row);
+        const std::vector<std::string> expected{
+            "ms\tevent\ttoken\tkind\tasset\tcue\tpos\tstart\tend\tstation\ttrack\thandle\tvalue",
+            "0\tbar_clear_fixture\t0\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t0",
+            "0\thud_show\t601\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t20",
+            "0\thud_hide\t601\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t40",
+            "0\thud_show\t602\t0\t\t0\t0\t0\t0\t00000000\t00000000\t0\t60",
+        };
+        assert(rows==expected);
+        events.close();
+        assert(std::filesystem::remove(file)&&std::filesystem::remove(traceDirectory));
+        assert(display.disconnect(&host)&&!hudCallback&&created==destroyed);
+        std::cout<<"PASS in-flight bar clear, next-frame withdrawal and file-only ticket diagnostics\n";
+    }
     {
         auto countGdi=[] {return GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);};
         const DWORD baseline=countGdi();

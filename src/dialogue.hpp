@@ -5,7 +5,7 @@
 #include "output_notification.hpp"
 
 // Script tick owns the game-facing state. Coordinate all channels only after
-// the common checks, including waits for unrelated pending native requests.
+// the shared timing and priority rules and the individual channel gates.
 class NativeDialogue {
 public:
     using Ticket = dialogue::Ticket;
@@ -38,6 +38,7 @@ private:
     // Keep preview IDs distinct from live tickets and exactly representable in Luau.
     uint64_t previewToken=1ull<<52;
     uint64_t previewSent{};
+    bool paused_{};
 
     bool holding(uint64_t token)const{
         return std::any_of(heldPed.begin(),heldPed.end(),[&](auto& p){return p.line.token==token;});
@@ -63,13 +64,19 @@ private:
 public:
     explicit NativeDialogue(const vise_host_api_v1* host):host_(host),native_(host),notifications_(host){}
 
-    bool previewNative(unsigned kind,cue::Trace& trace){
+    void setPaused(bool paused){
+        paused_=paused;
+        if(paused_)previewNotice.reset();
+    }
+
+    bool previewNative(unsigned kind,cue::Trace& trace,bool available=true){
         if(kind>=display.anchors.size()||display.anchors[kind].custom)return false;
-        const auto now=CaptionDisplay::clockMs();
+        const auto now=trace.now?trace.now:CaptionDisplay::clockMs();
         const auto notification=display.anchors[kind].notification;
         Choice sample;
         sample.kind=kind;
         trace.event("panel_preview_request",sample,notification?1u:0u);
+        if(paused_||!available)return false;
         static constexpr const char* examples[]={
             "字幕预览：调度中心，收到。","字幕预览：今晚去海边吗？",
             "字幕预览：接下来是天气预报。","字幕预览：沿着海岸一路向南。"
@@ -78,11 +85,12 @@ public:
         if(!host_||!host_->emit_event)return false;
         sample.token=++previewToken;
         sample.text=examples[kind];
-        previewNotice=dialogue::NotificationRow{std::move(sample),previewToken,now+3000};
+        previewNotice=dialogue::NotificationRow{.line=std::move(sample),.key=previewToken,.until=now+3000,.preview=true};
         return true;
     }
 
     void clearPed(cue::Trace& trace){clearOutputs(dialogue::Events(trace));}
+    bool notified(uint64_t token)const{return token&&notifications_.presenting(token);}
     bool confirmed(uint64_t token) const {return native_.confirmed(token)||custom_.confirmed(token);}
     bool confirmedHead(const HeadTicket& head)const{
         return head.confirmed||display.headVisible(head.ticket.line.token);
@@ -107,21 +115,25 @@ public:
                                                     [](const auto& slot){return slot.visible;}):0;
         const size_t barLimit=routing?routing->barLimit():pedLimit;
         if(overheadOnly)heldPed.clear();
-        if(!native_.ready(events)){
-            clearHeads();return;
-        }
-        if(!native_.hasOwner()&&options.empty()&&heldPed.empty()&&headTickets_.empty()&&!custom_.hasPedestrians()&&
-           notifications_.empty()&&!previewNotice&&!custom_.hasRows()){
+        const bool nativeBound=native_.bound(events);
+        if(nativeBound&&!native_.hasTracked()&&options.empty()&&heldPed.empty()&&headTickets_.empty()&&
+           !custom_.hasPedestrians()&&notifications_.empty()&&!previewNotice&&!custom_.hasRows()){
             custom_.publishIdle(events.now());return;
         }
-        dialogue::NativeOutput::Snapshot s;
-        if(!native_.snapshot(s,events))return;
-        if(labelManager!=s.manager){
-            if(!headTickets_.empty())clearHeads();
-            labels={};labelManager=s.manager;
+        dialogue::NativeOutput::Snapshot s{};
+        const bool snapshotOk=nativeBound&&native_.snapshot(s,events);
+        const bool storyUnknown=!snapshotOk||s.story_unknown;
+        const uintptr_t activeManager=snapshotOk?s.manager:(heldManager?heldManager:labelManager);
+        if(snapshotOk){
+            if(labelManager!=s.manager){
+                labels={};labelManager=s.manager;
+            }
+            if(native_.resetForManager(s.manager,events)){
+                std::erase_if(heldPed,[&](const Ticket& p){
+                    return p.barLane==dialogue::BarLane::native;
+                });
+            }
         }
-        if(heldManager&&heldManager!=s.manager)clearOutputs(events);
-        if(native_.resetForManager(s.manager,events))clearOutputs(events);
         // Head slots have their own current binding. A bar lease from an
         // earlier frame cannot reappear after that binding is hidden or lost.
         const auto expiredOrRouted=[&](const Ticket& p){
@@ -132,26 +144,39 @@ public:
             if(heldPed.size()>barLimit)heldPed.resize(barLimit);
         }
         auto confirmBar=[&](const Ticket& p){
-            if(!blocksBar(p.line.token))confirmPed(events.now(),p,s.manager,barLimit);
+            if(!blocksBar(p.line.token))confirmPed(events.now(),p,activeManager,barLimit);
         };
-        custom_.observe(s.manager,confirmBar);
+        custom_.observe(activeManager,confirmBar);
         std::erase_if(heldPed,expiredOrRouted);
-        if(!native_.observe(s,events,[&](const std::vector<Ticket>& pedestrians){
-            for(const auto& p:pedestrians)confirmBar(p);
-        })){
-            clearOutputs(events);return;
+        if(snapshotOk){
+            if(!native_.observe(s,events,[&](const std::vector<Ticket>& pedestrians){
+                for(const auto& p:pedestrians)confirmBar(p);
+            })){
+                // A reused ID invalidates only the native lane. A pending
+                // record with that ID need not be visible as a story line.
+                std::erase_if(heldPed,[&](const Ticket& p){
+                    return p.barLane==dialogue::BarLane::native;
+                });
+            }
         }
-        const bool native=s.story_visible;
-        if(events.logging()&&native!=storyObserved_){
+        const unsigned hudLanes=custom_.available();
+        const auto barLane=[&](unsigned kind) {
+            if(custom_.uses(kind,hudLanes))return dialogue::BarLane::custom;
+            if(display.notification(kind))return dialogue::BarLane::notification;
+            return dialogue::BarLane::native;
+        };
+        std::erase_if(heldPed,[&](const Ticket& p){return p.barLane!=barLane(1);});
+        const bool native=snapshotOk&&s.story_visible;
+        if(snapshotOk&&events.logging()&&native!=storyObserved_){
             storyObserved_=native;
             events.emit("brief_story_visible",{},0,native);
         }
-        const bool queuedOther=s.pending>unsigned(s.own_pending_record!=0);
+        const bool queuedOther=snapshotOk&&s.pending>s.own_pending_count;
         dialogue::Originals originals;
         if(native&&(custom_.hasRows()||!heldPed.empty()||!headTickets_.empty()||!notifications_.empty()||std::any_of(options.begin(),options.end(),[](auto p){
             return !p->done&&p->line.kind>=2;
         }))){
-            native_.readOriginals(originals);
+            native_.readOriginals(originals,s);
         }
         // A confirmed line owns its row until its original deadline. A newer
         // playback sample may shorten it, but can never restart its duration.
@@ -200,7 +225,6 @@ public:
         size_t bytes=0;
         std::vector<CaptionDisplay::Row> overlay;
         std::vector<caption::OverheadRow> overhead;
-        const unsigned hudLanes=custom_.available();
         auto customKind=[&](unsigned kind){
             return custom_.uses(kind,hudLanes);
         };
@@ -222,11 +246,20 @@ public:
             if(slot&&keep&&native&&originals.contains(c.plain)){
                 events.emit("native_same_text",c);p->done=true;continue;
             }
+            bool custom=customKind(c.kind);
+            bool notification=display.notification(c.kind);
+            bool nativeChannel=!slot&&!custom&&!notification;
             auto admit=[&](Ticket& ticket){return dialogue::eligible(ticket,keep,display.enabled(c.kind),native,queuedOther,
+                nativeChannel,storyUnknown&&!native,
                 originals,nextLines,events,
-                [&]{return presenting(c.token);},
-                [&]{return customKind(c.kind)&&display.anchors[c.kind].rolling;},
-                [&]{return !slot&&display.notification(c.kind);},
+                [&]{
+                    if(slot)return head!=headTickets_.end()&&display.headVisible(c.token);
+                    if(custom)return display.presentingBar(c.token);
+                    if(notification)return notifications_.presenting(c.token);
+                    return native_.presenting(c.token);
+                },
+                [&]{return custom&&display.anchors[c.kind].rolling;},
+                [&]{return !slot&&notification;},
                 [&]{return notifications_.presenting(c.token);},
                 [&](uint64_t until){return notifications_.continues(c,until,events.now());});};
             const auto end=[&]{
@@ -249,8 +282,6 @@ public:
                     p->waiting=true;titleSkip("title_skip_npc_limit");continue;
                 }
             }
-            bool custom=customKind(c.kind);
-            bool notification=display.notification(c.kind);
             auto line=c;
             labels.label(*p,line,events.now(),*end);
             p->applyRoute(line);
@@ -282,9 +313,12 @@ public:
             nextLines.push_back(std::move(line));
             // Never extend the original expiry when a different speaker joins.
             p->deadline=*end;
-            if(c.kind==1)nextPed.push_back(*p);
+            if(c.kind==1){
+                auto& ped=nextPed.emplace_back(*p);
+                ped.barLane=barLane(1);
+            }
             if(custom){
-                custom_.stage(overlay,nextLines.back(),*p,events);
+                custom_.stage(overlay,nextLines.back(),c.kind==1?nextPed.back():*p,events);
                 continue;
             }
             if(notification){
@@ -296,7 +330,7 @@ public:
             duration=std::min(duration?duration:UINT32_MAX,uint32_t(p->deadline-events.now()));
         }
         // Split only after the common priority, timing, party and duplicate checks.
-        custom_.setManager(s.manager);
+        custom_.setManager(activeManager);
         // Retire only the affected notifications. A failed event keeps the
         // previous snapshot active: defer that token until the next retry.
         if(previewNotice){
@@ -304,7 +338,7 @@ public:
             const auto key=previewNotice->key;
             // Retain the toast's identity in the shared snapshot until it expires.
             // An unsuccessful dispatch is consumed just like a successful click.
-            if(now>=previewNotice->until||(previewSent==key&&!notifications_.presenting(key)))
+            if(paused_||now>=previewNotice->until||(previewSent==key&&!notifications_.presenting(key)))
                 previewNotice.reset();
             else{
                 previewSent=key;
@@ -333,12 +367,14 @@ public:
             // if their source vanishes. Dispatch alone does not prove visibility.
             std::erase_if(nextPed,[&](const auto& p){return !notifications_.presenting(p.line.token);});
             const auto now=events.now();
-            for(const auto& p:nextPed)confirmPed(now,p,s.manager,barLimit);
+            for(const auto& p:nextPed)confirmPed(now,p,activeManager,barLimit);
             nextPed.clear();
         }
+        if(!snapshotOk)return;
         std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
         std::erase_if(nextLines,[&](auto& c){return display.notification(c.kind)||notifications_.presenting(c.token);});
-        if(custom_.hasPedestrians())nextPed.clear();
-        native_.publish(s,std::move(nextLines),std::move(nextPed),options,bytes,duration,!heldPed.empty(),events);
+        std::erase_if(nextPed,[](const auto& p){return p.barLane!=dialogue::BarLane::native;});
+        const bool holdingNativePed=native_.holdingPedestrian(heldPed,nextPed);
+        native_.publish(s,std::move(nextLines),std::move(nextPed),options,bytes,duration,holdingNativePed,events);
     }
 };

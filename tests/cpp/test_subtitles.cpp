@@ -156,7 +156,452 @@ static void traceWriter(){
     std::cout<<"PASS Trace FIFO, TSV parity, drain, re-open, nonblocking overload, sync modes and write failure\n";
 }
 struct FakeUI {
+    using Ticket=NativeDialogue::Ticket;
     static void lyrics(B* mem);
+    static void expireHud(CaptionDisplay& display,P now){
+        assert(display.pending.size()==1&&display.pending.front().until<=now);
+        display.updatePainted({}, {}, now, false, 0);
+    }
+    struct NativeFixture {
+        B* image=static_cast<B*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
+        alignas(16) B manager[0x1000]{}, replacement[0x1000]{}, table[0x710]{};
+        std::array<U,16> ids{};
+        P base()const{return P(image);}
+        static void put(B* p,auto value){std::memcpy(p,&value,sizeof value);}
+        NativeFixture(){
+            assert(image);
+            for(auto rva:{dialogue::NativeOutput::manager_rva,dialogue::NativeOutput::next_id_rva})
+                assert(VirtualAlloc(image+rva,8,MEM_COMMIT,PAGE_READWRITE));
+            use(manager);
+            next(123);
+        }
+        ~NativeFixture(){assert(VirtualFree(image,0,MEM_RELEASE));}
+        void use(B* m){
+            put(image+dialogue::NativeOutput::manager_rva,P(m));
+            put(m+0x68,20u);
+        }
+        void next(U id){put(image+dialogue::NativeOutput::next_id_rva,id);}
+        void show(std::initializer_list<std::pair<U,const std::string*>> rows,B* m=nullptr){
+            if(!m)m=manager;
+            put(m+4,1u);put(m+8,U(ids.size()));put(m+12,U(rows.size()));put(m+16,P(ids.data()));
+            put(m+0x58,1u);put(m+0x60,P(table));
+            std::memset(table,0xff,16);
+            U index=0,records=0;
+            for(const auto& [id,text]:rows){
+                ids[index++]=id;
+                if(!text)continue;
+                U h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;
+                auto* entry=table+16+records*0x70;
+                table[records++]=h&127;
+                put(entry,id);put(entry+32,P(text->data()));
+                put(entry+40,H(text->size()));put(entry+42,H(text->size()+1));
+                entry[47]=0;
+            }
+            put(m+0x5c,records);
+        }
+    };
+    static Ticket makeTicket(U kind,P token,const char* text){
+        Ticket t{};
+        t.line.kind=kind;t.line.token=token;t.line.cue=U(token);
+        t.line.id=t.line.text=t.line.plain=text;t.line.end=1000;
+        return t;
+    }
+    static void bindHud(NativeDialogue& ui,const NativeFixture& fixture){
+        ui.native_.base_=fixture.base();
+    }
+    static void nativeStoryReads(){
+        NativeFixture fixture;
+        dialogue::NativeOutput output(nullptr);
+        output.base_=fixture.base();
+        const std::string text(96,'s');
+        fixture.show({{900,&text}});
+        auto* pages=static_cast<B*>(VirtualAlloc(nullptr,8192,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        assert(pages);
+        dialogue::NativeOutput::Snapshot snapshot;
+        assert(output.inspect(snapshot,0)&&snapshot.story_visible&&!snapshot.story_unknown);
+        dialogue::Originals lines;
+        for(size_t offset : {3999u,4050u}){
+            std::memcpy(pages+offset,text.c_str(),text.size()+1);
+            NativeFixture::put(fixture.table+0x30,P(pages+offset));
+            output.readOriginals(lines,snapshot);
+            assert(lines==dialogue::Originals{text});
+        }
+        DWORD previous{};
+        assert(VirtualProtect(pages+4096,4096,PAGE_NOACCESS,&previous));
+        output.readOriginals(lines,snapshot);
+        assert(lines.empty()&&snapshot.story_visible);
+        pages[4052]=0; // An early terminator still rejects an invalid declared length.
+        output.readOriginals(lines,snapshot);
+        assert(lines.empty());
+        std::memcpy(pages+3999,text.c_str(),text.size()+1);
+        NativeFixture::put(fixture.table+0x30,P(pages+3999));
+        output.readOriginals(lines,snapshot);
+        assert(lines==dialogue::Originals{text});
+        fixture.use(fixture.replacement);
+        output.readOriginals(lines,snapshot);
+        assert(lines.empty());
+        assert(VirtualFree(pages,0,MEM_RELEASE));
+
+        // Change a display vector after the first full header read.
+        fixture.use(fixture.manager);
+        static B* descriptor{};
+        static unsigned ticks{};
+        descriptor=fixture.manager+16;
+        ticks=0;
+        lc::live_pool::ReadProfile profile;
+        {
+            lc::live_pool::ReadScope scope(&profile);
+            lc::live_pool::testProfileClock=+[]()->P{
+                if(++ticks==5)NativeFixture::put(descriptor,P(0));
+                return ticks;
+            };
+            snapshot={};
+            const bool valid=output.inspect(snapshot,0);
+            lc::live_pool::testProfileClock=nullptr;
+            assert(!valid&&ticks>=5);
+        }
+        std::cout<<"PASS native story text across page boundaries and display header recheck\n";
+    }
+    static void nativePreviewIdentity(){
+        NativeFixture fixture;
+        std::vector<std::string> packets;
+        vise_host_api_v1 api{};
+        api.ctx=&packets;
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
+            return VISE_OK;
+        };
+        NativeDialogue ui(&api);
+        ui.native_.base_=fixture.base();
+        cue::Trace trace;trace.now=86'400'000;
+        auto state=[&]{
+            dialogue::NativeOutput::Snapshot snapshot{};
+            assert(ui.native_.snapshot(snapshot,dialogue::Events(trace)));
+            return snapshot;
+        };
+        ui.setPaused(true);assert(!ui.previewNative(0,trace));
+        ui.setPaused(false);
+        ui.native_.testAdd_=[](uintptr_t,void*,uint8_t)->U{
+            RaiseException(0xe04c0001,0,0,nullptr);return 0;
+        };
+        assert(!ui.previewNative(0,trace)&&!ui.native_.hasTracked());
+        ui.native_.testAdd_=nullptr;
+        trace.now+=249;assert(!ui.previewNative(0,trace));
+        ++trace.now;assert(ui.previewNative(0,trace));
+        const std::string first=ui.native_.preview_->text;
+        fixture.show({{123,&first}});
+        assert(state().preview_visible&&!state().story_visible);
+        fixture.next(124);++trace.now;assert(ui.previewNative(1,trace));
+        const std::string second=ui.native_.preview_->text;
+        fixture.show({{123,&first},{124,&second}});
+        assert(state().preview_visible&&!state().story_visible);
+        fixture.next(125);++trace.now;assert(ui.previewNative(2,trace));
+        const std::string third=ui.native_.preview_->text, story="real story";
+        fixture.show({{123,&first},{124,&second},{125,&third}});
+        assert(state().preview_visible&&!state().story_visible);
+        const std::string reused=third; // New storage, same handle and bytes.
+        fixture.show({{123,&story},{124,&second},{125,&reused}});
+        auto reusedState=state();
+        assert(reusedState.story_visible&&!reusedState.preview_visible&&!ui.previewNative(0,trace));
+        fixture.show({{124,&second}});
+        trace.now+=3000;assert(state().story_visible&&!ui.native_.hasTracked());
+        fixture.show({});fixture.next(124);
+        assert(ui.previewNative(1,trace));
+        fixture.use(fixture.replacement);
+        fixture.show({{124,&second}},fixture.replacement);
+        assert(state().story_visible&&!ui.native_.hasTracked());
+
+        ui.display.anchors[0].mode(1);
+        std::vector<Ticket*> empty;
+        assert(ui.previewNative(0,trace));
+        ui.setPaused(true);ui.tick(empty,trace);
+        assert(packets.empty()&&!ui.previewNative(0,trace));
+        ui.setPaused(false);assert(ui.previewNative(0,trace));
+        trace.now+=3000;ui.tick(empty,trace);assert(packets.empty());
+        assert(ui.previewNative(0,trace));ui.tick(empty,trace);assert(packets.size()==1);
+        trace.now+=3000;ui.tick(empty,trace);assert(packets.size()==2&&packets.back()=="{\"items\":[]}");
+        std::cout<<"PASS M4 preview pause, expiry, retry, identity reuse and manager change\n";
+    }
+
+    static void nativeBroadcastYield(U kind){
+        NativeFixture fixture;
+        NativeDialogue ui(nullptr);
+        ui.native_.base_=fixture.base();
+        auto current=makeTicket(kind,501,"broadcast cue");
+        auto replacement=makeTicket(kind,502,"replacement track");
+        const std::string text=current.line.text, replacementText=replacement.line.text, story="real story";
+        std::vector<Ticket*> options{&current};
+        cue::Trace trace;
+        constexpr P start=86'400'000;
+        auto tick=[&](U elapsed){
+            trace.now=start+elapsed;current.line.position=elapsed;ui.tick(options,trace);
+        };
+        tick(0);assert(ui.native_.presenting(501));
+        fixture.show({{123,&text}});
+        tick(20);assert(ui.native_.confirmed(501));
+        fixture.show({{123,&text},{900,&story}});
+        tick(100);assert(!ui.native_.presenting(501)&&!current.done&&ui.native_.own_->retiring);
+        fixture.show({{900,&story}});
+        options={&replacement};fixture.next(124);
+        tick(200);assert(!ui.native_.hasOwner()&&!replacement.done);
+        fixture.show({});replacement.line.position=380;
+        tick(300);assert(ui.native_.presenting(502)&&!ui.native_.presenting(501));
+        assert(ui.native_.own_->end_us==int64_t(start+920)*1000);
+        fixture.show({{124,&replacementText}});
+        tick(320);assert(ui.native_.confirmed(502));
+        fixture.show({{124,&story}});
+        tick(340);assert(!ui.native_.hasOwner()&&!replacement.done);
+        fixture.show({{900,&story}});replacement.line.position=1000;
+        tick(940);assert(!ui.native_.hasOwner());
+        fixture.show({});tick(960);assert(replacement.done&&!ui.native_.hasOwner());
+
+        auto duplicate=makeTicket(kind,503,"real story");
+        ui.display.anchors[kind].mode(2);
+        fixture.show({{900,&story}});
+        options={&duplicate};tick(970);
+        assert(duplicate.done&&!ui.display.presenting(503));
+        std::cout<<"PASS M4 broadcast yield, current position, replacement, reuse, expiry and duplicate kind "<<kind<<'\n';
+    }
+
+    static void nativeLaneTransitions(){
+        NativeFixture fixture;
+        NativeDialogue ui(nullptr);
+        ui.native_.base_=fixture.base();
+        auto ped=makeTicket(1,501,"pedestrian");
+        auto program=makeTicket(2,502,"programme");
+        auto newcomer=makeTicket(0,503,"dispatch");
+        std::vector<Ticket*> options{&ped,&program};
+        cue::Trace trace;
+        auto tick=[&](U elapsed,const overhead::Routing* routing=nullptr){
+            trace.now=1000+elapsed;ped.line.position=program.line.position=elapsed;ui.tick(options,trace,false,routing);
+        };
+        ui.display.anchors[1].mode(2);
+        ui.display.anchors[2].mode(2);
+        tick(0);tick(20);
+        assert(ui.heldPed.size()==1&&ui.heldPed.front().barLane==dialogue::BarLane::custom);
+        NativeFixture::put(fixture.image+dialogue::NativeOutput::manager_rva,P(0));
+        options.push_back(&newcomer);tick(40);
+        assert(ui.display.presenting(501)&&ui.display.presenting(502)&&!ui.presenting(503));
+        fixture.use(fixture.manager);
+        ui.display.anchors[0].mode(2);
+        NativeFixture::put(fixture.manager+0x114,1u);
+        overhead::Routing routing;
+        routing.slots[0]={501,1,1060,501,1,0.5f,0.5f,500,true};
+        tick(60,&routing);
+        assert(ui.display.headVisible(501)&&!ui.display.presentingBar(501)&&ui.display.presenting(503));
+        NativeFixture::put(fixture.manager+0x114,0u);
+        ui.display.anchors[1].mode(0);
+        tick(80);assert(ui.native_.presenting(501)&&ui.headTickets_.empty());
+        const std::string pedText=ped.line.text;
+        fixture.show({{123,&pedText}});
+        tick(100);assert(ui.native_.confirmed(501));
+        fixture.show({});fixture.next(124);
+        tick(120);tick(269);assert(ui.native_.own_->id==123);
+        tick(270);assert(ui.native_.own_->id==124&&ui.native_.presenting(501));
+        ui.display.categories[1]=false;
+        tick(290);assert(!ui.native_.presenting(501)&&ui.display.presenting(502));
+        std::cout<<"PASS M4 isolated channel failure, custom-to-head-to-native and native eviction recovery\n";
+    }
+    static void nativeStoryEviction(bool expires){
+        NativeFixture fixture;
+        NativeDialogue ui(nullptr);
+        ui.native_.base_=fixture.base();
+        auto ped=makeTicket(1,501,"pedestrian");
+        auto programme=makeTicket(2,502,"programme");
+        ui.display.anchors[2].mode(2);
+        std::vector<Ticket*> options{&ped,&programme};
+        const std::string text=ped.line.text, story="different story";
+        static unsigned adds, removes;
+        adds=removes=0;
+        ui.native_.testAdd_=[](uintptr_t,void*,uint8_t)->U{return 122+ ++adds;};
+        ui.native_.testRemove_=[](uintptr_t,U,U){++removes;};
+        cue::Trace trace;
+        auto tick=[&](U elapsed){
+            trace.now=1000+elapsed;
+            ped.line.position=programme.line.position=elapsed;
+            ui.tick(options,trace);
+        };
+        tick(0);
+        fixture.show({{123,&text}});
+        tick(20);assert(ui.native_.confirmed(501)&&ped.deadline==2000);
+        fixture.show({{900,&story}});
+        fixture.next(124);
+        tick(40);tick(189);assert(ui.native_.confirmed(501)&&adds==1);
+        tick(190);assert(!ui.native_.hasOwner()&&adds==1);
+        for(U elapsed:{210u,230u,300u}){
+            tick(elapsed);
+            if(adds!=1)std::cerr<<"M4 story eviction: unexpected Add at "<<elapsed<<" ms\n";
+            assert(adds==1&&removes==0&&ui.display.presenting(502));
+        }
+        if(expires)tick(1000);
+        fixture.show({});
+        tick(expires?1020:320);
+        if(expires)assert(adds==1&&!ui.native_.hasOwner());
+        else {
+            assert(adds==2&&ui.native_.presenting(501));
+            assert(ui.native_.own_->end_us==2000000);
+        }
+        assert(removes==0);
+        std::cout<<"PASS M4 story eviction, repeated story frames and "<<(expires?"expiry":"bounded recovery")<<'\n';
+    }
+    static void retiringCapacity(){
+        NativeFixture fixture;
+        NativeDialogue ui(nullptr);
+        ui.native_.base_=fixture.base();
+        std::array<Ticket,18> rows;
+        std::array<std::string,18> texts;
+        static unsigned adds,removes;
+        adds=removes=0;
+        ui.native_.testAdd_=[](uintptr_t,void*,uint8_t)->U{return 122+ ++adds;};
+        ui.native_.testRemove_=[](uintptr_t,U id,U){++removes;assert(id==122+removes);};
+        std::vector<Ticket*> options;
+        cue::Trace trace;
+        for(U i=0;i<rows.size();++i){
+            texts[i]="dispatch "+std::to_string(i);
+            rows[i]=makeTicket(0,501+i,texts[i].c_str());
+        }
+        auto tick=[&](U time,U index){
+            trace.now=time;
+            options={&rows[index]};
+            ui.tick(options,trace);
+        };
+        tick(1000,0);
+        for(U i=0;i<16;++i){
+            fixture.show({{123+i,&texts[i]}});
+            fixture.next(124+i);
+            tick(1001+i,i+1);
+        }
+        assert(adds==17&&removes==16&&ui.native_.retiring_.size()==16);
+        fixture.show({{139,&texts[16]}});
+        fixture.next(140);
+        tick(1017,17);
+        assert(removes==17&&adds==17&&ui.native_.own_->retiring);
+        fixture.show({});
+        tick(1018,17);
+        assert(adds==17&&ui.native_.own_&&ui.native_.own_->id==139);
+        tick(1251,17);
+        assert(adds==18&&removes==17&&ui.native_.own_->id==140);
+        fixture.show({{139,&texts[16]},{140,&texts[17]}});
+        dialogue::NativeOutput::Snapshot state{};
+        assert(ui.native_.snapshot(state,dialogue::Events(trace)));
+        assert(state.own_visible&&!state.story_visible&&!state.story_unknown);
+        std::cout<<"PASS M4 saturated retirement, removal, one-frame absence and tracked replacement\n";
+    }
+    static void broadcastPreviewCancellation(){
+        NativeFixture fixture;
+        std::vector<std::string> packets;
+        vise_host_api_v1 api{};
+        api.ctx=&packets;
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
+            return VISE_OK;
+        };
+        NativeDialogue ui(&api);
+        ui.native_.base_=fixture.base();
+        cue::Trace trace;
+        trace.now=1000;
+        std::vector<Ticket*> empty;
+        for(U kind:{2u,3u}){
+            ui.display.anchors[kind].mode(1);
+            assert(ui.previewNative(kind,trace));
+            ui.tick(empty,trace);
+            const auto token=ui.previewSent;
+            assert(ui.notifications_.presenting(token));
+            ui.setPaused(true);
+            ++trace.now;ui.tick(empty,trace);
+            assert(!ui.notifications_.presenting(token)&&packets.back()=="{\"items\":[]}");
+            ui.setPaused(false);
+            const auto count=packets.size();
+            ++trace.now;ui.tick(empty,trace);
+            assert(packets.size()==count);
+            assert(ui.previewNative(kind,trace));
+            ui.tick(empty,trace);
+            const auto expiryToken=ui.previewSent;
+            trace.now+=2999;ui.tick(empty,trace);
+            assert(ui.notifications_.presenting(expiryToken));
+            ++trace.now;ui.tick(empty,trace);
+            assert(!ui.notifications_.presenting(expiryToken)&&packets.back()=="{\"items\":[]}");
+        }
+        std::cout<<"PASS M4 programme and lyrics preview pause cancellation and exact expiry\n";
+    }
+    static void resumedNotification(){
+        NativeFixture fixture;
+        std::vector<std::string> packets;
+        vise_host_api_v1 api{};
+        api.ctx=&packets;
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
+            return VISE_OK;
+        };
+        NativeDialogue ui(&api);
+        ui.native_.base_=fixture.base();
+        ui.display.anchors[2].mode(1);
+        cue::Trace trace;
+        trace.now=1000;
+        auto ticket=makeTicket(2,301,"programme");
+        std::vector<Ticket*> options{&ticket};
+        ui.tick(options,trace);
+        assert(ui.notified(301)&&ticket.noticeSent&&packets.size()==1);
+        ui.setPaused(true);
+        ui.clearPed(trace);
+        assert(!ui.notified(301)&&packets.size()==2&&packets.back()=="{\"items\":[]}");
+        ui.setPaused(false);
+        ticket.resumedCue=true;
+        trace.now+=100;ticket.line.position+=50;
+        ui.tick(options,trace);
+        assert(!ui.notified(301)&&packets.size()==2);
+        auto expired=makeTicket(2,302,"expired request");
+        expired.deadline=trace.now-1;
+        expired.resumedCue=true;
+        options={&expired};
+        ui.tick(options,trace);
+        assert(!ui.notified(302)&&packets.size()==2);
+        auto current=makeTicket(2,303,"new cue");
+        options={&current};
+        ui.tick(options,trace);
+        assert(ui.notified(303)&&packets.size()==3);
+        std::cout<<"PASS resume does not resend a toast or an expired request and admits the new cue\n";
+    }
+    static void unreadableNativeSnapshot(){
+        NativeFixture fixture;
+        vise_host_api_v1 api{};
+        api.emit_event=[](void*,vise_str_view_t,vise_str_view_t,U){return VISE_OK;};
+        NativeDialogue ui(&api);
+        ui.native_.base_=fixture.base();
+        ui.display.anchors[0].mode(2);
+        ui.display.anchors[2].mode(1);
+        const char* texts[]={"dispatch", "pedestrian", "programme", "lyrics"};
+        std::array<Ticket,8> rows;
+        std::vector<Ticket*> options;
+        for(U i=0;i<rows.size();++i){
+            rows[i]=makeTicket(i%4,501+i,texts[i%4]);
+            if(i<4)options.push_back(&rows[i]);
+        }
+        overhead::Routing routing;
+        routing.slots[0]={502,1,1000,502,1,.5f,.5f,500,true};
+        cue::Trace trace;
+        auto tick=[&](U now){
+            trace.now=now;
+            for(auto& row:rows)row.line.position=now-1000;
+            ui.tick(options,trace,true,&routing);
+        };
+        tick(1000);
+        const std::string lyrics="lyrics";
+        fixture.show({{123,&lyrics}});
+        tick(1020);
+        assert(ui.native_.confirmed(504));
+        NativeFixture::put(fixture.image+dialogue::NativeOutput::manager_rva,P(0));
+        routing.slots[1]={506,2,1040,506,1,.4f,.4f,600,true};
+        for(U i=4;i<rows.size();++i)options.push_back(&rows[i]);
+        tick(1040);
+        assert(ui.display.presentingBar(501)&&ui.display.headVisible(502)&&ui.notifications_.presenting(503));
+        assert(!ui.display.presentingBar(505)&&!ui.display.headVisible(506)&&!ui.notifications_.presenting(507));
+        assert(ui.native_.confirmed(504)&&!ui.native_.presenting(508)&&ui.native_.own_->id==123);
+        fixture.use(fixture.manager);
+        tick(1060);
+        assert(ui.display.presentingBar(505)&&ui.display.headVisible(506)&&ui.notifications_.presenting(507));
+        std::cout<<"PASS M4 unknown snapshot retains current lanes and defers new admission\n";
+    }
     static void nativeRetry(P start,bool withLog){
         auto* image=static_cast<B*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
         assert(image);
@@ -374,10 +819,12 @@ struct FakeUI {
         auto setPending=[&](U pending){memcpy(manager+0x114,&pending,sizeof pending);};
         setPending(1);
         ui.tick(options,trace);
-        assert(tap.events.size()==7&&tap.events[0]==std::make_pair(std::string("queue_wait"),P(901)));
-        assert(tap.events[4]==std::make_pair(std::string("title_stage"),P(904)));
-        assert(tap.events.back()==std::make_pair(std::string("title_skip_queue"),P(904)));
-        assert(expired.waiting&&!expired.done&&!ui.native_.hasOwner()&&host.packets.empty()&&!ui.display.hasRows());
+        const std::vector<std::pair<std::string,uint64_t>> queued{
+            {"queue_wait",901},{"hud_submit",902},{"title_stage",904},
+            {"title_skip_expired",904},{"notice_submit",903},
+        };
+        assert(tap.events==queued&&expired.done&&!ui.native_.hasOwner());
+        assert(ui.confirmed(902)&&!ui.presenting(905)&&ui.presenting(903));
         tap.events.clear();
         ui.tick(options,trace);
         assert(tap.events.size()==2); // repeat title diagnostics, no second queue_wait
@@ -386,8 +833,7 @@ struct FakeUI {
         tap.events.clear();
         ui.tick(options,trace);
         const std::vector<std::pair<std::string,uint64_t>> admitted{
-            {"hud_submit",902},{"title_stage",904},{"title_skip_expired",904},
-            {"notice_submit",903},{"submitted",901},
+            {"title_stage",904},{"title_skip_done",904},{"submitted",901},
         };
         assert(tap.events==admitted&&expired.done);
         assert(host.packets.size()==1&&host.packets.front().starts_with("{\"receipt\":true,"));
@@ -970,10 +1416,11 @@ struct FakeUI {
         assert(ui.native_.own_&&ui.native_.own_->id==124&&b.done&&ui.native_.own_->text==line.text+"~n~♪ 音乐 ♪");
         assert(a.deadline==due&&!a.done&&!song.done);
         log.now+=30;put(m+0x114,1u);put(m+0x120,124u);
+        put(m+0x140,P(ui.native_.own_->text.data()));put(m+0x148,H(ui.native_.own_->text.size()));
         ui.tick(v,log);assert(ui.native_.own_&&!ui.native_.own_->retiring&&!a.done);
         // A reset discards held speech. Genuine story dialogue blocks new speech.
         ui.clearPed(log);
-        put(m+0x114,0u);put(m+0x5c,0u);id=500;put(mem+ui.native_.next_id_rva,501u);
+        put(m+0x114,0u);put(m+0x5c,0u);put(m+12,0u);id=500;put(mem+ui.native_.next_id_rva,501u);
         v={&song};log.now+=50;ui.tick(v,log);
         assert(ui.native_.own_&&ui.native_.own_->text==song.line.text&&!song.done);
         U displayed[2]={500,501};put(m+8,2u);put(m+12,2u);put(m+16,P(displayed));
@@ -981,7 +1428,7 @@ struct FakeUI {
         h=id;h=(h^(h>>16))*0x85ebca6b;h=(h^(h>>13))*0xc2b2ae35;h^=h>>16;table[0]=h&127;
         put(table+48,P(song.line.text.data()));put(table+56,H(song.line.text.size()));
         log.now+=40;ui.tick(v,log);
-        assert(ui.native_.own_&&ui.native_.own_->seen&&!ui.native_.own_->retiring&&!song.done);
+        assert(ui.native_.own_&&ui.native_.own_->seen&&ui.native_.own_->retiring&&!song.done);
         VirtualFree(mem,0,MEM_RELEASE);
     }
 };
@@ -1668,9 +2115,13 @@ static void checkReadAndTickProfile(){
         }
     };
     vise_host_api_v1 api{};
-    api.invoke_native=[](void*,P hash,vise_native_ctx_v1* c)->vise_status_t{
+    U gameTime=20;
+    api.ctx=&gameTime;
+    api.invoke_native=[](void* ctx,P hash,vise_native_ctx_v1* c)->vise_status_t{
         c->return_count=2;
         c->returns[0]=hash==0x6471f11ff69d8a77ull||hash==0xd1f0e9882bd42914ull;
+        if(hash==0x030eff3e882056a7ull||hash==0x582c0998b0981713ull)
+            c->returns[0]=*static_cast<U*>(ctx);
         return VISE_OK;
     };
     api.target_image=[](void*,vise_target_image_info_v1*){return VISE_ERR_UNAVAILABLE;};
@@ -1690,13 +2141,16 @@ static void checkReadAndTickProfile(){
         live.initialized=true;
         live.ui=std::make_unique<NativeDialogue>(&api);
         live.overheadActive=true;
+        live.playback.update({1,0},0,0);
+        gameTime=20;
         if(mode==1)openTemporaryTrace(live.trace);
         if(mode==2)live.trace.tap=&tap;
         const P before=clock;
         live.tick("build",0,4980);
         auto& total=live.profile.reads.buckets[static_cast<size_t>(Bucket::PoolSnapshot)];
-        assert(tap.events.empty()&&total.calls==(mode?1:0)&&live.profile.nativeCalls==(mode?4:0));
+        assert(tap.events.empty()&&total.calls==(mode?1:0)&&live.profile.nativeCalls==(mode?5:0));
         assert((clock!=before)==bool(mode)&&!live_pool::activeProfile&&!Live::activeTickProfile);
+        gameTime=40;
         live.tick("build",0,5000);
         assert(!total.calls&&!live.profile.nativeCalls);
         for(P elapsed:live.profile.stageUs)assert(!elapsed);
@@ -1704,8 +2158,8 @@ static void checkReadAndTickProfile(){
         const std::vector<Event> expected{
             {"rpm_calls",pool,2},{"rpm_bytes",pool,2*sizeof empty},{"rpm_us",pool,14},
             {"tick_stage_us",1,42},{"tick_stage_us",2,14},{"tick_stage_us",3,28},
-            {"tick_stage_us",4,7},{"tick_stage_us",5,14},{"tick_stage_us",6,56},
-            {"tick_native_calls",0,8},
+            {"tick_stage_us",4,7},{"tick_stage_us",5,14},{"tick_stage_us",6,70},
+            {"tick_native_calls",0,10},
         };
         if(mode==1){
             rewind(live.trace.f);
@@ -1794,6 +2248,337 @@ static void checkLiveHost(){
     assert(live.sessionGeneration&&next.sessionGeneration==live.sessionGeneration+1);
     subtitles_test::setHost(saved);
     std::cout<<"PASS live host calls "<<first.order<<" / "<<secondOrder<<"\n";
+}
+static void checkPlaybackResume(const Frame& police){
+    using enum PlaybackGate::State;
+    PlaybackGate gate;
+    const Handle ped{7,9};
+    assert(gate.update(ped,UINT32_MAX-1,UINT32_MAX-20)==waiting);
+    assert(gate.update(ped,UINT32_MAX,UINT32_MAX-20)==repeated);
+    assert(gate.update(ped,UINT32_MAX,4)==advancing&&gate.elapsed()==25);
+    assert(gate.update(ped,0,20)==advancing&&gate.elapsed()==41);
+    assert(gate.update(ped,0,20)==repeated);
+    assert(gate.update(ped,0,20)==suspended);
+    gate.unavailable();
+    assert(gate.update(ped,0,20)==suspended);
+    assert(gate.update(ped,1,60)==advancing);
+    assert(gate.update(ped,0,0)==boundary&&gate.elapsed()==0);
+
+    Live live;
+    assert(live.catalog.open("build/catalog.bin"));
+    Frame a=police,b=police;
+    a.id.node=100;b.id.node=200;
+    a.id.capacity=b.id.capacity=65536;
+    a.ms=b.ms=1000;a.sample=b.sample=8000;a.total=b.total=8000;
+    std::vector<Live::Ticket*> options;
+    auto progress=[](Frame& f,P now){
+        f.ms=now;f.sample+=128;f.total+=128;f.head+=256;
+    };
+    live.observe(0,a,false,1,{},options);
+    live.observe(1,b,false,1,{},options);
+    progress(a,1040);progress(b,1040);
+    live.observe(0,a,false,1,{},options);
+    live.observe(1,b,false,1,{},options);
+    assert(options.size()==2);
+    const auto original=options.front()->line;
+    options.front()->deadline=2000;
+    options.front()->noticeSent=true;
+    live.lastActiveScan=1040;
+    live.playback.update(ped,10,100);
+    live.suspendSources(false);
+    assert(live.states.size()==2&&live.states.at(0).resumePending);
+    live.playback.update(ped,11,140);
+    options.clear();
+    a.ms=5000;
+    live.observe(0,a,false,1,{},options);
+    assert(options.empty()&&live.states.at(0).resumePending);
+    const auto lookups=live.resumeLookups,resolves=live.resumeResolves;
+    progress(a,5040);progress(b,5040);
+    ++b.id.decoder;
+    live.playback.update(ped,12,180);
+    live.observe(0,a,false,1,{},options);
+    live.observe(1,b,false,1,{},options);
+    assert(live.resumeLookups==lookups+1&&live.resumeResolves==resolves);
+    assert(options.size()==1&&options.front()->line.token==original.token&&
+           options.front()->line.text==original.text&&options.front()->line.position>original.position);
+    assert(options.front()->done&&options.front()->resumedCue&&options.front()->noticeSent);
+    const P observation=live.states.at(0).observationToken();
+    assert(observation&&observation!=original.token);
+    assert(!live.states.at(1).ticket.line.token);
+    Frame fresh=a;
+    fresh.id.node=300;
+    live.observe(2,fresh,false,1,{},options);
+    assert(live.states.size()==3&&!live.states.at(2).ticket.line.token);
+    live.lastActiveScan=5040;live.lastGameScan=live.playback.elapsed();
+    live.sourcesSuspended=false;
+    live.suspendSources(false);live.suspendSources(false);
+    assert(live.states.size()==1&&live.states.at(0).resumePending);
+    live.playback.update(ped,13,220);
+    progress(a,10040);options.clear();
+    live.observe(0,a,false,1,{},options);
+    assert(options.size()==1&&options.front()->line.token==original.token&&
+           options.front()->done&&live.states.size()==1);
+    assert(live.states.at(0).observationToken()!=observation);
+    live.invalidatePlayback(5080);
+    assert(live.states.empty()&&live.previewPaused());
+    std::cout<<"PASS playback wrap, repeat, reset, long resume, stationary cursor, unchanged cue and reused slot\n";
+}
+
+static void checkPauseCallbacks(){
+    struct Input {
+        U frame{},timer{},load{};
+        bool shortPed{},missingTimer{},hasPed=true;
+    } sample;
+    vise_host_api_v1 api{};
+    api.ctx=&sample;
+    api.invoke_native=[](void* ctx,P hash,vise_native_ctx_v1* call)->vise_status_t{
+        auto& in=*static_cast<Input*>(ctx);
+        call->return_count=1;
+        switch(hash){
+        case 0x6f9a64f38e2b40a7ull: call->returns[0]=in.load;break;
+        case 0x6471f11ff69d8a77ull:
+            call->return_count=in.shortPed?1:2;
+            call->returns[0]=7;break;
+        case 0xd1f0e9882bd42914ull: call->returns[0]=in.hasPed;break;
+        case 0x030eff3e882056a7ull: call->returns[0]=in.frame;break;
+        case 0x582c0998b0981713ull:
+            if(in.missingTimer)return VISE_ERR_UNAVAILABLE;
+            call->returns[0]=in.timer;break;
+        default:assert(false);
+        }
+        return VISE_OK;
+    };
+    auto saved=liveHost();
+    subtitles_test::setHost(&api);
+    Live live;
+    live.initialized=true;
+    live.ui=std::make_unique<NativeDialogue>(&api);
+    auto step=[&](P now,bool scans){
+        const auto failures=live.failures;
+        live.summary=now;
+        live.tick("build",0,now);
+        assert(live.failures==failures+U(scans));
+        assert(live.previewPaused()!=scans);
+    };
+    step(1000,false);
+    ++sample.frame;sample.timer=20;step(1020,true);
+    step(1040,false);assert(!live.sourcesSuspended);
+    ++sample.frame;sample.timer=40;step(1060,true);
+    // No callback for several seconds. The next tick sees current game time.
+    ++sample.frame;sample.timer=60;step(8040,true);
+    step(8060,false);step(8080,false);step(16000,false);
+    assert(live.sourcesSuspended);
+    ++sample.frame;sample.timer=80;step(16020,true);
+    sample.shortPed=true;step(16040,false);assert(live.playback.player().a==7);
+    sample.shortPed=false;sample.missingTimer=true;step(16060,false);
+    assert(live.playback.player().a==7);
+    sample.missingTimer=false;sample.hasPed=false;step(16080,false);
+    assert(!live.playback.player().a);
+    sample.hasPed=true;sample.load=1;step(16100,false);
+    sample.load=0;sample.frame=sample.timer=0;step(16120,false);
+    ++sample.frame;sample.timer=20;step(16620,true);
+    subtitles_test::setHost(saved);
+    std::cout<<"PASS script playback gate with stalled callbacks, no callbacks, load, short return and read failure\n";
+}
+
+static void checkResumeStation(){
+    for(U scenario=0;scenario<11;++scenario){
+        Live live;
+        assert(live.catalog.open("build/catalog.bin"));
+        Frame f{};
+        f.id.node=1;f.id.decoder=2;f.id.resource=3;f.id.clip=4;
+        f.id.ord=1;f.id.stream=49522517;f.id.length=28911370;f.id.rate=48000;
+        f.channels=2;f.enabled=f.source=true;
+        Live::Radio radio{4086899508u,476030366,13,46000,301160,true,5,6};
+        const bool transition=scenario==6||scenario==7;
+        if(transition){
+            f.id.stream=190744320;f.id.length=25256810;
+            radio.track=3905124391u;radio.duration=263091;
+        }
+        if(scenario>=8){
+            live.ui=std::make_unique<NativeDialogue>(nullptr);
+            live.ui->display.anchors[3].custom=true;
+            live.ui->display.anchors[3].rolling=true;
+        }
+        std::vector<Live::Ticket*> options;
+        const Handle ped{7,9};
+        live.playback.update(ped,1,20);
+        auto observe=[&](P now,U pos){
+            f.ms=now;f.sample=pos*96;f.total=f.sample;radio.ms=pos;
+            options.clear();
+            live.observe(0,f,true,13,radio,options,255);
+        };
+        const U start=transition?31930:46000;
+        observe(1000,start);observe(1040,start+40);
+        assert(options.size()==1);
+        auto token=options.front()->line.token;
+        auto position=options.front()->line.position;
+        if(scenario==8){
+            assert(options.front()->line.rollingUntil);
+            options.front()->deadline=10070;
+        }
+        live.lastActiveScan=1040;
+        P resumedAt=10000;
+        U resumedPosition=start+80;
+        if(scenario>=9){
+            auto& display=live.ui->display;
+            options.front()->deadline=1790;
+            if(scenario==9){
+                display.publish({{token,1790,3,"hud"}},1040);
+                assert(display.visible(token));
+            }
+            live.playback.update(ped,2,60);
+            observe(1080,start+80);
+            assert(options.size()==1&&options.front()->line.token==token);
+            live.lastGameScan=live.playback.elapsed();
+            live.lastActiveScan=1080;
+            resumedAt=3369;
+            resumedPosition=start+114;
+            if(scenario==9)FakeUI::expireHud(display,resumedAt);
+            assert(!display.visible(token));
+        }
+        live.suspendSources(false);
+        if(scenario>=9)live.playback.update(ped,3,94);
+        else live.playback.update(ped,2,60);
+        U lookups=live.resumeLookups,resolves=live.resumeResolves;
+        if(scenario==1)++radio.track;
+        if(scenario==2)++radio.station;
+        if(scenario==3)++radio.asset;
+        if(scenario==4)++f.id.resource;
+        observe(resumedAt,scenario==5?90000:scenario==7?28000:resumedPosition);
+        if(scenario==0||scenario>=8){
+            assert(options.size()==1&&options.front()->line.token==token);
+            assert(options.front()->line.position>position);
+        }else if(scenario==6){
+            assert(options.size()==1&&options.front()->line.token!=token);
+            assert(options.front()->line.start==32000&&options.front()->line.position==32010);
+        }else{
+            assert(options.empty()&&!live.states.at(0).ticket.line.token);
+        }
+        assert(live.resumeLookups==lookups+U(scenario>=1&&scenario<=4));
+        assert(live.resumeResolves==resolves+U(scenario==6));
+        if(scenario==7){
+            observe(10040,28040);
+            assert(options.size()==1&&options.front()->line.token!=token);
+            assert(options.front()->line.start==28000&&options.front()->line.position==28040);
+        }
+        if(scenario==8){
+            assert(options.front()->deadline==10070);
+            observe(10040,start+120);
+            assert(options.size()==1&&options.front()->line.token==token&&
+                   !options.front()->deadline&&!options.front()->done);
+        }
+        if(scenario>=9){
+            assert(options.front()->done==(scenario==10));
+            assert(options.front()->deadline==(scenario==9?0:1790));
+            FakeUI::NativeFixture fixture;
+            fixture.show({});
+            FakeUI::bindHud(*live.ui,fixture);
+            live.trace.now=resumedAt;
+            live.ui->setPaused(false);
+            live.ui->tick(options,live.trace,true);
+            assert(live.ui->display.visible(token)==(scenario==9));
+            std::cout<<"HUD gap 2289 ms, game +34 ms, previously painted "<<(scenario==9)
+                     <<", token "<<token<<", visible "<<live.ui->display.visible(token)
+                     <<", matched without lookup or resolve\n";
+            observe(resumedAt+40,resumedPosition+40);
+            assert(options.size()==1&&options.front()->line.token==token&&
+                   options.front()->done==(scenario==10));
+            live.trace.now=resumedAt+40;
+            live.ui->tick(options,live.trace,true);
+            assert(live.ui->display.visible(token)==(scenario==9));
+        }
+    }
+    std::cout<<"PASS station resume, retune, same-station track change, reused resource, next cue, seek and loop\n";
+}
+static void checkNpcPause(Frame f,Frame other){
+    const P base=P(VirtualAlloc(nullptr,0xac00000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    assert(base);
+    const P pool=base+0x10000,entity=base+0x20000,flags=base+0x30000,table=base+0x40000;
+    const P desc=base+0x50000,items=base+0x60000,vt=base+0x70000,store=base+0x80000;
+    const P sounds=base+0x90000,voice=base+0xa0000,node=base+0xb0000,obj=base+0xc0000;
+    const P manager=base+0xe0000;
+    auto put=[](P p,U offset,auto v){memcpy(reinterpret_cast<void*>(p+offset),&v,sizeof v);};
+    put(base,0x9dc5c30,manager);put(base,0xabb6918,pool);put(pool,0,entity);
+    put(pool,8,0x200u);put(pool,0x28,flags);put(pool,0x30,1u);
+    put(base,0xabbeecc,32u);put(base,0xabbeed8,table);put(base,0xabbeee8,desc);
+    put(desc,0x90,items);put(desc,0x98,P(256));put(vt,0x160,base+0x504c120);
+    put(base,0x758fc30,store);put(store,0,store+0x1000);put(store,8,8u);
+    put(store,0x28,store+0x2000);put(store,0x30,1u);
+    put(base,0xab73aa0,sounds);put(base,0xab73a88,0x200u);put(sounds,0x8ab8,voice);
+    put(base,0x9af29f8,Pool{node,2,0x200});
+    put(entity,0x9c,0x60000u);put(entity,0x70,spatial::Packed{{2,0,0},1,0});
+    put(table,18,H(0));put(items,0x60,obj);put(obj,0,vt);
+    put(obj,0x148,obj+0x200);put(obj,0x150,H(1));put(obj,0x176,B(8));
+    put(obj,0x200,0xe41402cau);put(store,0x2000,1u);
+    put(store,0x1000,obj+0x300);put(obj,0x378,obj+0x400);
+    put(obj,0x380,H(1));put(obj,0x400,obj+0x500);
+    put(obj,0x7ac,B(2));put(obj,0x6c8,obj+0x900);
+    put(obj,0xac8,P(100));put(sounds,0x6208,100u);
+    put(voice,0x18,obj+0x1000);put(obj,0x1000,B(4));put(voice,0x126,H(0));
+    f.id.node=node;f.id.decoder=42;f.id.clip=43;
+    const U bankOrd=U(f.id.bank)|(U(f.id.ord)<<16);
+    put(voice,0x108,bankOrd);put(node,0x68,bankOrd);
+    put(node,0x60,f.id.decoder);put(node,0x70,f.id.clip);
+    put(manager,0x14d8,3u);
+    put(manager,0x1540,0x40000u);put(manager,0x154c,0x1ffffu);put(manager,0x1558,0x1ffffu);
+    for(U scenario=0;scenario<3;++scenario){
+        put(flags,0,0x40001u);
+        put(manager,0x1540,0x40000u);
+        Live live;live.base=base;live.sessionGeneration=11;
+        assert(live.catalog.open("build/catalog.bin"));
+        auto npc=f,police=other;
+        npc.id.capacity=police.id.capacity=65536;
+        npc.sample=9600;npc.total=npc.sample;
+        police.sample=8000;police.total=police.sample;
+        std::vector<Live::Ticket*> options;
+        auto observe=[&](P now){
+            options.clear();
+            for(auto* source:{&npc,&police}){
+                source->ms=now;source->sample+=128;source->total+=128;source->head+=256;
+            }
+            live.observe(0,npc,false,1,{},options);
+            live.observe(1,police,false,1,{},options);
+        };
+        const Handle ped{7,9};
+        live.playback.update(ped,1,20);
+        observe(1000);observe(1040);
+        assert(options.size()==2);
+        auto read=[](P p,auto& value){return live_pool::read(p,value);};
+        spatial::Snapshot<decltype(read)> snapshot{base,read,{0,0,0}};
+        snapshot.scan();
+        const auto match=snapshot.match(0,f.id);
+        assert(match.person==0x40000u&&match.personal!=NA);
+        auto& source=live.states.at(0);
+        Live::setLocation(source.ticket,capture::LocationSnapshot{1040,match.person,match.personal});
+        const P oldNpc=source.ticket.line.token,oldPolice=live.states.at(1).ticket.line.token;
+        level::Batch audible;
+        audible.add(.1f,1,1040);
+        source.volume.allow(oldNpc,1040,audible,Live::defaults[1]);
+        assert(source.volume.known&&source.volume.visible);
+        live.lastActiveScan=1040;
+        live.suspendSources(false);
+        if(scenario)put(flags,0,scenario==1?0u:0x60001u);
+        if(scenario==2){
+            put(manager,0x1540,0x60000u);
+            spatial::Snapshot<decltype(read)> replacement{base,read,{0,0,0}};
+            replacement.scan();
+            assert(replacement.match(0,f.id).person==0x60000u);
+        }
+        live.playback.update(ped,2,60);
+        const auto lookups=live.resumeLookups,resolves=live.resumeResolves;
+        observe(3329);
+        assert(live.states.at(1).ticket.line.token==oldPolice);
+        assert(live.resumeLookups==lookups&&live.resumeResolves==resolves);
+        assert(options.size()==(scenario?1:2));
+        auto& resumed=live.states.at(0);
+        assert(resumed.ticket.line.token==(scenario?0:oldNpc));
+        assert(!resumed.ticket.observation.location()&&!resumed.volume.known&&!resumed.volume.visible);
+        if(!scenario)assert(resumed.observationToken()!=oldNpc);
+        std::cout<<"NPC pause case "<<scenario<<" token "<<oldNpc<<" -> "<<resumed.ticket.line.token
+                 <<", stable police "<<oldPolice<<", no old location or volume\n";
+    }
+    assert(VirtualFree(reinterpret_cast<void*>(base),0,MEM_RELEASE));
 }
 static void worldReplay(Live& live,const char* file){
     std::ifstream in(file);assert(in);
@@ -1920,6 +2705,22 @@ static void checkDecoderReads(){
 
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
+    if(argc==1||(argc==2&&std::string_view(argv[1])=="m4a-repair")){
+        FakeUI::nativeStoryEviction(false);
+        FakeUI::nativeStoryEviction(true);
+        FakeUI::retiringCapacity();
+        FakeUI::broadcastPreviewCancellation();
+        FakeUI::unreadableNativeSnapshot();
+        if(argc==2)return 0;
+    }
+    if(argc==1||(argc==2&&std::string_view(argv[1])=="m4a")){
+        FakeUI::nativeStoryReads();
+        FakeUI::nativePreviewIdentity();
+        FakeUI::nativeBroadcastYield(2);
+        FakeUI::nativeBroadcastYield(3);
+        FakeUI::nativeLaneTransitions();
+        if(argc==2)return 0;
+    }
     if(argc==2&&std::string_view(argv[1])=="native-retry"){
         FakeUI::nativeRetry();
         return 0;
@@ -2011,6 +2812,11 @@ int main(int argc,char** argv){
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
     checkPoliceMix(police);
+    checkPlaybackResume(police);
+    checkPauseCallbacks();
+    checkResumeStation();
+    checkNpcPause(npc,police);
+    FakeUI::resumedNotification();
     auto radio=frame("41444154010002ff2a010000f8290000e0ce2680acc6fa9ff8f901e013000036f8290000001d0055",104,187868480,219133,48000,40960);
     std::vector<NativeDialogue::Ticket*> opts;
     checkRejectedSpeech(live,npc);

@@ -8,8 +8,9 @@ namespace dialogue {
 struct NotificationRow {
     cue::Choice line;
     uint64_t key{},until{},missingSince{},clockProof{};
+    bool preview{};
     bool sameBroadcast(const cue::Choice& n,uint64_t end)const{
-        return line.kind>=2&&line.station&&line.station==n.station&&line.track==n.track&&
+        return !preview&&line.kind>=2&&line.station&&line.station==n.station&&line.track==n.track&&
             line.kind==n.kind&&line.id==n.id&&line.cue==n.cue&&line.end==n.end&&
             std::max(end,until)-std::min(end,until)<=40;
     }
@@ -98,7 +99,7 @@ public:
             }
             // A missing meter read or a temporary leader with no admitted line
             // must not cancel and replay a toast. Never delay a replacement.
-            if(c.kind<2||std::any_of(rows.begin(),rows.end(),[&](auto& r){return r.line.kind==c.kind;}))continue;
+            if(old.preview||c.kind<2||std::any_of(rows.begin(),rows.end(),[&](auto& r){return r.line.kind==c.kind;}))continue;
             // A weak but advancing signal or a decoder rebind can still prove
             // continuity. This never admits a new line or extends its deadline.
             bool stop=false;

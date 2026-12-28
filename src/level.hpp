@@ -1,6 +1,7 @@
 #pragma once
 #include "observer.hpp"
 #include "lifecycle_gate.hpp"
+#include <bit>
 
 // The send callback is synchronous. Never retain samples, allocate, log,
 // call natives, or wait for a lock on the mixer thread.
@@ -258,7 +259,16 @@ struct alignas(64) Watch {
             if(last.dsp!=dsp)return false;
             last.power=std::max(power,last.power);return true;
         }
-        if(used>=24)return false;
+        if(used==std::size(pending)){
+            if(!dsp)return false;
+            // A diagnostic retry has already contributed its voice level.
+            // Make room for a new spatial measurement before using raw power.
+            auto end=pending+used;
+            auto retry=std::find_if(pending,end,[](const Pending& p){return !p.dsp;});
+            if(retry==end)return false;
+            std::move(retry+1,end,retry);
+            --used;
+        }
         pending[used++]={mixer,now,tick,target,lane,power,false,dsp};return true;
     }
     Batch pull(Binding wanted,P serial,P now,int policeDb=initial){
@@ -637,6 +647,7 @@ struct Decision {
         }
         if(!batch.count||batch.power<0||!std::isfinite(batch.power)||
            (batch.unknown&&batch.power<std::pow(10.f,s.effective()/10.f))){
+            if(changed&&known&&db<s.effective())visible=false;
             if(!requireSend)low=0;
             if(!requireSend&&!known&&!batch.spatialWait&&now-began>=100)visible=true;
             return visible;
@@ -645,7 +656,7 @@ struct Decision {
         last=batch.last?std::min(batch.last,now):now;known=true;
         db=10.f*std::log10(std::max(1e-12f,batch.power));
         if(db>=s.effective()){
-            if(!visible||changed)visible=onset(now,db-s.effective());
+            if(!visible)visible=onset(now,db-s.effective());
             low=0;
         }
         else if(changed||!visible){visible=false;low=0;}

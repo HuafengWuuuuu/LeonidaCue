@@ -2,6 +2,7 @@
 #include "voice_probe.hpp"
 #include <unordered_set>
 #include <string>
+#include <limits>
 namespace voice {
 // Native display handles are presentation IDs, never audio IDs.
 struct Native {
@@ -15,6 +16,8 @@ using Lines=std::unordered_set<std::string>;
 template<class Reader>
 void lineAt(P record,Reader& read,Lines& lines){
     Block<16> text,check;
+    constexpr P maxAddress=(std::numeric_limits<P>::max)();
+    if(!record||record>maxAddress-31)return;
     if(!read(record+16,text))return;
     B flag=text.at<B>(15);
     if(flag&128){
@@ -24,15 +27,24 @@ void lineAt(P record,Reader& read,Lines& lines){
     }else{
         U len=text.at<H>(8);
         P p=text.at<P>(0);
-        if(!len||len>1024||!p||text.at<H>(10)<=len)return;
-        std::string s;
-        s.reserve(len);
-        for(U i=0;i<=len;++i){
-            B c{};
-            if(!read(p+i,c)||(!c)!=(i==len))return;
-            if(c)s+=char(c);
+        if(!len||len>1024||!p||p>maxAddress-len||text.at<H>(10)<=len)return;
+        std::array<char,1025> bytes;
+        bool loaded=false;
+        if constexpr(requires { read(p,bytes.data(),size_t{}); }){
+            // Read exactly the declared payload and its terminator. A short
+            // read or page boundary keeps the original byte-by-byte checks.
+            loaded=samePage(p,len+1)&&read(p,bytes.data(),len+1);
         }
-        if(read(record+16,check)&&check==text)lines.insert(s);
+        if(loaded){
+            if(bytes[len]||std::memchr(bytes.data(),0,len))return;
+        }else{
+            for(U i=0;i<=len;++i){
+                B c{};
+                if(!read(p+i,c)||(!c)!=(i==len))return;
+                bytes[i]=char(c);
+            }
+        }
+        if(read(record+16,check)&&check==text)lines.emplace(bytes.data(),len);
     }
 }
 template<class Reader>
