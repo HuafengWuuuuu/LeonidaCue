@@ -73,41 +73,28 @@ inline bool readBytes(P addr,void* out,size_t size){
 }
 template<Bucket bucket=Bucket::Other>
 inline bool read(P addr,auto& v){return readBytes<bucket>(addr,&v,sizeof(v));}
-// Share the first header read among nearby active sources on one page.
-// All identity, progress and route rechecks still read live.
+// Share the first header read only among adjacent active sources on
+// one page. All identity, progress and route rechecks still read live.
 struct NodeWindow {
     B bytes[4096];
     U first{},end{};
-    size_t headerSize{};
     bool get(const Pool& pool,const Block<256>& bits,const Block<2048>& types,
-             U j,Block<0x200>& node,auto reader,P sourceTable=0){
-        const P address=pool.base+P(j)*pool.stride;
+             U j,Block<0x200>& node,auto reader){
         if(j<first||j>=end){
+            P address=pool.base+P(j)*pool.stride;
             first=j;end=j+1;
+            size_t span=sizeof node;
             const size_t remaining=sizeof bytes-(address%sizeof bytes);
-            // Only the verified standalone layout uses the shorter prefix.
-            // Keep full reads for page edges and unfamiliar vtables.
-            headerSize=sourceTable&&sizeof node<=remaining?0x118:sizeof node;
-            for(U next=j+1;next<pool.count&&next-j<4;++next){
-                if(P(next-j)*pool.stride+sizeof node>remaining)break;
-                if(!(bits.bytes[next/8]&(1u<<(next%8))))continue;
-                if(types.bytes[next]!=0)break;
-                end=next+1;
+            while(end<pool.count&&end-j<4&&span+pool.stride<=remaining&&
+                  (bits.bytes[end/8]&(1u<<(end%8)))&&types.bytes[end]==0){
+                ++end;span+=pool.stride;
             }
-            const size_t span=P(end-j-1)*pool.stride+headerSize;
-            if((end==j+1&&headerSize==sizeof node)||!reader(address,bytes,span)){
+            if(end==j+1||!reader(address,bytes,span)){
                 first=end=j+1;
                 return reader(address,&node,sizeof node);
             }
         }
-        const B* header=bytes+P(j-first)*pool.stride;
-        if(headerSize!=sizeof node){
-            P table{};
-            std::memcpy(&table,header,sizeof table);
-            if(table!=sourceTable)return reader(address,&node,sizeof node);
-            std::memset(node.bytes.data()+headerSize,0,sizeof node-headerSize);
-        }
-        std::memcpy(&node,header,headerSize);
+        std::memcpy(&node,bytes+(j-first)*pool.stride,sizeof node);
         return true;
     }
 };

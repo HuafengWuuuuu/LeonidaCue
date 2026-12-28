@@ -523,7 +523,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 auto it=states.find(j);
                 if(it!=states.end()&&it->second.prev.id.node==node)it->second.overheadDetached=true;
             };
-            if(!nodes.get(pool,bits,types,j,n,live_pool::readBytes<Bucket::NodeWindow>,base+0x65f4e20)){
+            if(!nodes.get(pool,bits,types,j,n,live_pool::readBytes<Bucket::NodeWindow>)){
                 auto it=states.find(j);
                 if(it!=states.end()&&it->second.prev.id.node==node)recoverReadMiss(it->second,options);
                 continue;

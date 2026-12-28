@@ -81,29 +81,37 @@ static void checkNodeWindow(){
     };
     auto sample=[&](NodeWindow& window,U index){
         Block<0x200> node;
-        assert(window.get(pool,active,types,index,node,reader,sourceTable));
+        assert(window.get(pool,active,types,index,node,reader));
         return node;
     };
     NodeWindow sparse;
     assert(sample(sparse,0).bytes[0x117]==1);
     assert(sample(sparse,2).bytes[0x117]==3);
-    assert(reads.size()==1&&reads[0].second==0x518);
-    assert(sample(sparse,4).bytes[0x117]==5&&reads.back().second==0x118);
+    assert(sample(sparse,4).bytes[0x117]==5);
+    const std::vector<std::pair<P,size_t>> sparseReads{
+        {pool.base,0x200},{pool.base+0x400,0x200},{pool.base+0x800,0x200},
+    };
+    assert(reads==sparseReads);
 
+    active.bytes[0]|=2;
     NodeWindow fallback;
     partial=true;reads.clear();
     const auto full=sample(fallback,0);
     assert(full.at<P>(0)==sourceTable&&full.bytes[0x1ff]==99);
-    assert(reads.size()==2&&reads[0].second==0x518&&reads[1].second==0x200);
+    assert(reads.size()==2&&reads[0].second==0x600&&reads[1].second==0x200);
     partial=false;reads.clear();
 
-    // A foreign active slot ends a batch. A foreign object uses a full read
-    // even when the type snapshot still describes it as an ordinary source.
-    active.bytes[0]|=2;types.bytes[1]=2;
-    memory.bytes[0]=0;
+    // Mixed vtables share the full window. A foreign slot type ends it.
+    std::memset(memory.bytes.data(),0,sizeof(P));
+    NodeWindow mixed;
+    assert(!sample(mixed,0).at<P>(0));
+    assert(sample(mixed,1).at<P>(0)==sourceTable);
+    assert(sample(mixed,2).bytes[0x1ff]==99);
+    assert(reads.size()==1&&reads[0].second==0x600);
+    types.bytes[1]=2;reads.clear();
     NodeWindow foreign;
     assert(sample(foreign,0).bytes[0x1ff]==99&&foreign.end==1);
-    assert(reads.size()==2&&reads[0].second==0x118&&reads[1].second==0x200);
+    assert(reads.size()==1&&reads[0].second==0x200);
 
     reads.clear();pool.base=P(&memory)+0xe80;pool.count=1;
     NodeWindow edge;
@@ -113,9 +121,9 @@ static void checkNodeWindow(){
         return false;
     };
     Block<0x200> node;
-    assert(!edge.get(pool,active,types,0,node,pageReader,sourceTable));
+    assert(!edge.get(pool,active,types,0,node,pageReader));
     assert(reads.size()==1&&reads[0].second==0x200);
-    std::cout<<"PASS node prefix, sparse same-page batches, partial fallback, foreign layout and page edge\n";
+    std::cout<<"PASS full node reads, adjacent mixed vtables, sparse gaps, partial fallback and page edge\n";
 }
 
 int main(){
