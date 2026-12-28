@@ -1,4 +1,4 @@
-Leonida Cue 0.8.72 · Manual installation
+Leonida Cue 0.8.75 · Manual installation
 
 Hosted launchers require VISE 0.7.1 or later. All three display modes were
 tested on VODKA and LMB 0.8.1. Other Hosted launchers have yet to be individually
@@ -6,9 +6,9 @@ verified.
 Native launchers require VISE 1.1.0 or later. Older VISE versions cannot
 recognize Native images with extended PE sections. With VISE 1.0.1, Darner
 Native v2026.12.25.01 passed testing in all three modes. LMB 0.9.1 passed in
-native subtitle and custom layout modes. An upstream compatibility limitation
-makes native notifications unavailable pending an upstream update. CoinTosser,
-LarpSandwich Native, and Coroq / Kelvaroq have yet to be individually verified.
+native subtitle and custom layout modes. To use native notifications in LMB,
+use VISE 1.1.0 or later. CoinTosser, LarpSandwich Native, and Coroq / Kelvaroq
+have yet to be individually verified.
 VISE 1.1.0 or later is recommended for both launcher types, and both require
 the Luau plugin.
 Close the game and launcher first. In File Explorer, enable View → Show →
@@ -46,9 +46,8 @@ File name extensions to avoid saving .ini.txt files or naming a font Custom1.ttf
 4. Start the game and enter a playable scene. Press = on the main keyboard
    to open settings and press it again to close. The default changed from F11
    to =. If you configured a custom hotkey, use it instead.
-   Native notification mode is temporarily unavailable on LMB 0.9.x pending
-   an upstream update. Use native subtitles or custom layout. All three modes
-   work on the tested Darner Native and Hosted launchers.
+   To use native notifications in LMB, use VISE 1.1.0 or later.
+   All three modes work on the tested Darner Native and Hosted launchers.
 
 2. Change the hotkey manually
 
