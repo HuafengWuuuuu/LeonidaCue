@@ -195,6 +195,48 @@ private:
     }
 };
 class Catalog {
+    using MapView3 = PVOID (WINAPI*)(HANDLE,HANDLE,PVOID,ULONG64,SIZE_T,ULONG,ULONG,
+                                    MEM_EXTENDED_PARAMETER*,ULONG);
+    static MapView3 resolveMapView3(){
+        for(const auto name:{L"kernelbase.dll",L"kernel32.dll"}){
+            if(auto module=GetModuleHandleW(name))
+                if(auto address=GetProcAddress(module,"MapViewOfFile3"))
+                    return reinterpret_cast<MapView3>(address);
+        }
+        return nullptr;
+    }
+#ifdef LC_TEST
+    friend struct CatalogTestAccess;
+    static inline MapView3 (*mapView3Resolver)()=resolveMapView3;
+#endif
+    static const unsigned char* mapCatalogView(HANDLE mapping){
+        if constexpr(sizeof(void*)==8){
+#ifdef LC_TEST
+            auto mapView3=mapView3Resolver();
+#else
+            auto mapView3=resolveMapView3();
+#endif
+            if(mapView3){
+                SYSTEM_INFO info{};
+                GetSystemInfo(&info);
+                const P granularity=info.dwAllocationGranularity;
+                const auto maximum=reinterpret_cast<uintptr_t>(info.lpMaximumApplicationAddress);
+                // Leave low virtual addresses available for the launcher and Streamline.
+                for(const P minimum:{0x0000001000000000ull,0x0000000100000000ull}){
+                    const P lowest=(minimum+granularity-1)/granularity*granularity;
+                    if(lowest>maximum)continue;
+                    MEM_ADDRESS_REQUIREMENTS req{reinterpret_cast<PVOID>(lowest),nullptr,0};
+                    MEM_EXTENDED_PARAMETER parameter{};
+                    parameter.Type=MemExtendedParameterAddressRequirements;
+                    parameter.Pointer=&req;
+                    if(auto base=mapView3(mapping,GetCurrentProcess(),nullptr,0,0,0,
+                                          PAGE_READONLY,&parameter,1))
+                        return static_cast<const unsigned char*>(base);
+                }
+            }
+        }
+        return static_cast<const unsigned char*>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,0));
+    }
     const unsigned char* view{};
     const Entry* entries{};
     const Cue* cues{};
@@ -249,15 +291,17 @@ public:
         HANDLE mapping=GetFileSizeEx(f,&size)&&size.QuadPart>=16?CreateFileMappingW(f,nullptr,PAGE_READONLY,0,0,nullptr):nullptr;
         CloseHandle(f);
         if(!mapping)return false;
-        view=(const unsigned char*)MapViewOfFile(mapping,FILE_MAP_READ,0,0,0);
+        std::unique_ptr<const unsigned char,decltype(&UnmapViewOfFile)> mapped(mapCatalogView(mapping),UnmapViewOfFile);
         CloseHandle(mapping);
-        if(!view||memcmp(view,"LC080v1",8))return false;
-        memcpy(&n,view+8,4);memcpy(&rows,view+12,4);
+        const auto data=mapped.get();
+        if(!data||memcmp(data,"LC080v1",8))return false;
+        memcpy(&n,data+8,4);memcpy(&rows,data+12,4);
         P offset=16+sizeof(Entry)*P(n)+sizeof(Cue)*P(rows);
         if(!n||!rows||offset>=P(size.QuadPart))return false;
-        entries=(const Entry*)(view+16);cues=(const Cue*)(entries+n);
-        pool=(const char*)view+offset;bytes=size.QuadPart-offset;
+        entries=(const Entry*)(data+16);cues=(const Cue*)(entries+n);
+        pool=(const char*)data+offset;bytes=size.QuadPart-offset;
         if(!bindOriginals()){pool=nullptr;return false;}
+        view=mapped.release();
         return true;
     }
     const Entry* lookup(const Key& key)const{

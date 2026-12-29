@@ -8,6 +8,43 @@
 using namespace lc;
 
 namespace cue {
+struct CatalogTestAccess {
+    static const void* base(const Catalog& catalog){return catalog.view;}
+    static inline Catalog::MapView3 real{};
+    static inline std::vector<uintptr_t> attempts;
+    static inline size_t failures{};
+    static inline const void* mapped{};
+
+    static PVOID WINAPI record(HANDLE mapping,HANDLE process,PVOID base,ULONG64 offset,
+                               SIZE_T size,ULONG allocation,ULONG protection,
+                               MEM_EXTENDED_PARAMETER* parameter,ULONG count){
+        assert(process==GetCurrentProcess()&&!base&&!offset&&!size&&!allocation);
+        assert(protection==PAGE_READONLY&&count==1&&parameter);
+        assert(parameter->Type==MemExtendedParameterAddressRequirements&&parameter->Pointer);
+        const auto& req=*static_cast<const MEM_ADDRESS_REQUIREMENTS*>(parameter->Pointer);
+        assert(!req.HighestEndingAddress&&!req.Alignment);
+        attempts.push_back(reinterpret_cast<uintptr_t>(req.LowestStartingAddress));
+        if(attempts.size()<=failures)return nullptr;
+        auto result=real(mapping,process,base,offset,size,allocation,protection,parameter,count);
+        mapped=result;
+        return result;
+    }
+    static bool probe(){
+        real=Catalog::resolveMapView3();
+        return real!=nullptr;
+    }
+    static void inject(size_t failCount){
+        failures=failCount;
+        attempts.clear();
+        mapped=nullptr;
+        Catalog::mapView3Resolver=[]()->Catalog::MapView3{return record;};
+    }
+    static void unavailable(){
+        Catalog::mapView3Resolver=[]()->Catalog::MapView3{return nullptr;};
+    }
+    static void restore(){Catalog::mapView3Resolver=Catalog::resolveMapView3;}
+};
+
 struct TraceTestAccess {
     static bool asynchronous(const Trace& t){return t.async&&t.async->worker.joinable();}
     static size_t capacity(){return Trace::Async::capacity;}
@@ -18,6 +55,109 @@ struct TraceTestAccess {
         t.async->worker=std::thread([&t,file]{t.writeAsync(file,*t.async);});
     }
 };
+}
+
+static void catalogMapping(){
+    using Access=cue::CatalogTestAccess;
+    constexpr uintptr_t high=sizeof(void*)==8?0x0000001000000000ull:0;
+    constexpr uintptr_t low=sizeof(void*)==8?0x0000000100000000ull:0;
+    const bool highSupported=sizeof(void*)==8&&Access::probe();
+    const auto dir=fs::path("build")/
+        ("catalog-mapping-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+    assert(fs::create_directory(dir));
+    const auto path=dir/"catalog.bin";
+    const cue::Entry entry{.count=1};
+    {
+        std::ofstream file(path,std::ios::binary);
+        auto write=[&](const auto& value){file.write(reinterpret_cast<const char*>(&value),sizeof value);};
+        const cue::U one=1;
+        const cue::Cue row{100,200,0,4};
+        const cue::U originalIndex[]{0,3},originalSize=3;
+        file.write("LC080v1",8);
+        write(one);write(one);write(entry);write(row);
+        file.write("s\0\0A" "one",7);
+        write(originalIndex);write(originalSize);write(one);
+        file.write("LCORG02",8);
+        assert(file);
+    }
+    auto handleCount=[]{
+        DWORD count{};
+        assert(GetProcessHandleCount(GetCurrentProcess(),&count));
+        return count;
+    };
+    auto assertUnmapped=[](const void* base){
+        MEMORY_BASIC_INFORMATION info{};
+        assert(VirtualQuery(base,&info,sizeof info)==sizeof info&&info.State==MEM_FREE);
+    };
+    auto verifyFixture=[&](const char* label,uintptr_t minimum){
+        const auto handles=handleCount();
+        const void* base{};
+        {
+            cue::Catalog catalog;
+            assert(catalog.open(path)&&catalog.loaded()&&catalog.hasOriginals());
+            assert(handleCount()==handles);
+            base=Access::base(catalog);
+            if(Access::mapped)assert(base==Access::mapped);
+            assert(reinterpret_cast<uintptr_t>(base)>=minimum);
+            MEMORY_BASIC_INFORMATION info{};
+            assert(VirtualQuery(base,&info,sizeof info)==sizeof info);
+            assert(info.Type==MEM_MAPPED&&info.Protect==PAGE_READONLY);
+            const auto found=catalog.lookup(entry.key);
+            cue::Choice line;
+            assert(found&&catalog.resolve(*found,100,line,true));
+            assert(line.id=="s"&&line.plain=="A"&&line.original=="one");
+            std::cout<<"PASS catalog "<<label<<" at "<<base<<"\n";
+        }
+        assertUnmapped(base);
+        assert(handleCount()==handles);
+    };
+    if(highSupported){
+        verifyFixture("64 GiB minimum",high);
+        {
+            cue::Catalog real;
+            assert(real.open("build/catalog.bin")&&real.hasOriginals());
+            const auto base=Access::base(real);
+            assert(reinterpret_cast<uintptr_t>(base)>=high);
+            std::cout<<"PASS real catalog 64 GiB minimum at "<<base<<"\n";
+        }
+        Access::inject(1);
+        verifyFixture("4 GiB minimum after first failure",low);
+        assert((Access::attempts==std::vector<uintptr_t>{high,low}));
+        assert(Access::mapped);
+        Access::inject(2);
+        verifyFixture("legacy mapping after both failures",0);
+        assert((Access::attempts==std::vector<uintptr_t>{high,low}));
+        assert(!Access::mapped);
+    }else{
+        std::cout<<"SKIP constrained catalog mapping without 64-bit MapViewOfFile3\n";
+    }
+    Access::unavailable();
+    verifyFixture("legacy mapping without MapViewOfFile3",0);
+    for(auto contents:{std::string_view("BAD080v1\0\0\0\0\0\0\0",16),
+                      std::string_view("LC080v1\0\1\0\0\0\1\0\0",16),
+                      std::string_view("LC080v1",7)}){
+        // An illegal signature and a truncated entry table both reach the view;
+        // a file shorter than the header is rejected before mapping.
+        {
+            std::ofstream file(path,std::ios::binary|std::ios::trunc);
+            file.write(contents.data(),contents.size());
+            assert(file);
+        }
+        if(highSupported)Access::inject(0);
+        const auto handles=handleCount();
+        cue::Catalog invalid;
+        assert(!invalid.open(path)&&!invalid.loaded()&&!invalid.hasOriginals());
+        assert(!Access::base(invalid)&&"Rejected catalog must release its mapped view immediately");
+        assert(handleCount()==handles);
+        if(highSupported){
+            assert(bool(Access::mapped)==(contents.size()>=16));
+            if(Access::mapped)assertUnmapped(Access::mapped);
+        }
+    }
+    Access::restore();
+    std::cout<<"PASS catalog rejects illegal and truncated files and releases views and handles\n";
+    assert(fs::remove(path));
+    assert(fs::remove(dir));
 }
 
 static void openTemporaryTrace(cue::Trace& trace){
@@ -2771,6 +2911,10 @@ static void checkDecoderReads(){
 
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
+    if(argc==1||(argc==2&&std::string_view(argv[1])=="catalog-mapping")){
+        catalogMapping();
+        if(argc==2)return 0;
+    }
     if(argc==1||(argc==2&&std::string_view(argv[1])=="m4a-repair")){
         FakeUI::nativeStoryEviction(false);
         FakeUI::nativeStoryEviction(true);
