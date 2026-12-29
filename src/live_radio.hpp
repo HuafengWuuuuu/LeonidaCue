@@ -27,6 +27,9 @@ struct StationTable {
         U resolves{},cached{},first{};
         U native0{},native1{},native3{};
         U outOfRange{},empty{},duplicate{},inactive{},invalid{};
+        P firstIdReads{},activeIdReads{};
+        // Exact 0, 1–63, 64–511, 512–4095, 4096–65535, 65536+ bytes.
+        std::array<P,6> idGaps{};
         P tableUs{},resolveUs{};
         bool operator==(const Stats&) const=default;
     } stats;
@@ -46,6 +49,9 @@ struct StationTable {
         trace.event("radio_resolve_range_empty",{},s.outOfRange,s.empty);
         trace.event("radio_resolve_duplicate_inactive",{},s.duplicate,s.inactive);
         trace.event("radio_resolve_invalid",{},s.invalid);
+        trace.event("radio_table_first_id_reads",{},0,s.firstIdReads);
+        trace.event("radio_table_active_id_reads",{},0,s.activeIdReads);
+        for(U i=0;i<s.idGaps.size();++i)trace.event("radio_table_id_gap",{},i,s.idGaps[i]);
     }
     // Invalidate even a failed snapshot every scan. No clocks cross a scan boundary.
     void stations(){
@@ -55,37 +61,49 @@ struct StationTable {
     void ensureStations(P base,U& failures){
         if(!pendingStations)return;
         P began{};
-        if constexpr(Diagnose){began=us();++stats.builds;}
+        if constexpr(Diagnose){began=live_pool::profileUs();++stats.builds;}
         pendingStations=false;slots.fill({});
         P mgr{},vt{};U count{};
         Block<0x800> table;
         if(!read<Bucket::RadioTable>(base+0xab5cdf8,mgr)||!read<Bucket::RadioTable>(mgr,vt)||vt!=base+0x61da110||
            !read<Bucket::RadioTable>(mgr+0x840,count)||!count||count>256||!read<Bucket::RadioTable>(mgr+0x40,table)){
             ++failures;
-            if constexpr(Diagnose)stats.tableUs+=us()-began;
+            if constexpr(Diagnose)stats.tableUs+=live_pool::profileUs()-began;
             return;
         }
         manager=mgr;
+        P priorId{};
         for(U i=0;i<count;i++){
             P st=table.at<P>(8*i);H id{};
+            if constexpr(Diagnose){
+                if(st){
+                    ++stats.firstIdReads;
+                    const P address=st+8;
+                    if(priorId){
+                        const P gap=address>=priorId?address-priorId:priorId-address;
+                        ++stats.idGaps[gap==0?0:gap<64?1:gap<512?2:gap<4096?3:gap<65536?4:5];
+                    }
+                    priorId=address;
+                }else priorId=0;
+            }
             if(!st||!read<Bucket::RadioTable>(st+8,id)||id>=slots.size())continue;
             auto& x=slots[id];
             if(x.object){x.duplicate=true;continue;}
             x.object=st;x.address=mgr+0x40+8*i;
             if constexpr(Diagnose)++stats.slotsFilled;
         }
-        if constexpr(Diagnose){++stats.built;stats.tableUs+=us()-began;}
+        if constexpr(Diagnose){++stats.built;stats.tableUs+=live_pool::profileUs()-began;}
     }
     template<bool Diagnose=false>
     Radio resolveStation(P base,U& failures,U ctrl,auto one){
         // Resolver time includes any lazy snapshot it triggers.
         P began{};
-        if constexpr(Diagnose){began=us();++stats.resolves;}
+        if constexpr(Diagnose){began=live_pool::profileUs();++stats.resolves;}
         auto finish=[&](Radio result,U Stats::*native,U Stats::*reason=nullptr){
             if constexpr(Diagnose){
                 ++(stats.*native);
                 if(reason)++(stats.*reason);
-                stats.resolveUs+=us()-began;
+                stats.resolveUs+=live_pool::profileUs()-began;
             }
             return result;
         };
@@ -113,8 +131,12 @@ struct StationTable {
             if constexpr(Diagnose)native=&Stats::native3;
             if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
         }
+        const auto recheckControl=[&]{
+            if constexpr(Diagnose)++stats.activeIdReads;
+            return read<Bucket::RadioTable>(x.object+8,id)&&id==ctrl;
+        };
         if(!read<Bucket::RadioTable>(base+0xab5cdf8,check)||check!=manager||!read<Bucket::RadioTable>(x.address,check)||check!=x.object||
-           !read<Bucket::RadioTable>(x.object+8,id)||id!=ctrl||!read<Bucket::RadioTable>(x.object+0x360,check)||check!=asset||
+           !recheckControl()||!read<Bucket::RadioTable>(x.object+0x360,check)||check!=asset||
            !read<Bucket::RadioTable>(asset+8,currentStation)||currentStation!=station)
             return finish({},native,&Stats::invalid);
         r.object=x.object;r.asset=asset;
