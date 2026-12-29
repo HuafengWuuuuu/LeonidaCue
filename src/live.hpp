@@ -4,6 +4,7 @@
 #include "dialogue.hpp"
 #include "host.hpp"
 #include "playback_gate.hpp"
+#include "perf_ring.hpp"
 #include <initializer_list>
 
 namespace lc {
@@ -56,21 +57,92 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
     struct TickProfile {
         live_pool::ReadProfile reads;
         P stageUs[NativeQuery+1]{},nativeCalls{};
+        bool budget{};
 
         void report(cue::Trace& trace){
             for(U bucket=0;bucket<reads.buckets.size();++bucket){
                 const auto& totals=reads.buckets[bucket];
-                if(!totals.calls)continue;
-                trace.event("rpm_calls",{},bucket,totals.calls);
-                trace.event("rpm_bytes",{},bucket,totals.bytes);
-                trace.event("rpm_us",{},bucket,totals.elapsedUs);
-                if(totals.failures)trace.event("rpm_fails",{},bucket,totals.failures);
+                if(totals.calls){
+                    trace.event("rpm_calls",{},bucket,totals.calls);
+                    trace.event("rpm_bytes",{},bucket,totals.bytes);
+                    trace.event("rpm_us",{},bucket,totals.elapsedUs);
+                    if(totals.failures)trace.event("rpm_fails",{},bucket,totals.failures);
+                }
+                if(totals.logicalReads){
+                    trace.event("logical_reads",{},bucket,totals.logicalReads);
+                    trace.event("logical_failed",{},bucket,totals.logicalFailed);
+                    trace.event("requested_bytes",{},bucket,totals.requestedBytes);
+                }
             }
             for(U stage=ScanRetain;stage<=NativeQuery;++stage)
                 trace.event("tick_stage_us",{},stage,stageUs[stage]);
             trace.event("tick_native_calls",{},0,nativeCalls);
+            for(U i=0;i<reads.decoder.size();++i){
+                trace.event("decoder_meta_calls",{},i,reads.decoder[i].calls);
+                trace.event("decoder_meta_us",{},i,reads.decoder[i].elapsedUs);
+            }
+            const auto& n=reads.nodes;
+            for(U i=0;i<n.runs.size();++i)trace.event("node_page_run",{},i+1,n.runs[i]);
+            for(U i=0;i<n.batches.size();++i)trace.event("node_batch_slots",{},i+2,n.batches[i]);
+            trace.event("node_stride_range",{},n.minStride,n.maxStride);
+            trace.event("node_batch_span_range",{},U(n.minSpan),n.maxSpan);
+            trace.event("node_batch_bytes",{},0,n.batchBytes);
+            trace.event("node_fallback_reads",{},0,n.singleFallback);
+            trace.event("node_unknown_vtable",{},U(n.headers),n.unknownVtable);
         }
     } profile;
+    struct ReadCost {
+        P calls{},elapsedUs{};
+        ReadCost()=default;
+        explicit ReadCost(const live_pool::ReadProfile& reads){
+            for(const auto& entry:reads.buckets){
+                calls+=entry.calls;
+                elapsedUs+=entry.elapsedUs;
+            }
+        }
+    };
+    struct AuxiliaryProfile {
+        live_pool::ReadProfile reads;
+        U count{};
+        P wallUs{};
+        void report(cue::Trace& trace,const char* wall,const char* calls,const char* rpm,const char* nonRpm){
+            if(!count)return;
+            const ReadCost cost(reads);
+            trace.event(wall,{},count,wallUs);
+            trace.event(calls,{},0,cost.calls);
+            trace.event(rpm,{},0,cost.elapsedUs);
+            trace.event(nonRpm,{},0,wallUs-std::min(wallUs,cost.elapsedUs));
+            *this={};
+        }
+    } refreshProfile,probeProfile;
+    bool sampleStages{};
+    perf::Ring samples;
+    P hudWindowUs{};
+    struct AuxiliaryScope {
+        live_pool::ReadScope reads;
+        AuxiliaryProfile* active;
+        P began;
+        explicit AuxiliaryScope(AuxiliaryProfile* active)
+            :reads(active?&active->reads:nullptr),active(active),began(active?diagnosticUs():0){}
+        ~AuxiliaryScope(){
+            if(!active)return;
+            ++active->count;
+            active->wallUs+=diagnosticUs()-began;
+        }
+    };
+    bool profiling()const{return trace.f.load(std::memory_order_relaxed)||trace.tap;}
+    void writeSamples(){
+        if(!samples.count||trace.outputPath.empty())return;
+        auto path=trace.outputPath;
+        path.replace_extension(L".stages.csv");
+        FILE* file{};
+        if(_wfopen_s(&file,path.c_str(),L"wbx")){
+            trace.event("stage_samples_open_error");
+            return;
+        }
+        const bool written=samples.write(file);
+        if(fclose(file)||!written)trace.event("stage_samples_write_error");
+    }
     P profileSummary{};
     static inline thread_local TickProfile* activeTickProfile{};
     struct ProfileScope {
@@ -514,11 +586,16 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         }
         MixProbe mix;bool sampled=false;live_pool::NodeWindow nodes;
         const auto& [pool,bits,types,banks]=snapshot;
+        auto* stats=live_pool::activeProfile?&live_pool::activeProfile->nodes:nullptr;
+        live_pool::NodeRuns runs(stats,pool.stride);
         auto active=snapshot.active();
         U j;
         while(active.next(j)){
             if(types.bytes[j]!=0)continue;
             P node=pool.base+P(j)*pool.stride;Block<0x200> n;
+            if(stats)runs.add(j,node);
+            using enum live_pool::ReadProfile::Decoder;
+            live_pool::DecoderTimer early(BeforeObserve);
             auto detachHead=[&]{
                 auto it=states.find(j);
                 if(it!=states.end()&&it->second.prev.id.node==node)it->second.overheadDetached=true;
@@ -528,34 +605,52 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 if(it!=states.end()&&it->second.prev.id.node==node)recoverReadMiss(it->second,options);
                 continue;
             }
-            if(n.at<P>(0)!=base+0x65f4e20){detachHead();continue;}
+            const bool known=n.at<P>(0)==base+0x65f4e20;
+            if(stats){++stats->headers;stats->unknownVtable+=!known;}
+            if(!known){detachHead();continue;}
             if(!n.at<P>(0x60)){
                 auto it=states.find(j);
                 if(it!=states.end()&&it->second.prev.id.node==node&&n.at<H>(8)==0xffff){
                     auto token=it->second.ticket.line.token;
                     Block<0xe0> again;
-                    if(token&&it->second.ticket.line.kind<2&&reader(node,again)&&again.at<P>(0)==n.at<P>(0)&&
+                    if(token&&it->second.ticket.line.kind<2){
+                        live_pool::DecoderTimer timer(SilentRecheck);
+                        if(reader(node,again)&&again.at<P>(0)==n.at<P>(0)&&
                        again.at<H>(8)==0xffff&&!again.at<P>(0x60)&&
                        again.at<P>(0x70)==n.at<P>(0x70)&&again.at<U>(0x68)==n.at<U>(0x68)&&
                        again.at<P>(0x40)==n.at<P>(0x40)&&again.at<U>(0xac)==n.at<U>(0xac))
-                        noteSilent(j,n,ui&&ui->confirmed(token));
+                            noteSilent(j,n,ui&&ui->confirmed(token));
+                    }
                 }
                 continue;
             }
             U ctrl=n.at<H>(0x34);Frame f{};
-            bool layered=ctrl<radio.slots.size()&&n.at<H>(0x6a)==1&&live_radio::stem(banks,node,trace.now,n,reader,f);
+            auto fallback=[&]{
+                live_pool::DecoderTimer timer(RetryFallback);
+                retry(j,n,options);
+            };
+            const bool layered=ctrl<radio.slots.size()&&n.at<H>(0x6a)==1&&[&]{
+                live_pool::DecoderTimer timer(Stem);
+                return live_radio::stem(banks,node,trace.now,n,reader,f);
+            }();
             if(!layered){
                 f={};
-                if(n.at<H>(0x78)!=1||!standalone(base,banks,node,trace.now,n,reader,f)){
-                    retry(j,n,options);continue;
+                if(n.at<H>(0x78)!=1||![&]{
+                    live_pool::DecoderTimer timer(Standalone);
+                    return standalone(base,banks,node,trace.now,n,reader,f);
+                }()){
+                    fallback();continue;
                 }
                 if(!ready(f)){
                     if(!f.enabled||f.sample>=f.id.length)detachHead();
                     continue;
                 }
             }
-            auto link=route(base,node,reader);
-            if(link.paused<0){retry(j,n,options);continue;}
+            auto link=[&]{
+                live_pool::DecoderTimer timer(Route);
+                return route(base,node,reader);
+            }();
+            if(link.paused<0){fallback();continue;}
             if(link.paused||link.control!=ctrl){
                 if(auto it=states.find(j);it!=states.end()){
                     it->second.advanced=0;
@@ -566,6 +661,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             if(layered){
                 const auto prior=states.find(j);
                 if(prior!=states.end()&&prior->second.resumePending){
+                    live_pool::DecoderTimer timer(Route);
                     Block<0x78> current;
                     if(!reader(node+0x40,current)||current.at<P>(0)!=f.total||
                        current.at<P>(0x20)!=f.id.decoder||current.at<U>(0x28)!=n.at<U>(0x68)||
@@ -573,6 +669,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 }
             }
             auto before=options.size();
+            early.totals=nullptr;
             ++reads;observe(j,f,layered,ctrl,{},options,link.channel);
             if(options.size()!=before&&options.back()->line.kind==0&&(trace.f||trace.tap)){
                 auto& state=states[j];
@@ -610,10 +707,15 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
 #endif
     }
     bool lookupChecked{},lookupReady{};
+    static bool withinSpatialBudget(P start){
+        const bool within=us()-start<3000;
+        if(!within&&activeTickProfile)activeTickProfile->budget=true;
+        return within;
+    }
     bool nearbyActors(Handle player,P start,auto& snap,
                       const std::vector<std::pair<U,Source*>>& unlinked,
                       std::vector<spatial::Member>& active){
-        if(!snap.ready||!snap.player.valid()||us()-start>=3000)return false;
+        if(!snap.ready||!snap.player.valid()||!withinSpatialBudget(start))return false;
         if(!lookupChecked){
             lookupChecked=true;
             constexpr std::array<B,22> signature={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,
@@ -630,7 +732,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
            !live_pool::rpm<Bucket::NearbyList>(list+40,peds.data(),count*sizeof(Handle))||
            !read<Bucket::NearbyList>(list+16,after)||after!=count)return false;
         for(size_t i=0;i<count;++i){
-            if(us()-start>=3000)return false;
+            if(!withinSpatialBudget(start))return false;
             auto h=peds[i];
             auto prior=peds.begin()+i;
             if(!h.a||h==player||std::find(peds.begin(),prior,h)!=prior)continue;
@@ -640,15 +742,15 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             // ordinal are checked by independent() after it checks uniqueness.
             const auto matches=[&](const auto& source){return source.first==speaker.link.node;};
             if(!snap.participant(ped,speaker)||std::none_of(unlinked.begin(),unlinked.end(),matches))continue;
-            if(us()-start>=3000)return false;
-            if(one(0xd1f0e9882bd42914ull,{h.a,h.b})!=1||us()-start>=3000||
-               one(0xd225b15a307e896eull,{h.a,h.b})!=1||us()-start>=3000||
+            if(!withinSpatialBudget(start))return false;
+            if(one(0xd1f0e9882bd42914ull,{h.a,h.b})!=1||!withinSpatialBudget(start)||
+               one(0xd225b15a307e896eull,{h.a,h.b})!=1||!withinSpatialBudget(start)||
                one(0xa05c61368d6f8dcaull,{h.a,h.b})!=1)continue;
             spatial::Member verified{};
-            if(snap.participant(ped,verified)&&verified==speaker&&us()-start<3000&&resolvePed(base,h)==ped)
+            if(snap.participant(ped,verified)&&verified==speaker&&withinSpatialBudget(start)&&resolvePed(base,h)==ped)
                 active.push_back(verified);
         }
-        return us()-start<3000;
+        return withinSpatialBudget(start);
     }
     static void setLocation(Ticket& ticket,std::optional<capture::LocationSnapshot> location){
         const auto& observed=ticket.observation;
@@ -677,6 +779,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                    s.rangeControl!=s.control||s.range.expired(trace.now);
         }
         if(!npc&&!broadcast)return;
+        const bool measured=profiling();
+        const P diagnosticStart=measured?diagnosticUs():0;
         P start=us();
         auto xyz=query(overhead_probe::entityCoords,{player.a,player.b,1},2);
         spatial::Point pos{std::bit_cast<float>(U(xyz.a)),std::bit_cast<float>(U(xyz.a>>32)),
@@ -684,7 +788,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         if(!pos.valid()||(!xyz.a&&!U(xyz.b)))pos.x=NAN;
         listener=pos;listenerAt=trace.now;
         auto reader=[&](P addr,auto& value,size_t size=0){
-            return us()-start<3000&&live_pool::readBytes<Bucket::Spatial>(addr,&value,size?size:sizeof value);
+            return withinSpatialBudget(start)&&live_pool::readBytes<Bucket::Spatial>(addr,&value,size?size:sizeof value);
         };
         spatial::Snapshot<decltype(reader)> snap{base,reader,pos};
         std::vector<std::pair<U,Source*>> unlinked;
@@ -741,7 +845,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                         if(!snap.same(x.address,x.object))r={NA,0,1};
                     }
                 }
-                if(r.missing&&us()-start>=3000)r.reason=receiver::ReadLimit;
+                if(r.missing&&!withinSpatialBudget(start))r.reason=receiver::ReadLimit;
                 needPosition|=r.requested;
                 s.range=r;s.rangeAt=trace.now;s.rangeStation=s.station;s.rangeControl=s.control;
             }
@@ -767,7 +871,11 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 }
             }
         }
-        trace.event("spatial_us",{},(npc?1:0)|(broadcast?2:0),us()-start);
+        if(measured){
+            const P elapsed=diagnosticUs()-diagnosticStart;
+            if(activeTickProfile&&elapsed>=3000)activeTickProfile->budget=true;
+            trace.event("spatial_us",{},(npc?1:0)|(broadcast?2:0),elapsed);
+        }
     }
     overhead::Routing routeOverhead(const std::vector<Ticket*>& options,const vise_host_api_v1& api,Handle player={}){
         constexpr P transientGrace=350;
@@ -862,6 +970,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         return routing;
     }
     void refreshOverhead(P now,const vise_host_api_v1& api){
+        AuxiliaryScope measured(profiling()?&refreshProfile:nullptr);
         lastOverheadRefresh=now;
         const auto entityWorld=[&](U poolId){
             const auto sample=overhead_probe::entityPosition(base,poolId,[](P address,auto& value){
@@ -881,7 +990,18 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             }
             return;
         }
-        P began=us();previousScan=lastScan;lastScan=trace.now=now;
+        const bool profileRequested=profiling()||(!initialized&&diagnostics);
+        const P began=profileRequested?diagnosticUs():0;
+        std::optional<perf::Sample> sample;
+        if(profileRequested&&sampleStages){
+            if(!samples.hz)samples.hz=perf::frequency();
+            if(samples.hz){
+                sample.emplace();
+                sample->qpc=perf::counter();
+                sample->cpuUs=cpu();
+            }
+        }
+        previousScan=lastScan;lastScan=trace.now=now;
         if(!initialized){
             initialized=true;base=image;
             if(diagnostics)trace.open(root/L"leonida-diagnostics",now);
@@ -890,6 +1010,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             }
             if(!ui)
                 ui=std::make_unique<NativeDialogue>(liveHost());
+            ui->display.setHudProfiling(diagnostics&&profiling());
             // A replaced UI still needs fonts and titles. The panel's original
             // UI already has both and may contain unsaved user edits.
             ui->display.ensureConfigured(root/L"plugins/LeonidaCue/Display.ini");
@@ -914,12 +1035,41 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             }
 #endif
         }
-        const bool profilingEnabled=trace.f||trace.tap;
+        const bool profilingEnabled=profiling();
         if(profilingEnabled&&profileSummary!=summary){
             profile={};
             profileSummary=summary;
         }
         ProfileScope profiling(profilingEnabled?&profile:nullptr);
+        if(sample&&profilingEnabled){
+            const ReadCost before(profile.reads);
+            sample->rpmCalls=before.calls;
+            sample->rpmUs=before.elapsedUs;
+            std::copy_n(profile.stageUs+1,sample->stages.size(),sample->stages.begin());
+            profile.budget=false;
+        }
+        auto finish=[&]{
+            if(profilingEnabled){
+                const P hud=ui->display.takeHudElapsed();
+                hudWindowUs+=hud;
+                if(sample){
+                    const ReadCost after(profile.reads);
+                    sample->rpmCalls=after.calls-sample->rpmCalls;
+                    sample->rpmUs=after.elapsedUs-sample->rpmUs;
+                    for(size_t i=0;i<sample->stages.size();++i)
+                        sample->stages[i]=profile.stageUs[i+1]-sample->stages[i];
+                    sample->hudUs=hud;
+                    sample->budget=profile.budget;
+                }
+            }
+            reportTick(began,now,diagnostics,profilingEnabled);
+            if(sample&&profilingEnabled){
+                const P end=perf::counter(),cpuEnd=cpu();
+                sample->wallUs=perf::micros(end-sample->qpc,samples.hz);
+                sample->cpuUs=cpuEnd>=sample->cpuUs?cpuEnd-sample->cpuUs:0;
+                samples.push(*sample);
+            }
+        };
         if(diagnostics){
             ui->display.drainHud(trace);
             if(trace.f)brief.poll(base,now,[](P p,auto& v){return read(p,v);},trace);
@@ -928,7 +1078,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         const auto state=samplePlayback();
         using enum PlaybackGate::State;
         if(state==repeated||state==waiting){
-            reportTick(began,now,diagnostics,profilingEnabled);
+            finish();
             return;
         }
         if(state!=advancing){
@@ -937,7 +1087,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 StageTimer timer(UiTick);
                 ui->tick(options,trace,/*lyricsResolved=*/true);
             }
-            reportTick(began,now,diagnostics,profilingEnabled);
+            finish();
             return;
         }
         const Handle subject=playback.player();
@@ -945,6 +1095,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         // candidates when game time also shows a short interval across it.
         if(lastActiveScan&&now-lastActiveScan>150&&playback.elapsed()-lastGameScan<=100&&!sourcesSuspended){
             suspendSources(false);
+            StageTimer timer(UiTick);
             ui->tick(options,trace,/*lyricsResolved=*/true);
         }
         sourcesSuspended=false;
@@ -995,21 +1146,36 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             StageTimer timer(UiTick);
             ui->tick(options,trace,/*lyricsResolved=*/true);
         }
-        reportTick(began,now,diagnostics,profilingEnabled);
+        finish();
     }
     void reportTick(P began,P now,bool diagnostics,bool profilingEnabled){
-        P elapsed=us()-began;peak=std::max(peak,elapsed);cost+=elapsed;++scans;
+        if(profilingEnabled){
+            const P elapsed=diagnosticUs()-began;
+            peak=std::max(peak,elapsed);cost+=elapsed;++scans;
+        }
         if(now-summary>=5000){
-            if(pedpos::faults)trace.event("ped_position_fault",{},0,pedpos::faults.load());
-            if(diagnostics)trace.event("meter_state",{},level::running.load()?1u:0u,hookStatus);
-            trace.event("scans_us",{},scans,cost);trace.event("peak_us",{},failures,peak);
-            trace.event("sources_matched",{},reads,hits);trace.event("advances_lines",{},progress,lines);
-            radio.reportStats(trace);
             if(profilingEnabled){
-                if(trace.f||trace.tap)profile.report(trace);
+                if(pedpos::faults)trace.event("ped_position_fault",{},0,pedpos::faults.load());
+                if(diagnostics)trace.event("meter_state",{},level::running.load()?1u:0u,hookStatus);
+                trace.event("scans_us",{},scans,cost);trace.event("peak_us",{},failures,peak);
+                trace.event("sources_matched",{},reads,hits);trace.event("advances_lines",{},progress,lines);
+                radio.reportStats(trace);
+                const ReadCost scan(profile.reads);
+                trace.event("scan_non_rpm_us",{},scans,cost-std::min(cost,scan.elapsedUs));
+                trace.event("hud_callback_us",{},0,hudWindowUs);
+                profile.report(trace);
+                refreshProfile.report(trace,"overhead_refresh_us","overhead_refresh_rpm_calls",
+                                      "overhead_refresh_rpm_us","overhead_refresh_non_rpm_us");
+                probeProfile.report(trace,"overhead_probe_us","overhead_probe_rpm_calls",
+                                    "overhead_probe_rpm_us","overhead_probe_non_rpm_us");
                 profile={};
                 profileSummary=now;
+            }else{
+                radio.reportStats(trace);
+                if(refreshProfile.count)refreshProfile={};
+                if(probeProfile.count)probeProfile={};
             }
+            hudWindowUs=0;
             scans=reads=hits=progress=lines=failures=0;peak=cost=0;summary=now;
         }
     }

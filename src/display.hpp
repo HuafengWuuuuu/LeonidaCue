@@ -7,6 +7,7 @@
 #include "song_titles.hpp"
 #include "display_panel.hpp"
 #include "lifecycle_gate.hpp"
+#include "capture_io.hpp"
 #include <atomic>
 #include <mutex>
 #include <chrono>
@@ -149,6 +150,8 @@ public:
         }
         if(lost)trace.event("hud_overflow",{},0,lost);
     }
+    void setHudProfiling(bool enabled){profileHud.store(enabled,std::memory_order_relaxed);}
+    lc::P takeHudElapsed(){return profiledHudUs.exchange(0,std::memory_order_relaxed);}
     void updateOverheadPositions(std::span<const lc::overhead::SlotSnapshot> slots){
         std::lock_guard guard(lock);
         bool changed=false;
@@ -504,6 +507,8 @@ private:
 
     menu::Surface panelLayer;
     caption::DisplayPanel panel;
+    std::atomic<bool> profileHud{};
+    std::atomic<lc::P> profiledHudUs{};
     static void VISE_CALL callback(void* user,const vise_draw_api_v1* draw) noexcept{
         auto lease=HudGate::enter(user);
         if(!lease)return;
@@ -513,6 +518,15 @@ private:
             std::atomic_flag& flag;
             ~RenderExit(){flag.clear(std::memory_order_release);}
         } renderExit{self.rendering};
+        struct HudTimer {
+            std::atomic<lc::P>* total;
+            lc::P start;
+            ~HudTimer(){
+                if(total)total->fetch_add(lc::diagnosticUs()-start,std::memory_order_relaxed);
+            }
+        };
+        const bool profile=self.profileHud.load(std::memory_order_relaxed);
+        HudTimer timer{profile?&self.profiledHudUs:nullptr,profile?lc::diagnosticUs():0};
         try{
             if(self.drawRetryUntil.load()>clockMs())return;
             if(!draw||draw->size<offsetof(vise_draw_api_v1,measure_text)+sizeof(void*)||

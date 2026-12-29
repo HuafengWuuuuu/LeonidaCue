@@ -23,6 +23,15 @@ constexpr U NA=~0u;
 inline U bits(float x){return std::bit_cast<U>(x);}
 inline P us(){return std::chrono::duration_cast<std::chrono::microseconds>(
  std::chrono::steady_clock::now().time_since_epoch()).count();}
+#ifdef LC_TEST
+inline thread_local P(*testDiagnosticClock)(){};
+#endif
+inline P diagnosticUs(){
+#ifdef LC_TEST
+ if(testDiagnosticClock)return testDiagnosticClock();
+#endif
+ return us();
+}
 inline P cpu(){
  FILETIME a,b,k,u;
  if(!GetThreadTimes(GetCurrentThread(),&a,&b,&k,&u))return 0;

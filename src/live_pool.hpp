@@ -9,8 +9,20 @@ enum class Bucket : U {
 };
 
 struct ReadProfile {
-    struct Totals { P calls{},failures{},bytes{},elapsedUs{}; };
+    struct Totals {
+        P calls{},failures{},bytes{},elapsedUs{};
+        P logicalReads{},logicalFailed{},requestedBytes{};
+    };
     std::array<Totals,static_cast<size_t>(Bucket::Count)> buckets{};
+    enum Decoder : U {Stem,Standalone,Route,SilentRecheck,RetryFallback,BeforeObserve,DecoderCount};
+    struct Timing { P calls{},elapsedUs{}; };
+    std::array<Timing,DecoderCount> decoder{};
+    struct Nodes {
+        std::array<P,8> runs{};
+        std::array<P,3> batches{};
+        P batchBytes{},minSpan{},maxSpan{},singleFallback{},headers{},unknownVtable{};
+        U minStride{},maxStride{};
+    } nodes;
 };
 inline thread_local ReadProfile* activeProfile{};
 struct ReadScope {
@@ -22,15 +34,23 @@ struct ReadScope {
     ~ReadScope(){if(changed)activeProfile=previous;}
 };
 
-#ifdef LC_TEST
-inline thread_local P(*testProfileClock)(){};
-#endif
 inline P profileUs(){
-#ifdef LC_TEST
-    if(testProfileClock)return testProfileClock();
-#endif
-    return us();
+    return diagnosticUs();
 }
+
+struct DecoderTimer {
+    ReadProfile::Timing* totals;
+    P began{};
+    explicit DecoderTimer(ReadProfile::Decoder id)
+        :totals(activeProfile?&activeProfile->decoder[id]:nullptr){
+        if(totals)began=profileUs();
+    }
+    ~DecoderTimer(){
+        if(!totals)return;
+        ++totals->calls;
+        totals->elapsedUs+=profileUs()-began;
+    }
+};
 
 template<Bucket bucket>
 inline bool rpm(P addr,void* out,size_t size){
@@ -45,6 +65,9 @@ inline bool rpm(P addr,void* out,size_t size){
         // Count actual transfer, including bytes returned by a partial read.
         totals.bytes+=n;
         totals.elapsedUs+=elapsed;
+        ++totals.logicalReads;
+        totals.logicalFailed+=!ok;
+        totals.requestedBytes+=size;
         return ok;
     }
     return ReadProcessMemory(GetCurrentProcess(),(void*)addr,out,size,&n)&&n==size;
@@ -69,7 +92,14 @@ struct ActiveSources {
 };
 template<Bucket bucket=Bucket::Other>
 inline bool readBytes(P addr,void* out,size_t size){
-    return addr>0xffff&&addr<0x800000000000ull-size&&rpm<bucket>(addr,out,size);
+    if(addr>0xffff&&addr<0x800000000000ull-size)return rpm<bucket>(addr,out,size);
+    if(auto* profile=activeProfile){
+        auto& totals=profile->buckets[static_cast<size_t>(bucket)];
+        ++totals.logicalReads;
+        ++totals.logicalFailed;
+        totals.requestedBytes+=size;
+    }
+    return false;
 }
 template<Bucket bucket=Bucket::Other>
 inline bool read(P addr,auto& v){return readBytes<bucket>(addr,&v,sizeof(v));}
@@ -89,7 +119,16 @@ struct NodeWindow {
                   (bits.bytes[end/8]&(1u<<(end%8)))&&types.bytes[end]==0){
                 ++end;span+=pool.stride;
             }
-            if(end==j+1||!reader(address,bytes,span)){
+            const bool batch=end>j+1;
+            if(batch&&activeProfile){
+                auto& stats=activeProfile->nodes;
+                ++stats.batches[end-j-2];
+                stats.batchBytes+=span;
+                stats.minSpan=stats.minSpan?std::min(stats.minSpan,P(span)):span;
+                stats.maxSpan=std::max(stats.maxSpan,P(span));
+            }
+            if(!batch||!reader(address,bytes,span)){
+                if(batch&&activeProfile)++activeProfile->nodes.singleFallback;
                 first=end=j+1;
                 return reader(address,&node,sizeof node);
             }
@@ -97,6 +136,32 @@ struct NodeWindow {
         std::memcpy(&node,bytes+(j-first)*pool.stride,sizeof node);
         return true;
     }
+};
+
+// Count complete active runs before the production window's four-slot cap.
+struct NodeRuns {
+    ReadProfile::Nodes* stats;
+    U stride,previous{},length{};
+    P page{};
+    NodeRuns(ReadProfile::Nodes* stats,U stride):stats(stats),stride(stride){
+        if(!stats)return;
+        stats->minStride=stats->minStride?std::min(stats->minStride,stride):stride;
+        stats->maxStride=std::max(stats->maxStride,stride);
+    }
+    void add(U index,P address){
+        const P currentPage=address/4096;
+        const bool fits=address%4096<=4096-0x200;
+        if(length&&(index!=previous+1||currentPage!=page||!fits))finish();
+        ++length;
+        previous=index;
+        page=currentPage;
+        if(!fits)finish();
+    }
+    void finish(){
+        if(length)++stats->runs[std::min(length,8u)-1];
+        length=0;
+    }
+    ~NodeRuns(){finish();}
 };
 
 struct PoolSnapshot {

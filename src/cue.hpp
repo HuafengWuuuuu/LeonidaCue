@@ -38,6 +38,7 @@ struct EventTap {
 struct Trace {
     EventTap* tap{};
     std::atomic<FILE*> f{};
+    std::filesystem::path outputPath;
     P start{},now{},written{};
     ~Trace(){close();}
     void open(std::filesystem::path root,P t,bool syncWrite=false){
@@ -55,6 +56,7 @@ struct Trace {
         wchar_t syncSetting[2]{};
         if(syncWrite||(GetEnvironmentVariableW(L"LC_DIAG_SYNC",syncSetting,2)==1&&syncSetting[0]==L'1')){
             if(!_wfopen_s(&file,path.c_str(),L"wb")){
+                outputPath=std::move(path);
                 f=file;
                 fprintf(file,"%s",header);
             }
@@ -67,6 +69,7 @@ struct Trace {
             error=_wfopen_s(&file,path.c_str(),L"wbx");
         }
         if(error)return;
+        outputPath=std::move(path);
         f=file;
         try{
             async=std::unique_ptr<Async>(new Async);
@@ -82,6 +85,7 @@ struct Trace {
             async.reset();
         }
         if(auto file=f.exchange(nullptr))fclose(file);
+        outputPath.clear();
     }
     P dropped()const{return async?async->drops.load(std::memory_order_relaxed):closedDrops;}
     void event(const char* what){

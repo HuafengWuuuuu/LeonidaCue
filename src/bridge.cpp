@@ -253,6 +253,8 @@ struct Runtime {
   TraceUse(const TraceUse&)=delete;
  };
  void closeTrace() noexcept{
+  if(live.ui)live.ui->display.setHudProfiling(false);
+  try{live.writeSamples();}catch(...){}
   try{live.trace.close();}catch(...){}
  }
  void stopTrace() noexcept{
@@ -447,6 +449,7 @@ struct Runtime {
   hotkey=PanelHotkey::load(file);
   GetPrivateProfileStringW(L"LeonidaCue",L"TestMode",L"0",setting,16,file.c_str());
   testMode=std::wstring_view(setting)==L"1";
+  if(testMode)live.sampleStages=GetPrivateProfileIntW(L"LeonidaCue",L"PerfSampling",0,file.c_str())==1;
   live.ui=std::make_unique<NativeDialogue>(host);
   callbackDisplay=&live.ui->display;
   live.ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");

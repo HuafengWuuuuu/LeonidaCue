@@ -52,6 +52,12 @@ static void checkStationIdentity(){
     // A new table starts with empty scan-local state after reload.
     stations={};put(a,0x638,1.f);stations.stations();
     assert(resolve(10).station==24&&resolve(12).station==22);
+    assert(stations.stats==live_radio::StationTable::Stats{});
+    stations.stations();
+    const auto profiled=[&](U id){return stations.resolveStation<true>(base,failures,id,one);};
+    assert(profiled(10).station==24&&profiled(10).station==24);
+    assert(stations.stats.firstIdReads==2&&stations.stats.activeIdReads==1&&stations.stats.cached==1);
+    assert(stations.stats.idGaps[3]+stations.stats.idGaps[4]+stations.stats.idGaps[5]==1);
     std::cout<<"PASS station revalidation, same-address changes, reorder, duplicate, miss, retune and reload\n";
 }
 
@@ -95,6 +101,8 @@ static void checkNodeWindow(){
 
     active.bytes[0]|=2;
     NodeWindow fallback;
+    ReadProfile profile;
+    ReadScope measured(&profile);
     partial=true;reads.clear();
     const auto full=sample(fallback,0);
     assert(full.at<P>(0)==sourceTable&&full.bytes[0x1ff]==99);
@@ -112,6 +120,18 @@ static void checkNodeWindow(){
     NodeWindow foreign;
     assert(sample(foreign,0).bytes[0x1ff]==99&&foreign.end==1);
     assert(reads.size()==1&&reads[0].second==0x200);
+    {
+        NodeRuns runs(&profile.nodes,0x200);
+        for(U i=0;i<8;++i)runs.add(i,P(&memory)+P(i)*0x200);
+        runs.add(8,P(&memory)+4096);
+        runs.add(10,P(&memory)+4096+0x400);
+        runs.add(11,P(&memory)+4096+0x600);
+    }
+    const auto& stats=profile.nodes;
+    assert(stats.runs[7]==1&&stats.runs[0]==1&&stats.runs[1]==1);
+    assert(stats.minStride==0x200&&stats.maxStride==0x200);
+    assert(stats.batches[1]==2&&stats.batchBytes==0xc00&&stats.minSpan==0x600&&stats.maxSpan==0x600);
+    assert(stats.singleFallback==1);
 
     reads.clear();pool.base=P(&memory)+0xe80;pool.count=1;
     NodeWindow edge;

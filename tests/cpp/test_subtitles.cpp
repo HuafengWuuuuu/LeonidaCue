@@ -251,13 +251,13 @@ struct FakeUI {
         lc::live_pool::ReadProfile profile;
         {
             lc::live_pool::ReadScope scope(&profile);
-            lc::live_pool::testProfileClock=+[]()->P{
+            lc::testDiagnosticClock=+[]()->P{
                 if(++ticks==5)NativeFixture::put(descriptor,P(0));
                 return ticks;
             };
             snapshot={};
             const bool valid=output.inspect(snapshot,0);
-            lc::live_pool::testProfileClock=nullptr;
+            lc::testDiagnosticClock=nullptr;
             assert(!valid&&ticks>=5);
         }
         std::cout<<"PASS native story text across page boundaries and display header recheck\n";
@@ -1503,40 +1503,44 @@ void FakeUI::lyrics(B* mem){
     step(20);assert(options.empty()&&!ui.presenting(token));
     step(50);assert(options.empty()&&!ui.presenting(token));
     token=start(300500);
-    for(int i=0;i<9;++i)step(50);
-    assert(r.ms==301000&&options.empty()&&!ui.presenting(token));
+    const U lastLineEnd=std::min(r.duration,live.states.at(0).ticket.line.end);
+    assert(lastLineEnd>r.ms&&lastLineEnd<=301160);
+    while(r.ms+50<lastLineEnd){step(50);assert(ui.presenting(token));}
+    step(50);
+    assert(r.ms>=lastLineEnd&&options.empty()&&!ui.presenting(token));
 
-    // Real catalog. An 11.5 second gap between the first two sung lines
-    // must keep one ticket, not repeatedly hide and re-submit the title.
+    // The gap between the first two sung lines must keep one ticket.
     ui.display.anchors[3].rolling=true;
     token=start(49000);
-    auto upcoming=live.states.at(0).ticket.line.next;
-    assert(!upcoming.empty());
-    while(r.ms<60950){
+    const auto firstLine=live.states.at(0).ticket.line;
+    const U nextCue=firstLine.rollingUntil;
+    assert(!firstLine.next.empty()&&nextCue>firstLine.end+500);
+    while(r.ms+50<nextCue){
         step(50);
         assert(ui.confirmed(token)&&live.states.at(0).ticket.line.token==token);
     }
     step(50);
     auto advanced=live.states.at(0).ticket.line;
-    assert(r.ms==61000&&advanced.plain==upcoming&&advanced.token!=token);
+    assert(r.ms>=nextCue&&advanced.start==nextCue&&advanced.plain==firstLine.next&&advanced.token!=token);
     assert(ui.confirmed(advanced.token)&&!ui.presenting(token));
-    token=start(54000);slot.object=0;step(50);
+    const U midGap=firstLine.end+(nextCue-firstLine.end)/2;
+    token=start(midGap);slot.object=0;step(50);
     assert(options.empty()&&!ui.presenting(token));
-    token=start(54000);++r.track;step(50);
+    token=start(midGap);++r.track;step(50);
     assert(options.empty()&&!ui.presenting(token));
     token=start(300500);
-    while(r.ms<301150){step(50);assert(ui.confirmed(token));}
+    while(r.ms+50<r.duration){step(50);assert(ui.confirmed(token));}
     step(50);assert(!ui.presenting(token));
     ui.display.anchors[3].rolling=false;
     token=start(49000);
-    while(r.ms<49500)step(50);
+    while(r.ms<firstLine.end)step(50);
     assert(!ui.presenting(token));
-    std::cout<<"PASS rolling song 11.5s gap, transition, retune, outro, actual end and single-line expiry\n";
+    std::cout<<"PASS rolling song gap, transition, retune, outro, actual end and single-line expiry\n";
 
     // Same station outside the car. Keep audible lyrics across a text gap,
     // then lose the receiver send, recover and fall below the distance limit.
     token=start();
-    for(int i=0;i<300;++i)step(50,.01f,true,500);
+    while(r.ms<nextCue+50)step(50,.01f,true,500);
     auto next=live.states.at(0).ticket.line.token;
     assert(next!=token&&ui.confirmed(next)&&!ui.presenting(token));
     step(60,-1);step(60,-1);assert(ui.presenting(next));
@@ -1551,13 +1555,13 @@ void FakeUI::lyrics(B* mem){
     token=start();
     for(int i=0;i<21;++i)step(50,0);
     assert(!ui.presenting(token));
-    while(r.ms<61050)step(50,0);
+    while(r.ms<nextCue+50)step(50,0);
     assert(options.size()==1&&options.front()->quiet&&options.front()->line.token!=token);
     assert(!ui.display.hasRows());
 
     // Station time alone must not start a lyric when the decoder stalls.
     start();
-    while(r.ms<60950)step(50);
+    while(r.ms+50<nextCue)step(50);
     auto before=live.serial;
     step(50,.01f,false);
     assert(options.empty()&&live.serial==before&&!ui.display.hasRows());
@@ -1659,7 +1663,19 @@ static std::vector<cue::Choice> policeMix(const Frame& police,U mode,bool switch
         put(node+0xac,position);put(node+0x40,P(position));put(input+0x5e8,cursor);
         const long fileStart=live.trace.f?ftell(live.trace.f):0;
         tap.events.clear();options.clear();CountedMix::begins=CountedMix::samples=0;
-        live.scan<CountedMix>(options);
+        live_pool::ReadProfile attributed;
+        const bool diagnose=live.profiling();
+        {
+            Live::ProfileScope profile(diagnose?&live.profile:nullptr);
+            live_pool::ReadScope reads(diagnose?&attributed:nullptr);
+            live.scan<CountedMix>(options);
+        }
+        if(diagnose){
+            using enum live_pool::ReadProfile::Decoder;
+            assert(attributed.decoder[Standalone].calls==1&&attributed.decoder[Route].calls==1);
+            assert(attributed.decoder[BeforeObserve].calls==bool(mixer[status+2]));
+            assert(attributed.nodes.headers==1&&!attributed.nodes.unknownVtable&&attributed.nodes.runs[0]==1);
+        }
         assert(!live.failures&&options.size()==size_t(candidate));
         assert(CountedMix::begins==U(sampled)&&CountedMix::samples==U(sampled));
         cue::Choice line=candidate?options.front()->line:cue::Choice{};
@@ -2034,15 +2050,20 @@ static void checkStationStats(){
         };
         assert(results==expected);
         const auto s=live.radio.stats;
-        const std::vector<Event> rows{
+        std::vector<Event> rows{
             {"radio_table_builds",5,4},{"radio_table_stats",7,s.tableUs},
             {"radio_resolve_stats",13,s.resolveUs},{"radio_resolve_cache",4,5},
             {"radio_resolve_native_0_1",10,2},{"radio_resolve_native_3",1,0},
             {"radio_resolve_range_empty",1,2},{"radio_resolve_duplicate_inactive",1,1},
-            {"radio_resolve_invalid",2,0}
+            {"radio_resolve_invalid",2,0},
+            {"radio_table_first_id_reads",0,8},{"radio_table_active_id_reads",0,2}
         };
+        for(U i=0;i<s.idGaps.size();++i)rows.emplace_back("radio_table_id_gap",i,s.idGaps[i]);
         if(mode){
-            assert(s==(Stats{5,4,7,13,4,5,10,2,1,1,2,1,1,2,s.tableUs,s.resolveUs}));
+            assert(s==(Stats{5,4,7,13,4,5,10,2,1,1,2,1,1,2,8,2,s.idGaps,s.tableUs,s.resolveUs}));
+            P gaps{};
+            for(P n:s.idGaps)gaps+=n;
+            assert(gaps==4);
             assert(s.tableUs>0&&s.resolveUs>=s.tableUs);
         }else assert(s==Stats{});
         auto fileRows=[&](){
@@ -2082,7 +2103,7 @@ static void checkReadAndTickProfile(){
     using Bucket=live_pool::Bucket;
     using Event=std::tuple<std::string,U,P>;
     static P clock;
-    live_pool::testProfileClock=[](){return clock+=7;};
+    testDiagnosticClock=[](){return clock+=7;};
     P source=9,copy{};
     auto* reserved=VirtualAlloc(nullptr,4096,MEM_RESERVE,PAGE_NOACCESS);
     assert(reserved);
@@ -2094,6 +2115,7 @@ static void checkReadAndTickProfile(){
         if(profile){
             const auto& total=profile->buckets[i];
             assert(total.calls==2&&total.failures==1&&total.bytes==sizeof source&&total.elapsedUs==14);
+            assert(total.logicalReads==3&&total.logicalFailed==2&&total.requestedBytes==3*sizeof source);
         }
     };
     auto checkBuckets=[&]<size_t... i>(live_pool::ReadProfile* profile,std::index_sequence<i...>){
@@ -2137,6 +2159,7 @@ static void checkReadAndTickProfile(){
         Tap tap;
         Pool empty{};
         Live live;
+        live.sampleStages=true; // A sampling request alone must leave blackbox clocks dormant.
         live.base=P(&empty)-0x9af29f8;
         live.initialized=true;
         live.ui=std::make_unique<NativeDialogue>(&api);
@@ -2147,12 +2170,29 @@ static void checkReadAndTickProfile(){
         if(mode==2)live.trace.tap=&tap;
         const P before=clock;
         live.tick("build",0,4980);
+        assert(live.samples.count==bool(mode));
+        if(mode){
+            const auto& sample=live.samples.samples[0];
+            assert(sample.sequence==1&&sample.qpc&&live.samples.hz&&sample.rpmCalls==1);
+        }
         auto& total=live.profile.reads.buckets[static_cast<size_t>(Bucket::PoolSnapshot)];
         assert(tap.events.empty()&&total.calls==(mode?1:0)&&live.profile.nativeCalls==(mode?5:0));
         assert((clock!=before)==bool(mode)&&!live_pool::activeProfile&&!Live::activeTickProfile);
+        live.refreshOverhead(4984,api);
+        const P auxBefore=clock;
+        {
+            Live::AuxiliaryScope probe(mode?&live.probeProfile:nullptr);
+            P copy{};
+            assert(live_pool::read<Bucket::OverheadWorld>(P(&source),copy)&&copy==source);
+        }
+        assert((clock!=auxBefore)==bool(mode));
+        assert(live.refreshProfile.count==bool(mode)&&live.probeProfile.count==bool(mode));
+        assert(live.probeProfile.reads.buckets[static_cast<size_t>(Bucket::OverheadWorld)].calls==bool(mode));
+        assert(live.profile.reads.buckets[static_cast<size_t>(Bucket::OverheadWorld)].calls==0);
         gameTime=40;
         live.tick("build",0,5000);
         assert(!total.calls&&!live.profile.nativeCalls);
+        assert(!live.refreshProfile.count&&!live.probeProfile.count);
         for(P elapsed:live.profile.stageUs)assert(!elapsed);
         const U pool=static_cast<U>(Bucket::PoolSnapshot);
         const std::vector<Event> expected{
@@ -2190,8 +2230,34 @@ static void checkReadAndTickProfile(){
     assert(tap.events[0]==Event("rpm_calls",0,large+1)&&tap.events[1]==Event("rpm_bytes",0,large+3)&&
            tap.events[2]==Event("rpm_us",0,large+4)&&tap.events[3]==Event("rpm_fails",0,large+2));
     subtitles_test::setHost(nullptr);
-    live_pool::testProfileClock=nullptr;
+    testDiagnosticClock=nullptr;
     std::cout<<"PASS RPM buckets, exclusive tick stages and diagnostic window reset\n";
+}
+static void checkSampleRing(){
+    perf::Ring ring;
+    ring.hz=10'000'000;
+    for(P i=1;i<=perf::Ring::capacity+3;++i){
+        perf::Sample sample{};
+        sample.qpc=i*2;
+        sample.wallUs=i==1?50'000:i;
+        sample.rpmUs=i/2;
+        sample.budget=i==1;
+        ring.push(sample);
+    }
+    assert(ring.samples[3].sequence==4&&ring.samples[2].sequence==ring.count);
+    assert(ring.slow[0].sequence==1&&ring.slow[1].sequence==ring.count&&ring.ranked==16);
+    assert(perf::micros(1500,ring.hz)==150);
+    FILE* f{};
+    assert(!tmpfile_s(&f)&&f&&ring.write(f));
+    rewind(f);
+    char line[512];
+    assert(fgets(line,sizeof line,f)&&std::string_view(line).starts_with("set,seq,qpc,qpc_hz,wall_us,cpu_us"));
+    assert(fgets(line,sizeof line,f)&&std::string_view(line).starts_with("recent,4,8,10000000,4,0,"));
+    for(size_t i=1;i<perf::Ring::capacity;++i)assert(fgets(line,sizeof line,f));
+    assert(fgets(line,sizeof line,f)&&std::string_view(line).starts_with("top,1,2,10000000,50000,0,"));
+    assert(std::string_view(line).ends_with(",1\n"));
+    assert(!fclose(f));
+    std::cout<<"PASS ring wrap, session slowest samples and raw QPC CSV\n";
 }
 static void checkLiveHost(){
     static_assert(sizeof(Handle)==16&&alignof(Handle)==8&&offsetof(Handle,b)==8);
@@ -2807,7 +2873,7 @@ int main(int argc,char** argv){
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay.txt");return 0;}
-    checkDecoderReads();checkNodeReads();checkStations();checkStationStats();checkReadAndTickProfile();checkLiveHost();
+    checkDecoderReads();checkNodeReads();checkStations();checkStationStats();checkReadAndTickProfile();checkSampleRing();checkLiveHost();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
