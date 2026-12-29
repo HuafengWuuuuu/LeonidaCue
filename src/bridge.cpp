@@ -938,7 +938,7 @@ struct Runtime {
     p->nodes,p->voices,p->decs,p->categories,p->stationId,p->track,vol,int(p->wanted));
    probeStatus=probeFields;
   }
-  const int length=sprintf_s(buf,R"({"version":"0.8.77","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%s,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"target":"%s","policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
+  const int length=sprintf_s(buf,R"({"version":"0.8.78","state":"%s","seconds":%llu,"mib":%.2f,"nodes":%s,"cost":%.2f,"queue":%u,"drops":%u,"errors":%u,"mark":%u,"error":%u,"level":%u,"panel":%u,"threshold":%d,"selected":%u,"testMode":%u,"catalog":%u,"target":"%s","policeDb":%d,"npcDb":%d,"radioDb":%d,"musicDb":%d,"enabled":%u,"meter":%u,"hook":%u,"programs":%u,"measured":%u,"quiet":%u,"unknown":%u,"police":%d,"npc":%d,"radio":%d,"music":%d,"faults":%u,"missed":%u,"audio":%u,"audioTime":%u,"audioError":%u,"audioDrops":%u,"signal":%u,"audioFrames":%u,"editing":%u,"layoutMsg":%u,"custom":%u,"posX":%d,"posY":%d,"fontPct":%d,"align":%d,"backdrop":%d,"hudReady":%u,"chinese":%u,"panelUnavailable":%u})",
    state,s?s->duration.load()/1000:0,s?s->written.load()/1048576.:0.,probeStatus,wall/1000.,s?s->queue.pending():0,
    s?s->lost.load()+s->shortRows.load():0,errors,lastMark,s?s->error.load():displayError,p?p->level:0,
    U(panel),live.thresholds[live.selected].db,live.selected,U(testMode),bootstrap.status,targetState.data(),
@@ -1105,7 +1105,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info) try{
   if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
        reinterpret_cast<LPCWSTR>(&sample),&pinned)){
    rt=new Runtime;host=api;rt->root=fs::path(name).parent_path();rt->configure();
-   *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv("0.8.77"),sv("Leonida")};
+   *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv("0.8.78"),sv("Leonida")};
    if(!shutdownRequested)rt->bootstrap.start(rt->root,rt->live.catalog);
    if(!shutdownRequested)rt->callbackDisplay->connect(api);
    if(!shutdownRequested&&rt->tickRegistration.attach(*rt,[&](void* user,vise_handle_t* handle){
