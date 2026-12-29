@@ -8,7 +8,7 @@ struct Reading {
     P mixer{},source{};
     U tick{},reason=Missing,readers{};
     float power=-1,room=-1;
-    bool shared{};
+    bool shared{},cleared{};
 };
 struct Sum {
     alignas(32) float planes[16][256]{};
@@ -57,10 +57,11 @@ struct Block {
         if(pos)reject(SharedPos);
         r.source=dsp;pos=target;
     }
-    void receive(P from,P to,const float* x,U n,const float* cur,const float* prev){
+    void receive(P from,P to,const float* x,U n,const float* cur,const float* prev,bool cleared=false){
         if(!pos||from!=pos||(dest&&dest!=to)){reject(SharedPos);return;}
         dest=to;
-        if(!r.reason&&!sum.send(x,n,cur,prev))reject(Unsupported);
+        if(!r.reason&&!cleared&&!sum.send(x,n,cur,prev))reject(Unsupported);
+        r.cleared=cleared&&(!r.readers||r.cleared);
         ++r.readers;
     }
     Reading finish(){

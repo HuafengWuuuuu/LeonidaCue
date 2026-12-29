@@ -409,20 +409,24 @@ static void checkIntegration(){
     auto& ps=live.states[0];
     U t=200;
     float opposite[256];std::fill_n(opposite,256,-.5f);
+    float cleared[256]{};
+    enum { Cleared=12, ClearedSharedPos, ClearedWithQuietReturn, ClearedWithoutPosInput };
     auto verify=[&](float gain,int mode,bool quiet,int expected){
         ++ps.ticket.line.token;
         sample(); // arm new binding
         put(m,0x1548,t);put(in,0x5f8,H(0));
         put(dsp,0x802,B(0));put(pos,0x802,B(0));put(feBus,0x80a,B(mode==3?0:1));
-        put(dsp,0x7dc,mode==11?3u:1u);put(pos,0x7dc,mode==4?2u:1u);
+        put(dsp,0x7dc,mode==11?3u:1u);
+        put(pos,0x7dc,(mode==4||mode==ClearedSharedPos)?2u:1u);
         g[0]=.1f;meter(in,1,x,dsp,g,g);
         if(mode==7){put(bus,0x810,hash("speech"));meter(in,1,x,bus,g,g);}
         if(mode==2||mode==3||mode==4||mode==7||mode==8)put(dsp,0x7dc,2u);
         put(dsp,0x802,B(1));put(in,0x5f8,H(4));put(ret,0x4a,H(0));
-        meter(in,1,x,pos,g,g);
+        meter(in,1,mode==ClearedWithoutPosInput?cleared:x,pos,g,g);
         put(pos,0x802,B(1));put(ret,0x4a,H(1));
         g[0]=gain;
-        if(mode!=5)meter(in,16,x,sfx,g,g);
+        if(mode!=5)meter(in,16,mode>=Cleared?cleared:x,sfx,g,g);
+        if(mode==ClearedWithQuietReturn){g[0]=.001f;meter(in,16,x,sfx,g,g);}
         if(mode==1||mode==6){
             sample();assert(ps.ticket.quiet); // no partial decision
             meter(in,16,mode==6?opposite:x,sfx,g,g);
@@ -446,6 +450,14 @@ static void checkIntegration(){
     for(int mode:{4,8})verify(.001f,mode,true,-66);
     live.thresholds[0].change(-35);verify(.001f,0,false,-66);
     live.thresholds[0].change(0,false,true);
+    verify(.1f,Cleared,false,-26);
+    verify(.1f,ClearedSharedPos,false,-26); // The cleared tail cannot veto an ambiguous path.
+    verify(.1f,ClearedWithQuietReturn,true,-66);
+    verify(.1f,ClearedWithoutPosInput,true,-120);
+    verify(0.f,Cleared,true,-120); // Both gain endpoints are closed.
+    live.thresholds[0].change(15);verify(.1f,Cleared,true,-26);
+    live.thresholds[0].change(0,false,true);
+    assert(hash("Pad")==0x5eefefd6u&&family(hash("Pad"))==1);
     std::cout<<"PASS spatial scanner return gate, FE, multi-input, ramp boundary, room, missing and other sends\n";
     assert(!faults.load());gate.close();assert(gate.drain());VirtualFree((void*)image,0,MEM_RELEASE);
     running=false;sample();for(auto t:options)assert(!t->quiet);
