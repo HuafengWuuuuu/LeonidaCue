@@ -5,6 +5,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <thread>
 using namespace lc;
 
 namespace caption {
@@ -99,7 +100,7 @@ static void testSupersampleCaches(const vise_host_api_v1& host,const caption::Ca
             const auto& layer=*layers[i];
             const auto raster=layer.rasters.at(0);
             assert(layer.rasters.size()==1&&raster!=previous[i]&&layer.rendered.supersample==samples);
-            assert(layer.bitmap->dib.w==samples*raster->w&&layer.bitmap->dib.h==samples*raster->h);
+            assert(layer.bitmap->actualSupersample()==samples&&!layer.bitmap->dib.image);
             if(!first[i])first[i]=raster;
             else if(samples==4)assert(raster->data==first[i]->data);
             else if(samples==1)assert(raster->data!=first[i]->data);
@@ -675,7 +676,7 @@ static void testRasterResources(){
         int w{},h{},freshW{},freshH{};
         std::vector<uint8_t> pixels,fresh;
         auto render=[&](Bitmap& bitmap,int& width,int& height,std::vector<uint8_t>& data){
-            return bitmap.render(sample.text,sample.px,sample.limit,sample.align,width,height,data,
+            return bitmap.renderGdi(sample.text,sample.px,sample.limit,sample.align,width,height,data,
                                  sample.prefix,0x71ddff,sample.type);
         };
         assert(render(reused,w,h,pixels));
@@ -746,6 +747,7 @@ static void testRasterResources(){
     {
         caption::Layer layer;
         auto narrow=[&](uint64_t token){
+            if(!layer.bitmap)layer.bitmap=std::make_unique<Bitmap>(nullptr);
             return layer.upload(api,{{token,L"路语 "+std::to_wstring(token)}},48.f,18,1,100,240,160,320);
         };
         assert(narrow(1)&&layer.rasterSize<48);
@@ -766,7 +768,9 @@ static void testRasterResources(){
         caption::Box box;
         caption::Line line{1,L"节目\n海边的灯光",2,0xffffff,L"下一句"};
         assert(group.paint(api,draw,style,line,false,box,nullptr,100));
-        assert(gdiCount()==baseline+9);
+        assert(gdiCount()==baseline);
+        for(auto* layer:{&group.title,&group.current,&group.upcoming})
+            assert(layer->bitmap&&layer->bitmap->actualSupersample()==4);
         group.clear(api);
         assert(gdiCount()==baseline);
         assert(group.paint(api,draw,style,line,false,box,nullptr,500));
@@ -782,7 +786,7 @@ static void testSupersamplePixels(){
         Typeface type{.weight=400,.outline=2.f,.supersample=samples};
         int w{},h{};
         std::vector<uint8_t> regular,bold;
-        assert(bitmap.render(text,64,1018,1,w,h,regular,5,0xffd16a,type));
+        assert(bitmap.renderGdi(text,64,1018,1,w,h,regular,5,0xffd16a,type));
         assert(bitmap.dib.w==samples*w&&bitmap.dib.h==samples*h);
         assert(regular.size()==size_t(w)*h*4);
         int outline=0,body=0,prefix=0;
@@ -797,7 +801,7 @@ static void testSupersamplePixels(){
         int previous=0;
         for(int weight:{400,500,600,700,800}){
             type.weight=weight;
-            assert(bitmap.render(text,64,1018,1,w,h,bold,5,0xffd16a,type));
+            assert(bitmap.renderGdi(text,64,1018,1,w,h,bold,5,0xffd16a,type));
             int ink=0;
             for(size_t i=0;i<bold.size();i+=4)ink+=bold[i]*bold[i+3]/255;
             assert(ink>previous);
@@ -806,6 +810,172 @@ static void testSupersamplePixels(){
     }
     std::cout<<"PASS supersample 1x/2x/4x bilingual pixels, prefix tint, outline and all five weight steps at 64px\n";
 }
+static void testOutlineEquivalence(){
+    using namespace caption;
+    RasterPixels pixels;
+    uint32_t random=71;
+    auto next=[&]{
+        random=random*1664525+1013904223;
+        return random>>24;
+    };
+    for(float radius:{0.f,.125f,.5f,1.f,1.25f,2.f,4.8f,6.f})for(int w:{8,37,37,81}){
+        const int h=37,pad=padding(radius),stride=w+2*pad;
+        pixels.mask.assign(size_t(stride)*(h+2*pad),0);
+        std::vector<uint8_t> actual(size_t(w)*h*4),expected;
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            if(y>=4&&y<=22&&y!=10&&x>=2&&x<w-2)
+                pixels.mask[(y+pad)*stride+x+pad]=next()>100?uint8_t(next()):255;
+            actual[4*(y*w+x)]=uint8_t(next()&1);
+        }
+        constexpr uint32_t rgb=0xffd169,body=0x8fdeff;
+        expected=actual;
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            const auto* center=pixels.mask.data()+(y+pad)*stride+x+pad;
+            unsigned shadow=0;
+            if(radius>0)for(int dy=1-pad;dy<pad;++dy)for(int dx=1-pad;dx<pad;++dx){
+                if(!dx&&!dy)continue;
+                const float coverage=std::clamp(1+radius-std::sqrt(float(dx*dx+dy*dy)),0.f,1.f);
+                const unsigned opacity=unsigned(std::lround(255*coverage));
+                shadow=std::max(shadow,center[dy*stride+dx]*opacity);
+            }
+            shadow=(shadow+127)/255;
+            const int c=*center;
+            const unsigned ink=c+(c-128)*c*(255-c)/98304;
+            const unsigned alpha=ink+(255-ink)*shadow/255;
+            const unsigned value=alpha?ink*255/alpha:0;
+            auto* out=expected.data()+4*(y*w+x);
+            const uint32_t tint=*out?rgb:body;
+            out[0]=uint8_t(value*((tint>>16)&255)/255);
+            out[1]=uint8_t(value*((tint>>8)&255)/255);
+            out[2]=uint8_t(value*(tint&255)/255);
+            out[3]=uint8_t(alpha);
+        }
+        pixels.outline(w,h,radius,pad,actual,rgb,body);
+        assert(actual==expected);
+    }
+    std::cout<<"PASS outline matches the original loop byte for byte across 32 sparse and saturated masks\n";
+}
+
+static void testDirectWrite(const caption::Fonts& fonts,const fs::path& fixtures){
+    using namespace caption;
+    Typeface type;
+    fonts.select(type,0);
+    assert(type.privateFonts&&type.privateFonts->faces[0].collection);
+    assert(type.privateFonts->faces[0].family==L"Noto Sans SC");
+    for(size_t i=1;i<fonts.faces.size();++i)
+        if(!fonts.faces[i].file.empty())assert(type.privateFonts->faces[i].collection);
+    const std::wstring mixed=L"调度: 海边公路 ♪\nDispatch: The suspect is taking the long road downtown. "
+                             L"请继续沿公路向东并在路口转弯。";
+    constexpr uint32_t prefixRgb=0xffd169;
+    Bitmap bitmap;
+    std::vector<uint8_t> pixels;
+    int w{},h{};
+    auto render=[&](const std::wstring& text,int limit,int align,size_t prefix,const Typeface& face){
+        assert(bitmap.renderDirect(text,40,limit,align,w,h,pixels,prefix,prefixRgb,face));
+        assert(pixels.size()==size_t(w)*h*4);
+        assert(w<=limit+2*padding(face.outline));
+    };
+    for(int ss:{1,2,4}){
+        type.supersample=ss;
+        for(int align:{0,1,2})for(float outline:{0.f,2.f,6.f}){
+            type.outline=outline;
+            uint64_t previousInk=0;
+            for(int weight:{400,500,600,700,800}){
+                type.weight=weight;
+                render(mixed,275,align,3,type);
+                assert(bitmap.actualSupersample()==ss&&h>120&&!bitmap.tooWide);
+                unsigned colored=0,white=0,black=0;
+                uint64_t ink=0;
+                for(size_t i=0;i<pixels.size();i+=4){
+                    const auto r=pixels[i],g=pixels[i+1],b=pixels[i+2],a=pixels[i+3];
+                    const int x=int(i/4%w),y=int(i/4/w);
+                    if(x==0||x==w-1||y==0||y==h-1)assert(!a);
+                    colored+=r>180&&g>b&&a>180;
+                    white+=r>180&&r==g&&g==b&&a>180;
+                    black+=r<10&&a>160;
+                    ink+=unsigned(r)*a;
+                }
+                assert(colored&&white&&(outline==0||black)&&ink>previousInk);
+                previousInk=ink;
+            }
+        }
+        type.outline=0;
+        std::array<int,3> lefts{};
+        for(int align:{0,1,2}){
+            render(L"A\n这是用来验证每行排版位置的长句",780,align,0,type);
+            int left=w;
+            for(int y=0;y<40;++y)for(int x=0;x<w;++x)
+                if(pixels[4*(y*w+x)+3])left=std::min(left,x);
+            lefts[align]=left;
+        }
+        assert(lefts[0]<lefts[1]&&lefts[1]<lefts[2]);
+        render(L"♪",120,0,0,type);
+        assert(std::any_of(pixels.begin(),pixels.end(),[](uint8_t c){return c!=0;}));
+        render(L"京",120,0,0,type);
+        const auto chinese=pixels;
+        render(L"国",120,0,0,type);
+        assert(chinese!=pixels);
+        render(L"A\U0001F642中文，mixed words",88,0,2,type); // Prefix boundary is inside the pair.
+    }
+    assert(!bitmap.renderDirect(L"路",40,8,0,w,h,pixels,0,prefixRgb,type)&&bitmap.tooWide);
+    auto shortLine=type;
+    shortLine.outline=2;
+    shortLine.supersample=4;
+    std::wstring large;
+    for(int i=0;i<15;++i)large+=std::wstring(22,L'路')+L'\n';
+    render(large,1018,0,0,shortLine);
+    assert(bitmap.actualSupersample()==2);
+    large.clear();
+    for(int i=0;i<15;++i)large+=std::wstring(85,L'路')+L'\n';
+    render(large,4000,0,0,shortLine);
+    assert(bitmap.actualSupersample()==1);
+    render(mixed,275,1,3,shortLine);
+    const auto reused=pixels;
+    int otherW{},otherH{};
+    std::vector<uint8_t> other;
+    std::thread worker([&]{
+        Bitmap fresh;
+        assert(fresh.renderDirect(mixed,40,275,1,otherW,otherH,other,3,prefixRgb,shortLine));
+    });
+    worker.join();
+    assert(w==otherW&&h==otherH&&other==reused);
+
+    // A Latin-only private TTF still needs Chinese and symbol fallback.
+    const auto importDir=fixtures/L"dwrite-custom";
+    assert(fs::create_directory(importDir));
+    wchar_t windows[MAX_PATH]{};
+    assert(GetWindowsDirectoryW(windows,MAX_PATH));
+    const auto arial=fs::path(windows)/L"Fonts/arial.ttf";
+    if(fs::is_regular_file(arial)){
+        assert(fs::copy_file(arial,importDir/L"Custom1.ttf"));
+        assert(fs::copy_file(arial,importDir/L"Custom8.ttf"));
+        assert(fs::copy_file(fonts.faces[0].file,importDir/L"NotoSansSC-Regular.otf"));
+        Fonts imports;
+        imports.load(importDir);
+        for(int slot:{1,8}){
+            Typeface imported;
+            imports.select(imported,slot);
+            assert(imported.slot==slot&&imported.privateFonts&&imported.privateFonts->faces[slot].collection);
+            render(L"Arial font，中文 ♪",430,0,0,imported);
+            assert(std::any_of(pixels.begin(),pixels.end(),[](uint8_t c){return c!=0;}));
+        }
+    }
+
+    Bitmap unavailable(nullptr),gdi(nullptr);
+    HudStats fallbackStats{};
+    assert(unavailable.render(mixed,40,275,1,w,h,pixels,3,prefixRgb,type,&fallbackStats));
+    assert(unavailable.dib.image&&fallbackStats.layoutUs&&fallbackStats.gdiUs&&
+           fallbackStats.downsampleUs&&fallbackStats.outlineUs);
+    assert(gdi.renderGdi(mixed,40,275,1,otherW,otherH,other,3,prefixRgb,type));
+    assert(w==otherW&&h==otherH&&other==pixels);
+    auto brokenCollection=type;
+    brokenCollection.privateFontUnavailable=true;
+    Bitmap privateFallback;
+    assert(privateFallback.render(mixed,40,275,1,w,h,pixels,3,prefixRgb,brokenCollection));
+    assert(privateFallback.dib.image&&w==otherW&&h==otherH&&pixels==other);
+    std::cout<<"PASS DirectWrite private Noto, CJK/Latin/music/UTF-16, all styles and tiers, budget, reuse, and GDI fallback\n";
+}
+
 static void testPreviewCommands(){
     using namespace caption;
     using enum menu::Page;
@@ -862,6 +1032,7 @@ int main(){
     testPreviewCommands();
     testRasterResources();
     testSupersamplePixels();
+    testOutlineEquivalence();
     testPanelTextureCache();
     testMenuHitBoundaries();
     testNativePreviews();
@@ -1308,7 +1479,7 @@ int main(){
         for(float px:{12.f,18.f,27.f,36.f,54.f,108.f}){
             int w{},h{};std::vector<uint8_t> pixels;
             Bitmap bitmap;
-            assert(bitmap.render(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a));
+            assert(bitmap.renderGdi(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a));
             BITMAP info{};
             assert(GetObjectW(bitmap.dib.image,sizeof info,&info));
             assert(info.bmWidth==4*w&&info.bmHeight==4*h);
@@ -1834,6 +2005,10 @@ int main(){
     std::ofstream(dir/L"song-titles.tsv",std::ios::binary)<<"00000065\t歌曲一\n000000ca\tTrack B\n";
     testSongTitleCache(dir);
     auto& d=r.configure(root);
+    testDirectWrite(d.fonts,root);
+    const auto importedFonts=root/L"dwrite-custom";
+    for(auto name:{L"Custom1.ttf",L"Custom8.ttf",L"NotoSansSC-Regular.otf"})fs::remove(importedFonts/name);
+    assert(fs::remove(importedFonts));
     {
         auto ini=dir/L"roundtrip.ini";
         assert(DisplayConfig::writeConfig(ini,L"[Display]\r\nPolice=Notification\r\nNPCFont=12\r\nNPCScale=201\r\nRadioMaxWidthPct=65\r\nRadioOutline=3\r\nMusicOutline=60\r\nMusicOutlineTenths=17\r\nMusicTitle=0\r\n"));
@@ -1956,7 +2131,7 @@ int main(){
             Typeface style;d.fonts.select(style,slot);
             assert(style.slot==slot);
             Bitmap bitmap;int w,h;
-            assert(bitmap.render(L"路人：欢迎来到海边！",32,940,1,w,h,pixels,0,0xffffff,style));
+            assert(bitmap.renderGdi(L"路人：欢迎来到海边！",32,940,1,w,h,pixels,0,0xffffff,style));
             if(!d.fonts.faces[slot].file.empty()){
                 wchar_t actual[LF_FACESIZE]{};
                 assert(BitmapTest::face(bitmap,4*32,actual));
@@ -1986,7 +2161,7 @@ int main(){
         d.fonts.select(style,0);
         wcscpy_s(style.family.data(),style.family.size(),L"LC missing Chinese face");
         Bitmap fallback;
-        assert(fallback.render(L"路人：你好",32,940,1,w,h,pixels,0,0xffffff,style));
+        assert(fallback.renderGdi(L"路人：你好",32,940,1,w,h,pixels,0,0xffffff,style));
         wchar_t actual[LF_FACESIZE]{};
         assert(BitmapTest::face(fallback,4*32,actual)&&
                !_wcsicmp(actual,d.fonts.faces[0].name.c_str()));
@@ -3295,17 +3470,17 @@ int main(){
         publish();
         drawFrame(1920,1080);
         drawFrame(1280,720);
-        assert(reloaded.visible(token)&&countGdi()==baseline+4);
+        assert(reloaded.visible(token)&&countGdi()==baseline);
         const auto expected=uploaded;
         int before=uploads;
         reloaded.configure(ini);
         publish();
         drawFrame(1280,720);
-        assert(reloaded.visible(token)&&uploads==before+1&&uploaded==expected&&countGdi()==baseline+3);
+        assert(reloaded.visible(token)&&uploads==before+1&&uploaded==expected&&countGdi()==baseline);
         before=uploads;
         rejectDraw=1;
         drawFrame(1280,720);
-        assert(reloaded.visible(token)&&uploads==before+1&&uploaded==expected&&countGdi()==baseline+3);
+        assert(reloaded.visible(token)&&uploads==before+1&&uploaded==expected&&countGdi()==baseline);
         assert(reloaded.disconnect(&host)&&!hudCallback&&created==destroyed&&countGdi()==baseline);
         std::cout<<"PASS font directory reload and lost canvas rerasterize identical pixels, disconnect restores GDI baseline\n";
     }
@@ -3464,7 +3639,7 @@ int main(){
         nearest.slot.sx=.65f;nearest.slot.token=nearest.row.token=504;nearest.slot.observedMs+=20;
         nearest.slot.distanceCm=600;publishHead();
         assert(boxes.front().x==std::round(vw*.65f-initial.w/2)&&boxes.front().h==initial.h&&uploads==warm);
-        assert(display.visible(504)&&!display.visible(501)&&countGdi()==afterBar+3);
+        assert(display.visible(504)&&!display.visible(501)&&countGdi()==afterBar);
         const auto nearBox=boxes.front();
         const auto nearDraw=lastBox;
         const int warmCreates=created;
@@ -3481,10 +3656,10 @@ int main(){
         display.configure(ini);configure(display);
         // Publish a new observation to submit the restored style draft.
         nearest.slot.observedMs+=20;publishHead();
-        assert(display.visible(504)&&uploads==warm+1&&countGdi()==baseline+3);
+        assert(display.visible(504)&&uploads==warm+1&&countGdi()==baseline);
         int beforeDestroy=destroyed;
         display.clear();
-        assert(!display.visible(504)&&destroyed==beforeDestroy&&countGdi()==baseline+3);
+        assert(!display.visible(504)&&destroyed==beforeDestroy&&countGdi()==baseline);
         frame();
         assert(boxes.empty()&&!display.visible(504)&&countGdi()==baseline);
 
@@ -3510,7 +3685,7 @@ int main(){
         frameContext.clearDuringDraw=&display;
         frame();
         assert(!frameContext.clearDuringDraw&&!display.presenting(504)&&!display.visible(504));
-        assert(destroyed==beforeDestroy&&countGdi()==baseline+3);
+        assert(destroyed==beforeDestroy&&countGdi()==baseline);
         frame();
         assert(boxes.empty()&&destroyed==beforeDestroy+1&&countGdi()==baseline);
 
