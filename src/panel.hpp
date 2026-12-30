@@ -584,7 +584,8 @@ inline const wchar_t* catalogMessage(U code){
 struct LayoutEditor {
     bool active{},suspended{};
     struct Options {
-        bool showNotes{true},smoothMotion{true};
+        int showNotes{1},showTitle{1};
+        bool smoothMotion{true};
         int supersample{1};
         bool operator==(const Options&)const=default;
     } options;
@@ -599,7 +600,8 @@ struct LayoutEditor {
     std::vector<Step> undo,redo;
     bool changed{};
     bool dirty(const CaptionDisplay& display)const{
-        return original!=display.anchors||options!=Options{display.showNotes,display.smoothMotion,display.supersample};
+        return original!=display.anchors||
+               options!=Options{display.showNotes,display.showTitle,display.smoothMotion,display.supersample};
     }
     void remember(U kind,const caption::Anchor& from,const caption::Anchor& to,
                   std::optional<Options> previousOptions={}){

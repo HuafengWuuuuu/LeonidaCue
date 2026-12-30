@@ -63,20 +63,14 @@ inline std::string bodyText(const cue::Choice& c){
     return marker==std::string::npos?c.text:c.text.substr(marker+3);
 }
 
-inline CaptionRow format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
-    CaptionRow row{c.token,until,c.kind,c.text};
+inline CaptionRow formatText(const cue::Choice& c,uint64_t until,char letter,std::string text){
+    CaptionRow row{c.token,until,c.kind,std::move(text)};
     row.plain=c.plain;
-    if(!includeSpeaker&&c.kind!=3){
-        row.text=bodyText(c);
-        row.prefix=0;
-        row.rgb=0xffffff;
-        return row;
-    }
-    if(c.kind==3||!c.text.starts_with("~HC_0x"))return row;
-    auto marker=c.text.find('~',1),reset=c.text.find("~s~");
+    if(c.kind==3||!row.text.starts_with("~HC_0x"))return row;
+    auto marker=row.text.find('~',1),reset=row.text.find("~s~");
     if(marker==std::string::npos||reset==std::string::npos||reset<=marker+1)return row;
     row.prefix=reset-marker-1;
-    row.text=c.text.substr(marker+1,row.prefix)+c.text.substr(reset+3);
+    row.text=row.text.substr(marker+1,row.prefix)+row.text.substr(reset+3);
     // Native color keys are palette identifiers, not RGB values.
     static constexpr uint32_t people[]{0x71ddff,0xffacde,0x94efb2,0xffd286,0xc6acff,0x82f1e7};
     if(c.kind==1)row.rgb=letter>='A'&&letter<='Z'?people[(letter-'A')%6]:0x71ddff;
@@ -86,6 +80,9 @@ inline CaptionRow format(const cue::Choice& c,uint64_t until,char letter=0,bool 
     else if(row.text.starts_with("军方:"))row.rgb=0xc1d67d;
     else row.rgb=0xff8985;
     return row;
+}
+inline CaptionRow format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
+    return formatText(c,until,letter,includeSpeaker?c.text:bodyText(c));
 }
 inline constexpr std::string_view musicNoteStart="♪ ",musicNoteEnd=" ♪";
 inline bool hasMusicNotes(std::string_view text){
@@ -102,38 +99,39 @@ inline std::string withMusicNotes(const std::string& text){
     if(text.empty()||hasMusicNotes(text))return text;
     return "♪ "+text+" ♪";
 }
-inline CaptionRow formatCurrent(const Layout& anchors,const cue::Choice& c,uint64_t until,char letter,
-                                bool includeSpeaker,bool showMusicTitle,
-                                const capture::ObservationSnapshot& observation={},bool showMusicNotes=true){
-    auto row=format(c,until,letter,includeSpeaker);
-    row.observation=observation;
-    // Only the custom HUD uses a two-line music title layout. The title
-    // follows the lane alignment and uses the music speaker color.
-    if(c.kind==3&&showMusicTitle&&anchors[3].custom){
-        if(auto split=row.text.find('\n');split!=std::string::npos&&split){
-            row.prefix=split;
-            row.rgb=0x82f1e7;
-        }
+struct TextLines {
+    std::string first,second;
+    std::string joined(std::string_view separator)const{
+        if(second.empty())return first;
+        return first+std::string(separator)+second;
     }
-    if(c.kind<4&&anchors[c.kind].custom){
-        const auto& style=anchors[c.kind];
-        if(c.kind==3){
-            row.track=c.track;row.station=c.station;row.cue=c.cue;
-            if(!showMusicNotes){
-                auto start=row.prefix?row.prefix+1:0;
-                if(hasMusicNotes(std::string_view(row.text).substr(start))){
-                    row.text.resize(row.text.size()-musicNoteEnd.size());
-                    row.text.erase(start,musicNoteStart.size());
-                }
-            }
-            if(style.rolling&&!c.next.empty()){
-                row.next=showMusicNotes?withMusicNotes(c.next):std::string(withoutMusicNotes(c.next));
-                if(style.bilingual&&!c.nextOriginal.empty()&&c.nextOriginal!=c.next)row.next+="\n"+c.nextOriginal;
+};
+inline bool hasSelectedLanguage(const cue::Choice& c,int language){
+    return language!=Original||!c.original.empty();
+}
+inline TextLines dialogueLines(const cue::Choice& c,int language,bool includeSpeaker){
+    if(!hasSelectedLanguage(c,language))return {};
+    if(language==Original){
+        std::string first;
+        if(includeSpeaker&&c.text.starts_with("~HC_0x")){
+            if(auto end=c.text.find("~s~");end!=std::string::npos){
+                end+=3;
+                if(end<c.text.size()&&c.text[end]==' ')++end;
+                first=c.text.substr(0,end);
             }
         }
-        if(style.bilingual&&!c.original.empty()&&c.original!=c.plain)row.text+="\n"+c.original;
+        return {first+c.original,{}};
     }
-    return row;
+    return {includeSpeaker?c.text:bodyText(c),language==Dual&&c.original!=bodyText(c)?c.original:std::string{}};
+}
+inline TextLines lyricLines(std::string_view chinese,std::string_view original,int language,int notes){
+    chinese=withoutMusicNotes(chinese);
+    original=withoutMusicNotes(original);
+    const auto decorate=[](std::string_view text,bool enabled){
+        return enabled?withMusicNotes(std::string(text)):std::string(text);
+    };
+    if(language==Original)return {decorate(original,notes&2),{}};
+    return {decorate(chinese,notes&1),language==Dual&&original!=chinese?decorate(original,notes&2):std::string{}};
 }
 inline Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
     static const caption::Line samples[]{

@@ -26,12 +26,23 @@ public:
     size_t titleCount()const{return titles.size();}
     bool titleTableLoaded()const{return titles.loaded;}
     bool hasSongTitle(uint32_t track)const{return titles.has(track);}
+    caption::TextLines songLines(const cue::Choice& c,bool custom,bool nativeColor,
+                                 size_t* prefix=nullptr,bool* titleApplied=nullptr)const{
+        const int language=anchors[3].language;
+        auto lines=caption::lyricLines(c.text,c.original,language,showNotes);
+        if(!showTitle||!enabled(3)||lines.first.empty())return lines;
+        auto& target=!custom&&language==caption::Dual&&showTitle==2?lines.second:lines.first;
+        if(target.empty())return lines;
+        auto titled=titles.withTitle(c.track,target,custom,nativeColor);
+        if(prefix&&custom&&titled.size()>target.size())*prefix=titled.size()-target.size()-1;
+        if(titleApplied)*titleApplied=titled.size()>target.size();
+        target=std::move(titled);
+        return lines;
+    }
     std::string songText(const cue::Choice& c)const{
         // The admitted cue already identifies the track, including across a receiver gap.
         if(c.kind!=3||!enabled(3))return c.text;
-        auto lyric=showNotes?c.text:std::string(caption::withoutMusicNotes(c.text));
-        if(!showTitle)return lyric;
-        return titles.withTitle(c.track,lyric,anchors[3].custom);
+        return songLines(c,anchors[3].custom,false).joined(anchors[3].custom?"\n":"~n~");
     }
     static Row format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
         return caption::format(c,until,letter,includeSpeaker);
@@ -39,11 +50,27 @@ public:
     static std::string bodyText(const cue::Choice& c){return caption::bodyText(c);}
     Row formatCurrent(const cue::Choice& c,uint64_t until,char letter=0,
                       const capture::ObservationSnapshot& observation={})const{
-        return caption::formatCurrent(anchors,c,until,letter,speaker(c.kind),showTitle&&enabled(3),observation,showNotes);
+        if(c.kind!=3)return dialogueRow(c,until,letter,speaker(c.kind),observation);
+        auto row=format(c,until,letter);
+        row.observation=observation;
+        row.text=songLines(c,true,false,&row.prefix).joined("\n");
+        if(row.prefix)row.rgb=0x82f1e7;
+        row.track=c.track;row.station=c.station;row.cue=c.cue;
+        if(anchors[3].rolling)
+            row.next=caption::lyricLines(c.next,c.nextOriginal,anchors[3].language,showNotes).joined("\n");
+        return row;
     }
     Row formatOverhead(const cue::Choice& c,uint64_t until,
                        const capture::ObservationSnapshot& observation)const{
-        return caption::formatCurrent(anchors,c,until,0,false,false,observation);
+        return dialogueRow(c,until,0,false,observation);
+    }
+    Row dialogueRow(const cue::Choice& c,uint64_t until,char letter,bool includeSpeaker,
+                    const capture::ObservationSnapshot& observation)const{
+        auto lines=caption::dialogueLines(c,anchors[c.kind].language,includeSpeaker);
+        auto row=caption::formatText(c,until,letter,std::move(lines.first));
+        row.observation=observation;
+        if(!lines.second.empty())row.text+="\n"+lines.second;
+        return row;
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
     static caption::Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
@@ -684,7 +711,7 @@ private:
         }
         if(emptyFrame){
             misses.fill(0);
-            for(auto& layer:layers)layer.stopMotion();
+            for(auto& layer:layers)layer.forgetPresentation();
             lyrics.stop();
             clearOverheadLayers(trackMotion);
             return;
@@ -702,15 +729,28 @@ private:
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
             for(int i=0;i<4;++i){
-                auto line=example(i,i==3||(model.showSpeaker&&model.labels[i]),model.showNotes);
-                if(i==3&&!model.showTitle){line.text.erase(0,line.prefix+1);line.prefix=0;}
-                if(style[i].bilingual){
-                    static constexpr const wchar_t* sample[]={L"Any units nearby?",L"Beach tonight?",L"Coming up next",L"South along the coast"};
-                    line.text+=L"\n";line.text+=sample[i];
-                }
-                if(i==3&&style[i].rolling){
-                    line.next=model.showNotes?L"♪ 沿途亮起灯光 ♪":L"沿途亮起灯光";
-                    if(style[i].bilingual)line.next+=L"\nThe lights come on";
+                auto line=example(i,i==3||(model.showSpeaker&&model.labels[i]),false);
+                const int language=style[i].language;
+                static constexpr const wchar_t* sample[]={L"Any units nearby?",L"Beach tonight?",L"Coming up next",L"South along the coast"};
+                if(i==3){
+                    const auto musicSample=[&](std::wstring chinese,std::wstring original){
+                        if(model.showNotes&1)chinese=L"♪ "+chinese+L" ♪";
+                        if(model.showNotes&2)original=L"♪ "+original+L" ♪";
+                        if(language==caption::Original)return original;
+                        if(language==caption::Dual)chinese+=L"\n"+original;
+                        return chinese;
+                    };
+                    auto body=musicSample(line.text.substr(line.prefix+1),sample[i]);
+                    if(model.showTitle)line.text.resize(line.prefix+1);
+                    else{line.text.clear();line.prefix=0;}
+                    line.text+=body;
+                    if(style[i].rolling)line.next=musicSample(L"沿途亮起灯光",L"The lights come on");
+                }else if(language==caption::Original){
+                    line.text.resize(line.prefix?line.prefix+1:0);
+                    line.text+=sample[i];
+                }else if(language==caption::Dual){
+                    line.text+=L"\n";
+                    line.text+=sample[i];
                 }
                 lines[i].push_back(std::move(line));
             }
@@ -734,9 +774,10 @@ private:
         if(lines[3].size()!=1||!style[3].custom||!style[3].rolling)lyrics.stop();
         // Draw the selected lane last, without manufacturing any playback tickets.
         std::vector<caption::Box> occupied;
-        for(size_t i=0;i<layers.size();++i)
-            if(lines[i].empty()||!style[i].custom||!smooth||
-               renderedMotionRevision[i]!=revisions[i])layers[i].stopMotion();
+        for(size_t i=0;i<layers.size();++i){
+            if(lines[i].empty()||!style[i].custom)layers[i].forgetPresentation();
+            else if(!smooth||renderedMotionRevision[i]!=revisions[i])layers[i].stopMotion();
+        }
         renderedMotionRevision=revisions;
         for(int pass=0;pass<5;pass++){
             int i=pass==4?focus:pass;
@@ -754,14 +795,15 @@ private:
             }
             bool drawn=false,waiting=false;
             auto busy=focus<0?&occupied:nullptr;
-            if(i==3&&style[i].rolling&&lines[i].size()==1){
+            const bool rolling=i==3&&style[i].rolling&&lines[i].size()==1;
+            if(rolling){
                 drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats,source,&waiting);
                 if(drawn){
-                    layers[i].stopMotion();
-                    if(focus<0)shown.push_back(lines[i].front().token);
+                    layers[i].forgetPresentation();
+                    if(focus<0&&!waiting)shown.push_back(lines[i].front().token);
                 }
             }
-            if(!drawn&&!waiting)
+            if(!drawn&&(!waiting||(rolling&&lyrics.compactLayout)))
                 drawn=layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy,timing[i],now,stats,source,
                                       &waiting,focus<0?&shown:nullptr);
             if(!drawn){

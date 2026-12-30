@@ -65,6 +65,7 @@ inline constexpr std::array<uint32_t,8> palette{
     0xffffff,0xffedce,0xffd469,0xffaaa4,0xffb7dd,0xc7b6ff,0x8fdeff,0x89f4ce
 };
 inline int padding(float radius){return std::max(3,int(std::ceil(radius))+1);}
+enum Language { Chinese, Original, Dual };
 struct Anchor {
     bool custom{};
     int x=50,y=50,scale=100,align=VISE_TEXT_ALIGN_CENTER,backdrop=0;
@@ -77,7 +78,8 @@ struct Anchor {
     // precision so dragging one edge does not make the other edge jump.
     int widthBP{},xFine{};
     int opacity=100,nextScale=80,nextOpacity=65;
-    bool bilingual{},rolling{};
+    int language=Chinese;
+    bool rolling{};
     int overhead=0,overheadDistance=15,overheadScale=100;
     bool overheadOnly()const{return overhead==2;}
     int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
@@ -973,9 +975,12 @@ struct Layer : Texture {
     std::vector<Timing> priorTiming;
     std::vector<int> moveFrom;
     uint64_t moveStarted{},moveUntil{};
+    std::optional<int> presentedLanguage;
+    uint64_t presentedAt{};
 
     bool hasTexture()const{return id||!parts.empty();}
     void stopMotion(){priorTiming.clear();moveFrom.clear();}
+    void forgetPresentation(){stopMotion();presentedLanguage.reset();}
     int topAt(size_t i,uint64_t now)const{
         if(i>=moveFrom.size()||now>=moveUntil)return seats[i].top;
         if(now<=moveStarted)return moveFrom[i];
@@ -1042,7 +1047,7 @@ struct Layer : Texture {
         clearTexture(api);
         invalidateFont();
         packing={};
-        stopMotion();
+        forgetPresentation();
     }
     bool upload(const CanvasApi& api,const std::vector<Line>& lines,float px,int limit,int justify,int cy,int vh,int cx,int vw,
                 const Typeface& type={},bool separate=false,bool compact=false,bool* exactLayoutFailed=nullptr,
@@ -1273,7 +1278,7 @@ struct Layer : Texture {
         if(compact)for(const auto& time:timing)
             from.push_back(topAt(oldPosition(time.token)-seats.begin(),now));
         const auto priorRasterSize=rasterSize;
-        bool pending=false;
+        bool pending=false,holding=false;
         std::vector<size_t> readyRows;
         auto refresh=[&]{
             return upload(api,lines,float(px),limit,a.align,cy,int(vh),cx,int(vw),a.type,separate,compact,
@@ -1295,29 +1300,35 @@ struct Layer : Texture {
                 }
                 if(pending){
                     if(waiting)*waiting=true;
-                    if(readyRows.empty()||readyRows.size()==lines.size())return false;
-                    std::vector<Line> ready;
-                    std::vector<Timing> readyTiming;
-                    for(auto i:readyRows){
-                        ready.push_back(lines[i]);
-                        if(!timing.empty())readyTiming.push_back(timing[i]);
+                    if(!readyRows.empty()&&readyRows.size()<lines.size()){
+                        std::vector<Line> ready;
+                        std::vector<Timing> readyTiming;
+                        for(auto i:readyRows){
+                            ready.push_back(lines[i]);
+                            if(!timing.empty())readyTiming.push_back(timing[i]);
+                        }
+                        if(!paint(api,hud,a,ready,selected,box,occupied,readyTiming,now,stats,source))return false;
+                        for(const auto& line:ready)shown->push_back(line.token);
+                        return true;
                     }
-                    if(!paint(api,hud,a,ready,selected,box,occupied,readyTiming,now,stats,source))return false;
-                    for(const auto& line:ready)shown->push_back(line.token);
-                    return true;
+                    // A language change must not bring back the previous language.
+                    if(presentedLanguage!=a.language||!hasTexture()||viewport!=int(vw)||screen!=int(vh))return false;
+                    holding=true;
                 }
             }
         }
-        if(compact&&rasterSize==priorRasterSize){
-            moveFrom=std::move(from);moveStarted=now;moveUntil=now+Timing::moveMs;
-            for(const auto& time:timing)moveUntil=std::min(moveUntil,time.until);
-        }else if(timing.empty()||!sameTokens||seatGeometryChanged||needsUpload||now>=moveUntil){
-            moveFrom.clear();
-        }
-        priorTiming=timing;
-        if(lines.size()==1&&(center!=cy||anchorX!=cx)){
-            anchorX=cx;seats.front().left=std::clamp(cx-width*a.align/2,0,int(vw)-width);
-            center=cy;seats.front().top=std::clamp(cy-height/2,0,int(vh)-height);
+        if(!holding){
+            if(compact&&rasterSize==priorRasterSize){
+                moveFrom=std::move(from);moveStarted=now;moveUntil=now+Timing::moveMs;
+                for(const auto& time:timing)moveUntil=std::min(moveUntil,time.until);
+            }else if(timing.empty()||!sameTokens||seatGeometryChanged||needsUpload||now>=moveUntil){
+                moveFrom.clear();
+            }
+            priorTiming=timing;
+            if(lines.size()==1&&(center!=cy||anchorX!=cx)){
+                anchorX=cx;seats.front().left=std::clamp(cx-width*a.align/2,0,int(vw)-width);
+                center=cy;seats.front().top=std::clamp(cy-height/2,0,int(vh)-height);
+            }
         }
         int left=int(vw),top=int(vh),bottom=0;
         for(size_t i=0;i<seats.size();++i){
@@ -1326,10 +1337,14 @@ struct Layer : Texture {
             bottom=std::max(bottom,y+seats[i].height);
         }
         box={float(left),float(top),float(width),float(bottom-top)};
-        shift=occupied?avoidOverlap(box,int(vh),*occupied,continuing?shift:0):0;
+        shift=occupied?avoidOverlap(box,int(vh),*occupied,continuing||holding?shift:0):0;
         box.y+=shift;
         auto [x,y,w,h]=box;
-        const auto motionAlpha=[&](size_t i){return timing.empty()?1.f:timing[i].alpha(now);};
+        const auto& drawnLines=holding?cached:lines;
+        const auto& drawnTiming=holding?priorTiming:timing;
+        const auto motionAlpha=[&](size_t i){
+            return drawnTiming.empty()?1.f:drawnTiming[i].alpha(holding?presentedAt:now);
+        };
         if(hud.draw_rect&&a.backdrop)for(size_t i=0;i<seats.size();++i){
             const auto& seat=seats[i];
             int x0=std::max(0,seat.left-3),x1=std::min(int(vw),seat.left+seat.width+3);
@@ -1339,20 +1354,20 @@ struct Layer : Texture {
         // Anchor the content, not the transparent padding. Retry a lost
         // canvas once in this frame without resubmitting the subtitle.
         auto draw=[&]{
-            if(parts.empty())return Texture::draw(api,width,x,y,lines.front().opacity*.01f*motionAlpha(0));
+            if(parts.empty())return Texture::draw(api,width,x,y,drawnLines.front().opacity*.01f*motionAlpha(0));
             for(size_t i=0;i<parts.size();++i){
                 const auto& part=parts[i];
                 const auto& seat=seats[i];
                 const float rowY=float(topAt(i,now)+shift),alpha=motionAlpha(i)*.01f;
-                if(!part.main.draw(api,seat.width,float(seat.left),rowY,lines[i].opacity*alpha))return false;
+                if(!part.main.draw(api,seat.width,float(seat.left),rowY,drawnLines[i].opacity*alpha))return false;
                 if(part.next.id&&!part.next.draw(api,seat.width,float(seat.left),rowY+part.raster->mainHeight,
-                                                 lines[i].nextOpacity*alpha))return false;
+                                                 drawnLines[i].nextOpacity*alpha))return false;
             }
             return true;
         };
         if(!draw()){
             clearTexture(api);
-            if(!refresh()||!draw()){
+            if(holding||!refresh()||!draw()){
                 if(pending&&waiting)*waiting=true;
                 clear(api);return false;
             }
@@ -1364,7 +1379,10 @@ struct Layer : Texture {
             }
             if(hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,box.x,y,box.w,h,1,1,1,1,2,2);
         }
-        if(shown)for(const auto& line:lines)shown->push_back(line.token);
+        if(!holding){
+            presentedLanguage=a.language;presentedAt=now;
+            if(shown)for(const auto& line:lines)shown->push_back(line.token);
+        }
         return true;
     }
 };
@@ -1423,17 +1441,13 @@ struct LyricGroup {
             }
             return false;
         };
-        if(compactLayout){
-            stop();
-            same=false;
-        }
         bool showTitle=title.id!=0,showNext=upcoming.id!=0;
         const bool changed=!same||previous!=line;
         if(changed||partial){
             bool named=line.prefix&&line.prefix<line.text.size()&&line.text[line.prefix]==L'\n';
             auto body=named?line.text.substr(line.prefix+1):line.text;
             auto name=named?line.text.substr(0,line.prefix):std::wstring{};
-            bool advance=same&&busy&&lastNext.w>0&&previous.token&&line.token!=previous.token&&
+            bool advance=!compactLayout&&same&&busy&&lastNext.w>0&&previous.token&&line.token!=previous.token&&
                 line.track==previous.track&&line.station==previous.station&&line.cue==previous.cue+1&&
                 !previous.next.empty()&&previous.next==body&&
                 line.prefix==previous.prefix&&previous.text.compare(0,line.prefix,name)==0;
@@ -1446,7 +1460,7 @@ struct LyricGroup {
                 return same&&layer.id&&layer.rasterSize&&layer.cached.size()==1&&layer.cached[0]==item&&
                     layer.pixels==size;
             };
-            bool titleReady=true,nextReady=true;
+            bool currentReady=true,titleReady=true,nextReady=true;
             if(source){
                 auto request=[&](const Layer& layer,const std::wstring& text,float size,bool label=false){
                     if(text.empty())return true;
@@ -1455,31 +1469,39 @@ struct LyricGroup {
                     if(stats)++stats->cacheMisses;
                     return false;
                 };
-                const bool currentReady=request(advance?departing:current,body,float(px));
+                currentReady=request(advance?departing:current,body,float(px));
                 titleReady=request(title,name,titleSize,true);
                 nextReady=request(upcoming,line.next,nextSize);
-                if(!currentReady){if(waiting)*waiting=true;return false;}
+                if(!currentReady&&waiting)*waiting=true;
             }
-            if(changed)started=advance?now:0;
-            if(advance){
-                std::swap(current,departing);
-                priorLine=lastLine;priorNext=lastNext;from=last;
+            if(!currentReady){
+                // Continue the committed animation without moving any textures into the new cue.
+                if(compactLayout||!same||previous.text.empty()||!current.id)return false;
+            }else{
+                compactLayout=false;
+                if(changed)started=advance?now:0;
+                if(advance){
+                    std::swap(current,departing);
+                    priorLine=lastLine;priorNext=lastNext;from=last;
+                }
+                bool layoutFailure=false;
+                auto prepare=[&](Layer& layer,const std::wstring& text,float size,bool label=false){
+                    if(text.empty()){if(layer.id)layer.clear(api);return true;}
+                    auto item=itemFor(text,label);
+                    if(reusable(layer,item,size))return true;
+                    return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type,
+                                        false,false,&layoutFailure,stats,source,waiting);
+                };
+                if((titleReady&&!prepare(title,name,titleSize,true))||
+                   !prepare(current,body,float(px))||
+                   (nextReady&&!prepare(upcoming,line.next,nextSize)))return fail(layoutFailure);
+                if(changed&&!titleReady)title.clear(api);
+                if(changed&&!nextReady)upcoming.clear(api);
+                partial=!titleReady||!nextReady;
+                showTitle=titleReady&&title.id;
+                showNext=nextReady&&upcoming.id;
+                previous=line;style=a;viewport=vw;screen=vh;
             }
-            bool layoutFailure=false;
-            auto prepare=[&](Layer& layer,const std::wstring& text,float size,bool label=false){
-                if(text.empty()){if(layer.id)layer.clear(api);return true;}
-                auto item=itemFor(text,label);
-                if(reusable(layer,item,size))return true;
-                return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type,
-                                    false,false,&layoutFailure,stats,source,waiting);
-            };
-            if((titleReady&&!prepare(title,name,titleSize,true))||
-               !prepare(current,body,float(px))||
-               (nextReady&&!prepare(upcoming,line.next,nextSize)))return fail(layoutFailure);
-            partial=!titleReady||!nextReady;
-            showTitle=titleReady&&title.id;
-            showNext=nextReady&&upcoming.id;
-            previous=line;style=a;viewport=vw;screen=vh;
         }
         if(!busy||now<started||now-started>=duration)started=0;
         const float t=started?float(now-started)/duration:1.f;

@@ -441,7 +441,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         auto& t=s.ticket;
         const auto* anchor=ui&&e->kind<ui->display.anchors.size()?&ui->display.anchors[e->kind]:nullptr;
         const auto* style=anchor&&ui->display.custom(e->kind)?anchor:nullptr;
-        const U cueStyle=(anchor&&anchor->bilingual?1u:0u)|(style&&style->rolling?2u:0u);
+        const U cueStyle=(anchor&&anchor->language!=caption::Chinese?1u:0u)|(style&&style->rolling?2u:0u);
         const U trackEnd=live_radio::usesStationClock(layered,*e,r)?r.duration:0;
         if(resumeMoving&&t.line.token&&s.cueStyle==cueStyle&&s.cueTrackEnd==trackEnd&&
            catalog.current(*e,t.line,pos)){
@@ -893,7 +893,8 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         const auto now=trace.now;
         for(auto& [node,s]:states){
             const auto& t=s.ticket;
-            if(!activePed(t,now)||std::find(options.begin(),options.end(),&t)==options.end())continue;
+            if(!activePed(t,now)||!caption::hasSelectedLanguage(t.line,style.language)||
+               std::find(options.begin(),options.end(),&t)==options.end())continue;
             const bool barEligible=selectable(t,now);
             const auto* binding=overheadTracker.binding(t.line.token);
             if(s.overheadToken!=t.line.token||s.overheadPool==NA||(!binding&&now-s.partyAt>250)){
@@ -915,6 +916,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         // before retaining a ticket whose decoder no longer supplies an option.
         for(const auto& head:ui->headTickets()){
             const auto& t=head.ticket;
+            if(!caption::hasSelectedLanguage(t.line,style.language))continue;
             const auto* binding=overheadTracker.binding(t.line.token);
             if(!binding||t.deadline<=now)continue;
             const auto source=states.find(binding->node);
@@ -1121,6 +1123,10 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                 }else ++it;
         }
         const auto& npcStyle=ui->display.anchors[1];
+        std::erase_if(options,[&](const auto* ticket){
+            const auto& line=ticket->line;
+            return !caption::hasSelectedLanguage(line,ui->display.anchors[line.kind].language);
+        });
         const bool overheadEnabled=subject.a&&npcStyle.overhead&&liveHost()&&ui->display.overheadAvailable();
         applyLevels(options,subject,overheadEnabled);
         if(overheadEnabled){

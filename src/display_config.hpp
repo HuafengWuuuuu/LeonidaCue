@@ -11,8 +11,8 @@
 namespace caption {
 struct DisplayConfig {
     Layout anchors=caption::defaults; // script thread only
-    bool showSpeaker=true,showTitle=true;
-    bool showNotes=true;
+    bool showSpeaker=true;
+    int showTitle=1,showNotes=1;
     bool smoothMotion=true;
     int supersample=1;
     std::array<bool,4> categories{true,true,true,true};
@@ -31,7 +31,7 @@ struct DisplayConfig {
             if(i<3)put(L"Speaker",labels[i]);
             put(L"X",a.x);put(L"Y",a.y);put(L"Scale",a.scale);put(L"Align",a.align);put(L"Backdrop",a.backdrop);
             put(L"WidthBP",a.widthBP);put(L"XFine",a.xFine);
-            put(L"TextOpacity",a.opacity);put(L"Bilingual",a.bilingual);
+            put(L"TextOpacity",a.opacity);put(L"Language",a.language);put(L"Bilingual",a.language==Dual);
             if(i==1){
                 put(L"Overhead",a.overhead);put(L"OverheadDistance",a.overheadDistance);
                 put(L"OverheadScale",a.overheadScale);
@@ -44,8 +44,8 @@ struct DisplayConfig {
             put(L"OutlineTenths",std::lround(a.type.outline*10.f));
         }
         text+=L"FontSlots=custom9\r\n";
-        text+=showTitle?L"MusicTitle=1\r\n":L"MusicTitle=0\r\n";
-        text+=showNotes?L"MusicNotes=1\r\n":L"MusicNotes=0\r\n";
+        text+=L"MusicTitle="+std::to_wstring(showTitle)+L"\r\n";
+        text+=L"MusicNotes="+std::to_wstring(showNotes)+L"\r\n";
         text+=smoothMotion?L"SmoothMotion=1\r\n":L"SmoothMotion=0\r\n";
         text+=L"Supersample="+std::to_wstring(normalizeSupersample(supersample))+L"\r\n";
         text+=L"ShowSpeaker=";
@@ -80,8 +80,12 @@ protected:
 
     void readConfig(const Fonts& fonts){
         const auto& file=path;
-        showTitle=GetPrivateProfileIntW(L"Display",L"MusicTitle",1,file.c_str())!=0;
-        showNotes=GetPrivateProfileIntW(L"Display",L"MusicNotes",1,file.c_str())!=0;
+        const auto musicMode=[&](const wchar_t* key,unsigned max){
+            auto mode=GetPrivateProfileIntW(L"Display",key,1,file.c_str());
+            return mode<=max?int(mode):1;
+        };
+        showTitle=musicMode(L"MusicTitle",2);
+        showNotes=musicMode(L"MusicNotes",3);
         smoothMotion=GetPrivateProfileIntW(L"Display",L"SmoothMotion",1,file.c_str())!=0;
         wchar_t sampling[3]{};
         GetPrivateProfileStringW(L"Display",L"Supersample",L"1",sampling,3,file.c_str());
@@ -106,7 +110,9 @@ protected:
             read(L"WidthBP",a.widthBP,0,10000);
             read(L"XFine",a.xFine,-100,100);
             read(L"TextOpacity",a.opacity,0,100);
-            int dual=0;read(L"Bilingual",dual,0,1);a.bilingual=dual!=0;
+            int dual=0;read(L"Bilingual",dual,0,1);
+            a.language=dual?Dual:Chinese;
+            read(L"Language",a.language,Chinese,Dual);
             if(i==1){
                 a.overhead=0;read(L"Overhead",a.overhead,0,2);
                 a.overheadDistance=caption::defaults[1].overheadDistance;

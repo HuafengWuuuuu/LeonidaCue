@@ -18,7 +18,8 @@ struct Model {
     Page page{};
     int selected{};
     bool testing{},capturing{},recording{},mouse{},canUndo{},canRedo{},editing{},dirty{},canReset{};
-    bool showSpeaker{true},showTitle{true},showNotes{true},hasOriginals{};
+    bool showSpeaker{true},hasOriginals{};
+    int showTitle{1},showNotes{1};
     bool smoothMotion{true};
     int supersample{1};
     std::array<int,4> threshold{},level{},modes{};
@@ -204,8 +205,11 @@ struct Painter {
         button(left,131,112,m.categories[i]?L"字幕  开":L"字幕  关",Action::Category,i,m.categories[i]);
         if(i<3)button(262,131,112,m.labels[i]?L"说话人  开":L"说话人  关",Action::Label,i,m.labels[i]);
         else{
-            button(262,131,112,m.showTitle?L"歌名  开":L"歌名  关",Action::SongTitle,i,m.showTitle);
-            button(382,131,122,m.showNotes?L"歌词音符  开":L"歌词音符  关",Action::MusicNotes,i,m.showNotes);
+            static constexpr const wchar_t* titles[]={L"歌名 关",L"歌名 挂中文",L"歌名 挂原文"};
+            static constexpr const wchar_t* notes[]={L"音符 关",L"音符 仅中",L"音符 仅原",L"音符 双开"};
+            const auto* title=a.custom&&m.showTitle?L"歌名 开":titles[m.showTitle];
+            button(262,131,112,title,Action::SongTitle,i,m.showTitle!=0);
+            button(382,131,122,notes[m.showNotes],Action::MusicNotes,i,m.showNotes!=0);
         }
         divider(169);
         text(left,179,100,28,L"轻声过滤");
@@ -239,18 +243,19 @@ struct Painter {
     }
     void appearance(const Model& m){
         const auto& a=m.style;
+        static constexpr const wchar_t* languages[]={L"仅中文",L"仅原文",L"双语"};
         if(!a.custom){
             text(left,140,workWidth,30,L"当前使用游戏原生样式",white,18,0,true);
             text(left,174,workWidth,30,L"字体和显示位置由游戏管理。",muted,15);
             button(left,218,156,a.notification?L"发一条通知预览":L"发一条字幕预览",Action::NativePreview);
-            button(left+168,218,142,a.bilingual?L"中文与原文":L"仅中文",Action::Bilingual,0,a.bilingual);
+            button(left+168,218,142,languages[a.language],Action::Bilingual,0,a.language!=caption::Chinese);
             return;
         }
         text(left,127,48,28,L"对齐",muted,14);
         static constexpr const wchar_t* aligns[]={L"左",L"中",L"右"};
         for(int i=0;i<3;++i)button(190+i*42.f,127,38,aligns[i],Action::Align,i,a.align==i);
         button(324,127,94,L"水平居中",Action::CenterX);
-        button(482,127,142,a.bilingual?L"中文与原文":L"仅中文",Action::Bilingual,0,a.bilingual);
+        button(482,127,142,languages[a.language],Action::Bilingual,0,a.language!=caption::Chinese);
         button(left,169,104,L"自动宽度",Action::AutoWidth,0,!a.widthBP);
         const auto width=a.widthBP?std::format(L"{:g}%",a.widthBP/100.0):std::wstring(L"自动");
         metric(258,157,366,L"字幕宽度（20%–95%）",width,
@@ -344,7 +349,7 @@ struct Painter {
             button(560,423,64,L"保存",Action::Save,0,m.dirty);
         }
         const auto hint=!m.note.empty()?m.note:m.page==Page::Editor&&m.style.custom?
-            (m.style.bilingual&&!m.hasOriginals?L"当前字幕库仅含中文":L"拖动字幕框移动，左右调宽，四角调字号"):
+            (m.style.language!=caption::Chinese&&!m.hasOriginals?L"当前字幕库仅含中文":L"拖动字幕框移动，左右调宽，四角调字号"):
             m.dirty?L"布局有未保存的修改":m.page==Page::Levels||m.page==Page::General?L"内容与过滤即时保存":L"";
         const float start=category?222.f:left;
         text(start,420,(m.editing?484.f:right)-start,34,hint,muted,13);

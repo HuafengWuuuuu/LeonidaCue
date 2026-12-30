@@ -351,13 +351,14 @@ struct FakeUI {
     }
     static void nativeBilingualSubtitles(){
         cue::Trace trace;trace.now=1000;
-        auto check=[&](std::vector<Ticket*> options,const std::string& expected){
+        auto check=[&](std::vector<Ticket*> options,const std::string& expected,int language=caption::Dual){
             NativeFixture fixture;
             NativeDialogue ui(nullptr);
             bindHud(ui,fixture);
+            ui.display.showNotes=0;
             for(auto& anchor:ui.display.anchors){
                 anchor.mode(0);
-                anchor.bilingual=true;
+                anchor.language=language;
             }
             ui.tick(options,trace);
             if(expected.empty())assert(!ui.native_.hasOwner());
@@ -374,6 +375,11 @@ struct FakeUI {
         ped.line.original.clear();
         lyrics.line.original=lyrics.line.plain;
         check({&lyrics,&ped},"路人~n~歌词");
+        auto radio=makeTicket(2,7,"天气");
+        radio.line.original="Weather";
+        radio.line.text="~HC_0x20D8288E~电台:~s~ 天气";
+        check({&radio,&ped,&police},"Dispatch~n~~HC_0x20D8288E~电台:~s~ Weather",caption::Original);
+        check({&ped},"",caption::Original);
 
         auto longLine=makeTicket(3,4,"长字幕");
         for(int i=0;i<329;++i)longLine.line.text+="长"; // 996 UTF-8 bytes
@@ -408,9 +414,10 @@ struct FakeUI {
         };
         NativeDialogue ui(&api);
         bindHud(ui,fixture);
+        ui.display.showNotes=0;
         for(auto& anchor:ui.display.anchors){
             anchor.mode(1);
-            anchor.bilingual=true;
+            anchor.language=caption::Dual;
         }
         cue::Trace trace;trace.now=1000;
         auto police=makeTicket(0,1,"警频");
@@ -458,6 +465,14 @@ struct FakeUI {
         colored.line.original=std::string(246,'E');
         check({&colored},R"({"token":7,"kind":0,"remainingMs":1000,"text":"警频~n~)"+
               colored.line.original+R"("})");
+        trace.now+=1000;
+        ui.display.anchors[0].language=caption::Original;
+        auto original=makeTicket(0,8,"调度");
+        original.line.text="~HC_0x96085f9c~调度中心:~s~ 调度";
+        original.line.original="Dispatch";
+        check({&original},R"({"token":8,"kind":0,"remainingMs":1000,"text":"调度中心: Dispatch"})");
+        original.line.original.clear();
+        check({&original},"");
         std::cout<<"PASS native bilingual notification groups, broadcast reuse, replacement, expiry and safe text\n";
     }
     static void liveNativeBilingual(Frame police){
@@ -482,7 +497,7 @@ struct FakeUI {
             file.write("LCORG02",8);
             assert(file);
         }
-        auto check=[&](int mode,bool bilingual,bool speaker){
+        auto check=[&](int mode,int language,bool speaker){
             NativeFixture fixture;
             std::string packet;
             vise_host_api_v1 api{};
@@ -498,7 +513,7 @@ struct FakeUI {
             bindHud(ui,fixture);
             ui.display.showSpeaker=speaker;
             auto& anchor=ui.display.anchors[0];
-            anchor.mode(mode);anchor.bilingual=bilingual;
+            anchor.mode(mode);anchor.language=language;
             std::vector<Ticket*> options;
             auto frame=police;
             live.observe(0,frame,false,1,{},options);
@@ -506,24 +521,29 @@ struct FakeUI {
             frame.ms+=40;frame.sample+=128;frame.total+=128;frame.head+=256;
             live.observe(0,frame,false,1,{},options);
             assert(options.size()==1&&options.front()->line.plain==translation);
-            assert(options.front()->line.original==(bilingual?original:std::string{}));
+            assert(options.front()->line.original==(language==caption::Chinese?std::string{}:original));
             live.trace.now=frame.ms;
             ui.tick(options,live.trace);
             if(mode==0){
-                assert(ui.native_.own_&&ui.native_.own_->text==translation+"~n~"+original);
+                const auto expected=language==caption::Original?original:translation+"~n~"+original;
+                assert(ui.native_.own_&&ui.native_.own_->text==expected);
             }else{
-                const std::string expected=speaker?"警务语音: "+translation:
-                    translation+(bilingual?"~n~"+original:std::string{});
+                std::string expected=(speaker?"警务语音: ":"")+
+                    (language==caption::Original?original:translation+
+                     (language==caption::Dual&&!speaker?"~n~"+original:std::string{}));
+                if(expected.size()>255)expected.resize(255); // The truncated tail is ASCII.
                 assert(ui.notified(options.front()->line.token));
                 assert(packet.find("\"text\":\""+expected+"\"")!=std::string::npos);
             }
         };
-        check(0,true,false);
-        check(1,true,false); // Exactly 255 bytes.
-        check(1,true,true);  // The visible speaker label exceeds the bilingual budget.
-        check(1,false,false);
+        check(0,caption::Dual,false);
+        check(0,caption::Original,false);
+        check(1,caption::Dual,false); // Exactly 255 bytes.
+        check(1,caption::Dual,true);  // The visible speaker label exceeds the bilingual budget.
+        check(1,caption::Original,true);
+        check(1,caption::Chinese,false);
         assert(fs::remove(path));
-        std::cout<<"PASS Live native subtitle and notification bilingual catalog resolution and 255 byte fallback\n";
+        std::cout<<"PASS Live native subtitle and notification language selection, catalog originals and 255-byte fallback\n";
     }
     static void nativeStoryReads(){
         NativeFixture fixture;
@@ -603,7 +623,7 @@ struct FakeUI {
         assert(!ui.previewNative(0,trace)&&!ui.native_.hasTracked());
         ui.native_.testAdd_=nullptr;
         trace.now+=249;assert(!ui.previewNative(0,trace));
-        ui.display.anchors[0].bilingual=true;
+        ui.display.anchors[0].language=caption::Dual;
         ++trace.now;assert(ui.previewNative(0,trace));
         const std::string first=ui.native_.preview_->text;
         assert(first=="字幕预览：调度中心，收到。~n~Dispatch, copy that.");
@@ -645,6 +665,7 @@ struct FakeUI {
         NativeFixture fixture;
         NativeDialogue ui(nullptr);
         ui.native_.base_=fixture.base();
+        ui.display.showNotes=0;
         auto current=makeTicket(kind,501,"broadcast cue");
         auto replacement=makeTicket(kind,502,"replacement track");
         const std::string text=current.line.text, replacementText=replacement.line.text, story="real story";
@@ -904,7 +925,7 @@ struct FakeUI {
             ui.tick(options,trace,true,&routing);
         };
         tick(1000);
-        const std::string lyrics="lyrics";
+        const std::string lyrics="♪ lyrics ♪";
         fixture.show({{123,&lyrics}});
         tick(1020);
         assert(ui.native_.confirmed(504));
@@ -1317,40 +1338,78 @@ struct FakeUI {
                 NativeDialogue::Ticket song{};
                 song.line.kind=3;song.line.token=151;song.line.track=101;song.line.end=1000;
                 song.line.text="♪ 歌词 ♪";song.line.plain="歌词";
-                song.line.original="current";song.line.next="下一句";song.line.nextOriginal="next";
-                std::vector<NativeDialogue::Ticket*> opts{&song};
-                for(int mode:{1,2})for(bool showTitle:{false,true})for(bool showNotes:{false,true}){
-                    titled.display.anchors[3].mode(mode);
-                    titled.display.anchors[3].bilingual=mode==2;
-                    titled.display.anchors[3].rolling=mode==2;
-                    titled.display.showTitle=showTitle;
-                    titled.display.showNotes=showNotes;
-                    const std::string lyric=showNotes?"♪ 歌词 ♪":"歌词";
-                    const auto before=packets.size();
-                    titled.tick(opts,clock);
-                    if(mode==1){
-                        const auto expected=(showTitle?"歌名: ":"")+lyric;
-                        assert(packets.size()==before+1&&titled.notifications_.presenting(151));
-                        assert(packets.back().find("\\n")==std::string::npos);
-                        assert(packets.back().find("\"text\":\""+expected+"\"")!=std::string::npos);
+                song.line.original="♪ current ♪";song.line.next="下一句";song.line.nextOriginal="♪ next ♪";
+                for(int mode:{0,1,2})for(int language:{caption::Chinese,caption::Original,caption::Dual})
+                for(int title:{0,1,2})for(int notes:{0,1,2,3}){
+                    NativeDialogue view(&api);view.native_.base_=P(mem);
+                    view.display.titles=titled.display.titles;
+                    auto& anchor=view.display.anchors[3];
+                    anchor.mode(mode);anchor.language=language;anchor.rolling=true;
+                    view.display.showTitle=title;view.display.showNotes=notes;
+                    auto current=song;
+                    std::vector<NativeDialogue::Ticket*> currentOptions{&current};
+                    packets.clear();
+                    view.tick(currentOptions,clock);
+
+                    const std::string chinese=notes&1?"♪ 歌词 ♪":"歌词";
+                    const std::string original=notes&2?"♪ current ♪":"current";
+                    const std::string chineseNext=notes&1?"♪ 下一句 ♪":"下一句";
+                    const std::string originalNext=notes&2?"♪ next ♪":"next";
+                    std::string first=language==caption::Original?original:chinese;
+                    std::string second=language==caption::Dual?original:"";
+                    if(mode==2){
+                        assert(packets.empty()&&view.display.current.size()==1);
+                        const auto& row=view.display.current.front();
+                        if(title)first="歌名\n"+first;
+                        assert(row.token==151&&row.text==first+(second.empty()?"":"\n"+second));
+                        assert(row.prefix==(title?std::string("歌名").size():0));
+                        const auto expectedNext=language==caption::Original?originalNext:
+                            chineseNext+(language==caption::Dual?"\n"+originalNext:"");
+                        assert(row.next==expectedNext);
                     }else{
-                        assert(packets.size()==5&&packets.back()=="{\"items\":[]}");
-                        assert(titled.display.current.size()==1);
-                        const auto& row=titled.display.current.front();
-                        assert(row.token==151&&row.text==(showTitle?"歌名\n":"")+lyric+"\ncurrent");
-                        assert(row.prefix==(showTitle?std::string("歌名").size():0));
-                        assert(row.next==(showNotes?"♪ 下一句 ♪\nnext":"下一句\nnext"));
+                        const std::string prefix=mode==0?"~HC_0x20D8288E~歌名:~s~ ":"歌名: ";
+                        if(title){
+                            if(language==caption::Dual&&title==2)second=prefix+second;
+                            else first=prefix+first;
+                        }
+                        const auto expected=first+(second.empty()?"":"~n~"+second);
+                        if(mode==0)assert(view.native_.own_&&view.native_.own_->text==expected);
+                        else{
+                            assert(packets.size()==1&&view.notifications_.presenting(151));
+                            assert(packets.back().find("\"text\":\""+expected+"\"")!=std::string::npos);
+                            assert(packets.back().find("~HC_0x")==std::string::npos);
+                        }
                     }
-                    NativeDialogue native(nullptr);native.native_.base_=P(mem);
-                    native.display.showTitle=showTitle;native.display.showNotes=showNotes;
-                    native.display.titles=titled.display.titles;
-                    auto nativeSong=song;
-                    std::vector<NativeDialogue::Ticket*> nativeOpts{&nativeSong};
-                    native.tick(nativeOpts,clock);
-                    assert(native.native_.own_&&native.native_.own_->text==(showTitle?"歌名: ":"")+lyric);
+                }
+                for(int mode:{0,1,2}){
+                    NativeDialogue view(&api);view.native_.base_=P(mem);
+                    auto& anchor=view.display.anchors[3];
+                    anchor.mode(mode);anchor.language=caption::Original;anchor.rolling=true;
+                    auto missing=song;
+                    missing.line.original.clear();
+                    packets.clear();
+                    std::vector<NativeDialogue::Ticket*> missingOptions{&missing};
+                    view.tick(missingOptions,clock);
+                    assert(packets.empty()&&view.display.current.empty()&&!view.native_.own_);
+                }
+                {
+                    NativeDialogue view(&api);view.native_.base_=P(mem);
+                    view.display.anchors[3].mode(1);view.display.anchors[3].language=caption::Original;
+                    view.display.titles=titled.display.titles;
+                    view.display.showTitle=2;view.display.showNotes=2;
+                    auto longSong=song;
+                    longSong.line.original.clear();
+                    for(int i=0;i<100;++i)longSong.line.original+="长";
+                    packets.clear();
+                    std::vector<NativeDialogue::Ticket*> longOptions{&longSong};
+                    view.tick(longOptions,clock);
+                    auto expected=std::string("歌名: ♪ ");
+                    for(int i=0;i<81;++i)expected+="长";
+                    assert(expected.size()==255&&packets.size()==1);
+                    assert(packets.back().find("\"text\":\""+expected+"\"")!=std::string::npos);
                 }
                 packets.clear();
-                std::cout<<"PASS music title and notes matrix across native subtitles, notifications and bilingual rolling HUD\n";
+                std::cout<<"PASS 108 music mode combinations, missing originals, title color and 255-byte notifications\n";
             }
             NativeDialogue notices(&api);notices.native_.base_=P(mem);
             notices.display.anchors[2].notification=notices.display.anchors[3].notification=true;
@@ -1592,10 +1651,10 @@ struct FakeUI {
                 choices.push_back(&rows[i]);
             }
             cap.tick(choices,log);
-            assert(cap.native_.own_&&cap.native_.own_->text=="0~n~1~n~2~n~4~n~5"&&rows[3].waiting&&!rows[3].done);
+            assert(cap.native_.own_&&cap.native_.own_->text=="0~n~1~n~2~n~4~n~♪ 5 ♪"&&rows[3].waiting&&!rows[3].done);
             NativeDialogue vacancy(nullptr);vacancy.native_.base_=P(mem);
             rows[0].quiet=true;vacancy.tick(choices,log);
-            assert(vacancy.native_.own_&&vacancy.native_.own_->text=="1~n~2~n~3~n~4~n~5");
+            assert(vacancy.native_.own_&&vacancy.native_.own_->text=="1~n~2~n~3~n~4~n~♪ 5 ♪");
         }
         // Confirmed NPCs outlive source detachment, station changes and
         // competition. Their copies never outlive the original cue deadlines.
@@ -1665,12 +1724,12 @@ struct FakeUI {
                 assert(crowd[7].waiting&&crowd[8].waiting&&keep.native_.own_->text==six&&!keep.native_.own_->retiring);
                 crowd[8].line.text="P";crowd[9].line.kind=3;
                 opts.push_back(&crowd[9]);keep.tick(opts,log);
-                assert(keep.native_.own_->id==125&&keep.native_.own_->text=="P~n~"+six+"~n~9");
+                assert(keep.native_.own_->id==125&&keep.native_.own_->text=="P~n~"+six+"~n~♪ 9 ♪");
                 render(125);log.now+=60;keep.tick(opts,log);
                 assert(keep.heldPed.size()==6&&!keep.native_.own_->retiring);
                 log.now=began+1200;crowd[7].line.position=crowd[7].line.end-375;
                 keep.tick(opts,log);
-                assert(keep.native_.own_->text=="P~n~2~n~1~n~5~n~4~n~3~n~7~n~9");
+                assert(keep.native_.own_->text=="P~n~2~n~1~n~5~n~4~n~3~n~7~n~♪ 9 ♪");
                 assert(crowd[7].deadline==began+1575);
                 render(126);log.now+=60;keep.tick(opts,log);
                 assert(keep.heldPed.size()==6&&keep.confirmed(crowd[7].line.token));
