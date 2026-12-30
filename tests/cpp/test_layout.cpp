@@ -276,7 +276,7 @@ static void testNativePreviews(){
         const auto payload=std::string_view(data.data,data.len);
         if(payload.find("\"kind\":2")!=std::string_view::npos){
             ++states.adds;
-            assert(payload.find("天气预报")!=std::string_view::npos);
+            assert(payload.find("字幕预览：接下来是天气预报。\\nComing up next: the weather forecast.")!=std::string_view::npos);
         }else{
             ++states.clears;
             assert(payload.find("\"items\":[]")!=std::string_view::npos);
@@ -296,6 +296,7 @@ static void testNativePreviews(){
     assert(journal.subtitles==1&&!notices.adds);
 
     ui.display.anchors[2].mode(1);
+    ui.display.anchors[2].bilingual=true;
     assert(ui.previewNative(2,trace)&&journal.requests==3);
     ui.tick(options,trace);++trace.now;ui.tick(options,trace);
     assert(notices.adds==1&&!notices.clears);
@@ -2775,6 +2776,32 @@ int main(){
     }
     r.setTap(nullptr);
     press(Cancel);
+    {
+        const auto original=d.anchors;
+        const auto config=dir/L"Display.ini";
+        CaptionDisplay loaded;
+        for(int mode:{0,1}){
+            press(Layout);press(Select,1);press(Mode,mode);
+            const auto frame=refresh();
+            const auto preview=std::find_if(frame.controls.begin(),frame.controls.end(),
+                [](const auto& hit){return hit.action==NativePreview;});
+            const auto bilingual=std::find_if(frame.controls.begin(),frame.controls.end(),
+                [](const auto& hit){return hit.action==Bilingual;});
+            assert(preview!=frame.controls.end()&&bilingual!=frame.controls.end());
+            const auto b=bilingual->area,p=preview->area;
+            assert(b.y==p.y&&b.x>p.x+p.w&&frame.hit(b.x+b.w/2,b.y+b.h/2,1).action==Bilingual);
+            const bool before=d.anchors[1].bilingual;
+            press(Bilingual);assert(d.anchors[1].bilingual!=before);
+            press(Undo);assert(d.anchors[1].bilingual==before);
+            press(Redo);assert(d.anchors[1].bilingual!=before);
+            press(Save);
+            loaded.configure(config);
+            assert(!loaded.anchors[1].custom&&loaded.anchors[1].notification==(mode==1)&&
+                   loaded.anchors[1].bilingual!=before);
+        }
+        d.anchors=original;d.preview(-1);assert(d.save());
+        std::cout<<"PASS native bilingual appearance controls, undo, redo and persistence\n";
+    }
     press(Layout);press(Select,2);press(Mode,2);press(Align,2);press(Scale);press(Backdrop,0,.25f);
     auto& style=d.anchors[2];
     assert(style.custom&&style.align==2&&style.scale==125&&style.backdrop==25);

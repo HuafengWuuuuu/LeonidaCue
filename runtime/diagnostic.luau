@@ -13,6 +13,7 @@ local function plain_notification(text)
     return tostring(text or "")
         :gsub("~HC_0x[%da-fA-F]+~", "")
         :gsub("~s~", "")
+        :gsub("~n~", "\n")
 end
 
 local function cancel_notice(id)

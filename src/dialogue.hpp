@@ -72,7 +72,8 @@ public:
     bool previewNative(unsigned kind,cue::Trace& trace,bool available=true){
         if(kind>=display.anchors.size()||display.anchors[kind].custom)return false;
         const auto now=trace.now?trace.now:CaptionDisplay::clockMs();
-        const auto notification=display.anchors[kind].notification;
+        const auto& anchor=display.anchors[kind];
+        const bool notification=anchor.notification;
         Choice sample;
         sample.kind=kind;
         trace.event("panel_preview_request",sample,notification?1u:0u);
@@ -81,10 +82,18 @@ public:
             "字幕预览：调度中心，收到。","字幕预览：今晚去海边吗？",
             "字幕预览：接下来是天气预报。","字幕预览：沿着海岸一路向南。"
         };
-        if(!notification)return native_.preview(examples[kind],3000,dialogue::Events(trace));
+        static constexpr const char* originals[]={
+            "Dispatch, copy that.","Want to go to the beach tonight?",
+            "Coming up next: the weather forecast.","Heading south along the coast."
+        };
+        sample.text=examples[kind];
+        if(anchor.bilingual){
+            sample.text+=notification?"\n":"~n~";
+            sample.text+=originals[kind];
+        }
+        if(!notification)return native_.preview(sample.text.c_str(),3000,dialogue::Events(trace));
         if(!host_||!host_->emit_event)return false;
         sample.token=++previewToken;
-        sample.text=examples[kind];
         previewNotice=dialogue::NotificationRow{.line=std::move(sample),.key=previewToken,.until=now+3000,.preview=true};
         return true;
     }
@@ -304,10 +313,19 @@ public:
                                 line,line.track,applied?1:0);
                 }
             }
-            size_t combined=(custom||notification)?bytes:bytes+line.text.size()+(bytes?3:0);
-            if(combined>999){
+            constexpr size_t nativeTextLimit=999;
+            size_t combined=nativeChannel?bytes+line.text.size()+(bytes?3:0):bytes;
+            if(combined>nativeTextLimit){
                 if(!p->waiting)events.emit("text_limit",c);
                 p->waiting=true;continue;
+            }
+            const auto& anchor=display.anchors[line.kind];
+            if(!anchor.custom&&anchor.bilingual&&!line.original.empty()&&line.original!=line.plain){
+                if(notification)line.text+="\n"+line.original;
+                else if(line.original.size()+3<=nativeTextLimit-combined){
+                    line.text+="~n~"+line.original;
+                    combined+=3+line.original.size();
+                }
             }
             bytes=combined;
             nextLines.push_back(std::move(line));
