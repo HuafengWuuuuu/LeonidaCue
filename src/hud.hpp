@@ -2,6 +2,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "dwrite_raster.hpp"
 #include "perf_ring.hpp"
 #include <vise.h>
 #include <algorithm>
@@ -17,8 +18,7 @@
 #include <windows.h>
 #pragma comment(lib,"gdi32.lib")
 
-// The renderer is called only from VISE's HUD callback. GDI rasterizes Chinese
-// into an off-screen bitmap; VISE owns all on-screen drawing and compositing.
+// DirectWrite and GDI rasterize off screen. VISE owns on-screen compositing.
 namespace caption {
 using lc::perf::HudStats;
 
@@ -51,7 +51,15 @@ struct Typeface {
     std::array<wchar_t,LF_FACESIZE> family{};
     std::array<wchar_t,LF_FACESIZE> fallback{};
     int supersample=4;
-    bool operator==(const Typeface&)const=default;
+    std::shared_ptr<const DWriteFonts> privateFonts;
+    bool privateFontUnavailable{};
+    bool operator==(const Typeface& other)const{
+        return slot==other.slot&&weight==other.weight&&ink==other.ink&&outline==other.outline&&
+               family==other.family&&fallback==other.fallback&&supersample==other.supersample;
+    }
+    bool sameRaster(const Typeface& other)const{
+        return *this==other&&privateFonts==other.privateFonts&&privateFontUnavailable==other.privateFontUnavailable;
+    }
 };
 inline constexpr std::array<uint32_t,8> palette{
     0xffffff,0xffedce,0xffd469,0xffaaa4,0xffb7dd,0xc7b6ff,0x8fdeff,0x89f4ce
@@ -89,7 +97,7 @@ struct Anchor {
     bool operator==(const Anchor&)const=default;
 };
 using Layout=std::array<Anchor,4>;
-inline constexpr Layout defaults{{{false,50,28},{false,50,45},{false,50,61},{false,50,74}}};
+inline const Layout defaults{{{false,50,28},{false,50,45},{false,50,61},{false,50,74}}};
 struct Box {float x{},y{},w{},h{};};
 struct OverheadMotion {
     uint64_t token{},generation{},at{},epoch{},start{};
@@ -373,6 +381,157 @@ struct Line {
     }
     bool operator==(const Line&)const=default;
 };
+struct RasterPixels {
+    std::vector<uint8_t> mask;
+    std::vector<uint16_t> grid;
+    int maskStride{},maskHeight{},maskPad{};
+    struct Tap {int offset;unsigned opacity,distance;};
+    std::vector<Tap> taps;
+    int tapStride{};
+    float tapRadius=-1;
+    struct Span {int first,last;};
+    std::vector<Span> spans;
+
+    void compose(const uint32_t* src,int srcPitch,int ss,int w,int h,float radius,int pad,
+                 size_t prefix,uint32_t rgb,const Typeface& type,std::vector<uint8_t>& rgba,
+                 HudStageTimer& stage,HudStats* stats){
+        // Coverage is grayscale, not LCD subpixels. Keep a separate color
+        // tag for the speaker. Reduce to a half-pixel grid before weighting.
+        const int step=(weightStep(type.weight)-400)/100;
+        const int stride=w+2*pad;
+        const size_t maskSize=size_t(stride)*(h+2*pad);
+        if(mask.size()<maskSize)mask.resize(maskSize);
+        if(stride!=maskStride||h!=maskHeight||pad!=maskPad){
+            // The sampling loops overwrite the interior. Clear the guard
+            // bands when a different geometry maps old ink into them.
+            const int border=pad+1;
+            std::fill_n(mask.data(),size_t(border)*stride,0);
+            for(int y=border;y<h+pad-1;++y){
+                auto* row=mask.data()+size_t(y)*stride;
+                std::fill_n(row,border,0);
+                std::fill_n(row+stride-border,border,0);
+            }
+            std::fill_n(mask.data()+size_t(h+pad-1)*stride,size_t(border)*stride,0);
+            maskStride=stride;maskHeight=h;maskPad=pad;
+        }
+        rgba.resize(size_t(w)*h*4);
+        if(ss==1){
+            // Work directly in output pixels. Weight expansion uses at most
+            // half of the neighboring pixel's additional coverage.
+            for(int y=1;y<h-1;++y)for(int x=1;x<w-1;++x){
+                const auto p=src+size_t(srcPitch)*y+x;
+                const auto base=*p&0xff00ff;
+                auto strongest=base;
+                if(step)for(int d:{-1,1,-srcPitch,srcPitch})
+                    if((p[d]&0xff0000)>(strongest&0xff0000))strongest=p[d]&0xff00ff;
+                const auto ink=(base>>16)*(8-step)+(strongest>>16)*step;
+                mask[(y+pad)*stride+x+pad]=uint8_t((ink+4)/8);
+                rgba[4*(y*w+x)]=uint8_t(prefix&&ink&&!((base?base:strongest)&255));
+            }
+        }else{
+            const int pitch=2*w;
+            const size_t gridSize=size_t(pitch)*2*h;
+            if(grid.size()<gridSize)grid.resize(gridSize);
+            for(int y=0;y<2*h;++y)for(int x=0;x<pitch;++x){
+                unsigned sum;
+                if(ss==4){
+                    auto p=src+size_t(srcPitch)*2*y+2*x;
+                    sum=((p[0]&0xff00ff)+(p[1]&0xff00ff)+(p[srcPitch]&0xff00ff)+(p[srcPitch+1]&0xff00ff));
+                }else sum=(src[size_t(srcPitch)*y+x]&0xff00ff)*4;
+                grid[y*pitch+x]=uint16_t(((sum>>16)+2)/4+((sum&0xffff)?256:0));
+            }
+            // Expand Regular by up to half a pixel in the half-pixel grid.
+            for(int y=1;y<h-1;++y)for(int x=1;x<w-1;++x){
+                const auto samples=grid.data()+2*y*pitch+2*x;
+                unsigned sum=0,bodyInk=0;
+                for(int offset:{0,1,pitch,pitch+1}){
+                    auto p=samples+offset;
+                    int strongest=*p;
+                    if(step)for(int d:{-1,1,-pitch,pitch})
+                        if((p[d]&255)>(strongest&255))strongest=p[d];
+                    int ink=(*p&255)*(4-step)+(strongest&255)*step;
+                    sum+=ink;
+                    if((*p?*p:strongest)&256)bodyInk+=ink;
+                }
+                mask[(y+pad)*stride+x+pad]=uint8_t((sum+8)/16);
+                rgba[4*(y*w+x)]=uint8_t(prefix&&bodyInk*2<sum);
+            }
+        }
+        if(stats)stage.next(&stats->outlineUs);
+        outline(w,h,radius,pad,rgba,rgb,palette.at(type.ink));
+    }
+
+    void outline(int w,int h,float radius,int pad,std::vector<uint8_t>& rgba,uint32_t rgb,uint32_t body){
+        const int stride=w+2*pad;
+        if(tapStride!=stride||tapRadius!=radius){
+            taps.clear();
+            tapStride=stride;tapRadius=radius;
+            if(radius>0)for(int dy=1-pad;dy<pad;++dy)for(int dx=1-pad;dx<pad;++dx){
+                if(!dx&&!dy)continue;
+                float coverage=std::clamp(1+radius-std::sqrt(float(dx*dx+dy*dy)),0.f,1.f);
+                if(coverage>0)
+                    taps.push_back({dy*stride+dx,unsigned(std::lround(255*coverage)),unsigned(dx*dx+dy*dy)});
+            }
+            // Try the nearby opaque taps first to reach the saturation exit.
+            std::sort(taps.begin(),taps.end(),[](Tap a,Tap b){return a.distance<b.distance;});
+        }
+        spans.resize(h);
+        for(int y=0;y<h;++y){
+            const auto* row=mask.data()+(y+pad)*stride+pad;
+            const auto* first=std::find_if(row,row+w,[](uint8_t c){return c!=0;});
+            int last=w;
+            while(last>first-row&&!row[last-1])--last;
+            spans[y]={int(first-row),last};
+        }
+        const int reach=taps.empty()?0:int(std::ceil(radius));
+        for(int y=0;y<h;++y){
+            int left=w,right=0;
+            for(int ny=std::max(0,y-reach);ny<std::min(h,y+reach+1);++ny){
+                const auto [first,last]=spans[ny];
+                if(first==last)continue;
+                left=std::min(left,std::max(0,first-reach));
+                right=std::max(right,std::min(w,last+reach));
+            }
+            auto out=rgba.data()+size_t(y)*w*4;
+            std::fill_n(out,left*4,0);
+            if(left>=right)continue;
+            const auto* p=mask.data()+(y+pad)*stride+pad+left;
+            out+=left*4;
+            for(int x=left;x<right;++x,++p,out+=4){
+                const int c=*p;
+                const uint32_t tint=c&&*out?rgb:body;
+                if(c==255){
+                    out[0]=uint8_t(tint>>16);
+                    out[1]=uint8_t(tint>>8);
+                    out[2]=uint8_t(tint);
+                    out[3]=255;
+                    continue;
+                }
+                unsigned shadow=0;
+                for(auto tap:taps){
+                    shadow=std::max(shadow,p[tap.offset]*tap.opacity);
+                    if(shadow==255*255)break;
+                }
+                shadow=(shadow+127)/255;
+                if(!c){
+                    out[0]=out[1]=out[2]=0;
+                    out[3]=uint8_t(shadow);
+                    continue;
+                }
+                // Gentle S curve preserves faint diagonal pixels at both ends.
+                const unsigned ink=c+(c-128)*c*(255-c)/98304;
+                const unsigned alpha=ink+(255-ink)*shadow/255;
+                const unsigned value=alpha?ink*255/alpha:0;
+                out[0]=uint8_t(value*((tint>>16)&255)/255);
+                out[1]=uint8_t(value*((tint>>8)&255)/255);
+                out[2]=uint8_t(value*(tint&255)/255);
+                out[3]=uint8_t(alpha);
+            }
+            std::fill_n(out,(w-right)*4,0);
+        }
+    }
+};
+
 struct Bitmap {
     static int breakAt(const wchar_t* text,int fit,int length){
         // GDI returns a count of UTF-16 code units. Never wrap inside a pair,
@@ -394,7 +553,7 @@ struct Bitmap {
         return fallback?fallback:count; // Even an unbroken word must advance.
     }
     static constexpr size_t maxFonts=16;
-    static constexpr size_t maxDibBytes=16*1024*1024;
+    static constexpr size_t maxDibBytes=rasterByteLimit;
     struct Dib {
         HBITMAP image{};
         void* bits{};
@@ -421,11 +580,13 @@ struct Bitmap {
         }
     } dib;
     bool tooWide{};
-    Bitmap()=default;
+    explicit Bitmap(IDWriteFactory3* factory=DWriteFonts::factory()):dwriteFactory(factory){}
+    int actualSupersample()const{return realizedSamples;}
     Bitmap(const Bitmap&)=delete;
     Bitmap& operator=(const Bitmap&)=delete;
     ~Bitmap(){clear();}
     void clear(){
+        realizedSamples=0;
         // Selection guards restore the stock objects before this can run.
         dib.clear();
         for(auto& entry:fonts){
@@ -437,11 +598,17 @@ struct Bitmap {
     }
 private:
     friend struct BitmapTest;
+    IDWriteFactory3* dwriteFactory;
+    DWriteRaster direct;
+    RasterPixels pixels;
+    int realizedSamples{};
     HDC dc{};
     DWORD owner{};
     // A change in either candidate or the requested sampling clears the font cache.
     std::array<wchar_t,LF_FACESIZE> family{},fallback{};
     int supersample=4;
+    struct Run { size_t at;int count,width; };
+    std::vector<Run> runs;
     struct FontEntry {int height{};HFONT font{};};
     std::array<FontEntry,maxFonts> fonts{};
     size_t nextFont{};
@@ -489,8 +656,41 @@ private:
 public:
     bool render(const std::wstring& text,float px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,
                 size_t prefix=0,uint32_t rgb=0xffffff,const Typeface& type={},HudStats* stats=nullptr){
+        if(renderDirect(text,px,limit,align,w,h,rgba,prefix,rgb,type,stats))return true;
+        w=h=0;
+        return renderGdi(text,px,limit,align,w,h,rgba,prefix,rgb,type,stats);
+    }
+    bool renderDirect(const std::wstring& text,float px,int limit,int align,int& w,int& h,
+                      std::vector<uint8_t>& rgba,size_t prefix,uint32_t rgb,const Typeface& type,
+                      HudStats* stats=nullptr){
         tooWide=false;
+        realizedSamples=0;
+        if(!dwriteFactory||type.privateFontUnavailable||limit<=0||text.empty())return false;
+        prefix=rasterPrefix(text,prefix);
+        const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
+        const int pad=padding(radius);
+        HudStageTimer stage{stats?&stats->layoutUs:nullptr};
+        if(!direct.layout(*dwriteFactory,text,px,limit,align,prefix,type.family.data(),type.slot,
+                          type.privateFonts.get(),pad,w,h,tooWide))return false;
+        int ss=normalizeSupersample(type.supersample);
+        while(ss>1&&size_t(w)*h*ss*ss>maxDibBytes/sizeof(uint32_t))ss/=2;
+        if(h>1024||size_t(w)*h*ss*ss>maxDibBytes/sizeof(uint32_t)){
+            direct.discardLayout();
+            return false;
+        }
+        if(stats)stage.next(&stats->gdiUs);
+        if(!direct.draw(*dwriteFactory,w,h,ss))return false;
+        if(stats)stage.next(&stats->downsampleUs);
+        realizedSamples=ss;
+        pixels.compose(direct.pixels(),direct.stride(),ss,w,h,radius,pad,prefix,rgb,type,rgba,stage,stats);
+        return true;
+    }
+    bool renderGdi(const std::wstring& text,float px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,
+                size_t prefix=0,uint32_t rgb=0xffffff,const Typeface& type={},HudStats* stats=nullptr){
+        tooWide=false;
+        realizedSamples=0;
         if(limit<=0||text.empty())return false;
+        prefix=rasterPrefix(text,prefix);
         const DWORD thread=GetCurrentThreadId();
         const int requested=normalizeSupersample(type.supersample);
         if(dc&&(owner!=thread||family!=type.family||fallback!=type.fallback||supersample!=requested))clear();
@@ -502,8 +702,6 @@ public:
         const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
         const int pad=padding(radius);
         HudStageTimer stage{stats?&stats->layoutUs:nullptr};
-        struct Run { size_t at;int count,width; };
-        std::vector<Run> runs;
         int ss=requested,lineHeight{};
         std::optional<Selection> selectedFont;
         for(;;ss/=2){
@@ -568,86 +766,9 @@ public:
         }
         GdiFlush();
         if(stats)stage.next(&stats->downsampleUs);
-        // Coverage is grayscale, not LCD subpixels. Keep a separate color
-        // tag for the speaker. Reduce to a half-pixel grid before weighting.
-        auto src=static_cast<const uint32_t*>(surface.bits);
-        const int srcPitch=surface.stride;
-        const int step=(weightStep(type.weight)-400)/100;
-        const int stride=w+2*pad;
-        std::vector<uint8_t> mask(size_t(stride)*(h+2*pad));
-        rgba.assign(size_t(w)*h*4,0);
-        if(ss==1){
-            // Work directly in output pixels. Weight expansion uses at most
-            // half of the neighboring pixel's additional coverage.
-            for(int y=1;y<h-1;++y)for(int x=1;x<w-1;++x){
-                const auto p=src+size_t(srcPitch)*y+x;
-                const auto base=*p&0xff00ff;
-                auto strongest=base;
-                if(step)for(int d:{-1,1,-srcPitch,srcPitch})
-                    if((p[d]&0xff0000)>(strongest&0xff0000))strongest=p[d]&0xff00ff;
-                const auto ink=(base>>16)*(8-step)+(strongest>>16)*step;
-                mask[(y+pad)*stride+x+pad]=uint8_t((ink+4)/8);
-                rgba[4*(y*w+x)]=uint8_t(prefix&&ink&&!((base?base:strongest)&255));
-            }
-        }else{
-            const int pitch=2*w;
-            std::vector<uint16_t> grid(size_t(pitch)*2*h);
-            for(int y=0;y<2*h;++y)for(int x=0;x<pitch;++x){
-                unsigned sum;
-                if(ss==4){
-                    auto p=src+size_t(srcPitch)*2*y+2*x;
-                    sum=((p[0]&0xff00ff)+(p[1]&0xff00ff)+(p[srcPitch]&0xff00ff)+(p[srcPitch+1]&0xff00ff));
-                }else sum=(src[size_t(srcPitch)*y+x]&0xff00ff)*4;
-                grid[y*pitch+x]=uint16_t(((sum>>16)+2)/4+((sum&0xffff)?256:0));
-            }
-            // Expand Regular by up to half a pixel in the half-pixel grid.
-            for(int y=1;y<h-1;++y)for(int x=1;x<w-1;++x){
-                const auto samples=grid.data()+2*y*pitch+2*x;
-                unsigned sum=0,bodyInk=0;
-                for(int offset:{0,1,pitch,pitch+1}){
-                    auto p=samples+offset;
-                    int strongest=*p;
-                    if(step)for(int d:{-1,1,-pitch,pitch})
-                        if((p[d]&255)>(strongest&255))strongest=p[d];
-                    int ink=(*p&255)*(4-step)+(strongest&255)*step;
-                    sum+=ink;
-                    if((*p?*p:strongest)&256)bodyInk+=ink;
-                }
-                mask[(y+pad)*stride+x+pad]=uint8_t((sum+8)/16);
-                rgba[4*(y*w+x)]=uint8_t(prefix&&bodyInk*2<sum);
-            }
-        }
-        if(stats)stage.next(&stats->outlineUs);
-        const auto body=palette.at(type.ink);
-        // Round outline in output pixels. Interpolate its outer contour
-        // instead of making a fixed two-pixel shadow more transparent.
-        struct Tap {int offset;unsigned opacity;};
-        std::vector<Tap> taps;
-        if(radius>0)for(int dy=1-pad;dy<pad;++dy)for(int dx=1-pad;dx<pad;++dx){
-            if(!dx&&!dy)continue;
-            float coverage=std::clamp(1+radius-std::sqrt(float(dx*dx+dy*dy)),0.f,1.f);
-            if(coverage>0)taps.push_back({dy*stride+dx,unsigned(std::lround(255*coverage))});
-        }
-        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
-            auto p=mask.data()+(y+pad)*stride+x+pad;
-            unsigned shadow=0;
-            for(auto tap:taps){
-                shadow=std::max(shadow,p[tap.offset]*tap.opacity);
-                if(shadow==255*255)break;
-            }
-            shadow=(shadow+127)/255;
-            // Gentle S curve preserves faint diagonal pixels at both ends.
-            int c=*p;
-            unsigned ink=c+(c-128)*c*(255-c)/98304;
-            unsigned alpha=ink+(255-ink)*shadow/255;
-            unsigned value=alpha?ink*255/alpha:0;
-            auto out=rgba.data()+4*(y*w+x);
-            uint32_t tint=*out?rgb:body;
-            out[0]=uint8_t(value*((tint>>16)&255)/255);
-            out[1]=uint8_t(value*((tint>>8)&255)/255);
-            out[2]=uint8_t(value*(tint&255)/255);
-            out[3]=uint8_t(alpha);
-        }
+        realizedSamples=ss;
+        pixels.compose(static_cast<const uint32_t*>(surface.bits),surface.stride,ss,w,h,
+                       radius,pad,prefix,rgb,type,rgba,stage,stats);
         return true;
     }
 };
@@ -710,6 +831,30 @@ inline int avoidOverlap(Box box,int screen,const std::vector<Box>& occupied,int 
     }
     return best;
 }
+struct CanvasPacking {
+    std::vector<uint8_t> padded,tile;
+    struct Region {int x,y,w,h;};
+    std::vector<Region> written;
+    int width{},height{};
+
+    void prepare(int w,int h){
+        if(w!=width||h!=height){
+            padded.assign(size_t(w)*h*4,0);
+            width=w;height=h;
+        }else for(auto [x,y,rw,rh]:written){
+            for(int row=y;row<y+rh;++row)
+                std::fill_n(padded.data()+(size_t(row)*width+x)*4,rw*4,0);
+        }
+        written.clear();
+    }
+
+    void copy(const uint8_t* source,int x,int y,int w,int h){
+        for(int row=0;row<h;++row)
+            std::copy_n(source+size_t(row)*w*4,w*4,padded.data()+(size_t(y+row)*width+x)*4);
+        written.push_back({x,y,w,h});
+    }
+};
+
 struct Texture {
     uint32_t id{};
     std::vector<uint32_t> tiles; // Additional horizontal canvases for wide rows.
@@ -726,7 +871,7 @@ struct Texture {
         if(capacityW>1024&&w<=capacityW-1024)cw=(w+255)/256*256;
         return {cw,std::max(capacityH,(h+127)/128*128)};
     }
-    bool upload(const CanvasApi& api,const std::vector<uint8_t>& padded,int cw,int ch){
+    bool upload(const CanvasApi& api,CanvasPacking& packing,int cw,int ch){
         // VISE accepts up to 1024 px per texture. Split after shaping and wrapping.
         const bool grow=!id||cw!=capacityW||ch!=capacityH;
         if(grow)clear(api);
@@ -738,10 +883,11 @@ struct Texture {
                 if(start)tiles.push_back(target);
                 else id=target;
             }
-            const uint8_t* data=padded.data();
-            std::vector<uint8_t> tile;
+            const uint8_t* data=packing.padded.data();
             if(cw>1024){
-                tile.resize(size_t(span)*ch*4);
+                auto& tile=packing.tile;
+                const size_t bytes=size_t(span)*ch*4;
+                if(tile.size()<bytes)tile.resize(bytes);
                 for(int y=0;y<ch;++y)
                     std::copy_n(data+(y*cw+start)*4,span*4,tile.data()+y*span*4);
                 data=tile.data();
@@ -798,16 +944,15 @@ struct Layer : Texture {
         Texture main,next;
         std::shared_ptr<Image> raster;
         void clear(const CanvasApi& api){main.clear(api);next.clear(api);raster.reset();}
-        bool upload(const CanvasApi& api,const std::shared_ptr<Image>& image,HudStats* stats){
+        bool upload(const CanvasApi& api,const std::shared_ptr<Image>& image,CanvasPacking& packing,HudStats* stats){
             if(raster==image)return true;
             HudStageTimer timer{stats?&stats->uploadUs:nullptr};
             auto write=[&](Texture& texture,int top,int h){
                 if(!h){texture.clear(api);return true;}
                 auto [cw,ch]=texture.capacity(image->w,h);
-                std::vector<uint8_t> data(size_t(cw)*ch*4,0);
-                for(int y=0;y<h;++y)
-                    std::copy_n(image->data.data()+(y+top)*image->w*4,image->w*4,data.data()+y*cw*4);
-                return texture.upload(api,data,cw,ch);
+                packing.prepare(cw,ch);
+                packing.copy(image->data.data()+size_t(top)*image->w*4,0,0,image->w,h);
+                return texture.upload(api,packing,cw,ch);
             };
             if(!write(main,0,image->mainHeight)||!write(next,image->mainHeight,image->h-image->mainHeight)){
                 clear(api);return false;
@@ -851,6 +996,7 @@ struct Layer : Texture {
     Typeface rendered;
     std::vector<Seat> seats;
     std::unique_ptr<Bitmap> bitmap;
+    CanvasPacking packing;
     void invalidateFont(){
         bitmap.reset();
         rasters.clear();
@@ -865,6 +1011,7 @@ struct Layer : Texture {
     void clear(const CanvasApi& api){
         clearTexture(api);
         invalidateFont();
+        packing={};
         stopMotion();
     }
     bool upload(const CanvasApi& api,const std::vector<Line>& lines,float px,int limit,int justify,int cy,int vh,int cx,int vw,
@@ -881,7 +1028,7 @@ struct Layer : Texture {
             for(size_t i=0;i<lines.size();++i){
                 const auto& line=lines[i];
                 images[i].reset();
-                if(size==rasterSize&&type==rendered&&wrap==limit&&align==justify){
+                if(size==rasterSize&&type.sameRaster(rendered)&&wrap==limit&&align==justify){
                     auto match=std::find_if(cached.begin(),cached.end(),[&](const Line& old){
                         return line.samePixels(old);
                     });
@@ -959,7 +1106,7 @@ struct Layer : Texture {
                 if(match!=parts.end())std::swap(parts[i],*match);
             }
             for(size_t i=0;i<images.size();++i)
-                if(!parts[i].upload(api,images[i],stats)){clearTexture(api);return false;}
+                if(!parts[i].upload(api,images[i],packing,stats)){clearTexture(api);return false;}
             for(size_t i=images.size();i<parts.size();++i)parts[i].clear(api);
             parts.resize(images.size());
         }else{
@@ -967,14 +1114,12 @@ struct Layer : Texture {
             parts.clear();
             HudStageTimer timer{stats?&stats->uploadUs:nullptr};
             auto [cw,ch]=capacity(w,h);
-            std::vector<uint8_t> padded(size_t(cw)*ch*4,0);
+            packing.prepare(cw,ch);
             for(size_t i=0;i<images.size();++i){
                 const auto& im=*images[i];
-                int left=next[i].left-leftmost;
-                for(int y=0;y<im.h;++y)
-                    std::copy_n(im.data.data()+y*im.w*4,im.w*4,padded.data()+((y+next[i].top-top)*cw+left)*4);
+                packing.copy(im.data.data(),next[i].left-leftmost,next[i].top-top,im.w,im.h);
             }
-            if(!Texture::upload(api,padded,cw,ch)){clearTexture(api);return false;}
+            if(!Texture::upload(api,packing,cw,ch)){clearTexture(api);return false;}
         }
         cached=lines;rasters=std::move(images);rasterSize=size;seats=std::move(next);center=cy;screen=vh;anchorX=cx;viewport=vw;
         width=w;height=h;pixels=px;wrap=limit;align=justify;rendered=type;
@@ -987,7 +1132,7 @@ struct Layer : Texture {
         const int px=std::clamp(int(std::round(vh*a.overheadScale/4000.f)),12,108);
         const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
         auto refresh=[&]{return upload(api,{line},float(px),limit,justify,vh/2,vh,vw/2,vw,a.type,false,false,nullptr,stats);};
-        if(!id||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||screen!=vh||viewport!=vw||
+        if(!id||!rasterSize||!rendered.sameRaster(a.type)||px!=pixels||limit!=wrap||screen!=vh||viewport!=vw||
            !line.samePixels(cached.front())){
             if(!refresh()){clear(api);return false;}
         }
@@ -1063,7 +1208,7 @@ struct Layer : Texture {
         const bool separate=(multiple&&!timing.empty())||std::any_of(lines.begin(),lines.end(),[&](const Line& line){
             return !line.next.empty()||line.opacity!=lines.front().opacity;
         });
-        bool needsUpload=!hasTexture()||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||align!=a.align||
+        bool needsUpload=!hasTexture()||!rasterSize||!rendered.sameRaster(a.type)||px!=pixels||limit!=wrap||align!=a.align||
             screen!=int(vh)||viewport!=int(vw)||(multiple&&(center!=cy||anchorX!=cx));
         const bool seatGeometryChanged=needsUpload||center!=cy||anchorX!=cx;
         needsUpload|=separate!=!parts.empty();
@@ -1209,7 +1354,7 @@ struct LyricGroup {
         int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
         int limit=a.textLimit(float(vw));
         if(style.type.family!=a.type.family||style.type.fallback!=a.type.fallback)invalidateFont();
-        bool same=a==style&&viewport==vw&&screen==vh;
+        bool same=a==style&&a.type.sameRaster(style.type)&&viewport==vw&&screen==vh;
         // A measured overflow can reuse the compact layout. A failed device
         // operation leaves the next frame free to try the rolling layout again.
         if(compactLayout&&same&&previous.samePixels(line))return false;
