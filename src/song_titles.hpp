@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace caption {
@@ -13,6 +14,10 @@ namespace caption {
 struct SongTitles {
     std::unordered_map<uint32_t,std::wstring> names;
     bool loaded{};
+    static std::string nativePrefix(std::string_view name){
+        // Match the native radio speaker prefix used by cue::Catalog.
+        return "~HC_0x20D8288E~"+std::string(name)+":~s~ ";
+    }
     void load(const std::filesystem::path& path){
         // Replacing the table also replaces its cache, even on a failed load.
         *this={};
@@ -43,7 +48,7 @@ struct SongTitles {
             loaded=true;
         }
     }
-    std::string withTitle(uint32_t track,const std::string& text,bool separateLine)const{
+    std::string withTitle(uint32_t track,const std::string& text,bool separateLine,bool nativeColor=false)const{
         if(!track)return text;
         auto it=names.find(track);
         if(it==names.end())return text;
@@ -51,6 +56,7 @@ struct SongTitles {
         if(cached.track!=track||cached.wide!=it->second)
             cached={track,it->second,toUtf8(it->second)};
         if(cached.utf8.empty())return text;
+        if(nativeColor)return nativePrefix(cached.utf8)+text;
         return cached.utf8+(separateLine?"\n":": ")+text;
     }
     size_t size()const{return names.size();}

@@ -94,6 +94,52 @@ static void drawFrame(float vw=1920,float vh=1080){
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
 }
+static void testPendingRaster(const caption::CanvasApi& api){
+    struct Source final : caption::Layer::RasterSource {
+        bool pending{};
+        std::optional<caption::Layer::RasterResult> get(const caption::Line& line,float,int,int,
+                                                       const caption::Typeface&)override{
+            if(pending&&line.text==L"Replacement")return {};
+            auto image=std::make_shared<caption::Layer::Image>();
+            image->w=image->h=image->mainHeight=32;
+            image->data.resize(32*32*4);
+            for(size_t i=3;i<32*4;i+=4)image->data[i]=255;
+            return caption::Layer::RasterResult{std::move(image)};
+        }
+    } source;
+    vise_draw_api_v1 hud{};
+    hud.viewport_width=1920;hud.viewport_height=1080;
+    caption::Anchor style;
+    caption::Line old{1,L"Committed"},next{2,L"Replacement"};
+    caption::Box box;
+    caption::Layer layer;
+    caption::LyricGroup lyrics;
+    bool continued=true;
+    for(bool rolling:{false,true}){
+        bool waiting=false;
+        std::vector<uint64_t> shown;
+        auto paint=[&](const caption::Line& line){
+            return rolling?lyrics.paint(api,hud,style,line,false,box,nullptr,1000,nullptr,&source,&waiting):
+                layer.paint(api,hud,style,{line},false,box,nullptr,{},1000,nullptr,&source,&waiting,&shown);
+        };
+        assert(paint(old)&&!waiting);
+        const auto before=box;
+        const int priorUploads=uploads,priorDraws=draws;
+        shown.clear();
+        source.pending=true;
+        const bool drawn=paint(next);
+        std::cerr<<(rolling?"LyricGroup":"Layer")<<" pending: drawn="<<drawn
+                 <<" waiting="<<waiting<<" draws="<<draws-priorDraws<<" uploads="<<uploads-priorUploads<<'\n';
+        continued&=drawn&&waiting&&uploads==priorUploads&&draws==priorDraws+1&&box.x==before.x&&box.y==before.y;
+        if(!rolling)assert(shown.empty());
+        source.pending=waiting=false;
+        assert(paint(next)&&!waiting&&uploads==priorUploads+1);
+        if(!rolling)assert(shown==std::vector<uint64_t>{2});
+    }
+    lyrics.clear(api);layer.clear(api);
+    assert(continued&&"Pending rasters must draw the committed texture");
+    std::cout<<"PASS pending layer and rolling lyric rasters draw the committed texture until replacement\n";
+}
 static void testAsyncRaster(const vise_host_api_v1& host,const caption::CanvasApi& api){
     using namespace std::chrono_literals;
     using caption::RasterWorkerTest;
@@ -203,6 +249,26 @@ static void testAsyncRaster(const vise_host_api_v1& host,const caption::CanvasAp
         until("new upcoming lyric upload",[&]{
             const auto& cached=supersampleLayers.back()->cached;
             return !cached.empty()&&cached.front().text==L"Different next verse";
+        });
+
+        auto newRadio=latest,newSong=revisedSong;
+        newRadio.token=7;newRadio.text="Host: New radio line";
+        newSong.token=8;newSong.text="Station\nNew current verse";
+        const int priorDraws=draws;
+        drawFrame();
+        const int drawsPerFrame=draws-priorDraws;
+        pause=true;
+        display.publish({first,newRadio,extra,newSong},now,nullptr,true,{head});
+        until("replacement raster start",[&]{return entered.try_acquire();});
+        for(int i=0;i<4;++i){
+            const int beforeDraw=draws,beforeUpload=uploads;
+            drawFrame();
+            assert(draws-beforeDraw==drawsPerFrame&&uploads==beforeUpload);
+            assert(!display.visible(newRadio.token)&&!display.visible(newSong.token));
+        }
+        release.release();
+        until("replacement subtitles displayed",[&]{
+            return display.visible(newRadio.token)&&display.visible(newSong.token);
         });
 
         pause=true;
@@ -576,7 +642,7 @@ static void testNativePreviews(){
     assert(journal.subtitles==1&&!notices.adds);
 
     ui.display.anchors[2].mode(1);
-    ui.display.anchors[2].bilingual=true;
+    ui.display.anchors[2].language=caption::Dual;
     assert(ui.previewNative(2,trace)&&journal.requests==3);
     ui.tick(options,trace);++trace.now;ui.tick(options,trace);
     assert(notices.adds==1&&!notices.clears);
@@ -798,7 +864,7 @@ static void testPanelTextureCache(){
 
     model.page=Page::Editor;repaint(0);
     model.style.custom=true;repaint(0);
-    model.style.bilingual=true;repaint(0);
+    model.style.language=caption::Dual;repaint(0);
     model.fontLabel=L"Font";repaint(0);
     model.canUndo=true;repaint(0);
     model.canRedo=true;repaint(0);
@@ -2120,6 +2186,7 @@ int main(){
     testOverheadPublication(host,api);
     testHudProfiling(host,api);
     testSupersampleCaches(host,api);
+    testPendingRaster(api);
     testAsyncRaster(host,api);
     testBarSnapshot(host,api);
     {
@@ -2167,6 +2234,29 @@ int main(){
     const auto importedFonts=root/L"dwrite-custom";
     for(auto name:{L"Custom1.ttf",L"Custom8.ttf",L"NotoSansSC-Regular.otf"})fs::remove(importedFonts/name);
     assert(fs::remove(importedFonts));
+    {
+        auto ini=dir/L"language.ini";
+        assert(DisplayConfig::writeConfig(ini,L"[Display]\r\nPoliceBilingual=1\r\nNPCBilingual=0\r\n"
+                                              "RadioBilingual=1\r\nMusicLanguage=1\r\nMusicBilingual=1\r\n"
+                                              "MusicTitle=2\r\nMusicNotes=3\r\n"));
+        CaptionDisplay loaded;
+        loaded.configure(ini);
+        assert(loaded.anchors[0].language==caption::Dual&&loaded.anchors[1].language==caption::Chinese&&
+               loaded.anchors[2].language==caption::Dual&&loaded.anchors[3].language==caption::Original);
+        assert(loaded.showTitle==2&&loaded.showNotes==3);
+        loaded.anchors[0].language=caption::Original;
+        loaded.anchors[1].language=caption::Dual;
+        loaded.anchors[2].language=caption::Chinese;
+        const auto saved=loaded.anchors;
+        assert(loaded.save());
+        loaded.configure(ini);
+        assert(loaded.anchors==saved&&loaded.showTitle==2&&loaded.showNotes==3);
+        for(const auto* key:{L"PoliceBilingual",L"RadioBilingual",L"MusicBilingual"})
+            assert(GetPrivateProfileIntW(L"Display",key,99,ini.c_str())==0);
+        assert(GetPrivateProfileIntW(L"Display",L"NPCBilingual",99,ini.c_str())==1);
+        assert(fs::remove(ini));
+        std::cout<<"PASS independent language settings, legacy Bilingual migration and compatibility keys\n";
+    }
     {
         auto ini=dir/L"roundtrip.ini";
         assert(DisplayConfig::writeConfig(ini,L"[Display]\r\nPolice=Notification\r\nNPCFont=12\r\nNPCScale=201\r\nRadioMaxWidthPct=65\r\nRadioOutline=3\r\nMusicOutline=60\r\nMusicOutlineTenths=17\r\nMusicTitle=0\r\n"));
@@ -2415,12 +2505,11 @@ int main(){
         d.anchors[3].custom=true;
         assert(d.songText(song)=="歌曲一\n♪ lyric ♪");
         auto titledSong=song;
-        titledSong.text=d.songText(titledSong);
         auto titled=d.formatCurrent(titledSong,5600);
         assert(titled.text=="歌曲一\n♪ lyric ♪"&&titled.prefix==std::string("歌曲一").size()&&
                titled.rgb==0x82f1e7);
         titledSong.original="one";titledSong.next="下一句";titledSong.nextOriginal="two";
-        d.anchors[3].rolling=d.anchors[3].bilingual=true;
+        d.anchors[3].rolling=true;d.anchors[3].language=caption::Dual;
         auto pair=d.formatCurrent(titledSong,5600);
         assert(pair.text=="歌曲一\n♪ lyric ♪\none"&&pair.next=="♪ 下一句 ♪\ntwo");
         d.showNotes=false;
@@ -2428,11 +2517,13 @@ int main(){
         assert(pair.text=="歌曲一\nlyric\none"&&pair.next=="下一句\ntwo");
         d.showNotes=true;titledSong.next="♪ 下一句 ♪";
         assert(d.formatCurrent(titledSong,5600).next=="♪ 下一句 ♪\ntwo");
-        d.anchors[3].rolling=d.anchors[3].bilingual=false;
+        d.anchors[3].language=caption::Original;
+        titledSong.nextOriginal.clear();
+        pair=d.formatCurrent(titledSong,5600);
+        assert(pair.text=="歌曲一\none"&&pair.next.empty());
+        d.anchors[3].rolling=false;d.anchors[3].language=caption::Chinese;
         d.anchors[3].custom=false;d.anchors[3].notification=true;
         assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
-        auto notice=d.formatCurrent(titledSong,5600);
-        assert(notice.text==titledSong.text&&notice.prefix==0&&notice.rgb==0xffffff);
         d.anchors[3].notification=false;
         assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
         d.showTitle=false;assert(d.songText(song)==song.text);
@@ -2870,9 +2961,7 @@ int main(){
     press(General);press(Filter);
     press(Select,1);press(Category,1);
     press(Select,2);press(Label,2);
-    press(Select,3);press(SongTitle,3);assert(!d.showTitle);
-    CaptionDisplay settings;settings.configure(dir/L"Display.ini");assert(!settings.showTitle);
-    press(SongTitle,3);assert(d.showTitle);
+    CaptionDisplay settings;settings.configure(dir/L"Display.ini");assert(settings.showTitle==1);
     assert(!settings.enabled(1)&&settings.enabled(0)&&!settings.speaker(2)&&settings.speaker(1)&&settings.speaker(3));
     settings.fonts.clear();
     press(Select,1);press(Category,1);
@@ -2882,7 +2971,6 @@ int main(){
         assert(h!=INVALID_HANDLE_VALUE);return h;
     };
     auto locked=lockFile(L"Display.ini");
-    press(Select,3);press(SongTitle,3);assert(d.showTitle&&r.layout.message==3);
     press(General);press(Speaker);assert(d.showSpeaker&&r.layout.message==3);
     press(Select,1);press(Label,1);assert(d.speaker(1)&&r.layout.message==3);
     press(Select,2);press(Category,2);assert(d.enabled(2)&&r.layout.message==3);
@@ -3081,7 +3169,7 @@ int main(){
         press(NextScale,0,.25f);press(NextOpacity,0,.55f);
         auto style=d.anchors[3];
         assert(style.opacity==35&&style.backdrop==80&&style.nextScale==75&&style.nextOpacity==55);
-        assert(style.bilingual&&style.rolling&&d.anchors[0]==original[0]);
+        assert(style.language==caption::Original&&style.rolling&&d.anchors[0]==original[0]);
         press(Undo);assert(d.anchors[3].nextOpacity==65);press(Redo);
         press(Save);
         CaptionDisplay savedStyle;savedStyle.configure(dir/L"Display.ini");
@@ -3185,8 +3273,9 @@ int main(){
     {
         const auto original=d.anchors;
         auto notes=[&]{return r.panelModel("ready").showNotes;};
-        auto storedNotes=[&]{return GetPrivateProfileIntW(L"Display",L"MusicNotes",2,(dir/L"Display.ini").c_str());};
-        assert(d.showNotes&&storedNotes()==1);
+        auto title=[&]{return r.panelModel("ready").showTitle;};
+        auto stored=[&](const wchar_t* key){return GetPrivateProfileIntW(L"Display",key,99,(dir/L"Display.ini").c_str());};
+        assert(d.showNotes==1&&stored(L"MusicNotes")==1&&stored(L"MusicTitle")==1);
         press(Select,3);press(Content);
         for(int mode:{0,1,2}){
             press(Mode,mode);
@@ -3196,35 +3285,42 @@ int main(){
                 return hit.index==3&&hit.action==MusicNotes&&frame.hit(b.x+b.w/2,b.y+b.h/2,3).action==MusicNotes;
             });
             assert(count==1);
-            press(MusicNotes,3);assert(!notes()&&d.showNotes&&storedNotes()==1);
-            press(Undo);assert(notes());
-            press(Redo);assert(!notes());
-            press(MusicNotes,3);assert(notes());
+            press(MusicNotes,3);assert(notes()==2&&r.layout.dirty(d)&&stored(L"MusicNotes")==1);
+            press(Undo);assert(notes()==1);
+            press(Redo);assert(notes()==2);
+            for(int next:{3,0,1}){press(MusicNotes,3);assert(notes()==next);}
+            const int nextTitle=mode==2?0:2;
+            press(SongTitle,3);assert(title()==nextTitle&&r.layout.dirty(d)&&stored(L"MusicTitle")==1);
+            press(Undo);assert(title()==1);
+            press(Redo);assert(title()==nextTitle);
+            if(mode!=2){press(SongTitle,3);assert(title()==0);}
+            press(SongTitle,3);assert(title()==1);
         }
-        press(MusicNotes,3);press(Layout);press(Scale,0,.75f);
+        press(MusicNotes,3);press(SongTitle,3);press(Layout);press(Scale,0,.75f);
         const auto changed=d.anchors[3];
-        press(Reset);assert(notes()&&d.anchors[3].scale==defaults[3].scale);
-        press(Undo);assert(!notes()&&d.anchors[3]==changed);
-        press(Undo);assert(!notes()&&d.anchors[3].scale==defaults[3].scale);
-        press(Undo);assert(notes());
-        press(Redo);assert(!notes());
+        press(Reset);assert(notes()==1&&title()==1&&d.anchors[3].scale==defaults[3].scale);
+        press(Undo);assert(notes()==2&&title()==0&&d.anchors[3]==changed);
+        press(Undo);assert(notes()==2&&title()==0&&d.anchors[3].scale==defaults[3].scale);
+        press(Undo);assert(notes()==2&&title()==1);
+        press(Redo);assert(notes()==2&&title()==0);
         press(Select,2);press(Content);
         for(auto& hit:refresh().controls)assert(hit.action!=MusicNotes);
-        press(Cancel);assert(d.showNotes&&d.anchors==original&&storedNotes()==1);
+        press(Cancel);assert(d.showNotes==1&&d.showTitle==1&&d.anchors==original&&stored(L"MusicNotes")==1);
 
-        press(Select,3);press(MusicNotes,3);
+        press(Select,3);press(MusicNotes,3);press(SongTitle,3);
+        const auto changedTitle=title();
         auto lock=lockFile(L"Display.ini");
-        press(Save);assert(!r.panel&&r.layout.suspended&&d.showNotes&&storedNotes()==1);
+        press(Save);assert(!r.panel&&r.layout.suspended&&d.showNotes==1&&stored(L"MusicTitle")==1);
         CloseHandle(lock);togglePanel();
-        assert(!notes()&&d.showNotes);
-        press(Undo);assert(notes());
+        assert(notes()==2&&title()==changedTitle&&d.showTitle==1);
+        press(Undo);assert(title()==1);
         press(Redo);press(Save);
-        assert(!d.showNotes&&storedNotes()==0);
-        press(Layout);press(Reset);assert(notes()&&!d.showNotes);
-        press(Cancel);assert(!d.showNotes&&storedNotes()==0);
+        assert(d.showNotes==2&&stored(L"MusicNotes")==2&&d.showTitle==changedTitle&&stored(L"MusicTitle")==changedTitle);
+        press(Layout);press(Reset);assert(notes()==1&&title()==1&&d.showNotes==2);
+        press(Cancel);assert(d.showNotes==2&&stored(L"MusicNotes")==2);
         press(Layout);press(Reset);press(Save);
-        assert(d.showNotes&&d.anchors==original&&storedNotes()==1);
-        std::cout<<"PASS music notes modes, mixed history, cancel, failed save retry and persistence\n";
+        assert(d.showNotes==1&&d.showTitle==1&&d.anchors==original&&stored(L"MusicNotes")==1&&stored(L"MusicTitle")==1);
+        std::cout<<"PASS music notes and title cycles, mixed history, reset, cancel, failed save retry and persistence\n";
     }
     {
         auto config=dir/L"Display.ini";
@@ -3345,17 +3441,20 @@ int main(){
             assert(preview!=frame.controls.end()&&bilingual!=frame.controls.end());
             const auto b=bilingual->area,p=preview->area;
             assert(b.y==p.y&&b.x>p.x+p.w&&frame.hit(b.x+b.w/2,b.y+b.h/2,1).action==Bilingual);
-            const bool before=d.anchors[1].bilingual;
-            press(Bilingual);assert(d.anchors[1].bilingual!=before);
-            press(Undo);assert(d.anchors[1].bilingual==before);
-            press(Redo);assert(d.anchors[1].bilingual!=before);
+            const int before=d.anchors[1].language;
+            const int next=(before+1)%3;
+            press(Bilingual);assert(d.anchors[1].language==next&&r.layout.dirty(d));
+            press(Undo);assert(d.anchors[1].language==before);
+            press(Redo);assert(d.anchors[1].language==next);
+            press(Reset);assert(d.anchors[1].language==caption::Chinese);
+            press(Undo);assert(d.anchors[1].language==next);
             press(Save);
             loaded.configure(config);
             assert(!loaded.anchors[1].custom&&loaded.anchors[1].notification==(mode==1)&&
-                   loaded.anchors[1].bilingual!=before);
+                   loaded.anchors[1].language==next);
         }
         d.anchors=original;d.preview(-1);assert(d.save());
-        std::cout<<"PASS native bilingual appearance controls, undo, redo and persistence\n";
+        std::cout<<"PASS native language controls, undo, redo, reset and persistence\n";
     }
     press(Layout);press(Select,2);press(Mode,2);press(Align,2);press(Scale);press(Backdrop,0,.25f);
     auto& style=d.anchors[2];
@@ -3671,7 +3770,7 @@ int main(){
         };
         assert(display.connect(&host,headApi));
         auto configure=[](CaptionDisplay& d){
-            auto& a=d.anchors[1];a.custom=a.bilingual=true;a.overhead=1;a.backdrop=50;a.y=50;
+            auto& a=d.anchors[1];a.custom=true;a.language=caption::Dual;a.overhead=1;a.backdrop=50;a.y=50;
         };
         configure(display);
         const auto now=CaptionDisplay::clockMs();

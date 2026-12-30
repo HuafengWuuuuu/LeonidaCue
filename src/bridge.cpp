@@ -516,7 +516,8 @@ struct Runtime {
  void beginEdit(){
   if(layout.active)return;
   auto& d=live.ui->display;
-  layout={};layout.original=d.anchors;layout.options={d.showNotes,d.smoothMotion,d.supersample};layout.active=true;
+  layout={};layout.original=d.anchors;
+  layout.options={d.showNotes,d.showTitle,d.smoothMotion,d.supersample};layout.active=true;
  }
  void finishEdit(bool discard=false){
   if(!layout.active)return;
@@ -526,15 +527,15 @@ struct Runtime {
    d.anchors=layout.original;layout.undo.clear();layout.redo.clear();
    updatePreview();layout.message=2;return;
   }
-  const bool savedNotes=d.showNotes;
+  const int savedNotes=d.showNotes,savedTitle=d.showTitle;
   const bool savedMotion=d.smoothMotion;
   const int savedSupersample=d.supersample;
-  d.showNotes=layout.options.showNotes;d.smoothMotion=layout.options.smoothMotion;
+  d.showNotes=layout.options.showNotes;d.showTitle=layout.options.showTitle;d.smoothMotion=layout.options.smoothMotion;
   d.supersample=layout.options.supersample;
   if(d.save()){
    layout.undo.clear();layout.redo.clear();updatePreview();layout.message=1;return;
   }
-  d.showNotes=savedNotes;
+  d.showNotes=savedNotes;d.showTitle=savedTitle;
   d.smoothMotion=savedMotion;
   d.supersample=savedSupersample;
   // Retain the original file state and the in-memory draft for explicit reopen.
@@ -616,7 +617,8 @@ struct Runtime {
       live.trace.now=us()/1000;
       const bool available=targetState=="ready"&&live.initialized&&!live.disabled&&
                            !(tickNow?live.previewPaused(tickNow):live.previewPaused());
-      layout.message=live.ui->previewNative(live.selected,live.trace,available)?5:6;
+      layout.message=live.ui->previewNative(live.selected,live.trace,available,
+                                           layout.options.showNotes,layout.options.showTitle)?5:6;
      }
      return;
     case FilterCategory:setLimit(0,false,false,false,true);break;
@@ -627,7 +629,7 @@ struct Runtime {
     case Capture:captureClick=testMode;break;
     case Marker:if(testMode&&probe)probe->marker=i+1;break;
     case Mode:case Align:case Bilingual:case Rolling:case Overhead:
-    case MusicNotes:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
+    case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
     case FaceStep:case InkColor:case ApplyType:case Reset:{
      if(action==Reset&&page==menu::Page::Levels){
       setLimit(0,false,true);
@@ -654,10 +656,13 @@ struct Runtime {
      switch(action){
       case Mode:a.mode(i);break;
       case Align:a.align=i;break;
-      case Bilingual:a.bilingual=!a.bilingual;break;
+      case Bilingual:a.language=(a.language+1)%3;break;
       case Rolling:a.rolling=!a.rolling;break;
       case Overhead:a.overhead=i;break;
-      case MusicNotes:layout.options.showNotes=!layout.options.showNotes;break;
+      case MusicNotes:layout.options.showNotes=(layout.options.showNotes+1)%4;break;
+      case SongTitle:
+       layout.options.showTitle=a.custom?!layout.options.showTitle:(layout.options.showTitle+1)%3;
+       break;
       case SmoothMotion:layout.options.smoothMotion=!layout.options.smoothMotion;break;
       case Supersample:layout.options.supersample=caption::normalizeSupersample(i);break;
       case CenterX:a.x=50;a.xFine=0;a.align=1;break;
@@ -672,17 +677,16 @@ struct Runtime {
       case Reset:
        a=resetAnchor();
        if(a.custom)layout.options.smoothMotion=true;
-       if(live.selected==3)layout.options.showNotes=true;
+       if(live.selected==3){layout.options.showNotes=1;layout.options.showTitle=1;}
        break;
       default:break;
      }
      if(action!=ApplyType)layout.remember(live.selected,mouse.original,a,previousOptions);
      break;
     }
-    case Speaker:case Category:case Label:case SongTitle:{
-     auto oldLabels=d.labels;auto oldCategories=d.categories;bool old=d.showSpeaker,oldTitle=d.showTitle;
+    case Speaker:case Category:case Label:{
+     auto oldLabels=d.labels;auto oldCategories=d.categories;bool old=d.showSpeaker;
      if(action==Category)d.categories[i]=!d.categories[i];
-     else if(action==SongTitle)d.showTitle=!d.showTitle;
      else if(action==Label&&i>=0&&i<3){
       if(!d.showSpeaker){d.labels.fill(false);d.showSpeaker=true;}
       d.labels[i]=!d.labels[i];
@@ -691,7 +695,7 @@ struct Runtime {
       if(d.showSpeaker&&std::none_of(d.labels.begin(),d.labels.end(),[](bool on){return on;}))d.labels.fill(true);
      }
      if(!saveContent()){
-      d.labels=oldLabels;d.categories=oldCategories;d.showSpeaker=old;d.showTitle=oldTitle;layout.message=3;
+      d.labels=oldLabels;d.categories=oldCategories;d.showSpeaker=old;layout.message=3;
      }else layout.message=0;
      break;
     }
@@ -833,7 +837,7 @@ struct Runtime {
   if(!panel&&!(testMode&&rec))return m;
   m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns();m.hotkey=hotkey.label;
   m.showSpeaker=live.ui->display.showSpeaker;
-  m.showTitle=live.ui->display.showTitle;
+  m.showTitle=layout.active?layout.options.showTitle:live.ui->display.showTitle;
   m.showNotes=layout.active?layout.options.showNotes:live.ui->display.showNotes;
   m.smoothMotion=layout.active?layout.options.smoothMotion:live.ui->display.smoothMotion;
   m.supersample=layout.active?layout.options.supersample:live.ui->display.supersample;
@@ -856,7 +860,7 @@ struct Runtime {
   m.dirty=layout.active&&layout.dirty(d);
   m.canUndo=layout.active&&!layout.undo.empty();m.canRedo=layout.active&&!layout.redo.empty();
   m.canReset=m.page==menu::Page::Levels?m.threshold[live.selected]!=Live::defaults[live.selected].db:
-             m.page==menu::Page::Editor&&(m.style!=resetAnchor()||(live.selected==3&&!m.showNotes)||
+             m.page==menu::Page::Editor&&(m.style!=resetAnchor()||(live.selected==3&&(m.showNotes!=1||m.showTitle!=1))||
                                           (m.style.custom&&!m.smoothMotion));
   if(targetState=="unsupported")m.note=L"游戏版本不兼容，当前仅支持 1.0.2.1";
   else if(targetState=="waiting")m.note=L"正在等待 VISE 提供游戏版本信息…";

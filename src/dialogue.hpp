@@ -65,10 +65,10 @@ private:
         return body;
     }
 
-    static void formatNotification(Choice& line,bool bilingual){
+    static std::string formatNotification(const caption::TextLines& lines){
         constexpr size_t limit=255;
         constexpr std::string_view separator="~n~";
-        auto body=plainNotification(line.text);
+        auto body=plainNotification(lines.first);
         if(body.size()>limit){
             auto end=limit;
             // Never cut a UTF-8 code point or a game newline marker in half.
@@ -76,14 +76,14 @@ private:
             const auto marker=body.rfind(separator,end-1);
             if(marker!=std::string::npos&&marker+separator.size()>end)end=marker;
             body.resize(end);
-        }else if(bilingual&&!line.original.empty()&&line.original!=line.plain){
-            auto original=plainNotification(line.original);
+        }else if(!lines.second.empty()){
+            auto original=plainNotification(lines.second);
             if(!original.empty()&&body.size()+separator.size()+original.size()<=limit){
                 body+=separator;
                 body+=original;
             }
         }
-        line.text=std::move(body);
+        return body;
     }
 
     bool holding(uint64_t token)const{
@@ -115,7 +115,8 @@ public:
         if(paused_)previewNotice.reset();
     }
 
-    bool previewNative(unsigned kind,cue::Trace& trace,bool available=true){
+    bool previewNative(unsigned kind,cue::Trace& trace,bool available=true,
+                       std::optional<int> notes={},std::optional<int> title={}){
         if(kind>=display.anchors.size()||display.anchors[kind].custom)return false;
         const auto now=trace.now?trace.now:CaptionDisplay::clockMs();
         const auto& anchor=display.anchors[kind];
@@ -133,9 +134,17 @@ public:
             "Coming up next: the weather forecast.","Heading south along the coast."
         };
         sample.text=examples[kind];
-        if(anchor.bilingual)sample.original=originals[kind];
-        if(notification)formatNotification(sample,anchor.bilingual);
-        else if(anchor.bilingual)sample.text+="~n~"+sample.original;
+        sample.original=originals[kind];
+        auto lines=kind==3?caption::lyricLines(sample.text,sample.original,anchor.language,notes.value_or(display.showNotes)):
+                           caption::dialogueLines(sample,anchor.language,false);
+        if(kind==3){
+            const int musicTitle=title.value_or(display.showTitle);
+            if(musicTitle){
+                auto& target=anchor.language==caption::Dual&&musicTitle==2?lines.second:lines.first;
+                target=caption::SongTitles::nativePrefix("歌曲名称")+target;
+            }
+        }
+        sample.text=notification?formatNotification(lines):lines.joined("~n~");
         if(!notification)return native_.preview(sample.text.c_str(),3000,dialogue::Events(trace));
         if(!host_||!host_->emit_event)return false;
         sample.token=++previewToken;
@@ -241,6 +250,7 @@ public:
                 else p.deadline=std::min(p.deadline,events.now()+(c.end-c.position));
                 if(!p.party&&q->party)p.party=q->party;
                 if(q->observation.token()==c.token)p.observation=q->observation;
+                if(!c.original.empty())p.line.original=c.original;
             }
             if(native&&originals.contains(p.line.plain)){
                 events.emit("native_same_text",p.line);p.deadline=events.now();
@@ -257,6 +267,7 @@ public:
         std::vector<HeadTicket> nextHeads;
         if(routing)for(auto& head:headTickets_){
             auto& t=head.ticket;
+            if(!caption::hasSelectedLanguage(t.line,display.anchors[1].language))continue;
             if(!display.enabled(1)||!routing->retainsHead(t.line.token)||t.deadline<=events.now())continue;
             if(native&&originals.contains(t.line.plain)){
                 events.emit("native_same_text",t.line);
@@ -289,6 +300,9 @@ public:
         std::optional<uint64_t> admitting; // zero is the ungrouped pool
         for(auto p:render){
             const auto& c=p->line;
+            if(c.kind>=display.anchors.size())continue;
+            const auto& anchor=display.anchors[c.kind];
+            if(!caption::hasSelectedLanguage(c,anchor.language))continue;
             const auto* slot=routing&&c.kind==1?routing->slot(c.token):nullptr;
             if(c.kind==1&&!slot&&(overheadOnly||blocksBar(c.token)))continue;
             auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
@@ -339,37 +353,39 @@ public:
             auto line=c;
             labels.label(*p,line,events.now(),*end);
             p->applyRoute(line);
-            if(!display.speaker(line.kind))
-                line.text=CaptionDisplay::bodyText(line);
             if(slot){
                 p->deadline=*end;
                 custom_.stageOverhead(overhead,line,*p,events,*slot);
                 nextHeads.push_back({*p,head!=headTickets_.end()&&head->confirmed});
                 continue;
             }
+            caption::TextLines visible;
             if(line.kind==3){
                 const bool titleHit=display.hasSongTitle(line.track);
                 events.emit("title_reached",line,display.titleTableLoaded()?1:0,titleHit?1:0);
-                const auto before=display.showNotes?line.text.size():caption::withoutMusicNotes(line.text).size();
-                line.text=display.songText(line);
+                bool applied=false;
+                if(!custom)visible=display.songLines(line,false,true,nullptr,&applied);
+                else if(titleHit&&display.showTitle){
+                    const auto& body=anchor.language==caption::Original?line.original:line.text;
+                    applied=!caption::withoutMusicNotes(body).empty();
+                }
                 if(display.titleTableLoaded()){
-                    const bool applied=line.text.size()!=before;
                     events.emit(applied?"title_applied":titleHit?"title_lookup_hit":"title_lookup_miss",
                                 line,line.track,applied?1:0);
                 }
-            }
+            }else if(!custom)visible=caption::dialogueLines(line,anchor.language,display.speaker(line.kind));
             constexpr size_t nativeTextLimit=999;
-            size_t combined=nativeChannel?bytes+line.text.size()+(bytes?3:0):bytes;
+            size_t combined=nativeChannel?bytes+visible.first.size()+(bytes?3:0):bytes;
             if(combined>nativeTextLimit){
                 if(!p->waiting)events.emit("text_limit",c);
                 p->waiting=true;continue;
             }
-            const auto& anchor=display.anchors[line.kind];
-            if(notification)formatNotification(line,anchor.bilingual);
-            else if(!anchor.custom&&anchor.bilingual&&!line.original.empty()&&line.original!=line.plain&&
-                    line.original.size()+3<=nativeTextLimit-combined){
-                line.text+="~n~"+line.original;
-                combined+=3+line.original.size();
+            if(notification)line.text=formatNotification(visible);
+            else if(nativeChannel){
+                if(!visible.second.empty()&&visible.second.size()+3<=nativeTextLimit-combined){
+                    combined+=3+visible.second.size();
+                    line.text=visible.joined("~n~");
+                }else line.text=std::move(visible.first);
             }
             bytes=combined;
             nextLines.push_back(std::move(line));

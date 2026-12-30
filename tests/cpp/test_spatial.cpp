@@ -1280,7 +1280,7 @@ static void checkOverheadRouting(P image,P node){
     live.ui=std::make_unique<NativeDialogue>(&host.api);
     auto& ui=*live.ui;
     FakeUI::bind(ui,image);
-    ui.display.anchors[1].custom=ui.display.anchors[1].bilingual=true;
+    ui.display.anchors[1].custom=true;ui.display.anchors[1].language=caption::Dual;
     ui.display.anchors[1].overhead=1;
     ui.display.showSpeaker=ui.display.labels[1]=true;
     assert(ui.display.connect(&host.api,canvas));
@@ -1425,6 +1425,14 @@ static void checkNativeHeadModes(P image,P node){
         s.overheadPool=NA;
         assert(tick(1910).blocksBar(23)&&!ui.display.visible(23)&&!FakeUI::held(ui));
         assert(!FakeUI::native(ui,23)&&host.notices.size()==notices);
+        style.language=caption::Original;
+        s.overheadPool=0x40002;
+        s.overheadToken=ticket.line.token=24;
+        ticket.observation={1930,24,6,{}};
+        assert(!tick(1930).slot(24)&&!ui.display.visible(24));
+        ticket.line.original="Pedestrian line";
+        assert(tick(1950).slot(24)&&ui.display.visible(24));
+        FakeUI::checkPedText(ui,24,true,"Pedestrian line");
         put(image,0xab7eca0,P{});
         put(image,0x6979778,0u);
     }
