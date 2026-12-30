@@ -439,8 +439,9 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         }
         cue::Choice c;
         auto& t=s.ticket;
-        const auto* style=ui&&ui->display.custom(e->kind)?&ui->display.anchors[e->kind]:nullptr;
-        const U cueStyle=(style&&style->bilingual?1u:0u)|(style&&style->rolling?2u:0u);
+        const auto* anchor=ui&&e->kind<ui->display.anchors.size()?&ui->display.anchors[e->kind]:nullptr;
+        const auto* style=anchor&&ui->display.custom(e->kind)?anchor:nullptr;
+        const U cueStyle=(anchor&&anchor->bilingual?1u:0u)|(style&&style->rolling?2u:0u);
         const U trackEnd=live_radio::usesStationClock(layered,*e,r)?r.duration:0;
         if(resumeMoving&&t.line.token&&s.cueStyle==cueStyle&&s.cueTrackEnd==trackEnd&&
            catalog.current(*e,t.line,pos)){

@@ -555,7 +555,8 @@ static void testNativePreviews(){
         const auto payload=std::string_view(data.data,data.len);
         if(payload.find("\"kind\":2")!=std::string_view::npos){
             ++states.adds;
-            assert(payload.find("字幕预览：接下来是天气预报。\\nComing up next: the weather forecast.")!=std::string_view::npos);
+            assert(payload.find("字幕预览：接下来是天气预报。~n~Coming up next: the weather forecast.")!=std::string_view::npos);
+            assert(std::none_of(payload.begin(),payload.end(),[](unsigned char ch){return ch<0x20||ch==0x7f;}));
         }else{
             ++states.clears;
             assert(payload.find("\"items\":[]")!=std::string_view::npos);

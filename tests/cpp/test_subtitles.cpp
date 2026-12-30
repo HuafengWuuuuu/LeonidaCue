@@ -423,9 +423,9 @@ struct FakeUI {
             ui.tick(options,trace);
             assert(packets.size()==count+1&&packets.back()=="{\"items\":["+items+"]}");
         };
-        const std::string policeItem=R"({"token":1,"kind":0,"remainingMs":1000,"text":"警频\nDispatch"})";
+        const std::string policeItem=R"({"token":1,"kind":0,"remainingMs":1000,"text":"警频~n~Dispatch"})";
         check({&police},policeItem);
-        const std::string radioItem=R"({"token":2,"kind":2,"remainingMs":1000,"text":"天气\nWeather"})";
+        const std::string radioItem=R"({"token":2,"kind":2,"remainingMs":1000,"text":"天气~n~Weather"})";
         check({&radio,&police},policeItem+","+radioItem);
 
         auto rebound=radio;
@@ -435,17 +435,95 @@ struct FakeUI {
         ui.tick(options,trace);
         assert(packets.size()==2&&ui.notified(3)&&!ui.notified(2)&&rebound.deadline==2000);
         rebound.line.original="Weather report";
-        check(options,R"({"token":1,"kind":0,"remainingMs":900,"text":"警频\nDispatch"},)"
-                      R"({"token":2,"kind":2,"remainingMs":900,"text":"天气\nWeather report"})");
+        check(options,R"({"token":1,"kind":0,"remainingMs":900,"text":"警频~n~Dispatch"},)"
+                      R"({"token":2,"kind":2,"remainingMs":900,"text":"天气~n~Weather report"})");
 
         auto replacement=makeTicket(2,4,"交通");
         replacement.line.original="Traffic";
         replacement.line.station=1;replacement.line.track=7;
         police.line.position=police.line.end;
-        check({&police,&replacement},R"({"token":4,"kind":2,"remainingMs":1000,"text":"交通\nTraffic"})");
+        check({&police,&replacement},R"({"token":4,"kind":2,"remainingMs":1000,"text":"交通~n~Traffic"})");
         trace.now+=1000;
         check({&replacement},"");
-        std::cout<<"PASS native bilingual notification groups, broadcast reuse, replacement and expiry\n";
+        auto song=makeTicket(3,5,"歌名\r\n歌词\n下一句\t尾声");
+        check({&song},R"({"token":5,"kind":3,"remainingMs":1000,"text":"歌名~n~歌词~n~下一句 尾声"})");
+        auto longLine=makeTicket(0,6,"x");
+        for(int i=0;i<86;++i)longLine.line.text+="长";
+        longLine.line.plain=longLine.line.text;
+        longLine.line.original="English";
+        song.line.position=song.line.end;
+        check({&song,&longLine},R"({"token":6,"kind":0,"remainingMs":1000,"text":")"+
+              longLine.line.text.substr(0,253)+R"("})");
+        auto colored=makeTicket(0,7,"~HC_0x142600a0~警频~s~");
+        colored.line.original=std::string(246,'E');
+        check({&colored},R"({"token":7,"kind":0,"remainingMs":1000,"text":"警频~n~)"+
+              colored.line.original+R"("})");
+        std::cout<<"PASS native bilingual notification groups, broadcast reuse, replacement, expiry and safe text\n";
+    }
+    static void liveNativeBilingual(Frame police){
+        police.ms=1000;police.sample=8000;police.total=8000;
+        police.id.capacity=65536;
+        const auto path=fs::path("build")/
+            ("native-bilingual-"+std::to_string(GetCurrentProcessId())+".bin");
+        const std::string translation="警频";
+        const std::string original(255-translation.size()-3,'E');
+        {
+            std::ofstream file(path,std::ios::binary);
+            auto write=[&](const auto& value){file.write(reinterpret_cast<const char*>(&value),sizeof value);};
+            const cue::Entry entry{.key=live_radio::key(police,false),.count=1};
+            const std::string row=std::string("id\0\0",4)+translation;
+            const cue::Cue timing{100,2000,0,U(row.size())};
+            const U one=1,originalSize=U(original.size()),offsets[]{0,originalSize};
+            file.write("LC080v1",8);
+            write(one);write(one);write(entry);write(timing);
+            file.write(row.data(),row.size());
+            file.write(original.data(),original.size());
+            write(offsets);write(originalSize);write(one);
+            file.write("LCORG02",8);
+            assert(file);
+        }
+        auto check=[&](int mode,bool bilingual,bool speaker){
+            NativeFixture fixture;
+            std::string packet;
+            vise_host_api_v1 api{};
+            api.ctx=&packet;
+            api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t data,U){
+                static_cast<std::string*>(ctx)->assign(data.data,data.len);
+                return VISE_OK;
+            };
+            Live live;
+            assert(live.catalog.open(path));
+            live.ui=std::make_unique<NativeDialogue>(&api);
+            auto& ui=*live.ui;
+            bindHud(ui,fixture);
+            ui.display.showSpeaker=speaker;
+            auto& anchor=ui.display.anchors[0];
+            anchor.mode(mode);anchor.bilingual=bilingual;
+            std::vector<Ticket*> options;
+            auto frame=police;
+            live.observe(0,frame,false,1,{},options);
+            assert(options.empty());
+            frame.ms+=40;frame.sample+=128;frame.total+=128;frame.head+=256;
+            live.observe(0,frame,false,1,{},options);
+            assert(options.size()==1&&options.front()->line.plain==translation);
+            assert(options.front()->line.original==(bilingual?original:std::string{}));
+            live.trace.now=frame.ms;
+            ui.tick(options,live.trace);
+            if(mode==0){
+                assert(ui.native_.own_&&ui.native_.own_->text==translation+"~n~"+original);
+            }else{
+                const std::string expected=speaker?"警务语音: "+translation:
+                    translation+(bilingual?"~n~"+original:std::string{});
+                assert(ui.notified(options.front()->line.token));
+                assert(packet.find("\"text\":\""+expected+"\"")!=std::string::npos);
+            }
+        };
+        check(0,true,false);
+        check(1,true,false); // Exactly 255 bytes.
+        check(1,true,true);  // The visible speaker label exceeds the bilingual budget.
+        check(1,false,false);
+        assert(fs::remove(path));
+        std::cout<<"PASS Live native subtitle and notification bilingual catalog resolution and 255 byte fallback\n";
     }
     static void nativeStoryReads(){
         NativeFixture fixture;
@@ -3123,6 +3201,7 @@ int main(int argc,char** argv){
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
+    FakeUI::liveNativeBilingual(police);
     checkPoliceMix(police);
     checkPlaybackResume(police);
     checkPauseCallbacks();
