@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cwchar>
 #include <filesystem>
 #include <string>
 #include <windows.h>
@@ -32,12 +33,22 @@ struct DisplayConfig {
             put(L"X",a.x);put(L"Y",a.y);put(L"Scale",a.scale);put(L"Align",a.align);put(L"Backdrop",a.backdrop);
             put(L"WidthBP",a.widthBP);put(L"XFine",a.xFine);
             put(L"TextOpacity",a.opacity);put(L"Language",a.language);put(L"Bilingual",a.language==Dual);
+            const auto putStyle=[&](const std::wstring& part,const Anchor::SubStyle& style){
+                put((part+L"Scale").c_str(),std::clamp(style.scale,50,200));
+                put((part+L"Opacity").c_str(),std::clamp(style.opacity,0,100));
+                put((part+L"Weight").c_str(),weightStep(style.weight));
+                put((part+L"Ink").c_str(),std::clamp(style.ink,0,int(palette.size())-1));
+                put((part+L"OutlineTenths").c_str(),std::isfinite(style.outline)
+                    ?int(std::lround(std::clamp(style.outline,0.f,6.f)*10.f)):20);
+            };
+            putStyle(L"Orig",a.originalStyle);
             if(i==1){
                 put(L"Overhead",a.overhead);put(L"OverheadDistance",a.overheadDistance);
                 put(L"OverheadScale",a.overheadScale);
             }
             if(i==3){
                 put(L"Rolling",a.rolling);put(L"NextScale",a.nextScale);put(L"NextOpacity",a.nextOpacity);
+                putStyle(L"Title",a.titleStyle);
             }
             put(L"Font",a.type.slot);put(L"Weight",a.type.weight);
             put(L"Ink",a.type.ink);put(L"Outline",std::lround(a.type.outline*10.f));
@@ -113,6 +124,23 @@ protected:
             int dual=0;read(L"Bilingual",dual,0,1);
             a.language=dual?Dual:Chinese;
             read(L"Language",a.language,Chinese,Dual);
+            const auto readStyle=[&](const std::wstring& part,Anchor::SubStyle style){
+                const auto get=[&](const wchar_t* key,int fallback,int lo,int hi){
+                    wchar_t value[64]{};
+                    GetPrivateProfileStringW(L"Display",(name+part+key).c_str(),L"",value,64,file.c_str());
+                    wchar_t* end{};
+                    const auto number=std::wcstoll(value,&end,10);
+                    return end!=value&&!*end?int(std::clamp(number,static_cast<long long>(lo),
+                                                            static_cast<long long>(hi))):fallback;
+                };
+                style.scale=get(L"Scale",style.scale,50,200);
+                style.opacity=get(L"Opacity",style.opacity,0,100);
+                style.weight=weightStep(get(L"Weight",style.weight,400,800));
+                style.ink=get(L"Ink",style.ink,0,int(palette.size())-1);
+                style.outline=get(L"OutlineTenths",int(std::lround(style.outline*10.f)),0,60)/10.f;
+                return style;
+            };
+            a.originalStyle=readStyle(L"Orig",defaults[i].originalStyle);
             if(i==1){
                 a.overhead=0;read(L"Overhead",a.overhead,0,2);
                 a.overheadDistance=caption::defaults[1].overheadDistance;
@@ -124,6 +152,7 @@ protected:
                 int roll=0;read(L"Rolling",roll,0,1);a.rolling=roll!=0;
                 read(L"NextScale",a.nextScale,50,150);
                 read(L"NextOpacity",a.nextOpacity,0,100);
+                a.titleStyle=readStyle(L"Title",defaults[i].titleStyle);
             }
             if(a.x*100+a.xFine<0||a.x*100+a.xFine>10000)a.xFine=0;
             int rawFont=a.type.slot;

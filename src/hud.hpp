@@ -81,6 +81,13 @@ struct Anchor {
     int language=Chinese;
     bool rolling{};
     int overhead=0,overheadDistance=15,overheadScale=100;
+    struct SubStyle {
+        int scale=100,opacity=100,weight=600,ink{};
+        float outline=2.f;
+        bool operator==(const SubStyle&)const=default;
+    };
+    SubStyle originalStyle{85,85,600,0,2.f};
+    SubStyle titleStyle{84,100,600,7,2.f};
     bool overheadOnly()const{return overhead==2;}
     int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
     int manualWidth(float vw)const{
@@ -376,10 +383,26 @@ struct Line {
     std::wstring next;
     int opacity=100,nextScale=80,nextOpacity=65;
     uint32_t track{},station{},cue{};
+    // Offsets point past the separator, so embedded newlines within either language are preserved.
+    size_t originalAt{},nextOriginalAt{};
+    bool music{};
+    std::optional<Anchor::SubStyle> mainStyle,originalStyle,titleStyle;
     static float nextSize(float size,int scale){return std::max(.25f,size*scale/100.f);}
+    bool hasTitle()const{return prefix&&prefix<text.size()&&text[prefix]==L'\n';}
+    void applyStyles(const Anchor& anchor){
+        if(anchor.language==Original)mainStyle=anchor.originalStyle;
+        if(originalAt||nextOriginalAt)originalStyle=anchor.originalStyle;
+        if(music&&hasTitle())titleStyle=anchor.titleStyle;
+    }
+    float mainAlpha()const{return mainStyle||(originalAt&&originalStyle)||titleStyle?1.f:opacity*.01f;}
+    float nextAlpha()const{
+        return nextOpacity*.01f*(music&&originalStyle&&!mainStyle&&!nextOriginalAt?opacity*.01f:1.f);
+    }
     bool samePixels(const Line& other)const{
         return text==other.text&&prefix==other.prefix&&rgb==other.rgb&&next==other.next&&
-            nextScale==other.nextScale;
+            nextScale==other.nextScale&&originalAt==other.originalAt&&nextOriginalAt==other.nextOriginalAt&&
+            mainStyle==other.mainStyle&&originalStyle==other.originalStyle&&titleStyle==other.titleStyle&&
+            (!(originalAt||nextOriginalAt||titleStyle)||mainStyle||opacity==other.opacity);
     }
     bool operator==(const Line&)const=default;
 };
@@ -988,39 +1011,72 @@ struct Layer : Texture {
         t=t*t*(3-2*t);
         return int(std::lround(std::lerp(float(moveFrom[i]),float(seats[i].top),t)));
     }
-    static void append(Image& current,const Image& below,int justify){
-        int w=std::max(current.w,below.w),h=current.h+below.h;
-        Image joined{w,h};
-        joined.mainHeight=current.h;
-        joined.data.resize(size_t(w)*h*4);
-        int top=0;
-        for(const Image* part:std::array<const Image*,2>{&current,&below}){
-            int left=(w-part->w)*justify/2;
-            for(int y=0;y<part->h;++y)
-                std::copy_n(part->data.data()+y*part->w*4,part->w*4,joined.data.data()+((top+y)*w+left)*4);
-            top+=part->h;
-        }
-        current=std::move(joined);
-    }
     static RasterResult rasterize(Bitmap& bitmap,const Line& line,float size,int limit,int justify,
                                   const Typeface& type,HudStats* stats){
+        std::array<Image,5> bands;
+        int count=0;
+        auto band=[&](const std::wstring& text,float px,size_t prefix,uint32_t rgb,
+                      const std::optional<Anchor::SubStyle>& style,int opacity){
+            auto& dest=bands[count++];
+            std::optional<Typeface> font;
+            int width=limit;
+            if(style){
+                px=Line::nextSize(px,style->scale);
+                font=type;
+                font->weight=style->weight;font->ink=style->ink;font->outline=style->outline;
+                width-=2*std::max(0,padding(font->outline)-padding(type.outline));
+                opacity=style->opacity;
+            }
+            if(!bitmap.render(text,px,width,justify,dest.w,dest.h,dest.data,prefix,rgb,font?*font:type,stats))
+                return !bitmap.tooWide&&dest.h>1024;
+            // The fill and outline already share a straight-alpha pixel.
+            if(opacity!=100)for(size_t i=3;i<dest.data.size();i+=4)
+                dest.data[i]=uint8_t((dest.data[i]*opacity+50)/100);
+            return true;
+        };
+        auto body=[&](const std::wstring& text,float px,size_t prefix,uint32_t rgb,
+                      size_t originalAt,bool bakeOpacity){
+            if(line.originalStyle&&originalAt&&originalAt<text.size()){
+                if(originalAt>1&&!band(text.substr(0,originalAt-1),px,prefix,rgb,line.mainStyle,line.opacity))
+                    return false;
+                return band(text.substr(originalAt),px,0,0xffffff,line.originalStyle,100);
+            }
+            return band(text,px,prefix,rgb,line.mainStyle,bakeOpacity?line.opacity:100);
+        };
+        if(line.titleStyle){
+            if(!band(line.text.substr(0,line.prefix),size,0,0xffffff,line.titleStyle,100))
+                return {{},bitmap.tooWide};
+            const size_t start=line.prefix+1;
+            if(!body(line.text.substr(start),size,0,0xffffff,
+                     line.originalAt>start?line.originalAt-start:0,true))return {{},bitmap.tooWide};
+        }else if(!body(line.text,size,line.prefix,line.rgb,line.originalAt,false))
+            return {{},bitmap.tooWide};
+        const int mainCount=count;
+        if(!line.next.empty()&&!body(line.next,Line::nextSize(size,line.nextScale),0,0xffffff,line.nextOriginalAt,false))
+            return {{},bitmap.tooWide};
         auto image=std::make_shared<Image>();
         auto& fresh=*image;
-        if(!bitmap.render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type,stats)){
-            if(bitmap.tooWide)return {{},true};
-            if(fresh.h<=1024)return {};
+        if(count==1){
+            fresh=std::move(bands.front());
+            fresh.mainHeight=fresh.h;
             return {std::move(image)};
         }
-        fresh.mainHeight=fresh.h;
-        if(!line.next.empty()){
-            Image below;
-            if(!bitmap.render(line.next,Line::nextSize(size,line.nextScale),limit,justify,
-                              below.w,below.h,below.data,0,0xffffff,type,stats)){
-                if(bitmap.tooWide)return {{},true};
-                if(below.h<=1024)return {};
-                fresh.h+=below.h;
-            }else if(fresh.h+below.h>1024)fresh.h+=below.h;
-            else append(fresh,below,justify);
+        for(int i=0;i<count;i++){
+            fresh.w=std::max(fresh.w,bands[i].w);
+            fresh.h+=bands[i].h;
+            if(i<mainCount)fresh.mainHeight+=bands[i].h;
+        }
+        if(fresh.h<=1024){
+            fresh.data.resize(size_t(fresh.w)*fresh.h*4);
+            int top=0;
+            for(int i=0;i<count;i++){
+                const auto& part=bands[i];
+                int left=(fresh.w-part.w)*justify/2;
+                for(int y=0;y<part.h;y++)
+                    std::copy_n(part.data.data()+size_t(y)*part.w*4,part.w*4,
+                                fresh.data.data()+(size_t(top+y)*fresh.w+left)*4);
+                top+=part.h;
+            }
         }
         return {std::move(image)};
     }
@@ -1194,7 +1250,7 @@ struct Layer : Texture {
         if(hud.draw_rect&&pad)
             hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f*alpha,4*distScale);
         auto draw=[&]{
-            return Texture::draw(api,width,box->x+pad*distScale,box->y,line.opacity*.01f*alpha,
+            return Texture::draw(api,width,box->x+pad*distScale,box->y,line.mainAlpha()*alpha,
                                  distScale,distScale);
         };
         if(!draw()){
@@ -1243,7 +1299,7 @@ struct Layer : Texture {
             });
         const bool multiple=lines.size()>1;
         const bool separate=(multiple&&!timing.empty())||std::any_of(lines.begin(),lines.end(),[&](const Line& line){
-            return !line.next.empty()||line.opacity!=lines.front().opacity;
+            return !line.next.empty()||line.mainAlpha()!=lines.front().mainAlpha();
         });
         bool needsUpload=!hasTexture()||!rasterSize||!rendered.sameRaster(a.type)||px!=pixels||limit!=wrap||align!=a.align||
             screen!=int(vh)||viewport!=int(vw)||(multiple&&(center!=cy||anchorX!=cx));
@@ -1354,14 +1410,14 @@ struct Layer : Texture {
         // Anchor the content, not the transparent padding. Retry a lost
         // canvas once in this frame without resubmitting the subtitle.
         auto draw=[&]{
-            if(parts.empty())return Texture::draw(api,width,x,y,drawnLines.front().opacity*.01f*motionAlpha(0));
+            if(parts.empty())return Texture::draw(api,width,x,y,drawnLines.front().mainAlpha()*motionAlpha(0));
             for(size_t i=0;i<parts.size();++i){
                 const auto& part=parts[i];
                 const auto& seat=seats[i];
-                const float rowY=float(topAt(i,now)+shift),alpha=motionAlpha(i)*.01f;
-                if(!part.main.draw(api,seat.width,float(seat.left),rowY,drawnLines[i].opacity*alpha))return false;
+                const float rowY=float(topAt(i,now)+shift),alpha=motionAlpha(i);
+                if(!part.main.draw(api,seat.width,float(seat.left),rowY,drawnLines[i].mainAlpha()*alpha))return false;
                 if(part.next.id&&!part.next.draw(api,seat.width,float(seat.left),rowY+part.raster->mainHeight,
-                                                 drawnLines[i].nextOpacity*alpha))return false;
+                                                 drawnLines[i].nextAlpha()*alpha))return false;
             }
             return true;
         };
@@ -1396,6 +1452,7 @@ struct LyricGroup {
     bool compactLayout{},partial{};
     Anchor style;
     Box last{},from{},priorLine{},priorNext{},lastLine{},lastNext{};
+    float priorNextAlpha=1.f;
     int viewport{},screen{};
     uint64_t started{};
     static constexpr int duration=340;
@@ -1444,57 +1501,64 @@ struct LyricGroup {
         bool showTitle=title.id!=0,showNext=upcoming.id!=0;
         const bool changed=!same||previous!=line;
         if(changed||partial){
-            bool named=line.prefix&&line.prefix<line.text.size()&&line.text[line.prefix]==L'\n';
-            auto body=named?line.text.substr(line.prefix+1):line.text;
-            auto name=named?line.text.substr(0,line.prefix):std::wstring{};
+            const bool named=line.hasTitle();
+            const size_t start=named?line.prefix+1:0;
+            Line body{0,line.text.substr(start)};
+            if(body.text.empty())return false;
+            body.opacity=a.opacity;
+            body.mainStyle=line.mainStyle;
+            body.originalAt=line.originalAt>start?line.originalAt-start:0;
+            if(body.originalAt)body.originalStyle=line.originalStyle;
+            Line name{0,named?line.text.substr(0,line.prefix):std::wstring{}};
+            name.mainStyle=a.titleStyle;
+            Line next{0,line.next};
+            next.opacity=line.music&&line.originalStyle?a.opacity:100;
+            next.mainStyle=line.mainStyle;
+            next.originalAt=line.nextOriginalAt;
+            if(next.originalAt)next.originalStyle=line.originalStyle;
             bool advance=!compactLayout&&same&&busy&&lastNext.w>0&&previous.token&&line.token!=previous.token&&
                 line.track==previous.track&&line.station==previous.station&&line.cue==previous.cue+1&&
-                !previous.next.empty()&&previous.next==body&&
-                line.prefix==previous.prefix&&previous.text.compare(0,line.prefix,name)==0;
-            const float titleSize=float(std::max(10,(px*84+50)/100));
+                previous.next==body.text&&previous.nextOriginalAt==body.originalAt&&
+                line.prefix==previous.prefix&&previous.text.compare(0,line.prefix,name.text)==0;
             const float nextSize=Line::nextSize(float(px),a.nextScale);
-            auto itemFor=[&](const std::wstring& text,bool label){
-                return Line{0,text,label?text.size():0,label?line.rgb:0xffffff};
-            };
             auto reusable=[&](const Layer& layer,const Line& item,float size){
-                return same&&layer.id&&layer.rasterSize&&layer.cached.size()==1&&layer.cached[0]==item&&
-                    layer.pixels==size;
+                return layer.id&&layer.rasterSize==size&&layer.cached.size()==1&&layer.cached[0].samePixels(item)&&
+                    layer.wrap==limit&&layer.align==a.align&&layer.screen==vh&&layer.viewport==vw&&
+                    layer.rendered.sameRaster(a.type);
             };
-            bool currentReady=true,titleReady=true,nextReady=true;
-            if(source){
-                auto request=[&](const Layer& layer,const std::wstring& text,float size,bool label=false){
-                    if(text.empty())return true;
-                    const auto item=itemFor(text,label);
-                    if(reusable(layer,item,size)||source->get(item,size,limit,a.align,a.type))return true;
-                    if(stats)++stats->cacheMisses;
-                    return false;
-                };
-                currentReady=request(advance?departing:current,body,float(px));
-                titleReady=request(title,name,titleSize,true);
-                nextReady=request(upcoming,line.next,nextSize);
-                if(!currentReady&&waiting)*waiting=true;
-            }
-            if(!currentReady){
+            auto ready=[&](const Layer& layer,const Line& item,float size){
+                if(!source||item.text.empty()||reusable(layer,item,size)||
+                   source->get(item,size,limit,a.align,a.type))return true;
+                if(stats)++stats->cacheMisses;
+                return false;
+            };
+            const bool currentReady=ready(advance?departing:current,body,float(px));
+            const bool titleReady=ready(title,name,float(px));
+            const bool nextReady=ready(upcoming,next,nextSize);
+            const bool restyling=!same&&previous.token==line.token&&previous.text==line.text&&
+                previous.next==line.next&&style.language==a.language&&viewport==vw&&screen==vh;
+            if(!currentReady||(restyling&&(!titleReady||!nextReady))){
+                if(waiting)*waiting=true;
                 // Continue the committed animation without moving any textures into the new cue.
-                if(compactLayout||!same||previous.text.empty()||!current.id)return false;
+                if(compactLayout||(!same&&!restyling)||previous.text.empty()||!current.id)return false;
             }else{
                 compactLayout=false;
                 if(changed)started=advance?now:0;
                 if(advance){
                     std::swap(current,departing);
                     priorLine=lastLine;priorNext=lastNext;from=last;
+                    priorNextAlpha=upcoming.cached.front().mainAlpha();
                 }
                 bool layoutFailure=false;
-                auto prepare=[&](Layer& layer,const std::wstring& text,float size,bool label=false){
-                    if(text.empty()){if(layer.id)layer.clear(api);return true;}
-                    auto item=itemFor(text,label);
-                    if(reusable(layer,item,size))return true;
+                auto prepare=[&](Layer& layer,const Line& item,float size){
+                    if(item.text.empty()){if(layer.id)layer.clear(api);return true;}
+                    if(reusable(layer,item,size)){layer.cached.front()=item;return true;}
                     return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type,
                                         false,false,&layoutFailure,stats,source,waiting);
                 };
-                if((titleReady&&!prepare(title,name,titleSize,true))||
+                if((titleReady&&!prepare(title,name,float(px)))||
                    !prepare(current,body,float(px))||
-                   (nextReady&&!prepare(upcoming,line.next,nextSize)))return fail(layoutFailure);
+                   (nextReady&&!prepare(upcoming,next,nextSize)))return fail(layoutFailure);
                 if(changed&&!titleReady)title.clear(api);
                 if(changed&&!nextReady)upcoming.clear(api);
                 partial=!titleReady||!nextReady;
@@ -1524,23 +1588,23 @@ struct LyricGroup {
         };
         if(hud.draw_rect&&a.backdrop)
             hud.draw_rect(hud.ctx,box.x-3,box.y,box.w+6,box.h,.02f,.03f,.05f,a.backdrop*.01f,4);
-        float alpha=a.opacity*.01f,dim=a.nextOpacity*.01f;
-        if(showTitle&&!draw(api,title,place(title,0),alpha))return fail(false);
+        const float alpha=current.cached.front().mainAlpha(),dim=style.nextOpacity*.01f;
+        if(showTitle&&!draw(api,title,place(title,0),title.cached.front().mainAlpha()))return fail(false);
         auto active=place(current,header);
         auto below=showNext?place(upcoming,header+current.height+gap):Box{};
         if(started){
             // Fade the outgoing line before it touches the stationary title.
             float out=ease(t/.53f);
             auto old=priorLine;old.y-=out*gap;
-            if(!draw(api,departing,old,alpha*(1-out)))return fail(false);
+            if(!draw(api,departing,old,departing.cached.front().mainAlpha()*(1-out)))return fail(false);
             auto rising=blend(priorNext,active,move);
-            if(!draw(api,current,rising,dim+(alpha-dim)*move))return fail(false);
+            if(!draw(api,current,rising,std::lerp(priorNextAlpha*dim,alpha,move)))return fail(false);
         }else if(!draw(api,current,active,alpha))return fail(false);
         if(showNext){
             float enter=ease((t-.38f)/.62f);
             auto pos=below;
             pos.y+=std::min(px*.32f*(1-enter),std::max(0.f,vh-pos.y-pos.h));
-            if(!draw(api,upcoming,pos,dim*enter))return fail(false);
+            if(!draw(api,upcoming,pos,upcoming.cached.front().mainAlpha()*dim*enter))return fail(false);
         }
         lastLine=active;lastNext=below;last=box;
         if(selected){

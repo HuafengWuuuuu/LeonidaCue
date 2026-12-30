@@ -19,11 +19,12 @@ struct CaptionRow {
     std::string plain,next;
     uint32_t track{},station{},cue{};
     capture::ObservationSnapshot observation;
+    size_t originalAt{},nextOriginalAt{};
     bool operator==(const CaptionRow&)const=default;
     bool samePresentation(const CaptionRow& other)const{
-        return std::tie(token,until,kind,text,prefix,rgb,plain,next,track,station,cue)==
+        return std::tie(token,until,kind,text,prefix,rgb,plain,next,track,station,cue,originalAt,nextOriginalAt)==
             std::tie(other.token,other.until,other.kind,other.text,other.prefix,other.rgb,
-                     other.plain,other.next,other.track,other.station,other.cue);
+                     other.plain,other.next,other.track,other.station,other.cue,other.originalAt,other.nextOriginalAt);
     }
 };
 
@@ -34,8 +35,8 @@ struct OverheadRow {
 };
 
 inline bool sameLineSource(const CaptionRow& a,const CaptionRow& b){
-    return std::tie(a.token,a.kind,a.text,a.prefix,a.rgb,a.next,a.track,a.station,a.cue)==
-           std::tie(b.token,b.kind,b.text,b.prefix,b.rgb,b.next,b.track,b.station,b.cue);
+    return std::tie(a.token,a.kind,a.text,a.prefix,a.rgb,a.next,a.track,a.station,a.cue,a.originalAt,a.nextOriginalAt)==
+           std::tie(b.token,b.kind,b.text,b.prefix,b.rgb,b.next,b.track,b.station,b.cue,b.originalAt,b.nextOriginalAt);
 }
 
 inline std::optional<Line> toLine(const CaptionRow& row){
@@ -43,14 +44,20 @@ inline std::optional<Line> toLine(const CaptionRow& row){
     if(n<=0)return {};
     Line line{row.token,std::wstring(n,L'\0'),0,row.rgb};
     if(!MultiByteToWideChar(CP_UTF8,0,row.text.data(),int(row.text.size()),line.text.data(),n))return {};
-    if(row.prefix&&row.prefix<=row.text.size())
-        line.prefix=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.prefix),nullptr,0);
+    const auto wideOffset=[](const std::string& text,size_t offset)->size_t{
+        return offset&&offset<=text.size()
+            ?MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),int(offset),nullptr,0):0;
+    };
+    line.prefix=wideOffset(row.text,row.prefix);
+    line.originalAt=wideOffset(row.text,row.originalAt);
+    line.music=row.kind==3;
     line.track=row.track;line.station=row.station;line.cue=row.cue;
     if(row.kind==3&&!row.next.empty()){
         int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.next.data(),int(row.next.size()),nullptr,0);
         if(length){
             line.next.resize(length);
             MultiByteToWideChar(CP_UTF8,0,row.next.data(),int(row.next.size()),line.next.data(),length);
+            line.nextOriginalAt=wideOffset(row.next,row.nextOriginalAt);
         }
     }
     return line;
@@ -140,6 +147,7 @@ inline Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
         {0,L"电台: 接下来请欣赏",3,0x82f1e7},
         {0,L"歌曲名称\n沿着海岸一路向南",4,0x82f1e7}};
     auto line=samples[kind];
+    line.music=kind==3;
     if(kind==3&&showMusicNotes)line.text=L"歌曲名称\n♪ 沿着海岸一路向南 ♪";
     // Music titles are part of the lyric presentation and remain visible
     // even when the three dialogue speaker labels are hidden.
