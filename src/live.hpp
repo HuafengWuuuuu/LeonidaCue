@@ -1010,7 +1010,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
             }
             if(!ui)
                 ui=std::make_unique<NativeDialogue>(liveHost());
-            ui->display.setHudProfiling(diagnostics&&profiling());
+            ui->display.setHudProfiling(diagnostics&&profiling(),sampleStages);
             // A replaced UI still needs fonts and titles. The panel's original
             // UI already has both and may contain unsaved user edits.
             ui->display.ensureConfigured(root/L"plugins/LeonidaCue/Display.ini");
@@ -1060,6 +1060,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
                         sample->stages[i]=profile.stageUs[i+1]-sample->stages[i];
                     sample->hudUs=hud;
                     sample->budget=profile.budget;
+                    sample->hud=ui->display.takeHudStats();
                 }
             }
             reportTick(began,now,diagnostics,profilingEnabled);

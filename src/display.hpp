@@ -150,8 +150,15 @@ public:
         }
         if(lost)trace.event("hud_overflow",{},0,lost);
     }
-    void setHudProfiling(bool enabled){profileHud.store(enabled,std::memory_order_relaxed);}
+    void setHudProfiling(bool enabled,bool stages=true){
+        profileHud.store(enabled?(stages?HudProfiling::Stages:HudProfiling::Total):HudProfiling::Off,
+                         std::memory_order_relaxed);
+    }
     lc::P takeHudElapsed(){return profiledHudUs.exchange(0,std::memory_order_relaxed);}
+    caption::HudStats takeHudStats(){
+        std::lock_guard guard(hudStatsLock);
+        return std::exchange(profiledHudStats,{});
+    }
     void updateOverheadPositions(std::span<const lc::overhead::SlotSnapshot> slots){
         std::lock_guard guard(lock);
         bool changed=false;
@@ -440,7 +447,8 @@ private:
     std::array<uint64_t,overheadLimit> paintOverhead(const vise_draw_api_v1& draw,const Anchor& style,
                                          uint64_t now,std::span<const caption::OverheadRow> overheadRows,
                                          std::vector<caption::Box>& occupied,
-                                         std::array<caption::Timing,overheadLimit>& timing,bool smooth,bool trackMotion){
+                                         std::array<caption::Timing,overheadLimit>& timing,bool smooth,bool trackMotion,
+                                         caption::HudStats* stats){
         overheadLayersActive=true;
         std::array<uint64_t,overheadLimit> shown{};
         const size_t count=std::min(overheadRows.size(),overheadLayers.size());
@@ -490,7 +498,7 @@ private:
             if(smooth&&slot.fadeUntil)timing[i].until=std::min(timing[i].until,slot.fadeUntil);
             const float alpha=smooth?timing[i].overheadAlpha(now):1.f;
             if(alpha>0&&overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,
-                    slot.distanceCm,occupied,alpha,now,rdt)){
+                    slot.distanceCm,occupied,alpha,now,rdt,stats)){
                 shown[i]=slot.token;
                 if(trackMotion)motion.stats.draw.record(now,occupied.back().x,occupied.back().y);
             }
@@ -507,8 +515,31 @@ private:
 
     menu::Surface panelLayer;
     caption::DisplayPanel panel;
-    std::atomic<bool> profileHud{};
+    enum class HudProfiling { Off, Total, Stages };
+    std::atomic<HudProfiling> profileHud{};
     std::atomic<lc::P> profiledHudUs{};
+    std::mutex hudStatsLock;
+    caption::HudStats profiledHudStats;
+    void addHudStats(const caption::HudStats& frame){
+        // Transfer a full frame at once, so a tick cannot split its stages
+        // and cache decisions across different CSV rows.
+        std::lock_guard guard(hudStatsLock);
+        profiledHudStats.layoutUs+=frame.layoutUs;
+        profiledHudStats.gdiUs+=frame.gdiUs;
+        profiledHudStats.downsampleUs+=frame.downsampleUs;
+        profiledHudStats.outlineUs+=frame.outlineUs;
+        profiledHudStats.uploadUs+=frame.uploadUs;
+        profiledHudStats.cacheHits+=frame.cacheHits;
+        profiledHudStats.cacheMisses+=frame.cacheMisses;
+    }
+    void renderProfiled(const vise_draw_api_v1& draw){
+        struct FrameStats {
+            CaptionDisplay& display;
+            caption::HudStats stats;
+            ~FrameStats(){display.addHudStats(stats);}
+        } frame{*this,{}};
+        render(draw,clockMs(),&frame.stats);
+    }
     static void VISE_CALL callback(void* user,const vise_draw_api_v1* draw) noexcept{
         auto lease=HudGate::enter(user);
         if(!lease)return;
@@ -525,7 +556,8 @@ private:
                 if(total)total->fetch_add(lc::diagnosticUs()-start,std::memory_order_relaxed);
             }
         };
-        const bool profile=self.profileHud.load(std::memory_order_relaxed);
+        const auto mode=self.profileHud.load(std::memory_order_relaxed);
+        const bool profile=mode!=HudProfiling::Off;
         HudTimer timer{profile?&self.profiledHudUs:nullptr,profile?lc::diagnosticUs():0};
         try{
             if(self.drawRetryUntil.load()>clockMs())return;
@@ -536,12 +568,15 @@ private:
                 self.beat=0;
                 self.panel.invalidatePaint();return;
             }
-            if(!self.closed)self.render(*draw);
+            if(!self.closed){
+                if(mode==HudProfiling::Stages)self.renderProfiled(*draw);
+                else self.render(*draw);
+            }
             self.drawRetryUntil=0;
         }catch(...){self.panel.invalidatePaint();self.drawRetryUntil=clockMs()+250;}
     }
     // Never access game objects or retain draw pointers across HUD callbacks.
-    void render(const vise_draw_api_v1& draw,uint64_t now=clockMs()){
+    void render(const vise_draw_api_v1& draw,uint64_t now=clockMs(),caption::HudStats* stats=nullptr){
         beat=now;
         // VISE dispatches this callback even with the overlay hidden. Keep
         // the heartbeat, but skip the shared model lock and empty frame work.
@@ -675,10 +710,10 @@ private:
             bool drawn=false;
             auto busy=focus<0?&occupied:nullptr;
             if(i==3&&style[i].rolling&&lines[i].size()==1){
-                drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now);
+                drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats);
                 if(drawn)layers[i].stopMotion();
             }
-            if(!drawn&&!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy,timing[i],now)){
+            if(!drawn&&!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy,timing[i],now,stats)){
                 // A lost texture must not disable the settings panel or other lanes.
                 faults|=1u<<i;
                 if(retryAt||++misses[i]>=3)laneRetryAt[i]=now+laneRetryMs;
@@ -707,7 +742,7 @@ private:
                 headStyle.opacity=100;
             }
             headStyle.backdrop=0;
-            shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion);
+            shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion,stats);
         }else clearOverheadLayers(trackMotion);
         if(model.page!=menu::Page::Hidden){
             try{

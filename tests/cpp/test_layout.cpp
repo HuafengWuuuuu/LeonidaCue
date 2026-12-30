@@ -69,6 +69,74 @@ static void drawFrame(float vw=1920,float vh=1080){
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
 }
+static void testHudProfiling(const vise_host_api_v1& host,const caption::CanvasApi& api){
+    static P clockCalls;
+    clockCalls=0;
+    testDiagnosticClock=+[]()->P{return 17*++clockCalls;};
+    const auto render=[&](bool enabled,bool stages){
+        CaptionDisplay display;
+        display.anchors[2].mode(2);
+        display.smoothMotion=false;
+        display.setHudProfiling(enabled,stages);
+        assert(display.connect(&host,api));
+        const auto now=CaptionDisplay::clockMs();
+        caption::CaptionRow row{1,now+10000,2,"电台: 今晚去海边吗？\nBeach tonight?",6,0x82f1e7};
+        display.publish({row},now);
+        drawFrame();
+        assert(display.visible(row.token));
+        const auto cold=display.takeHudStats();
+        assert(display.takeHudStats()==perf::HudStats{});
+        const auto firstPixels=uploaded;
+        assert(!firstPixels.empty());
+        // Both viewport widths retain the same wrap limit and font size.
+        // A viewport change still repacks the canvas from the cached raster.
+        const int before=uploads;
+        drawFrame(1600,1080);
+        assert(uploads==before+1&&uploaded==firstPixels);
+        const auto warm=display.takeHudStats();
+        drawFrame(1600,1080);
+        assert(uploads==before+1&&display.takeHudStats()==perf::HudStats{});
+        assert(display.disconnect(&host));
+        if(enabled&&stages){
+            assert(cold.cacheMisses==1&&cold.cacheHits==0);
+            assert(cold.layoutUs&&cold.gdiUs&&cold.downsampleUs&&cold.outlineUs&&cold.uploadUs);
+            assert(warm.cacheHits==1&&warm.cacheMisses==0&&warm.uploadUs);
+            assert(!warm.layoutUs&&!warm.gdiUs&&!warm.downsampleUs&&!warm.outlineUs);
+
+            perf::Ring ring{};
+            ring.hz=10'000'000;
+            perf::Sample sample{};
+            sample.hud=cold;
+            ring.push(sample);
+            sample.hud=warm;
+            ring.push(sample);
+            FILE* file{};
+            assert(!tmpfile_s(&file)&&file&&ring.write(file));
+            rewind(file);
+            char line[512];
+            assert(fgets(line,sizeof line,file)&&std::string_view(line)==
+                "set,seq,qpc,qpc_hz,wall_us,cpu_us,scan_retain_us,spatial_us,selection_us,"
+                "overhead_us,ui_tick_us,native_query_us,rpm_calls,rpm_us,non_rpm_us,hud_us,budget_3ms,"
+                "layout_us,gdi_us,downsample_us,outline_us,upload_us,cache_hits,cache_misses\n");
+            for(const auto stats:{cold,warm,cold,warm}){
+                std::string suffix;
+                for(auto value:{stats.layoutUs,stats.gdiUs,stats.downsampleUs,stats.outlineUs,stats.uploadUs,
+                                stats.cacheHits,stats.cacheMisses})suffix+=","+std::to_string(value);
+                assert(fgets(line,sizeof line,file)&&std::string_view(line).ends_with(suffix+"\n"));
+            }
+            assert(!fgets(line,sizeof line,file)&&!fclose(file));
+        }else assert(cold==perf::HudStats{}&&warm==perf::HudStats{});
+        if(enabled)assert(display.takeHudElapsed()>0);
+        else assert(!display.takeHudElapsed());
+        return firstPixels;
+    };
+    const auto baseline=render(false,false);
+    assert(!clockCalls);
+    assert(render(true,false)==baseline&&clockCalls==6);
+    assert(render(true,true)==baseline&&clockCalls>12);
+    testDiagnosticClock=nullptr;
+    std::cout<<"PASS HUD profiling clocks, cache reuse, atomic reset, CSV columns and identical texture bytes\n";
+}
 static void testBarSnapshot(const vise_host_api_v1& host,caption::CanvasApi api){
     CaptionDisplay display;
     display.anchors[2].mode(2);
@@ -1623,6 +1691,7 @@ int main(){
         std::cout<<"PASS HUD timing, independent row alpha, natural seat motion, immediate clear and motion off\n";
     }
     testOverheadPublication(host,api);
+    testHudProfiling(host,api);
     testBarSnapshot(host,api);
     {
         NativeDialogue::Ticket t;
