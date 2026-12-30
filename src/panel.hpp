@@ -585,7 +585,7 @@ struct LayoutEditor {
     bool active{},suspended{};
     struct Options {
         bool showNotes{true},smoothMotion{true};
-        int supersample{4};
+        int supersample{1};
         bool operator==(const Options&)const=default;
     } options;
     U message{};

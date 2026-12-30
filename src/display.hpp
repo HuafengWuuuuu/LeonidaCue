@@ -1,5 +1,5 @@
 #pragma once
-#include "hud.hpp"
+#include "async_raster.hpp"
 #include "cue.hpp"
 #include "display_config.hpp"
 #include "display_text.hpp"
@@ -22,6 +22,7 @@ public:
     using Row=caption::CaptionRow;
     caption::Fonts fonts;
     caption::SongTitles titles;
+    ~CaptionDisplay(){raster.stop();}
     size_t titleCount()const{return titles.size();}
     bool titleTableLoaded()const{return titles.loaded;}
     bool hasSongTitle(uint32_t track)const{return titles.has(track);}
@@ -102,6 +103,7 @@ public:
         readConfig(fonts);
         std::lock_guard guard(lock);
         ++fontRevision;
+        raster.invalidate();
         hudSmoothMotion=smoothMotion;
         hudSupersample=supersample;
         submitEditPreview(-1);
@@ -158,13 +160,20 @@ public:
         if(lost)trace.event("hud_overflow",{},0,lost);
     }
     void setHudProfiling(bool enabled,bool stages=true){
+        raster.setProfiling(enabled&&stages);
         profileHud.store(enabled?(stages?HudProfiling::Stages:HudProfiling::Total):HudProfiling::Off,
                          std::memory_order_relaxed);
     }
     lc::P takeHudElapsed(){return profiledHudUs.exchange(0,std::memory_order_relaxed);}
     caption::HudStats takeHudStats(){
+        const auto preparation=raster.takeStats();
         std::lock_guard guard(hudStatsLock);
-        return std::exchange(profiledHudStats,{});
+        auto frame=std::exchange(profiledHudStats,{});
+        frame.layoutUs+=preparation.layoutUs;
+        frame.gdiUs+=preparation.gdiUs;
+        frame.downsampleUs+=preparation.downsampleUs;
+        frame.outlineUs+=preparation.outlineUs;
+        return frame;
     }
     void updateOverheadPositions(std::span<const lc::overhead::SlotSnapshot> slots){
         std::lock_guard guard(lock);
@@ -228,6 +237,7 @@ public:
         for(const auto& row:rows)admit(row);
         for(const auto& entry:overhead)admit(entry.row);
         pendingStarts=std::move(starts);
+        if(!std::ranges::equal(rows,current,caption::sameLineSource))raster.invalidate();
         current=std::move(rows);
         pending=current;
         if(!sameRows)++barRevision;
@@ -260,6 +270,7 @@ public:
         // Clearing active rows must not discard static song metadata. The
         // player can briefly become unavailable during a transition while
         // the next lyric ticket still belongs to the same configured table.
+        if(!pending.empty())raster.invalidate();
         pending.clear();
         ++barRevision;
         pendingStarts.clear();
@@ -274,12 +285,14 @@ public:
         return serviceConnection(clockMs());
     }
 #ifdef LC_TEST
-    bool connect(const vise_host_api_v1* host,caption::CanvasApi api){
+    // Deterministic canvas fixtures can opt out of async preparation.
+    bool connect(const vise_host_api_v1* host,caption::CanvasApi api,bool async=false){
+        if(!connected())synchronousHudForTest=!async;
         if(!hudHost)hudHost=host;
         return serviceConnection(clockMs(),&api);
     }
 #endif
-    void closeCallbacks(){closed=true;hud.close();}
+    void closeCallbacks(){closed=true;hud.close();raster.stop();}
     bool drainCallbacks(lc::ContextGate<CaptionDisplay>::Clock::time_point until){return hud.drain(until);}
     bool disconnect(const vise_host_api_v1* host){
         closeCallbacks();
@@ -296,7 +309,15 @@ public:
 private:
 #ifdef LC_TEST
     friend struct FakeUI;
+    bool synchronousHudForTest{};
 #endif
+    bool asyncHud()const{
+#ifdef LC_TEST
+        return !synchronousHudForTest;
+#else
+        return true;
+#endif
+    }
     enum class Connection { Pending, Disabled, Missing };
     Connection connection=Connection::Pending;
     const vise_host_api_v1* hudHost{};
@@ -335,6 +356,7 @@ private:
             if(status==caption::CanvasApi::Status::Missing)connection=Connection::Missing;
             if(status!=caption::CanvasApi::Status::Available)return false;
         }
+        if(asyncHud()&&!raster.start())return false;
         return hud.attach(*this,[&](void* user,vise_handle_t* handle){
             beat=0;
             canvas=api;
@@ -349,10 +371,12 @@ private:
     std::unordered_map<uint64_t,uint64_t> pendingStarts;
     std::array<unsigned,4> motionRevision{},renderedMotionRevision{};
     bool hudSmoothMotion=true;
-    int hudSupersample=4;
+    int hudSupersample=1;
     void submitEditPreview(int selected){
         caption::EditPreview edit{anchors,selected};
         edit.setSupersample(hudSupersample);
+        const auto prior=panel.snapshot(clockMs()).edit;
+        if(prior.selected!=edit.selected||prior.style!=edit.style)raster.invalidate();
         panel.submit(caption::PreviewCommand{panel.nextGeneration(),std::move(edit)});
     }
     // Shared with the HUD under lock. Script-side presenting() reads its own writes.
@@ -407,6 +431,7 @@ private:
     lc::ContextRegistration<CaptionDisplay,vise_handle_t> hud;
     // Writers wake the HUD under lock. Only a fully cleared frame can park it.
     std::atomic_bool hudIdle{};
+    caption::RasterWorker raster{hudIdle};
     caption::CanvasApi canvas{};
     std::atomic_flag rendering{};
     // The serialized HUD callback owns its copy. Observation-only updates in
@@ -443,6 +468,9 @@ private:
         overheadLayersActive=false;
     }
     void replaceOverhead(std::vector<caption::OverheadRow> rows){
+        if(!std::ranges::equal(rows,pendingOverhead,[](const auto& a,const auto& b){
+            return caption::sameLineSource(a.row,b.row);
+        }))raster.invalidate();
         for(const auto& old:pendingOverhead){
             const auto token=old.row.token;
             if(std::none_of(rows.begin(),rows.end(),[&](const auto& r){
@@ -461,7 +489,7 @@ private:
                                          uint64_t now,std::span<const caption::OverheadRow> overheadRows,
                                          std::vector<caption::Box>& occupied,
                                          std::array<caption::Timing,overheadLimit>& timing,bool smooth,bool trackMotion,
-                                         caption::HudStats* stats){
+                                         caption::HudStats* stats,caption::Layer::RasterSource* source){
         overheadLayersActive=true;
         std::array<uint64_t,overheadLimit> shown{};
         const size_t count=std::min(overheadRows.size(),overheadLayers.size());
@@ -511,7 +539,7 @@ private:
             if(smooth&&slot.fadeUntil)timing[i].until=std::min(timing[i].until,slot.fadeUntil);
             const float alpha=smooth?timing[i].overheadAlpha(now):1.f;
             if(alpha>0&&overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,
-                    slot.distanceCm,occupied,alpha,now,rdt,stats)){
+                    slot.distanceCm,occupied,alpha,now,rdt,stats,source)){
                 shown[i]=slot.token;
                 if(trackMotion)motion.stats.draw.record(now,occupied.back().x,occupied.back().y);
             }
@@ -551,7 +579,7 @@ private:
             caption::HudStats stats;
             ~FrameStats(){display.addHudStats(stats);}
         } frame{*this,{}};
-        render(draw,clockMs(),&frame.stats);
+        render(draw,clockMs(),&frame.stats,asyncHud());
     }
     static void VISE_CALL callback(void* user,const vise_draw_api_v1* draw) noexcept{
         auto lease=HudGate::enter(user);
@@ -583,13 +611,14 @@ private:
             }
             if(!self.closed){
                 if(mode==HudProfiling::Stages)self.renderProfiled(*draw);
-                else self.render(*draw);
+                else self.render(*draw,clockMs(),nullptr,self.asyncHud());
             }
             self.drawRetryUntil=0;
         }catch(...){self.panel.invalidatePaint();self.drawRetryUntil=clockMs()+250;}
     }
     // Never access game objects or retain draw pointers across HUD callbacks.
-    void render(const vise_draw_api_v1& draw,uint64_t now=clockMs(),caption::HudStats* stats=nullptr){
+    void render(const vise_draw_api_v1& draw,uint64_t now=clockMs(),caption::HudStats* stats=nullptr,
+                bool async=false){
         beat=now;
         // VISE dispatches this callback even with the overlay hidden. Keep
         // the heartbeat, but skip the shared model lock and empty frame work.
@@ -598,7 +627,7 @@ private:
         std::vector<caption::OverheadRow> overheadRows;
         caption::PreviewSnapshot preview{};
         bool panelOk=false,emptyFrame=false,smooth=false,resetFonts=false,trackMotion=false;
-        uint64_t pendingOverheadRevision{};
+        uint64_t pendingOverheadRevision{},rasterGeneration{};
         std::vector<caption::Timing> rowTiming;
         std::array<caption::Timing,overheadLimit> overheadTiming{};
         std::array<unsigned,4> revisions{};
@@ -621,6 +650,7 @@ private:
             overheadRows=pendingOverhead;
             trackMotion=tracking;
             pendingOverheadRevision=overheadRevision;
+            rasterGeneration=raster.generation();
             emptyFrame=barRows.empty()&&overheadRows.empty()&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
             if(emptyFrame){
@@ -663,6 +693,8 @@ private:
         const auto focus=preview.edit.selected;
         const auto& model=preview.model;
         const auto& cursor=preview.pointer;
+        caption::RasterWorker::Frame rasters{raster,rasterGeneration,renderedFontRevision};
+        auto* source=async?&rasters:nullptr;
         std::vector<caption::Line> lines[4];
         std::vector<caption::Timing> timing[4];
         std::vector<uint64_t> shown;
@@ -720,13 +752,20 @@ private:
                     line.nextOpacity=style[i].nextOpacity;
                 }
             }
-            bool drawn=false;
+            bool drawn=false,waiting=false;
             auto busy=focus<0?&occupied:nullptr;
             if(i==3&&style[i].rolling&&lines[i].size()==1){
-                drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats);
-                if(drawn)layers[i].stopMotion();
+                drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats,source,&waiting);
+                if(drawn){
+                    layers[i].stopMotion();
+                    if(focus<0)shown.push_back(lines[i].front().token);
+                }
             }
-            if(!drawn&&!layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy,timing[i],now,stats)){
+            if(!drawn&&!waiting)
+                drawn=layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy,timing[i],now,stats,source,
+                                      &waiting,focus<0?&shown:nullptr);
+            if(!drawn){
+                if(waiting)continue;
                 // A lost texture must not disable the settings panel or other lanes.
                 faults|=1u<<i;
                 if(retryAt||++misses[i]>=3)laneRetryAt[i]=now+laneRetryMs;
@@ -734,7 +773,6 @@ private:
             }
             misses[i]=0;
             if(retryAt)laneRetryAt[i]=0;
-            if(focus<0)for(auto& line:lines[i])shown.push_back(line.token);
             if(focus<0)occupied.push_back(box);
             geometry.captions[i]=box;
             if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w}){
@@ -757,7 +795,8 @@ private:
                 headStyle.opacity=100;
             }
             headStyle.backdrop=0;
-            shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion,stats);
+            shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion,
+                                       stats,source);
         }else clearOverheadLayers(trackMotion);
         if(model.page!=menu::Page::Hidden){
             try{

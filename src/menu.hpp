@@ -20,7 +20,7 @@ struct Model {
     bool testing{},capturing{},recording{},mouse{},canUndo{},canRedo{},editing{},dirty{},canReset{};
     bool showSpeaker{true},showTitle{true},showNotes{true},hasOriginals{};
     bool smoothMotion{true};
-    int supersample{4};
+    int supersample{1};
     std::array<int,4> threshold{},level{},modes{};
     std::array<bool,4> categories{},filtered{};
     int filterCount()const{return int(std::count(filtered.begin(),filtered.end(),true));}

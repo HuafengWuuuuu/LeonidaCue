@@ -43,14 +43,14 @@ inline constexpr int weightStep(int value){
     return (std::clamp(value,400,800)+50)/100*100;
 }
 inline constexpr int normalizeSupersample(int value){
-    return value==1||value==2||value==4?value:4;
+    return value==1||value==2||value==4?value:1;
 }
 struct Typeface {
     int slot{},weight=600,ink{};
     float outline=2.0f;
     std::array<wchar_t,LF_FACESIZE> family{};
     std::array<wchar_t,LF_FACESIZE> fallback{};
-    int supersample=4;
+    int supersample=1;
     std::shared_ptr<const DWriteFonts> privateFonts;
     bool privateFontUnavailable{};
     bool operator==(const Typeface& other)const{
@@ -594,7 +594,7 @@ struct Bitmap {
             entry={};
         }
         if(dc)DeleteDC(dc);
-        dc=nullptr;owner=0;nextFont=0;family={};fallback={};supersample=4;tooWide=false;
+        dc=nullptr;owner=0;nextFont=0;family={};fallback={};supersample=1;tooWide=false;
     }
 private:
     friend struct BitmapTest;
@@ -606,7 +606,7 @@ private:
     DWORD owner{};
     // A change in either candidate or the requested sampling clears the font cache.
     std::array<wchar_t,LF_FACESIZE> family{},fallback{};
-    int supersample=4;
+    int supersample=1;
     struct Run { size_t at;int count,width; };
     std::vector<Run> runs;
     struct FontEntry {int height{};HFONT font{};};
@@ -940,6 +940,14 @@ struct Layer : Texture {
     int center{},screen{},anchorX{},viewport{};
     std::vector<Line> cached;
     struct Image {int w{},h{};std::vector<uint8_t> data;int mainHeight{};};
+    struct RasterResult {
+        std::shared_ptr<Image> image;
+        bool tooWide{};
+    };
+    struct RasterSource {
+        virtual std::optional<RasterResult> get(const Line&,float,int,int,const Typeface&)=0;
+        virtual ~RasterSource()=default;
+    };
     struct RowTexture {
         Texture main,next;
         std::shared_ptr<Image> raster;
@@ -989,6 +997,28 @@ struct Layer : Texture {
         }
         current=std::move(joined);
     }
+    static RasterResult rasterize(Bitmap& bitmap,const Line& line,float size,int limit,int justify,
+                                  const Typeface& type,HudStats* stats){
+        auto image=std::make_shared<Image>();
+        auto& fresh=*image;
+        if(!bitmap.render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type,stats)){
+            if(bitmap.tooWide)return {{},true};
+            if(fresh.h<=1024)return {};
+            return {std::move(image)};
+        }
+        fresh.mainHeight=fresh.h;
+        if(!line.next.empty()){
+            Image below;
+            if(!bitmap.render(line.next,Line::nextSize(size,line.nextScale),limit,justify,
+                              below.w,below.h,below.data,0,0xffffff,type,stats)){
+                if(bitmap.tooWide)return {{},true};
+                if(below.h<=1024)return {};
+                fresh.h+=below.h;
+            }else if(fresh.h+below.h>1024)fresh.h+=below.h;
+            else append(fresh,below,justify);
+        }
+        return {std::move(image)};
+    }
     // Only retain active rows of the last successful upload. A new NPC or
     // a layout drag can reuse unchanged glyphs without rerasterizing them.
     std::vector<std::shared_ptr<Image>> rasters;
@@ -1016,7 +1046,8 @@ struct Layer : Texture {
     }
     bool upload(const CanvasApi& api,const std::vector<Line>& lines,float px,int limit,int justify,int cy,int vh,int cx,int vw,
                 const Typeface& type={},bool separate=false,bool compact=false,bool* exactLayoutFailed=nullptr,
-                HudStats* stats=nullptr){
+                HudStats* stats=nullptr,RasterSource* source=nullptr,bool* waiting=nullptr,
+                std::vector<size_t>* readyRows=nullptr){
         std::vector<std::shared_ptr<Image>> images(lines.size());
         std::vector<Seat> next;
         int w=0,h=0;
@@ -1024,7 +1055,8 @@ struct Layer : Texture {
         float size=px;
         for(;;){
             next.clear();w=h=0;
-            bool tooWide=false;
+            if(readyRows)readyRows->clear();
+            bool tooWide=false,pending=false,failed=false;
             for(size_t i=0;i<lines.size();++i){
                 const auto& line=lines[i];
                 images[i].reset();
@@ -1034,37 +1066,33 @@ struct Layer : Texture {
                     });
                     if(match!=cached.end())images[i]=rasters[match-cached.begin()];
                 }
+                const bool local=bool(images[i]);
+                if(!images[i]){
+                    std::optional<RasterResult> result;
+                    if(source)result=source->get(line,size,limit,justify,type);
+                    else {
+                        if(!bitmap)bitmap=std::make_unique<Bitmap>();
+                        result=rasterize(*bitmap,line,size,limit,justify,type,stats);
+                    }
+                    if(!result)pending=true;
+                    else if(result->tooWide){if(!failed)tooWide=true;}
+                    else if(!result->image){if(!tooWide)failed=true;}
+                    else images[i]=std::move(result->image);
+                }
                 if(stats){
-                    if(images[i])++stats->cacheHits;
+                    if(local||(source&&images[i]))++stats->cacheHits;
                     else ++stats->cacheMisses;
                 }
-                if(!images[i]){
-                    images[i]=std::make_shared<Image>();
-                    auto& fresh=*images[i];
-                    if(!bitmap)bitmap=std::make_unique<Bitmap>();
-                    if(!bitmap->render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type,stats)){
-                        if(bitmap->tooWide){tooWide=true;break;}
-                        if(fresh.h<=1024)return false;
-                    }else{
-                        fresh.mainHeight=fresh.h;
-                        if(!line.next.empty()){
-                            Image below;
-                            if(!bitmap->render(line.next,Line::nextSize(size,line.nextScale),limit,justify,
-                                              below.w,below.h,below.data,0,0xffffff,type,stats)){
-                                if(bitmap->tooWide){tooWide=true;break;}
-                                if(below.h<=1024)return false;
-                                fresh.h+=below.h;
-                            }else if(fresh.h+below.h>room)fresh.h+=below.h;
-                            else{
-                                append(fresh,below,justify);
-                            }
-                        }
-                    }
-                }
+                if(!source&&(tooWide||failed))break;
+                if(!images[i])continue;
                 const auto& im=*images[i];
-                next.push_back({line.token,-1,im.h,std::clamp(cx-im.w*justify/2,0,vw-im.w),im.w});
                 h+=im.h;
+                if(im.h>room)continue;
+                if(readyRows)readyRows->push_back(i);
+                next.push_back({line.token,-1,im.h,std::clamp(cx-im.w*justify/2,0,vw-im.w),im.w});
             }
+            if(pending){if(waiting)*waiting=true;return false;}
+            if(failed)return false;
             if(!tooWide&&h<=room)break;
             if(exactLayoutFailed){
                 *exactLayoutFailed=true;
@@ -1127,14 +1155,17 @@ struct Layer : Texture {
     }
     bool paintOverhead(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                        const Line& line,OverheadMotion& motion,uint32_t distanceCm,
-                       std::vector<Box>& occupied,float motionAlpha=1,uint64_t now=0,float rdt=0,HudStats* stats=nullptr){
+                       std::vector<Box>& occupied,float motionAlpha=1,uint64_t now=0,float rdt=0,
+                       HudStats* stats=nullptr,RasterSource* source=nullptr){
         const int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
         const int px=std::clamp(int(std::round(vh*a.overheadScale/4000.f)),12,108);
         const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
-        auto refresh=[&]{return upload(api,{line},float(px),limit,justify,vh/2,vh,vw/2,vw,a.type,false,false,nullptr,stats);};
+        bool waiting=false;
+        auto refresh=[&]{return upload(api,{line},float(px),limit,justify,vh/2,vh,vw/2,vw,a.type,
+                                       false,false,nullptr,stats,source,&waiting);};
         if(!id||!rasterSize||!rendered.sameRaster(a.type)||px!=pixels||limit!=wrap||screen!=vh||viewport!=vw||
            !line.samePixels(cached.front())){
-            if(!refresh()){clear(api);return false;}
+            if(!refresh()){if(!waiting)clear(api);return false;}
         }
         const int pad=a.backdrop?3:0;
         const int maxDistanceM=std::clamp(a.overheadDistance,5,40);
@@ -1192,7 +1223,8 @@ struct Layer : Texture {
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                const std::vector<Line>& lines,bool selected,Box& box,const std::vector<Box>* occupied=nullptr,
-               const std::vector<Timing>& timing={},uint64_t now=0,HudStats* stats=nullptr){
+               const std::vector<Timing>& timing={},uint64_t now=0,HudStats* stats=nullptr,
+               RasterSource* source=nullptr,bool* waiting=nullptr,std::vector<uint64_t>* shown=nullptr){
         if(lines.empty())return false;
         const float vw=hud.viewport_width,vh=hud.viewport_height;
         int cy=int(std::round(vh*a.y/100.f)),cx=a.anchorX(vw);
@@ -1241,8 +1273,11 @@ struct Layer : Texture {
         if(compact)for(const auto& time:timing)
             from.push_back(topAt(oldPosition(time.token)-seats.begin(),now));
         const auto priorRasterSize=rasterSize;
+        bool pending=false;
+        std::vector<size_t> readyRows;
         auto refresh=[&]{
-            return upload(api,lines,float(px),limit,a.align,cy,int(vh),cx,int(vw),a.type,separate,compact,nullptr,stats);
+            return upload(api,lines,float(px),limit,a.align,cy,int(vh),cx,int(vw),a.type,separate,compact,
+                          nullptr,stats,source,&pending,source&&multiple&&shown?&readyRows:nullptr);
         };
         if(!needsUpload&&lines!=cached){
             needsUpload=!std::equal(lines.begin(),lines.end(),cached.begin(),cached.end(),
@@ -1254,7 +1289,24 @@ struct Layer : Texture {
             }
         }
         if(needsUpload){
-            if(!refresh()&&!refresh())return false;
+            if(!refresh()){
+                if(!pending){
+                    if(!refresh()&&!pending)return false;
+                }
+                if(pending){
+                    if(waiting)*waiting=true;
+                    if(readyRows.empty()||readyRows.size()==lines.size())return false;
+                    std::vector<Line> ready;
+                    std::vector<Timing> readyTiming;
+                    for(auto i:readyRows){
+                        ready.push_back(lines[i]);
+                        if(!timing.empty())readyTiming.push_back(timing[i]);
+                    }
+                    if(!paint(api,hud,a,ready,selected,box,occupied,readyTiming,now,stats,source))return false;
+                    for(const auto& line:ready)shown->push_back(line.token);
+                    return true;
+                }
+            }
         }
         if(compact&&rasterSize==priorRasterSize){
             moveFrom=std::move(from);moveStarted=now;moveUntil=now+Timing::moveMs;
@@ -1300,7 +1352,10 @@ struct Layer : Texture {
         };
         if(!draw()){
             clearTexture(api);
-            if(!refresh()||!draw()){clear(api);return false;}
+            if(!refresh()||!draw()){
+                if(pending&&waiting)*waiting=true;
+                clear(api);return false;
+            }
         }
         if(selected){
             if(a.widthBP){
@@ -1309,6 +1364,7 @@ struct Layer : Texture {
             }
             if(hud.draw_rect_outline)hud.draw_rect_outline(hud.ctx,box.x,y,box.w,h,1,1,1,1,2,2);
         }
+        if(shown)for(const auto& line:lines)shown->push_back(line.token);
         return true;
     }
 };
@@ -1319,13 +1375,13 @@ struct Layer : Texture {
 struct LyricGroup {
     Layer title,current,upcoming,departing;
     Line previous;
-    bool compactLayout{};
+    bool compactLayout{},partial{};
     Anchor style;
     Box last{},from{},priorLine{},priorNext{},lastLine{},lastNext{};
     int viewport{},screen{};
     uint64_t started{};
     static constexpr int duration=340;
-    void stop(){started=0;previous={};compactLayout=false;}
+    void stop(){started=0;previous={};compactLayout=partial=false;}
     void invalidateFont(){
         for(auto layer:{&title,&current,&upcoming,&departing})layer->invalidateFont();
         viewport=0;
@@ -1348,7 +1404,8 @@ struct LyricGroup {
         return layer.Texture::draw(api,layer.width,rect.x,rect.y,opacity,sx,sy);
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,const Line& line,
-               bool selected,Box& box,const std::vector<Box>* busy,uint64_t now,HudStats* stats=nullptr){
+               bool selected,Box& box,const std::vector<Box>* busy,uint64_t now,HudStats* stats=nullptr,
+               Layer::RasterSource* source=nullptr,bool* waiting=nullptr){
         int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
         int cx=a.anchorX(float(vw)),cy=int(std::round(vh*a.y/100.f));
         int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
@@ -1370,15 +1427,40 @@ struct LyricGroup {
             stop();
             same=false;
         }
-        if(!same||previous!=line){
+        bool showTitle=title.id!=0,showNext=upcoming.id!=0;
+        const bool changed=!same||previous!=line;
+        if(changed||partial){
             bool named=line.prefix&&line.prefix<line.text.size()&&line.text[line.prefix]==L'\n';
             auto body=named?line.text.substr(line.prefix+1):line.text;
             auto name=named?line.text.substr(0,line.prefix):std::wstring{};
-            bool advance=same&&busy&&previous.token&&line.token!=previous.token&&
+            bool advance=same&&busy&&lastNext.w>0&&previous.token&&line.token!=previous.token&&
                 line.track==previous.track&&line.station==previous.station&&line.cue==previous.cue+1&&
                 !previous.next.empty()&&previous.next==body&&
                 line.prefix==previous.prefix&&previous.text.compare(0,line.prefix,name)==0;
-            started=advance?now:0;
+            const float titleSize=float(std::max(10,(px*84+50)/100));
+            const float nextSize=Line::nextSize(float(px),a.nextScale);
+            auto itemFor=[&](const std::wstring& text,bool label){
+                return Line{0,text,label?text.size():0,label?line.rgb:0xffffff};
+            };
+            auto reusable=[&](const Layer& layer,const Line& item,float size){
+                return same&&layer.id&&layer.rasterSize&&layer.cached.size()==1&&layer.cached[0]==item&&
+                    layer.pixels==size;
+            };
+            bool titleReady=true,nextReady=true;
+            if(source){
+                auto request=[&](const Layer& layer,const std::wstring& text,float size,bool label=false){
+                    if(text.empty())return true;
+                    const auto item=itemFor(text,label);
+                    if(reusable(layer,item,size)||source->get(item,size,limit,a.align,a.type))return true;
+                    if(stats)++stats->cacheMisses;
+                    return false;
+                };
+                const bool currentReady=request(advance?departing:current,body,float(px));
+                titleReady=request(title,name,titleSize,true);
+                nextReady=request(upcoming,line.next,nextSize);
+                if(!currentReady){if(waiting)*waiting=true;return false;}
+            }
+            if(changed)started=advance?now:0;
             if(advance){
                 std::swap(current,departing);
                 priorLine=lastLine;priorNext=lastNext;from=last;
@@ -1386,24 +1468,26 @@ struct LyricGroup {
             bool layoutFailure=false;
             auto prepare=[&](Layer& layer,const std::wstring& text,float size,bool label=false){
                 if(text.empty()){if(layer.id)layer.clear(api);return true;}
-                Line item{0,text,label?text.size():0,label?line.rgb:0xffffff};
-                if(same&&layer.id&&layer.rasterSize&&layer.cached.size()==1&&layer.cached[0]==item&&
-                   layer.pixels==size)return true;
+                auto item=itemFor(text,label);
+                if(reusable(layer,item,size))return true;
                 return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type,
-                                    false,false,&layoutFailure,stats);
+                                    false,false,&layoutFailure,stats,source,waiting);
             };
-            if(!prepare(title,name,float(std::max(10,(px*84+50)/100)),true)||
+            if((titleReady&&!prepare(title,name,titleSize,true))||
                !prepare(current,body,float(px))||
-               !prepare(upcoming,line.next,Line::nextSize(float(px),a.nextScale)))return fail(layoutFailure);
+               (nextReady&&!prepare(upcoming,line.next,nextSize)))return fail(layoutFailure);
+            partial=!titleReady||!nextReady;
+            showTitle=titleReady&&title.id;
+            showNext=nextReady&&upcoming.id;
             previous=line;style=a;viewport=vw;screen=vh;
         }
         if(!busy||now<started||now-started>=duration)started=0;
         const float t=started?float(now-started)/duration:1.f;
         const float move=ease(t);
         int gap=std::max(2,px/7);
-        int header=title.id?title.height+gap:0;
-        int next=upcoming.id?upcoming.height+gap:0;
-        int width=std::max({title.id?title.width:0,current.width,upcoming.id?upcoming.width:0});
+        int header=showTitle?title.height+gap:0;
+        int next=showNext?upcoming.height+gap:0;
+        int width=std::max({showTitle?title.width:0,current.width,showNext?upcoming.width:0});
         int height=header+current.height+next;
         // The compact painter fits exceptionally tall, narrow columns.
         if(height>vh||width>vw)return fail(true);
@@ -1419,9 +1503,9 @@ struct LyricGroup {
         if(hud.draw_rect&&a.backdrop)
             hud.draw_rect(hud.ctx,box.x-3,box.y,box.w+6,box.h,.02f,.03f,.05f,a.backdrop*.01f,4);
         float alpha=a.opacity*.01f,dim=a.nextOpacity*.01f;
-        if(title.id&&!draw(api,title,place(title,0),alpha))return fail(false);
+        if(showTitle&&!draw(api,title,place(title,0),alpha))return fail(false);
         auto active=place(current,header);
-        auto below=place(upcoming,header+current.height+gap);
+        auto below=showNext?place(upcoming,header+current.height+gap):Box{};
         if(started){
             // Fade the outgoing line before it touches the stationary title.
             float out=ease(t/.53f);
@@ -1430,7 +1514,7 @@ struct LyricGroup {
             auto rising=blend(priorNext,active,move);
             if(!draw(api,current,rising,dim+(alpha-dim)*move))return fail(false);
         }else if(!draw(api,current,active,alpha))return fail(false);
-        if(upcoming.id){
+        if(showNext){
             float enter=ease((t-.38f)/.62f);
             auto pos=below;
             pos.y+=std::min(px*.32f*(1-enter),std::max(0.f,vh-pos.y-pos.h));
