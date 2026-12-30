@@ -103,13 +103,20 @@ public:
         std::lock_guard guard(lock);
         ++fontRevision;
         hudSmoothMotion=smoothMotion;
-        panel.submit(caption::PreviewCommand{panel.nextGeneration(),caption::EditPreview{anchors,-1}});
+        hudSupersample=supersample;
+        submitEditPreview(-1);
         hudIdle=false;
     }
-    void preview(int selected){
+    void preview(int selected,std::optional<int> sampling={}){
         std::lock_guard guard(lock);
         hudSmoothMotion=smoothMotion;
-        panel.submit(caption::PreviewCommand{panel.nextGeneration(),caption::EditPreview{anchors,selected}});
+        const int samples=caption::normalizeSupersample(sampling.value_or(supersample));
+        if(hudSupersample!=samples){
+            hudSupersample=samples;
+            ++fontRevision;
+            hudIdle=false;
+        }
+        submitEditPreview(selected);
         if(auto focus=panel.selected();focus>=0){
             hudIdle=false;
             laneRetryAt[focus]=0;
@@ -227,7 +234,7 @@ public:
         if(overhead!=pendingOverhead){
             replaceOverhead(std::move(overhead));
         }
-        panel.submit(caption::PreviewCommand{panel.nextGeneration(),caption::EditPreview{anchors,panel.selected()}});
+        submitEditPreview(panel.selected());
         hudIdle=false;
 #ifdef LC_TEST
         if(!connected()){
@@ -342,6 +349,12 @@ private:
     std::unordered_map<uint64_t,uint64_t> pendingStarts;
     std::array<unsigned,4> motionRevision{},renderedMotionRevision{};
     bool hudSmoothMotion=true;
+    int hudSupersample=4;
+    void submitEditPreview(int selected){
+        caption::EditPreview edit{anchors,selected};
+        edit.setSupersample(hudSupersample);
+        panel.submit(caption::PreviewCommand{panel.nextGeneration(),std::move(edit)});
+    }
     // Shared with the HUD under lock. Script-side presenting() reads its own writes.
     std::vector<caption::OverheadRow> pendingOverhead;
     mutable std::mutex lock;
@@ -736,8 +749,10 @@ private:
             auto headStyle=style[1];
             if(!headStyle.custom){
                 auto fallback=headStyle.type.fallback;
+                const int samples=headStyle.type.supersample;
                 headStyle.type={};
                 headStyle.type.fallback=fallback;
+                headStyle.type.supersample=samples;
                 headStyle.widthBP=0;
                 headStyle.opacity=100;
             }

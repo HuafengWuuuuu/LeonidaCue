@@ -585,6 +585,7 @@ struct LayoutEditor {
     bool active{},suspended{};
     struct Options {
         bool showNotes{true},smoothMotion{true};
+        int supersample{4};
         bool operator==(const Options&)const=default;
     } options;
     U message{};
@@ -598,7 +599,7 @@ struct LayoutEditor {
     std::vector<Step> undo,redo;
     bool changed{};
     bool dirty(const CaptionDisplay& display)const{
-        return original!=display.anchors||options!=Options{display.showNotes,display.smoothMotion};
+        return original!=display.anchors||options!=Options{display.showNotes,display.smoothMotion,display.supersample};
     }
     void remember(U kind,const caption::Anchor& from,const caption::Anchor& to,
                   std::optional<Options> previousOptions={}){

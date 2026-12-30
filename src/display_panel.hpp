@@ -9,6 +9,10 @@ namespace caption {
 struct EditPreview {
     Layout style=defaults;
     int selected=-1;
+
+    void setSupersample(int value){
+        for(auto& anchor:style)anchor.type.supersample=value;
+    }
 };
 
 template<class Value>

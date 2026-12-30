@@ -42,11 +42,15 @@ public:
 inline constexpr int weightStep(int value){
     return (std::clamp(value,400,800)+50)/100*100;
 }
+inline constexpr int normalizeSupersample(int value){
+    return value==1||value==2||value==4?value:4;
+}
 struct Typeface {
     int slot{},weight=600,ink{};
     float outline=2.0f;
     std::array<wchar_t,LF_FACESIZE> family{};
     std::array<wchar_t,LF_FACESIZE> fallback{};
+    int supersample=4;
     bool operator==(const Typeface&)const=default;
 };
 inline constexpr std::array<uint32_t,8> palette{
@@ -370,7 +374,6 @@ struct Line {
     bool operator==(const Line&)const=default;
 };
 struct Bitmap {
-    static int samples(float px){return px<=48?4:2;}
     static int breakAt(const wchar_t* text,int fit,int length){
         // GDI returns a count of UTF-16 code units. Never wrap inside a pair,
         // even when a closing mark moves the boundary back by one character.
@@ -430,14 +433,15 @@ struct Bitmap {
             entry={};
         }
         if(dc)DeleteDC(dc);
-        dc=nullptr;owner=0;nextFont=0;family={};fallback={};tooWide=false;
+        dc=nullptr;owner=0;nextFont=0;family={};fallback={};supersample=4;tooWide=false;
     }
 private:
     friend struct BitmapTest;
     HDC dc{};
     DWORD owner{};
-    // A change in either candidate clears the height-indexed font cache.
+    // A change in either candidate or the requested sampling clears the font cache.
     std::array<wchar_t,LF_FACESIZE> family{},fallback{};
+    int supersample=4;
     struct FontEntry {int height{};HFONT font{};};
     std::array<FontEntry,maxFonts> fonts{};
     size_t nextFont{};
@@ -486,55 +490,59 @@ public:
     bool render(const std::wstring& text,float px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,
                 size_t prefix=0,uint32_t rgb=0xffffff,const Typeface& type={},HudStats* stats=nullptr){
         tooWide=false;
-        if(limit<=0)return false;
+        if(limit<=0||text.empty())return false;
         const DWORD thread=GetCurrentThreadId();
-        if(dc&&(owner!=thread||family!=type.family||fallback!=type.fallback))clear();
+        const int requested=normalizeSupersample(type.supersample);
+        if(dc&&(owner!=thread||family!=type.family||fallback!=type.fallback||supersample!=requested))clear();
         if(!dc){
             dc=CreateCompatibleDC(nullptr);
             if(!dc)return false;
-            owner=thread;family=type.family;fallback=type.fallback;
+            owner=thread;family=type.family;fallback=type.fallback;supersample=requested;
         }
-        const int ss=samples(px);
         const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
         const int pad=padding(radius);
-        auto font=findFont(int(ss*px));
-        if(!font)return false;
-        Selection selectedFont(dc,font);
-        if(!selectedFont.old)return false;
         HudStageTimer stage{stats?&stats->layoutUs:nullptr};
-        // Measure once, then draw both runs on exactly the same baseline.
-        // Wrap the whole sentence before splitting out the speaker's name.
-        TEXTMETRICW metrics{};
-        if(text.empty()||!GetTextMetricsW(dc,&metrics))return false;
         struct Run { size_t at;int count,width; };
         std::vector<Run> runs;
-        int longest=0;
-        for(size_t at=0;at<text.size();){
-            size_t stop=std::min(text.size(),text.find(L'\n',at));
-            int count=0;SIZE extent{};
-            if(stop>at){
-                if(!GetTextExtentExPointW(dc,text.data()+at,int(stop-at),ss*limit,&count,nullptr,&extent))return false;
-                count=breakAt(text.data()+at,count,int(stop-at));
-                if(!GetTextExtentPoint32W(dc,text.data()+at,count,&extent))return false;
+        int ss=requested,lineHeight{};
+        std::optional<Selection> selectedFont;
+        for(;;ss/=2){
+            auto font=findFont(std::max(1,int(ss*px)));
+            if(!font)return false;
+            selectedFont.emplace(dc,font);
+            if(!selectedFont->old)return false;
+            // Measure with the actual font for each tier. Wrap the whole
+            // sentence before splitting out the speaker's name.
+            TEXTMETRICW metrics{};
+            if(!GetTextMetricsW(dc,&metrics))return false;
+            int longest=0;
+            runs.clear();
+            for(size_t at=0;at<text.size();){
+                size_t stop=std::min(text.size(),text.find(L'\n',at));
+                int count=0;SIZE extent{};
+                if(stop>at){
+                    if(!GetTextExtentExPointW(dc,text.data()+at,int(stop-at),ss*limit,&count,nullptr,&extent))return false;
+                    count=breakAt(text.data()+at,count,int(stop-at));
+                    if(!GetTextExtentPoint32W(dc,text.data()+at,count,&extent))return false;
+                }
+                longest=std::max(longest,int(extent.cx));
+                runs.push_back({at,count,int(extent.cx)});
+                at+=count;
+                while(at<stop&&text[at]==L' ')++at;
+                if(at==stop)++at;
             }
-            longest=std::max(longest,int(extent.cx));
-            runs.push_back({at,count,int(extent.cx)});
-            at+=count;
-            while(at<stop&&text[at]==L' ')++at;
-            if(at==stop)++at;
+            w=std::max((longest+ss-1)/ss+2*pad,8);
+            lineHeight=(metrics.tmHeight+ss-1)/ss;
+            h=int(runs.size())*lineHeight+2*pad;
+            tooWide=longest>ss*limit;
+            if(size_t(ss)*w*h<=maxDibBytes/sizeof(uint32_t)/ss)break;
+            if(ss==1)return false;
+            selectedFont.reset();
         }
-        // Use denser grayscale coverage for typical 720p to 1440p text.
-        // Only the final 1:1 canvas is uploaded, never the oversized DIB.
-        w=std::max((longest+ss-1)/ss+2*pad,8);
-        int lineHeight=(metrics.tmHeight+ss-1)/ss;
-        h=int(runs.size())*lineHeight+2*pad;
-        tooWide=longest>ss*limit;
         if(h>1024||tooWide)return false;
         if(stats)stage.next(&stats->gdiUs);
         const int dibW=ss*w,dibH=ss*h;
-        Dib extra;
-        const bool oversized=size_t(dibW)*dibH*sizeof(uint32_t)>maxDibBytes;
-        auto& surface=oversized?extra:dib;
+        auto& surface=dib;
         if(!surface.ensure(dc,dibW,dibH))return false;
         Selection selectedImage(dc,surface.image);
         if(!selectedImage.old)return false;
@@ -564,36 +572,50 @@ public:
         // tag for the speaker. Reduce to a half-pixel grid before weighting.
         auto src=static_cast<const uint32_t*>(surface.bits);
         const int srcPitch=surface.stride;
-        const int pitch=2*w;
-        std::vector<uint16_t> grid(size_t(pitch)*2*h);
-        for(int y=0;y<2*h;++y)for(int x=0;x<pitch;++x){
-            unsigned sum;
-            if(ss==4){
-                auto p=src+size_t(srcPitch)*2*y+2*x;
-                sum=((p[0]&0xff00ff)+(p[1]&0xff00ff)+(p[srcPitch]&0xff00ff)+(p[srcPitch+1]&0xff00ff));
-            }else sum=(src[size_t(srcPitch)*y+x]&0xff00ff)*4;
-            grid[y*pitch+x]=uint16_t(((sum>>16)+2)/4+((sum&0xffff)?256:0));
-        }
-        // Expand Regular by up to half a pixel. Fractional coverage keeps
-        // weight steps distinct even for single-weight private font files.
         const int step=(weightStep(type.weight)-400)/100;
         const int stride=w+2*pad;
         std::vector<uint8_t> mask(size_t(stride)*(h+2*pad));
         rgba.assign(size_t(w)*h*4,0);
-        for(int y=1;y<h-1;++y)for(int x=1;x<w-1;++x){
-            const auto samples=grid.data()+2*y*pitch+2*x;
-            unsigned sum=0,bodyInk=0;
-            for(int offset:{0,1,pitch,pitch+1}){
-                auto p=samples+offset;
-                int strongest=*p;
-                if(step)for(int d:{-1,1,-pitch,pitch})
-                    if((p[d]&255)>(strongest&255))strongest=p[d];
-                int ink=(*p&255)*(4-step)+(strongest&255)*step;
-                sum+=ink;
-                if((*p?*p:strongest)&256)bodyInk+=ink;
+        if(ss==1){
+            // Work directly in output pixels. Weight expansion uses at most
+            // half of the neighboring pixel's additional coverage.
+            for(int y=1;y<h-1;++y)for(int x=1;x<w-1;++x){
+                const auto p=src+size_t(srcPitch)*y+x;
+                const auto base=*p&0xff00ff;
+                auto strongest=base;
+                if(step)for(int d:{-1,1,-srcPitch,srcPitch})
+                    if((p[d]&0xff0000)>(strongest&0xff0000))strongest=p[d]&0xff00ff;
+                const auto ink=(base>>16)*(8-step)+(strongest>>16)*step;
+                mask[(y+pad)*stride+x+pad]=uint8_t((ink+4)/8);
+                rgba[4*(y*w+x)]=uint8_t(prefix&&ink&&!((base?base:strongest)&255));
             }
-            mask[(y+pad)*stride+x+pad]=uint8_t((sum+8)/16);
-            rgba[4*(y*w+x)]=uint8_t(prefix&&bodyInk*2<sum);
+        }else{
+            const int pitch=2*w;
+            std::vector<uint16_t> grid(size_t(pitch)*2*h);
+            for(int y=0;y<2*h;++y)for(int x=0;x<pitch;++x){
+                unsigned sum;
+                if(ss==4){
+                    auto p=src+size_t(srcPitch)*2*y+2*x;
+                    sum=((p[0]&0xff00ff)+(p[1]&0xff00ff)+(p[srcPitch]&0xff00ff)+(p[srcPitch+1]&0xff00ff));
+                }else sum=(src[size_t(srcPitch)*y+x]&0xff00ff)*4;
+                grid[y*pitch+x]=uint16_t(((sum>>16)+2)/4+((sum&0xffff)?256:0));
+            }
+            // Expand Regular by up to half a pixel in the half-pixel grid.
+            for(int y=1;y<h-1;++y)for(int x=1;x<w-1;++x){
+                const auto samples=grid.data()+2*y*pitch+2*x;
+                unsigned sum=0,bodyInk=0;
+                for(int offset:{0,1,pitch,pitch+1}){
+                    auto p=samples+offset;
+                    int strongest=*p;
+                    if(step)for(int d:{-1,1,-pitch,pitch})
+                        if((p[d]&255)>(strongest&255))strongest=p[d];
+                    int ink=(*p&255)*(4-step)+(strongest&255)*step;
+                    sum+=ink;
+                    if((*p?*p:strongest)&256)bodyInk+=ink;
+                }
+                mask[(y+pad)*stride+x+pad]=uint8_t((sum+8)/16);
+                rgba[4*(y*w+x)]=uint8_t(prefix&&bodyInk*2<sum);
+            }
         }
         if(stats)stage.next(&stats->outlineUs);
         const auto body=palette.at(type.ink);
@@ -832,6 +854,7 @@ struct Layer : Texture {
     void invalidateFont(){
         bitmap.reset();
         rasters.clear();
+        for(auto& part:parts)part.raster.reset();
         rasterSize=0;
     }
     void clearTexture(const CanvasApi& api){
@@ -1219,7 +1242,8 @@ struct LyricGroup {
             auto prepare=[&](Layer& layer,const std::wstring& text,float size,bool label=false){
                 if(text.empty()){if(layer.id)layer.clear(api);return true;}
                 Line item{0,text,label?text.size():0,label?line.rgb:0xffffff};
-                if(same&&layer.id&&layer.cached.size()==1&&layer.cached[0]==item&&layer.pixels==size)return true;
+                if(same&&layer.id&&layer.rasterSize&&layer.cached.size()==1&&layer.cached[0]==item&&
+                   layer.pixels==size)return true;
                 return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type,
                                     false,false,&layoutFailure,stats);
             };
