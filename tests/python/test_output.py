@@ -104,6 +104,7 @@ class NotificationTest(unittest.TestCase):
                 ui = {on_hud = function() end},
                 gameui = {
                     hud = function(_, _, body)
+                        assert(not body:find("[%z\1-\31\127]"))
                         table.insert(calls, body)
                         next_id = next_id + 1
                         return next_id
@@ -115,7 +116,7 @@ class NotificationTest(unittest.TestCase):
         vm.execute((lc.PROJECT / "runtime/diagnostic.luau").read_text(encoding="utf-8-sig"))
         vm.execute(r'''
             local police = { token = 1, remainingMs = 1000, text = "警频\nDispatch" }
-            local radio = { token = 2, remainingMs = 1000, text = "~HC_0xff~天气~s~~n~Weather" }
+            local radio = { token = 2, remainingMs = 1000, text = "~HC_0xff~天气~s~~n~Weather\r\nReport\t\0\127" }
             update({items = {police, radio}})
             police.remainingMs = 900
             update({items = {police, radio}})
@@ -125,7 +126,7 @@ class NotificationTest(unittest.TestCase):
             update({items = {}})
         ''')
         self.assertEqual(list(vm.globals().calls.values()), [
-            "警频\nDispatch", "天气\nWeather", 2, "天气\nWeather report", 1, 3,
+            "警频~n~Dispatch", "天气~n~Weather~n~Report   ", 2, "天气~n~Weather report", 1, 3,
         ])
 
 

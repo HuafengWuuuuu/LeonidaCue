@@ -40,6 +40,52 @@ private:
     uint64_t previewSent{};
     bool paused_{};
 
+    static std::string plainNotification(std::string_view text){
+        std::string body;
+        body.reserve(text.size());
+        while(!text.empty()){
+            if(text.starts_with("~HC_0x")){
+                constexpr size_t prefix=6;
+                const auto end=text.find_first_not_of("0123456789abcdefABCDEF",prefix);
+                if(end!=std::string_view::npos&&end>prefix&&text[end]=='~'){
+                    text.remove_prefix(end+1);
+                    continue;
+                }
+            }
+            if(text.starts_with("~s~")){
+                text.remove_prefix(3);
+                continue;
+            }
+            if(text.starts_with("\r\n"))text.remove_prefix(1);
+            const auto ch=static_cast<unsigned char>(text.front());
+            if(ch=='\n')body+="~n~";
+            else body+=ch<0x20||ch==0x7f?' ':text.front();
+            text.remove_prefix(1);
+        }
+        return body;
+    }
+
+    static void formatNotification(Choice& line,bool bilingual){
+        constexpr size_t limit=255;
+        constexpr std::string_view separator="~n~";
+        auto body=plainNotification(line.text);
+        if(body.size()>limit){
+            auto end=limit;
+            // Never cut a UTF-8 code point or a game newline marker in half.
+            while((static_cast<unsigned char>(body[end])&0xc0)==0x80)--end;
+            const auto marker=body.rfind(separator,end-1);
+            if(marker!=std::string::npos&&marker+separator.size()>end)end=marker;
+            body.resize(end);
+        }else if(bilingual&&!line.original.empty()&&line.original!=line.plain){
+            auto original=plainNotification(line.original);
+            if(!original.empty()&&body.size()+separator.size()+original.size()<=limit){
+                body+=separator;
+                body+=original;
+            }
+        }
+        line.text=std::move(body);
+    }
+
     bool holding(uint64_t token)const{
         return std::any_of(heldPed.begin(),heldPed.end(),[&](auto& p){return p.line.token==token;});
     }
@@ -87,10 +133,9 @@ public:
             "Coming up next: the weather forecast.","Heading south along the coast."
         };
         sample.text=examples[kind];
-        if(anchor.bilingual){
-            sample.text+=notification?"\n":"~n~";
-            sample.text+=originals[kind];
-        }
+        if(anchor.bilingual)sample.original=originals[kind];
+        if(notification)formatNotification(sample,anchor.bilingual);
+        else if(anchor.bilingual)sample.text+="~n~"+sample.original;
         if(!notification)return native_.preview(sample.text.c_str(),3000,dialogue::Events(trace));
         if(!host_||!host_->emit_event)return false;
         sample.token=++previewToken;
@@ -320,12 +365,11 @@ public:
                 p->waiting=true;continue;
             }
             const auto& anchor=display.anchors[line.kind];
-            if(!anchor.custom&&anchor.bilingual&&!line.original.empty()&&line.original!=line.plain){
-                if(notification)line.text+="\n"+line.original;
-                else if(line.original.size()+3<=nativeTextLimit-combined){
-                    line.text+="~n~"+line.original;
-                    combined+=3+line.original.size();
-                }
+            if(notification)formatNotification(line,anchor.bilingual);
+            else if(!anchor.custom&&anchor.bilingual&&!line.original.empty()&&line.original!=line.plain&&
+                    line.original.size()+3<=nativeTextLimit-combined){
+                line.text+="~n~"+line.original;
+                combined+=3+line.original.size();
             }
             bytes=combined;
             nextLines.push_back(std::move(line));
