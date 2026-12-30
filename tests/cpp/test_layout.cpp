@@ -2846,6 +2846,67 @@ int main(){
         assert(d.setPanel(r.panelModel("ready")));drawFrame();return d.geometry(r.mouse.pos);
     };
     {
+        menu::Surface surface;
+        std::vector<uint8_t> pixels;
+        menu::Model model;
+        model.page=menu::Page::Editor;
+        model.testing=model.editing=model.dirty=model.canReset=model.canUndo=model.canRedo=true;
+        for(int mode:{0,1,2})for(int category=0;category<4;++category)
+          for(int language:{caption::Chinese,caption::Original,caption::Dual})
+            for(int requested=0;requested<(mode==2?3:1);++requested){
+                model.selected=category;model.style.mode(mode);model.style.language=language;
+                model.styleTarget=menu::availableStyle(static_cast<menu::StyleTarget>(requested),
+                                                       category,language,model.showTitle);
+                assert(surface.raster(model,pixels));
+                const auto& hits=surface.controls;
+                const auto expect=[&](menu::Action action,int index,float x,float y,float w,float h){
+                    const auto hit=std::find_if(hits.begin(),hits.end(),[&](const auto& hit){
+                        return hit.action==action&&hit.index==index;
+                    });
+                    assert(hit!=hits.end());
+                    const auto b=hit->area;
+                    assert(b.x==x&&b.y==y&&b.w==w&&b.h==h);
+                };
+                for(int i=0;i<3;++i)
+                    expect(Bilingual,i,mode==2?364+i*88.f:232+i*90.f,mode==2?126.f:198.f,84,28);
+                if(mode==2){
+                    expect(Align,0,178,126,34,28);expect(Align,1,216,126,34,28);
+                    expect(Align,2,254,126,34,28);expect(CenterX,0,294,126,50,28);
+                    expect(AutoWidth,0,142,162,64,28);expect(WidthSlider,0,216,174,162,20);
+                    expect(FaceStep,-1,396,162,26,28);expect(FaceStep,1,536,162,26,28);
+                    expect(ApplyType,0,566,162,58,28);
+                    if(language!=caption::Original)expect(SelectStyle,0,142,204,108,26);
+                    if(language!=caption::Chinese)expect(SelectStyle,1,256,204,108,26);
+                    if(category==3)expect(SelectStyle,2,370,204,108,26);
+                    expect(ResetStyle,0,536,204,88,26);
+                    expect(Scale,0,146,256,224,20);expect(Weight,0,396,256,224,20);
+                    expect(Opacity,0,146,296,224,20);expect(Outline,0,396,296,224,20);
+                    expect(Backdrop,0,146,336,224,20);
+                    for(int i=0;i<int(caption::palette.size());++i)expect(InkColor,i,221+i*51.f,366,38,26);
+                }else{
+                    expect(NativePreview,0,142,240,156,28);
+                    if(category==3){
+                        expect(SongTitle,0,232,284,72,28);expect(SongTitle,1,310,284,92,28);
+                        expect(SongTitle,2,408,284,92,28);
+                        expect(MusicNotes,0,232,326,72,28);expect(MusicNotes,1,310,326,76,28);
+                        expect(MusicNotes,2,392,326,76,28);expect(MusicNotes,3,474,326,88,28);
+                    }
+                }
+                for(size_t i=0;i<hits.size();++i){
+                    const auto b=hits[i].area;
+                    assert(b.w>0&&b.h>0&&b.x>=0&&b.y>=0&&b.x+b.w<=640&&b.y+b.h<=458);
+                    for(size_t j=0;j<i;++j){
+                        const auto o=hits[j].area;
+                        assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
+                        const float x=std::max(b.x,o.x),y=std::max(b.y,o.y);
+                        assert(!(hits[i].contains(x,y)&&hits[j].contains(x,y)));
+                    }
+                }
+            }
+        surface.clear({});
+        std::cout<<"PASS layered appearance hit geometry across custom styles, languages and native modes\n";
+    }
+    {
         auto f=refresh();
         auto move=std::find_if(f.controls.begin(),f.controls.end(),[](auto& h){return h.action==Move;});
         assert(move!=f.controls.end());
@@ -3357,7 +3418,7 @@ int main(){
         auto original=d.anchors;
         press(Layout);press(Select,3);press(Mode,2);
         press(Opacity,0,.35f);press(Backdrop,0,.8f);
-        press(Bilingual);press(Content);press(Rolling);
+        press(Bilingual,caption::Original);press(Content);press(Rolling);
         press(NextScale,0,.25f);press(NextOpacity,0,.55f);
         auto style=d.anchors[3];
         assert(style.opacity==35&&style.backdrop==80&&style.nextScale==75&&style.nextOpacity==55);
@@ -3515,6 +3576,84 @@ int main(){
         std::cout<<"PASS music notes and title cycles, mixed history, reset, cancel, failed save retry and persistence\n";
     }
     {
+        using Target=menu::StyleTarget;
+        const auto original=d.anchors;
+        auto target=[&]{return r.panelModel("ready").styleTarget;};
+        auto tabAvailable=[&](Target t){
+            const auto frame=refresh();
+            return std::any_of(frame.controls.begin(),frame.controls.end(),[&](const auto& hit){
+                return hit.action==SelectStyle&&hit.index==int(t);
+            });
+        };
+        press(Select,3);press(Layout);press(Mode,2);press(Bilingual,caption::Dual);
+        const auto chinese=r.panelModel("ready");
+        const auto steps=r.layout.undo.size();
+        press(SelectStyle,int(Target::Original));
+        assert(target()==Target::Original&&!chinese.sameVisual(r.panelModel("ready"))&&r.layout.undo.size()==steps);
+        press(Bilingual,caption::Chinese);
+        assert(target()==Target::Chinese&&!tabAvailable(Target::Original));
+        press(Bilingual,caption::Original);
+        assert(target()==Target::Original&&!tabAvailable(Target::Chinese));
+        press(Bilingual,caption::Dual);press(SelectStyle,int(Target::Title));
+        press(Content);press(SongTitle,3);press(Layout);
+        assert(target()==Target::Chinese&&!tabAvailable(Target::Title));
+        press(Undo);assert(tabAvailable(Target::Title));
+        press(SelectStyle,int(Target::Title));press(Select,2);
+        assert(r.layout.styleTarget==Target::Chinese);
+        press(Select,3);press(Save);
+
+        auto dragMetric=[&](menu::Action action){
+            const auto f=refresh();
+            const auto hit=std::find_if(f.controls.begin(),f.controls.end(),
+                [&](const auto& hit){return hit.action==action;});
+            assert(hit!=f.controls.end());
+            const auto b=hit->area;
+            r.pointer(f,b.x+.2f*b.w,b.y+b.h/2,true);
+            r.pointer(f,b.x+.8f*b.w,b.y+b.h/2,true);
+            r.pointer(f,b.x+.8f*b.w,b.y+b.h/2,false);
+        };
+        for(auto t:{Target::Chinese,Target::Original,Target::Title}){
+            press(Layout);press(SelectStyle,int(t));assert(!r.layout.dirty(d));
+            const auto before=d.anchors;
+            const auto oldPreview=refresh().captions[3];
+            dragMetric(Scale);
+            const auto newPreview=refresh().captions[3];
+            assert(oldPreview.h>0&&newPreview.h>0&&oldPreview.h!=newPreview.h);
+            dragMetric(Weight);dragMetric(Opacity);dragMetric(Outline);press(InkColor,2+int(t));
+            auto expected=before;
+            const Anchor::SubStyle edited{170,80,700,2+int(t),4.8f};
+            auto& a=expected[3];
+            switch(t){
+                case Target::Chinese:
+                    a.scale=edited.scale;a.opacity=edited.opacity;a.type.weight=edited.weight;
+                    a.type.ink=edited.ink;a.type.outline=edited.outline;
+                    break;
+                case Target::Original:a.originalStyle=edited;break;
+                case Target::Title:a.titleStyle=edited;break;
+            }
+            assert(d.anchors==expected&&r.layout.dirty(d));
+            for(int i=0;i<5;++i)press(Undo);
+            assert(d.anchors==before&&!r.layout.dirty(d));
+            for(int i=0;i<5;++i)press(Redo);
+            assert(d.anchors==expected);
+            press(ResetStyle);assert(d.anchors==before);
+            press(Undo);assert(d.anchors==expected);
+            press(Redo);assert(d.anchors==before);
+            press(Undo);assert(d.anchors==expected);
+            press(Save);
+        }
+        const auto draft=d.anchors;
+        const auto config=dir/L"Display.ini";
+        CaptionDisplay loaded;loaded.configure(config);
+        assert(loaded.anchors==draft);
+        press(Layout);press(SelectStyle,int(Target::Title));press(ResetStyle);
+        assert(d.anchors[3].titleStyle==defaults[3].titleStyle&&r.layout.dirty(d));
+        press(Cancel);assert(d.anchors==draft);
+        loaded.configure(config);assert(loaded.anchors==draft);
+        d.anchors=original;d.preview(-1);assert(d.save());
+        std::cout<<"PASS style tabs, automatic fallback, isolated drag and color edits, live preview, reset and history\n";
+    }
+    {
         auto config=dir/L"Display.ini";
         auto stored=[&]{return GetPrivateProfileIntW(L"Display",L"SmoothMotion",2,config.c_str());};
         CaptionDisplay loaded;
@@ -3632,10 +3771,10 @@ int main(){
                 [](const auto& hit){return hit.action==Bilingual;});
             assert(preview!=frame.controls.end()&&bilingual!=frame.controls.end());
             const auto b=bilingual->area,p=preview->area;
-            assert(b.y==p.y&&b.x>p.x+p.w&&frame.hit(b.x+b.w/2,b.y+b.h/2,1).action==Bilingual);
+            assert(b.y+b.h<p.y&&frame.hit(b.x+b.w/2,b.y+b.h/2,1).action==Bilingual);
             const int before=d.anchors[1].language;
-            const int next=(before+1)%3;
-            press(Bilingual);assert(d.anchors[1].language==next&&r.layout.dirty(d));
+            const int next=mode==0?caption::Dual:caption::Original;
+            press(Bilingual,next);assert(d.anchors[1].language==next&&r.layout.dirty(d));
             press(Undo);assert(d.anchors[1].language==before);
             press(Redo);assert(d.anchors[1].language==next);
             press(Reset);assert(d.anchors[1].language==caption::Chinese);
@@ -3645,6 +3784,29 @@ int main(){
             assert(!loaded.anchors[1].custom&&loaded.anchors[1].notification==(mode==1)&&
                    loaded.anchors[1].language==next);
         }
+        press(Select,3);press(Layout);
+        for(int mode:{0,1}){
+            press(Mode,mode);
+            press(Bilingual,caption::Dual);
+            press(Bilingual,caption::Original);
+            press(Bilingual,caption::Chinese);
+            assert(d.anchors[3].language==caption::Chinese);
+            for(int t:{2,0,1,2}){
+                press(SongTitle,t);
+                assert(r.panelModel("ready").showTitle==t);
+            }
+            for(int n:{3,0,2,1,3}){
+                press(MusicNotes,n);
+                assert(r.panelModel("ready").showNotes==n);
+            }
+            press(Undo);assert(r.panelModel("ready").showNotes==1);
+            press(Redo);assert(r.panelModel("ready").showNotes==3);
+            assert(d.showTitle==1&&d.showNotes==1&&r.layout.dirty(d));
+        }
+        press(Cancel);assert(d.showTitle==1&&d.showNotes==1&&d.anchors[3]==original[3]);
+        press(Layout);press(Mode,1);press(SongTitle,2);press(MusicNotes,3);press(Save);
+        loaded.configure(config);assert(loaded.showTitle==2&&loaded.showNotes==3);
+        d.showTitle=1;d.showNotes=1;
         d.anchors=original;d.preview(-1);assert(d.save());
         std::cout<<"PASS native language controls, undo, redo, reset and persistence\n";
     }

@@ -510,7 +510,10 @@ struct Runtime {
  void updatePreview(){
   if(!live.ui)return;
   auto& d=live.ui->display;
-  d.preview(panel&&panelPage()==menu::Page::Editor&&d.anchors[live.selected].custom?int(live.selected):-1,
+  const auto& a=d.anchors[live.selected];
+  if(layout.active)
+   layout.styleTarget=menu::availableStyle(layout.styleTarget,live.selected,a.language,layout.options.showTitle);
+  d.preview(panel&&panelPage()==menu::Page::Editor&&a.custom?int(live.selected):-1,
             layout.active?std::optional{layout.options.supersample}:std::nullopt);
  }
  void beginEdit(){
@@ -594,7 +597,9 @@ struct Runtime {
   const auto page=panelPage();
   if(!panel||!f.vw||!f.vh||f.page!=page||f.selection!=int(live.selected))return;
   if(edge){
-   if(f.modeIndex!=menu::mode(d.anchors[live.selected]))return;
+   const auto& current=d.anchors[live.selected];
+   if(f.modeIndex!=menu::mode(current)||
+      (page==menu::Page::Editor&&current.custom&&f.styleTarget!=layout.styleTarget))return;
    mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
    auto i=mouse.drag.index;
    auto action=mouse.drag.action;
@@ -607,6 +612,12 @@ struct Runtime {
     case Select:toolsOpen=false;generalOpen=false;break;
     case Content:appearanceOpen=false;break;
     case Layout:appearanceOpen=true;beginEdit();break;
+    case SelectStyle:{
+     const auto target=static_cast<menu::StyleTarget>(i);
+     if(menu::styleAvailable(target,live.selected,a.language,layout.options.showTitle))
+      layout.styleTarget=target;
+     break;
+    }
     case Save:finishEdit();return;
     case Cancel:finishEdit(true);return;
     case Undo:case Redo:
@@ -630,7 +641,7 @@ struct Runtime {
     case Marker:if(testMode&&probe)probe->marker=i+1;break;
     case Mode:case Align:case Bilingual:case Rolling:case Overhead:
     case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
-    case FaceStep:case InkColor:case ApplyType:case Reset:{
+    case FaceStep:case InkColor:case ApplyType:case Reset:case ResetStyle:{
      if(action==Reset&&page==menu::Page::Levels){
       setLimit(0,false,true);
       break;
@@ -656,12 +667,15 @@ struct Runtime {
      switch(action){
       case Mode:a.mode(i);break;
       case Align:a.align=i;break;
-      case Bilingual:a.language=(a.language+1)%3;break;
+      case Bilingual:a.language=i;break;
       case Rolling:a.rolling=!a.rolling;break;
       case Overhead:a.overhead=i;break;
-      case MusicNotes:layout.options.showNotes=(layout.options.showNotes+1)%4;break;
+      case MusicNotes:
+       layout.options.showNotes=page==menu::Page::Editor?i:(layout.options.showNotes+1)%4;
+       break;
       case SongTitle:
-       layout.options.showTitle=a.custom?!layout.options.showTitle:(layout.options.showTitle+1)%3;
+       layout.options.showTitle=page==menu::Page::Editor?i:
+                                a.custom?!layout.options.showTitle:(layout.options.showTitle+1)%3;
        break;
       case SmoothMotion:layout.options.smoothMotion=!layout.options.smoothMotion;break;
       case Supersample:layout.options.supersample=caption::normalizeSupersample(i);break;
@@ -672,7 +686,15 @@ struct Runtime {
                                  menu::minWidthBP,menu::maxWidthBP);
        break;
       case FaceStep:d.fonts.cycle(a.type,i);break;
-      case InkColor:a.type.ink=i;break;
+      case InkColor:{
+       auto style=menu::subStyle(a,layout.styleTarget);
+       style.ink=i;
+       menu::setSubStyle(a,layout.styleTarget,style);
+       break;
+      }
+      case ResetStyle:
+       menu::setSubStyle(a,layout.styleTarget,menu::subStyle(caption::defaults[live.selected],layout.styleTarget));
+       break;
       case ApplyType:layout.applyType(d.anchors,live.selected);break;
       case Reset:
        a=resetAnchor();
@@ -734,9 +756,19 @@ struct Runtime {
      a.scale=std::clamp(int(std::round(mouse.original.scale*std::hypot(x-cx,y-cy)/dist)),50,200);
      break;
     }
-    case Scale:a.scale=50+int(std::round(fraction*150));break;
+    case Scale:case Opacity:case Weight:case Outline:{
+     auto style=menu::subStyle(a,layout.styleTarget);
+     switch(mouse.drag.action){
+      case Scale:style.scale=50+int(std::round(fraction*150));break;
+      case Opacity:style.opacity=int(std::round(fraction*100));break;
+      case Weight:style.weight=400+100*int(std::round(fraction*4));break;
+      case Outline:style.outline=std::round(fraction*60.f)/10.f;break;
+      default:break;
+     }
+     menu::setSubStyle(a,layout.styleTarget,style);
+     break;
+    }
     case Backdrop:a.backdrop=int(std::round(fraction*100));break;
-    case Opacity:a.opacity=int(std::round(fraction*100));break;
     case NextScale:a.nextScale=50+int(std::round(fraction*100));break;
     case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
     case OverheadDistance:
@@ -761,8 +793,6 @@ struct Runtime {
     case WidthSlider:
      a.widthBP=menu::minWidthBP+int(std::round(fraction*(menu::maxWidthBP-menu::minWidthBP)));
      break;
-    case Weight:a.type.weight=400+100*int(std::round(fraction*4));break;
-    case Outline:a.type.outline=std::round(fraction*60.f)/10.f;break;
     default:return;
    }
    if(a!=before){layout.remember(live.selected,mouse.original,a);updatePreview();notify=0;}
@@ -853,6 +883,7 @@ struct Runtime {
   m.hasOriginals=bootstrap.status==0&&live.catalog.hasOriginals();
   m.page=panelPage();
   if(m.page==menu::Page::Editor&&m.style.custom){
+   m.styleTarget=menu::availableStyle(layout.styleTarget,m.selected,m.style.language,m.showTitle);
    m.fontLabel=d.fonts.faces[m.style.type.slot].label;
    if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
   }

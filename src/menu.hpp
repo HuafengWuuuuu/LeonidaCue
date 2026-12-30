@@ -10,8 +10,38 @@ using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
     Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Text,Corner,Speaker,
     FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity,MusicNotes,
-    Overhead,OverheadDistance,OverheadScale,SmoothMotion,Content,General,WidthSlider,NativePreview,FilterCategory,Supersample};
+    Overhead,OverheadDistance,OverheadScale,SmoothMotion,Content,General,WidthSlider,NativePreview,FilterCategory,Supersample,
+    SelectStyle,ResetStyle};
 enum class Page {Hidden,Levels,Editor,General,Tools,Recording};
+enum class StyleTarget {Chinese=0,Original=1,Title=2};
+inline bool styleAvailable(StyleTarget target,int category,int language,int showTitle){
+    switch(target){
+        case StyleTarget::Chinese:return language!=caption::Original;
+        case StyleTarget::Original:return language!=caption::Chinese;
+        case StyleTarget::Title:return category==3&&showTitle!=0;
+    }
+    return false;
+}
+inline StyleTarget availableStyle(StyleTarget target,int category,int language,int showTitle){
+    if(styleAvailable(target,category,language,showTitle))return target;
+    return language==caption::Original?StyleTarget::Original:StyleTarget::Chinese;
+}
+inline caption::Anchor::SubStyle subStyle(const caption::Anchor& a,StyleTarget target){
+    if(target==StyleTarget::Original)return a.originalStyle;
+    if(target==StyleTarget::Title)return a.titleStyle;
+    return {a.scale,a.opacity,a.type.weight,a.type.ink,a.type.outline};
+}
+inline void setSubStyle(caption::Anchor& a,StyleTarget target,const caption::Anchor::SubStyle& style){
+    if(target==StyleTarget::Original)a.originalStyle=style;
+    else if(target==StyleTarget::Title)a.titleStyle=style;
+    else{
+        a.scale=style.scale;
+        a.opacity=style.opacity;
+        a.type.weight=style.weight;
+        a.type.ink=style.ink;
+        a.type.outline=style.outline;
+    }
+}
 inline int mode(const caption::Anchor& a){return a.custom?2:a.notification?1:0;}
 inline constexpr int minWidthBP=2000,maxWidthBP=9500;
 struct Model {
@@ -38,6 +68,7 @@ struct Model {
     }
     std::array<bool,3> labels{};
     caption::Anchor style;
+    StyleTarget styleTarget{};
     std::wstring note,diagnostics,fontLabel,hotkey;
     bool operator==(const Model&)const=default;
     // Only the panel texture and its controls are cached. The display draws
@@ -54,7 +85,8 @@ struct Model {
                        threshold[selected]==other.threshold[selected]&&labels==other.labels&&
                        showTitle==other.showTitle&&showNotes==other.showNotes;
             case Page::Editor:
-                return style==other.style&&fontLabel==other.fontLabel&&hasOriginals==other.hasOriginals;
+                return style==other.style&&styleTarget==other.styleTarget&&fontLabel==other.fontLabel&&
+                       hasOriginals==other.hasOriginals&&showTitle==other.showTitle&&showNotes==other.showNotes;
             case Page::General:
                 return filterCount()==other.filterCount()&&showSpeaker==other.showSpeaker&&
                        smoothMotion==other.smoothMotion&&supersample==other.supersample&&hotkey==other.hotkey;
@@ -69,6 +101,9 @@ struct Hit {
     Action action{};
     int index{};
     bool contains(float x,float y)const{
+        // The title bar tiles meet at their edges. Sliders still accept both endpoints.
+        if(action==Action::Move||action==Action::Close)
+            return x>=area.x&&y>=area.y&&x<area.x+area.w&&y<area.y+area.h;
         return x>=area.x&&y>=area.y&&x<=area.x+area.w&&y<=area.y+area.h;
     }
 };
@@ -80,6 +115,7 @@ struct Frame {
     std::array<Box,4> captions{};
     int selection{-1},modeIndex{};
     bool captionHandles{};
+    StyleTarget styleTarget{};
     Hit hit(float x,float y,int selected)const{
         if(Hit{panel}.contains(x,y)){
             for(auto& h:controls)if(h.contains(x,y))return h;
@@ -245,39 +281,62 @@ struct Painter {
         const auto& a=m.style;
         static constexpr const wchar_t* languages[]={L"仅中文",L"仅原文",L"双语"};
         if(!a.custom){
-            text(left,140,workWidth,30,L"当前使用游戏原生样式",white,18,0,true);
-            text(left,174,workWidth,30,L"字体和显示位置由游戏管理。",muted,15);
-            button(left,218,156,a.notification?L"发一条通知预览":L"发一条字幕预览",Action::NativePreview);
-            button(left+168,218,142,languages[a.language],Action::Bilingual,0,a.language!=caption::Chinese);
+            text(left,136,workWidth,30,L"当前使用游戏原生样式",white,18,0,true);
+            text(left,166,workWidth,30,L"字体和显示位置由游戏管理。",muted,15);
+            text(left,198,80,28,L"显示语言",muted,14);
+            for(int i=0;i<3;++i)button(232+i*90.f,198,84,languages[i],Action::Bilingual,i,a.language==i);
+            button(left,240,156,a.notification?L"发一条通知预览":L"发一条字幕预览",Action::NativePreview);
+            if(m.selected==3){
+                text(left,284,80,28,L"歌名位置",muted,14);
+                button(232,284,72,L"关闭",Action::SongTitle,0,m.showTitle==0);
+                button(310,284,92,L"挂中文行",Action::SongTitle,1,m.showTitle==1);
+                button(408,284,92,L"挂原文行",Action::SongTitle,2,m.showTitle==2);
+                text(left,326,80,28,L"歌词音符",muted,14);
+                button(232,326,72,L"关闭",Action::MusicNotes,0,m.showNotes==0);
+                button(310,326,76,L"仅中文",Action::MusicNotes,1,m.showNotes==1);
+                button(392,326,76,L"仅原文",Action::MusicNotes,2,m.showNotes==2);
+                button(474,326,88,L"两行都开",Action::MusicNotes,3,m.showNotes==3);
+            }
             return;
         }
-        text(left,127,48,28,L"对齐",muted,14);
+        text(left,126,36,28,L"对齐",muted,14);
         static constexpr const wchar_t* aligns[]={L"左",L"中",L"右"};
-        for(int i=0;i<3;++i)button(190+i*42.f,127,38,aligns[i],Action::Align,i,a.align==i);
-        button(324,127,94,L"水平居中",Action::CenterX);
-        button(482,127,142,languages[a.language],Action::Bilingual,0,a.language!=caption::Chinese);
-        button(left,169,104,L"自动宽度",Action::AutoWidth,0,!a.widthBP);
+        for(int i=0;i<3;++i)button(178+i*38.f,126,34,aligns[i],Action::Align,i,a.align==i);
+        button(294,126,50,L"居中",Action::CenterX);
+        for(int i=0;i<3;++i)button(364+i*88.f,126,84,languages[i],Action::Bilingual,i,a.language==i);
+        button(left,162,64,L"自动宽",Action::AutoWidth,0,!a.widthBP);
         const auto width=a.widthBP?std::format(L"{:g}%",a.widthBP/100.0):std::wstring(L"自动");
-        metric(258,157,366,L"字幕宽度（20%–95%）",width,
+        metric(212,156,170,L"宽度",width,
                (a.widthBP-minWidthBP)/float(maxWidthBP-minWidthBP),Action::WidthSlider);
-        divider(207);
-        metric(left,212,232,L"字号",std::format(L"{}%",a.scale),(a.scale-50)/150.f,Action::Scale);
-        metric(392,212,232,L"背景强度",std::format(L"{}%",a.backdrop),a.backdrop/100.f,Action::Backdrop);
-        metric(left,254,232,L"文字不透明度",std::format(L"{}%",a.opacity),a.opacity/100.f,Action::Opacity);
-        metric(392,254,232,L"字重",std::to_wstring(a.type.weight),(a.type.weight-400)/400.f,Action::Weight);
-        metric(left,296,232,L"描边",std::format(L"{:.1f}",a.type.outline),a.type.outline/6.f,Action::Outline);
-        text(392,297,44,30,L"字体",muted,14);
-        button(438,298,28,L"‹",Action::FaceStep,-1);
-        text(468,297,124,30,m.fontLabel,white,14,1);
-        button(596,298,28,L"›",Action::FaceStep,1);
-        button(510,333,114,L"套用到全部",Action::ApplyType);
-        text(left,364,72,28,L"正文颜色",muted,14);
+        button(396,162,26,L"‹",Action::FaceStep,-1);
+        text(424,162,110,28,m.fontLabel,white,14,1);
+        button(536,162,26,L"›",Action::FaceStep,1);
+        button(566,162,58,L"套用",Action::ApplyType);
+        divider(198);
+
+        static constexpr const wchar_t* styles[]={L"中文样式",L"原文样式",L"歌名样式"};
+        for(int i=0;i<3;++i){
+            const auto target=static_cast<StyleTarget>(i);
+            const bool enabled=styleAvailable(target,m.selected,a.language,m.showTitle);
+            if(target==StyleTarget::Title&&!enabled)continue;
+            button(left+i*114.f,204,108,styles[i],Action::SelectStyle,i,target==m.styleTarget,26,enabled);
+        }
+        button(536,204,88,L"重置子样式",Action::ResetStyle,0,false,26);
+        const auto style=subStyle(a,m.styleTarget);
+        metric(left,238,232,L"字号",std::format(L"{}%",style.scale),(style.scale-50)/150.f,Action::Scale);
+        metric(392,238,232,L"字重",std::to_wstring(style.weight),(style.weight-400)/400.f,Action::Weight);
+        metric(left,278,232,L"文字不透明度",std::format(L"{}%",style.opacity),style.opacity/100.f,Action::Opacity);
+        metric(392,278,232,L"描边",std::format(L"{:.1f}",style.outline),style.outline/6.f,Action::Outline);
+        metric(left,318,232,L"背景强度",std::format(L"{}%",a.backdrop),a.backdrop/100.f,Action::Backdrop);
+        text(392,326,232,24,L"中文 / 原文 / 歌名共享字体",muted,14);
+        static constexpr const wchar_t* colors[]={L"中文颜色",L"原文颜色",L"歌名颜色"};
+        text(left,366,72,26,colors[int(m.styleTarget)],muted,14);
         for(int i=0;i<int(caption::palette.size());++i){
             const float x=221+i*51.f;
-            if(i==a.type.ink)rect(x-2,362,42,30,white,4);
-            rect(x,364,38,26,0xff000000|caption::palette[i],3);
-            if(i==a.type.ink)text(x,364,38,26,L"✓",ink,16,1,true);
-            hits.push_back({{x,364,38,26},Action::InkColor,i});
+            if(i==style.ink)rect(x-2,364,42,30,white,4);
+            rect(x,366,38,26,0xff000000|caption::palette[i],3);
+            if(i==style.ink)text(x,366,38,26,L"✓",ink,16,1,true);
+            hits.push_back({{x,366,38,26},Action::InkColor,i});
         }
     }
     void general(const Model& m){
@@ -320,7 +379,10 @@ struct Painter {
         rect(0,43,panelWidth,1,0x33ffffff,0);
         text(14,0,400,43,L"LEONIDA CUE  |  字幕设置",white,16,0,true);
         button(596,7,30,L"×",Action::Close);
-        hits.push_back({{0,0,panelWidth,43},Action::Move});
+        hits.push_back({{0,0,596,43},Action::Move});
+        hits.push_back({{626,0,panelWidth-626,43},Action::Move});
+        hits.push_back({{596,0,30,7},Action::Move});
+        hits.push_back({{596,35,30,8},Action::Move});
         rail(m);
         const bool category=m.page==Page::Levels||m.page==Page::Editor;
         if(category){
@@ -415,6 +477,7 @@ struct Surface {
         frame.selection=model.selected;
         frame.modeIndex=mode(model.style);
         frame.captionHandles=model.page==Page::Editor&&model.style.custom;
+        frame.styleTarget=model.styleTarget;
         frame.panel={x,y,w,hh};
         for(auto item:controls){
             auto [u,v,a,b]=item.area;
