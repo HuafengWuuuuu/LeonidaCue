@@ -5,10 +5,29 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <semaphore>
 #include <thread>
 using namespace lc;
 
 namespace caption {
+struct RasterWorkerTest {
+    static void before(RasterWorker& worker,void (*callback)()){worker.beforeRaster=callback;}
+    static bool joined(const RasterWorker& worker){return !worker.thread.joinable();}
+    static bool stopping(RasterWorker& worker){
+        std::lock_guard guard(worker.mutex);
+        return worker.stopped;
+    }
+    static size_t queued(RasterWorker& worker){
+        std::lock_guard guard(worker.mutex);
+        return worker.queue.size();
+    }
+    static bool cached(RasterWorker& worker,const std::wstring& text){
+        std::lock_guard guard(worker.mutex);
+        return std::any_of(worker.ready.begin(),worker.ready.end(),[&](const auto& entry){
+            return entry->key.line.text==text;
+        });
+    }
+};
 struct BitmapTest {
     static bool face(Bitmap& bitmap,int height,wchar_t (&actual)[LF_FACESIZE]){
         for(const auto& entry:bitmap.fonts)if(entry.font&&entry.height==height){
@@ -64,6 +83,7 @@ struct FakeUI {
     static const caption::Layer& barLayer(const CaptionDisplay& display,unsigned lane){
         return display.layers[lane];
     }
+    static caption::RasterWorker& worker(CaptionDisplay& display){return display.raster;}
     static auto supersampleLayers(const CaptionDisplay& display){
         return std::array{&display.layers[0],&display.overheadLayers[0],&display.lyrics.title,
                           &display.lyrics.current,&display.lyrics.upcoming};
@@ -73,6 +93,138 @@ static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
+}
+static void testAsyncRaster(const vise_host_api_v1& host,const caption::CanvasApi& api){
+    using namespace std::chrono_literals;
+    using caption::RasterWorkerTest;
+    static std::binary_semaphore entered{0},release{0};
+    static std::atomic_bool pause{};
+    static std::atomic<DWORD> workerThread{};
+    const auto hudThread=GetCurrentThreadId();
+    auto hook=+[]{
+        workerThread=GetCurrentThreadId();
+        if(pause.exchange(false)){
+            entered.release();
+            assert(release.try_acquire_for(5s));
+        }
+    };
+    for(int cycle=0;cycle<3;++cycle){
+        CaptionDisplay display;
+        display.anchors[0].mode(2);
+        display.anchors[1].overhead=1;
+        display.anchors[2].mode(2);
+        display.anchors[3].mode(2);
+        display.anchors[3].rolling=true;
+        display.smoothMotion=false;
+        display.setHudProfiling(true);
+        auto& worker=FakeUI::worker(display);
+        RasterWorkerTest::before(worker,hook);
+        assert(display.connect(&host,api,true)&&display.connect(&host,api,true));
+        const auto now=CaptionDisplay::clockMs(),end=now+30000;
+        const caption::CaptionRow first{1,end,0,"Continuing caption"};
+        const caption::CaptionRow previous{2,end,2,"Obsolete caption"};
+        const caption::CaptionRow extra{3,end,0,"Ready beside a pending row"};
+        const caption::CaptionRow latest{4,end,2,"Host: Latest caption",5,0x82f1e7};
+        auto until=[&](const char* phase,auto predicate){
+            const auto deadline=std::chrono::steady_clock::now()+5s;
+            do {
+                drawFrame();
+                if(predicate())return;
+                std::this_thread::sleep_for(1ms);
+            }while(std::chrono::steady_clock::now()<deadline);
+            std::cerr<<"Async raster test timed out in cycle "<<cycle<<" while waiting for "<<phase<<'\n';
+            assert(false&&"Raster worker did not publish the expected image");
+        };
+        pause=true;
+        display.publish({first},now);
+        const int before=uploads;
+        until("first raster start",[&]{return entered.try_acquire();});
+        assert(workerThread!=hudThread);
+        for(int i=0;i<4;++i)drawFrame();
+        assert(uploads==before&&!display.visible(first.token)&&!FakeUI::laneRetry(display,0));
+        assert(!FakeUI::barLayer(display,0).bitmap);
+        const auto pendingStats=display.takeHudStats();
+        assert(pendingStats.cacheMisses&&!pendingStats.uploadUs&&!pendingStats.layoutUs);
+        release.release();
+        until("first raster upload",[&]{return display.visible(first.token);});
+        const auto readyStats=display.takeHudStats();
+        assert(readyStats.cacheHits&&display.takeHudElapsed()>0);
+
+        pause=true;
+        display.publish({first,previous},now);
+        until("obsolete raster start",[&]{return entered.try_acquire();});
+        display.publish({first,latest,extra},now);
+        for(int i=0;i<4;++i)drawFrame();
+        assert(display.visible(first.token)&&!display.visible(extra.token)&&
+               !display.visible(previous.token)&&!display.visible(latest.token));
+        assert(!FakeUI::laneRetry(display,0)&&!FakeUI::laneRetry(display,2));
+        assert(RasterWorkerTest::queued(worker)>0);
+        display.supersample=2;
+        display.preview(-1);
+        assert(RasterWorkerTest::queued(worker)==0);
+        drawFrame();
+        assert(RasterWorkerTest::queued(worker)>0);
+        display.supersample=4;
+        display.preview(-1);
+        assert(RasterWorkerTest::queued(worker)==0);
+        release.release();
+        until("4x replacement rows",[&]{
+            return display.visible(first.token)&&display.visible(latest.token)&&display.visible(extra.token);
+        });
+        assert(!RasterWorkerTest::cached(worker,L"Obsolete caption"));
+        const auto& layer=FakeUI::barLayer(display,2);
+        assert(!layer.bitmap&&layer.rendered.supersample==4&&layer.cached.front().token==latest.token);
+        caption::Layer sync;
+        assert(sync.upload(api,layer.cached,layer.rasterSize,layer.wrap,layer.align,layer.center,layer.screen,
+                           layer.anchorX,layer.viewport,layer.rendered));
+        assert(layer.rasters.front()->data==sync.rasters.front()->data);
+        sync.clear(api);
+        display.supersample=1;
+        wcscpy_s(display.anchors[2].type.family.data(),LF_FACESIZE,L"Arial");
+        display.preview(-1);
+        const caption::CaptionRow song{5,end,3,"Station\nNew verse",7,0xffffff,{},"Next verse"};
+        const caption::OverheadRow head{{6,end,1,"Overhead caption"},{6,1,now,0,7,.2f,.4f,200,true}};
+        display.publish({first,latest,extra,song},now,nullptr,false,{head});
+        const auto supersampleLayers=FakeUI::supersampleLayers(display);
+        until("1x bar, overhead and lyric textures",[&]{return display.visible(song.token)&&display.headVisible(head.row.token)&&
+                         layer.rendered.supersample==1&&std::ranges::all_of(supersampleLayers,[](auto* layer){
+                             return layer->hasTexture()&&layer->rendered.supersample==1;
+                         });});
+        assert(std::wstring_view(layer.rendered.family.data())==L"Arial");
+        for(auto* rasterLayer:supersampleLayers)assert(!rasterLayer->bitmap);
+
+        pause=true;
+        auto revisedSong=song;
+        revisedSong.next="Different next verse";
+        display.publish({first,latest,extra,revisedSong},now,nullptr,true,{head});
+        until("new upcoming lyric raster start",[&]{return entered.try_acquire();});
+        assert(display.visible(song.token)&&!FakeUI::laneRetry(display,3));
+        release.release();
+        until("new upcoming lyric upload",[&]{
+            const auto& cached=supersampleLayers.back()->cached;
+            return !cached.empty()&&cached.front().text==L"Different next verse";
+        });
+
+        pause=true;
+        display.publish({first,previous},now);
+        until("raster in flight at disconnect",[&]{return entered.try_acquire();});
+        std::thread releaseOnStop([&]{
+            const auto deadline=std::chrono::steady_clock::now()+5s;
+            while(!RasterWorkerTest::stopping(worker)){
+                assert(std::chrono::steady_clock::now()<deadline);
+                std::this_thread::sleep_for(1ms);
+            }
+            release.release();
+        });
+        assert(display.disconnect(&host)&&display.disconnect(&host)&&RasterWorkerTest::joined(worker));
+        releaseOnStop.join();
+    }
+    // Destruction also joins a worker which was started without a host callback.
+    {
+        CaptionDisplay display;
+        assert(FakeUI::worker(display).start());
+    }
+    std::cout<<"PASS async HUD submits without waiting, preserves ready rows, rejects stale work, matches synchronous pixels, and joins\n";
 }
 static void testSupersampleCaches(const vise_host_api_v1& host,const caption::CanvasApi& api){
     CaptionDisplay display;
@@ -641,7 +793,7 @@ static void testPanelTextureCache(){
     model.showTitle=false;repaint(0);
     model.page=Page::General;repaint(0);
     model.showSpeaker=false;repaint(0);
-    model.supersample=1;repaint(0);
+    model.supersample=2;repaint(0);
 
     model.page=Page::Editor;repaint(0);
     model.style.custom=true;repaint(0);
@@ -670,7 +822,7 @@ static void testRasterResources(){
         float px;
         int limit,align;
         size_t prefix{};
-        Typeface type{};
+        Typeface type{.supersample=4};
     };
     auto compare=[](Bitmap& reused,const Sample& sample){
         int w{},h{},freshW{},freshH{};
@@ -698,9 +850,12 @@ static void testRasterResources(){
         auto [smallW,smallH,smallSS]=compare(bitmap,shortLine);
         assert(largeW>smallW&&largeH>smallH&&bitmap.dib.image==retained);
         assert(largeSS==4&&smallSS==4&&bitmap.dib.w==largeW*4&&bitmap.dib.h==largeH*4&&bitmap.dib.stride==largeW*4);
-        assert(std::get<2>(compare(bitmap,{L"你好，路人！",64,500,2,0,{.weight=800,.ink=3,.outline=4}}))==4);
-        compare(bitmap,{L"Dispatch: unit on the way\n调度：请前往海边",32,250,1,9,{.weight=400,.outline=0}});
-        compare(bitmap,{L"今晚去海边看看吗？长句换行测试。",24,88,2,0,{.weight=700,.outline=1.25f}});
+        assert(std::get<2>(compare(bitmap,{L"你好，路人！",64,500,2,0,
+                                            {.weight=800,.ink=3,.outline=4,.supersample=4}}))==4);
+        compare(bitmap,{L"Dispatch: unit on the way\n调度：请前往海边",32,250,1,9,
+                       {.weight=400,.outline=0,.supersample=4}});
+        compare(bitmap,{L"今晚去海边看看吗？长句换行测试。",24,88,2,0,
+                       {.weight=700,.outline=1.25f,.supersample=4}});
 
         // Font cache must saturate across more distinct realized heights than
         // it retains. Every comparison also checks stray pixels from older rows.
@@ -715,7 +870,7 @@ static void testRasterResources(){
         }
         assert(maximum==baseline+Bitmap::maxFonts+2);
 
-        Sample giant{L"",32,1018,1,0,{.weight=400,.outline=0}};
+        Sample giant{L"",32,1018,1,0,{.weight=400,.outline=0,.supersample=4}};
         for(int i=0;i<17;++i)giant.text+=L"海边的灯光照亮了整条公路直到天亮\n";
         auto [giantW,giantH,giantSS]=compare(bitmap,giant);
         assert(size_t(giantW)*giantH*4*4*4>Bitmap::maxDibBytes&&giantSS==2);
@@ -770,7 +925,7 @@ static void testRasterResources(){
         assert(group.paint(api,draw,style,line,false,box,nullptr,100));
         assert(gdiCount()==baseline);
         for(auto* layer:{&group.title,&group.current,&group.upcoming})
-            assert(layer->bitmap&&layer->bitmap->actualSupersample()==4);
+            assert(layer->bitmap&&layer->bitmap->actualSupersample()==1);
         group.clear(api);
         assert(gdiCount()==baseline);
         assert(group.paint(api,draw,style,line,false,box,nullptr,500));
@@ -1479,7 +1634,8 @@ int main(){
         for(float px:{12.f,18.f,27.f,36.f,54.f,108.f}){
             int w{},h{};std::vector<uint8_t> pixels;
             Bitmap bitmap;
-            assert(bitmap.renderGdi(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a));
+            assert(bitmap.renderGdi(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a,
+                                    {.supersample=4}));
             BITMAP info{};
             assert(GetObjectW(bitmap.dib.image,sizeof info,&info));
             assert(info.bmWidth==4*w&&info.bmHeight==4*h);
@@ -1963,6 +2119,7 @@ int main(){
     testOverheadPublication(host,api);
     testHudProfiling(host,api);
     testSupersampleCaches(host,api);
+    testAsyncRaster(host,api);
     testBarSnapshot(host,api);
     {
         NativeDialogue::Ticket t;
@@ -2031,7 +2188,7 @@ int main(){
         assert(previous.find("RadioWidthBP=6500\r\n")!=std::string::npos);
         assert(previous.find("MusicOutline=17\r\nMusicOutlineTenths=17\r\n")!=std::string::npos);
         assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nSmoothMotion=1\r\n"
-                                  "Supersample=4\r\nShowSpeaker=1\r\n"));
+                                  "Supersample=1\r\nShowSpeaker=1\r\n"));
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY));
         saved.showTitle=true;saved.showNotes=false;
         auto noTemps=[&]{
@@ -2054,7 +2211,7 @@ int main(){
         const auto leftover=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
         std::ofstream(leftover,std::ios::binary)<<"leftover";
         assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nSmoothMotion=1\r\n"
-                                               "Supersample=4\r\nShowSpeaker=1\r\n"));
+                                               "Supersample=1\r\nShowSpeaker=1\r\n"));
         auto lockedTemp=CreateFileW(leftover.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
         assert(lockedTemp!=INVALID_HANDLE_VALUE);
         for(int i=0;i<16;++i){
@@ -2134,7 +2291,7 @@ int main(){
             assert(bitmap.renderGdi(L"路人：欢迎来到海边！",32,940,1,w,h,pixels,0,0xffffff,style));
             if(!d.fonts.faces[slot].file.empty()){
                 wchar_t actual[LF_FACESIZE]{};
-                assert(BitmapTest::face(bitmap,4*32,actual));
+                assert(BitmapTest::face(bitmap,32,actual));
                 assert(!_wcsicmp(actual,style.family.data()));
             }
             if(slot&&!d.fonts.faces[slot].file.empty()&&!d.fonts.faces[slot-1].file.empty())assert(pixels!=prior);
@@ -2163,7 +2320,7 @@ int main(){
         Bitmap fallback;
         assert(fallback.renderGdi(L"路人：你好",32,940,1,w,h,pixels,0,0xffffff,style));
         wchar_t actual[LF_FACESIZE]{};
-        assert(BitmapTest::face(fallback,4*32,actual)&&
+        assert(BitmapTest::face(fallback,32,actual)&&
                !_wcsicmp(actual,d.fonts.faces[0].name.c_str()));
         std::cout<<"PASS bundled Noto font, private face selection, separate body and label colors\n";
     }
@@ -3103,14 +3260,14 @@ int main(){
             std::wstring text=L"[Display]\r\n";
             if(*value)text+=std::wstring(L"Supersample=")+value+L"\r\n";
             assert(DisplayConfig::writeConfig(legacy,text));
-            loaded.supersample=1;
+            loaded.supersample=4;
             loaded.configure(legacy);
-            assert(loaded.supersample==4);
+            assert(loaded.supersample==1);
         }
         fs::remove(legacy);
         auto stored=[&]{return GetPrivateProfileIntW(L"Display",L"Supersample",0,config.c_str());};
         auto selected=[&]{return r.panelModel("ready").supersample;};
-        assert(d.supersample==4);
+        assert(d.supersample==1);
         press(General);
         const auto frame=refresh();
         std::vector<menu::Hit> buttons;

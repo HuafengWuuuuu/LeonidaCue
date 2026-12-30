@@ -6,7 +6,36 @@
 #include <cassert>
 using namespace lc;
 
+namespace caption {
+struct RasterWorkerTest {
+    static bool running(const RasterWorker& worker){return worker.thread.joinable();}
+};
+}
+
+extern "C" __declspec(dllexport) int VISE_CALL vise_core_get_ui_bridge(void* data,uint32_t size){
+    if(size!=sizeof(caption::CanvasApi))return 0;
+    auto& api=*static_cast<caption::CanvasApi*>(data);
+    api.size=size;
+    api.create=[](void*,uint32_t,uint32_t){return 1u;};
+    api.update=[](void*,uint32_t,const uint8_t*,size_t,uint32_t){return 1;};
+    api.draw=[](void*,uint32_t,float,float,float,float,float,float,float,float){return 1;};
+    api.destroy=[](void*,uint32_t){};
+    return 1;
+}
+
 struct FakeUI {
+    static int raster(int step){
+        auto& display=reload_test::live().ui->display;
+        if(step==2)return !caption::RasterWorkerTest::running(display.raster);
+        assert(caption::RasterWorkerTest::running(display.raster));
+        constexpr uint64_t token=101;
+        if(step==0){
+            const auto now=display.clockMs();
+            display.anchors[2].mode(2);
+            display.publish({{token,now+10000,2,"Shadow reload caption"}},now);
+        }
+        return display.visible(token);
+    }
     static void check(bool mode){
         auto& live=reload_test::live();
         assert(reload_test::testMode()==mode&&live.initialized&&!live.disabled&&live.catalog.loaded());
@@ -86,6 +115,7 @@ struct FakeUI {
         }
     }
 };
+extern "C" __declspec(dllexport) int raster_probe(int step){return FakeUI::raster(step);}
 extern "C" __declspec(dllexport) void probe(int step,int mode){
     _set_error_mode(_OUT_TO_STDERR);
     if(step==0){assert(!reload_test::active()&&!level::running);return;}
@@ -117,6 +147,8 @@ int wmain(int argc,wchar_t** argv){
     assert(inputProbe&&inputProbe()==0);
     static vise_tick_fn tick;
     static void* tickUser;
+    static vise_hud_fn hud;
+    static void* hudUser;
     static int notices,clears;
     static bool queried;
     static void (*lifecycle)(int);
@@ -132,6 +164,12 @@ int wmain(int argc,wchar_t** argv){
     };
     api.unregister_tick=[](void*,vise_handle_t token){
         assert(tick&&token.id==42);tick=nullptr;return VISE_OK;
+    };
+    api.register_hud=[](void*,vise_hud_fn fn,void* user,vise_handle_t* token){
+        assert(!hud&&user);hud=fn;hudUser=user;*token={43,1};return VISE_OK;
+    };
+    api.unregister_hud=[](void*,vise_handle_t token){
+        assert(hud&&token.id==43);hud=nullptr;return VISE_OK;
     };
     api.invoke_native=[](void*,uint64_t,vise_native_ctx_v1*){return VISE_ERR_UNAVAILABLE;};
     api.emit_event=[](void*,vise_str_view_t name,vise_str_view_t payload,uint32_t){
@@ -160,13 +198,15 @@ int wmain(int argc,wchar_t** argv){
         vise_plugin_shutdown_fn stop;
         void (*probe)(int,int);
         void (*lifecycleProbe)(int);
+        int (*rasterProbe)(int);
         explicit Copy(const wchar_t* path){
             dll=LoadLibraryW(path);assert(dll);
             init=(vise_plugin_entry_fn)GetProcAddress(dll,"vise_plugin_init");
             stop=(vise_plugin_shutdown_fn)GetProcAddress(dll,"vise_plugin_shutdown");
             probe=(void(*)(int,int))GetProcAddress(dll,"probe");
             lifecycleProbe=(void(*)(int))GetProcAddress(dll,"lifecycle_probe");
-            assert(init&&stop&&probe&&lifecycleProbe);
+            rasterProbe=(int(*)(int))GetProcAddress(dll,"raster_probe");
+            assert(init&&stop&&probe&&lifecycleProbe&&rasterProbe);
         }
     };
     auto run=[&](Copy& copy){
@@ -177,17 +217,26 @@ int wmain(int argc,wchar_t** argv){
         copy.probe(1,mode);
         tick(tickUser,.016);assert(queried);
         copy.probe(2,mode);assert(notices==2&&clears==2);
+        assert(hud&&!copy.rasterProbe(0));
+        vise_draw_api_v1 draw{};
+        draw.size=sizeof draw;draw.viewport_width=1280;draw.viewport_height=720;
+        const auto start=GetTickCount64();
+        do{
+            hud(hudUser,&draw);
+            assert(GetTickCount64()-start<5000);
+            Sleep(1);
+        }while(!copy.rasterProbe(1));
     };
     Copy first(argv[2]);run(first);
     Copy next(argv[3]);assert(first.dll!=next.dll);
     next.probe(0,mode);
     const auto oldTick=tick;
     const auto oldUser=tickUser;
-    first.stop(&api);assert(!tick);first.probe(0,mode);
+    first.stop(&api);assert(!tick&&!hud);first.probe(0,mode);
     run(first);
     queried=false;
     oldTick(oldUser,.016);assert(!queried);
-    first.stop(&api);assert(!tick);first.probe(0,mode);
+    first.stop(&api);assert(!tick&&!hud);first.probe(0,mode);
     run(next);
     lifecycle=next.lifecycleProbe;
     std::thread callback([&]{
@@ -196,7 +245,7 @@ int wmain(int argc,wchar_t** argv){
         assert(inputProbe()==0);
     });
     assert(WaitForSingleObject(entered,5000)==WAIT_OBJECT_0);
-    next.stop(&api);assert(tick);
+    next.stop(&api);assert(tick&&hud&&next.rasterProbe(2));
     lifecycle(1);
     assert(inputProbe()==3);
     assert(SetEvent(finish));
@@ -209,6 +258,6 @@ int wmain(int argc,wchar_t** argv){
     CloseHandle(entered);CloseHandle(finish);
     FreeLibrary(core);
     assert(DeleteFileW(L"vise_core.dll"));
-    printf("PASS TestMode=%d cold, same-image, shadow reload, NPC notifications and signal recovery, timeout and deferred shutdown\n",mode);
+    printf("PASS TestMode=%d cold, same-image, shadow reload, async HUD raster, NPC notifications and signal recovery, timeout and deferred shutdown\n",mode);
 }
 #endif

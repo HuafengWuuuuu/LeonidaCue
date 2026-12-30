@@ -14,7 +14,7 @@ struct DisplayConfig {
     bool showSpeaker=true,showTitle=true;
     bool showNotes=true;
     bool smoothMotion=true;
-    int supersample=4;
+    int supersample=1;
     std::array<bool,4> categories{true,true,true,true};
     std::array<bool,3> labels{true,true,true};
     bool enabled(unsigned kind)const{return kind<categories.size()&&categories[kind];}
@@ -84,8 +84,8 @@ protected:
         showNotes=GetPrivateProfileIntW(L"Display",L"MusicNotes",1,file.c_str())!=0;
         smoothMotion=GetPrivateProfileIntW(L"Display",L"SmoothMotion",1,file.c_str())!=0;
         wchar_t sampling[3]{};
-        GetPrivateProfileStringW(L"Display",L"Supersample",L"4",sampling,3,file.c_str());
-        supersample=sampling[1]?4:normalizeSupersample(sampling[0]-L'0');
+        GetPrivateProfileStringW(L"Display",L"Supersample",L"1",sampling,3,file.c_str());
+        supersample=sampling[1]?1:normalizeSupersample(sampling[0]-L'0');
         for(int i=0;i<4;i++){
             wchar_t value[20]{};
             std::wstring name(names[i]);
