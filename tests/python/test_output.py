@@ -1,6 +1,8 @@
 """1.0.2.1 original code, synthetic manager and mixer values only."""
 from audio_machine import AudioMachine, Game
+import lc_paths as lc
 import struct
+import sys
 import unittest
 
 
@@ -83,6 +85,48 @@ class OutputTest(unittest.TestCase):
         m.call(0x35f310,manager,end=0x35f46b)
         self.assertEqual(m.get(manager+0x6c),0)
         self.assertEqual(m.get(manager+0x5c),0)
+
+
+class NotificationTest(unittest.TestCase):
+    def test_bilingual_body_is_one_notice_until_replaced_or_retired(self):
+        sys.path.insert(0, str(lc.BUILD / "ui-test"))
+        self.addCleanup(sys.path.remove, str(lc.BUILD / "ui-test"))
+        from lupa import LuaRuntime
+
+        vm = LuaRuntime()
+        vm.execute(r'''
+            local next_id = 0
+            calls = {}
+            vise = {
+                events = {on = function(name, callback)
+                    if name == "leonida.caption.notification" then update = callback end
+                end},
+                ui = {on_hud = function() end},
+                gameui = {
+                    hud = function(_, _, body)
+                        table.insert(calls, body)
+                        next_id = next_id + 1
+                        return next_id
+                    end,
+                    cancel = function(id) table.insert(calls, id) end
+                }
+            }
+        ''')
+        vm.execute((lc.PROJECT / "runtime/diagnostic.luau").read_text(encoding="utf-8-sig"))
+        vm.execute(r'''
+            local police = { token = 1, remainingMs = 1000, text = "警频\nDispatch" }
+            local radio = { token = 2, remainingMs = 1000, text = "~HC_0xff~天气~s~~n~Weather" }
+            update({items = {police, radio}})
+            police.remainingMs = 900
+            update({items = {police, radio}})
+            radio.text = "天气\nWeather report"
+            update({items = {police, radio}})
+            update({items = {radio}})
+            update({items = {}})
+        ''')
+        self.assertEqual(list(vm.globals().calls.values()), [
+            "警频\nDispatch", "天气\nWeather", 2, "天气\nWeather report", 1, 3,
+        ])
 
 
 if __name__=='__main__':

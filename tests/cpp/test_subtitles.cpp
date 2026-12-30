@@ -349,6 +349,104 @@ struct FakeUI {
     static void bindHud(NativeDialogue& ui,const NativeFixture& fixture){
         ui.native_.base_=fixture.base();
     }
+    static void nativeBilingualSubtitles(){
+        cue::Trace trace;trace.now=1000;
+        auto check=[&](std::vector<Ticket*> options,const std::string& expected){
+            NativeFixture fixture;
+            NativeDialogue ui(nullptr);
+            bindHud(ui,fixture);
+            for(auto& anchor:ui.display.anchors){
+                anchor.mode(0);
+                anchor.bilingual=true;
+            }
+            ui.tick(options,trace);
+            if(expected.empty())assert(!ui.native_.hasOwner());
+            else assert(ui.native_.own_&&ui.native_.own_->text==expected);
+        };
+        auto police=makeTicket(0,1,"警频");
+        police.line.original="Dispatch";
+        auto ped=makeTicket(1,2,"路人");
+        ped.line.original="Pedestrian";
+        auto lyrics=makeTicket(3,3,"歌词");
+        lyrics.line.original="Lyrics";
+        check({&police},"警频~n~Dispatch");
+        check({&lyrics,&ped,&police},"警频~n~Dispatch~n~路人~n~Pedestrian~n~歌词~n~Lyrics");
+        ped.line.original.clear();
+        lyrics.line.original=lyrics.line.plain;
+        check({&lyrics,&ped},"路人~n~歌词");
+
+        auto longLine=makeTicket(3,4,"长字幕");
+        for(int i=0;i<329;++i)longLine.line.text+="长"; // 996 UTF-8 bytes
+        longLine.line.plain=longLine.line.text;
+        longLine.line.original="English";
+        check({&longLine},longLine.line.text);
+        assert(!longLine.waiting);
+        longLine.line.text+="长";
+        check({&longLine},longLine.line.text);
+        longLine.line.text+="长";
+        check({&longLine},"");
+        assert(longLine.waiting&&!longLine.done);
+
+        // The same line fits bilingually alone, but only its translation fits
+        // behind the police row and its native separator.
+        longLine=makeTicket(3,5,"");
+        longLine.line.text=longLine.line.plain=std::string(975,'x');
+        longLine.line.original="English lyrics";
+        check({&longLine},longLine.line.text+"~n~English lyrics");
+        check({&longLine,&police},"警频~n~Dispatch~n~"+longLine.line.text);
+        assert(!longLine.waiting);
+        std::cout<<"PASS native bilingual subtitle groups, duplicate originals and 999 byte fallback\n";
+    }
+    static void nativeBilingualNotifications(){
+        NativeFixture fixture;
+        std::vector<std::string> packets;
+        vise_host_api_v1 api{};
+        api.ctx=&packets;
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            static_cast<std::vector<std::string>*>(ctx)->emplace_back(payload.data,payload.len);
+            return VISE_OK;
+        };
+        NativeDialogue ui(&api);
+        bindHud(ui,fixture);
+        for(auto& anchor:ui.display.anchors){
+            anchor.mode(1);
+            anchor.bilingual=true;
+        }
+        cue::Trace trace;trace.now=1000;
+        auto police=makeTicket(0,1,"警频");
+        police.line.original="Dispatch";
+        auto radio=makeTicket(2,2,"天气");
+        radio.line.original="Weather";
+        radio.line.station=1;radio.line.track=7;
+        auto check=[&](std::vector<Ticket*> options,const std::string& items){
+            const auto count=packets.size();
+            ui.tick(options,trace);
+            assert(packets.size()==count+1&&packets.back()=="{\"items\":["+items+"]}");
+        };
+        const std::string policeItem=R"({"token":1,"kind":0,"remainingMs":1000,"text":"警频\nDispatch"})";
+        check({&police},policeItem);
+        const std::string radioItem=R"({"token":2,"kind":2,"remainingMs":1000,"text":"天气\nWeather"})";
+        check({&radio,&police},policeItem+","+radioItem);
+
+        auto rebound=radio;
+        rebound.line.token=3;rebound.line.position=100;
+        trace.now+=100;
+        std::vector<Ticket*> options{&police,&rebound};
+        ui.tick(options,trace);
+        assert(packets.size()==2&&ui.notified(3)&&!ui.notified(2)&&rebound.deadline==2000);
+        rebound.line.original="Weather report";
+        check(options,R"({"token":1,"kind":0,"remainingMs":900,"text":"警频\nDispatch"},)"
+                      R"({"token":2,"kind":2,"remainingMs":900,"text":"天气\nWeather report"})");
+
+        auto replacement=makeTicket(2,4,"交通");
+        replacement.line.original="Traffic";
+        replacement.line.station=1;replacement.line.track=7;
+        police.line.position=police.line.end;
+        check({&police,&replacement},R"({"token":4,"kind":2,"remainingMs":1000,"text":"交通\nTraffic"})");
+        trace.now+=1000;
+        check({&replacement},"");
+        std::cout<<"PASS native bilingual notification groups, broadcast reuse, replacement and expiry\n";
+    }
     static void nativeStoryReads(){
         NativeFixture fixture;
         dialogue::NativeOutput output(nullptr);
@@ -427,8 +525,10 @@ struct FakeUI {
         assert(!ui.previewNative(0,trace)&&!ui.native_.hasTracked());
         ui.native_.testAdd_=nullptr;
         trace.now+=249;assert(!ui.previewNative(0,trace));
+        ui.display.anchors[0].bilingual=true;
         ++trace.now;assert(ui.previewNative(0,trace));
         const std::string first=ui.native_.preview_->text;
+        assert(first=="字幕预览：调度中心，收到。~n~Dispatch, copy that.");
         fixture.show({{123,&first}});
         assert(state().preview_visible&&!state().story_visible);
         fixture.next(124);++trace.now;assert(ui.previewNative(1,trace));
@@ -2920,6 +3020,8 @@ int main(int argc,char** argv){
         FakeUI::nativeStoryEviction(true);
         FakeUI::retiringCapacity();
         FakeUI::broadcastPreviewCancellation();
+        FakeUI::nativeBilingualSubtitles();
+        FakeUI::nativeBilingualNotifications();
         FakeUI::unreadableNativeSnapshot();
         if(argc==2)return 0;
     }

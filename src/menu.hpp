@@ -242,6 +242,7 @@ struct Painter {
             text(left,140,workWidth,30,L"当前使用游戏原生样式",white,18,0,true);
             text(left,174,workWidth,30,L"字体和显示位置由游戏管理。",muted,15);
             button(left,218,156,a.notification?L"发一条通知预览":L"发一条字幕预览",Action::NativePreview);
+            button(left+168,218,142,a.bilingual?L"中文与原文":L"仅中文",Action::Bilingual,0,a.bilingual);
             return;
         }
         text(left,127,48,28,L"对齐",muted,14);
