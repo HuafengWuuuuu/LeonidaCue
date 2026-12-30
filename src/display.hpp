@@ -53,11 +53,16 @@ public:
         if(c.kind!=3)return dialogueRow(c,until,letter,speaker(c.kind),observation);
         auto row=format(c,until,letter);
         row.observation=observation;
-        row.text=songLines(c,true,false,&row.prefix).joined("\n");
+        const auto body=songLines(c,true,false,&row.prefix);
+        row.text=body.joined("\n");
+        if(!body.second.empty())row.originalAt=body.first.size()+1;
         if(row.prefix)row.rgb=0x82f1e7;
         row.track=c.track;row.station=c.station;row.cue=c.cue;
-        if(anchors[3].rolling)
-            row.next=caption::lyricLines(c.next,c.nextOriginal,anchors[3].language,showNotes).joined("\n");
+        if(anchors[3].rolling){
+            const auto next=caption::lyricLines(c.next,c.nextOriginal,anchors[3].language,showNotes);
+            row.next=next.joined("\n");
+            if(!next.second.empty())row.nextOriginalAt=next.first.size()+1;
+        }
         return row;
     }
     Row formatOverhead(const cue::Choice& c,uint64_t until,
@@ -69,7 +74,10 @@ public:
         auto lines=caption::dialogueLines(c,anchors[c.kind].language,includeSpeaker);
         auto row=caption::formatText(c,until,letter,std::move(lines.first));
         row.observation=observation;
-        if(!lines.second.empty())row.text+="\n"+lines.second;
+        if(!lines.second.empty()){
+            row.originalAt=row.text.size()+1;
+            row.text+="\n"+lines.second;
+        }
         return row;
     }
     static std::string readable(const cue::Choice& c){return format(c,0).text;}
@@ -548,6 +556,7 @@ private:
                 used[index]=true;
             }
             line->opacity=style.opacity;
+            if(style.custom)line->applyStyles(style);
             auto& motion=overheadMotion[index];
             if(trackMotion){
                 if(!motion.sameActor(slot))flushOverheadMotion(motion);
@@ -733,22 +742,27 @@ private:
                 const int language=style[i].language;
                 static constexpr const wchar_t* sample[]={L"Any units nearby?",L"Beach tonight?",L"Coming up next",L"South along the coast"};
                 if(i==3){
-                    const auto musicSample=[&](std::wstring chinese,std::wstring original){
+                    const auto musicSample=[&](std::wstring& text,size_t& originalAt,
+                                               std::wstring chinese,std::wstring original){
                         if(model.showNotes&1)chinese=L"♪ "+chinese+L" ♪";
                         if(model.showNotes&2)original=L"♪ "+original+L" ♪";
-                        if(language==caption::Original)return original;
-                        if(language==caption::Dual)chinese+=L"\n"+original;
-                        return chinese;
+                        text+=language==caption::Original?original:chinese;
+                        if(language==caption::Dual){
+                            originalAt=text.size()+1;
+                            text+=L"\n"+original;
+                        }
                     };
-                    auto body=musicSample(line.text.substr(line.prefix+1),sample[i]);
+                    const auto body=line.text.substr(line.prefix+1);
                     if(model.showTitle)line.text.resize(line.prefix+1);
                     else{line.text.clear();line.prefix=0;}
-                    line.text+=body;
-                    if(style[i].rolling)line.next=musicSample(L"沿途亮起灯光",L"The lights come on");
+                    musicSample(line.text,line.originalAt,body,sample[i]);
+                    if(style[i].rolling)
+                        musicSample(line.next,line.nextOriginalAt,L"沿途亮起灯光",L"The lights come on");
                 }else if(language==caption::Original){
                     line.text.resize(line.prefix?line.prefix+1:0);
                     line.text+=sample[i];
                 }else if(language==caption::Dual){
+                    line.originalAt=line.text.size()+1;
                     line.text+=L"\n";
                     line.text+=sample[i];
                 }
@@ -788,6 +802,7 @@ private:
             caption::Box box;
             for(auto& line:lines[i]){
                 line.opacity=style[i].opacity;
+                line.applyStyles(style[i]);
                 if(!line.next.empty()){
                     line.nextScale=style[i].nextScale;
                     line.nextOpacity=style[i].nextOpacity;

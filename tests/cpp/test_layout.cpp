@@ -97,20 +97,28 @@ static void drawFrame(float vw=1920,float vh=1080){
 static void testPendingRaster(const caption::CanvasApi& api){
     struct Source final : caption::Layer::RasterSource {
         bool pending{};
-        std::optional<caption::Layer::RasterResult> get(const caption::Line& line,float,int,int,
-                                                       const caption::Typeface&)override{
-            if(pending&&line.text==L"Replacement")return {};
-            auto image=std::make_shared<caption::Layer::Image>();
-            image->w=image->h=image->mainHeight=32;
-            image->data.resize(32*32*4);
-            for(size_t i=3;i<32*4;i+=4)image->data[i]=255;
-            return caption::Layer::RasterResult{std::move(image)};
+        caption::Bitmap bitmap;
+        std::optional<caption::Layer::RasterResult> get(const caption::Line& line,float px,int limit,int align,
+                                                       const caption::Typeface& type)override{
+            if(pending&&line.text.find(L"Replacement")!=std::wstring::npos)return {};
+            return caption::Layer::rasterize(bitmap,line,px,limit,align,type,nullptr);
         }
     } source;
     vise_draw_api_v1 hud{};
     hud.viewport_width=1920;hud.viewport_height=1080;
     caption::Anchor style;
-    caption::Line old{1,L"Committed"},next{2,L"Replacement"};
+    style.language=caption::Dual;
+    style.opacity=62;
+    style.originalStyle={85,73,700,2,3.f};
+    style.titleStyle={75,90,400,7,1.f};
+    auto lineFor=[&](uint64_t token,const std::wstring& text){
+        caption::Line line{token,L"Title\n"+text+L"\nOriginal",5,0xffffff,L"Next\nUpcoming"};
+        line.originalAt=7+text.size();line.nextOriginalAt=5;
+        line.music=true;line.opacity=style.opacity;
+        line.applyStyles(style);
+        return line;
+    };
+    const auto old=lineFor(1,L"Committed"),next=lineFor(2,L"Replacement");
     caption::Box box;
     caption::Layer layer;
     caption::LyricGroup lyrics;
@@ -130,15 +138,155 @@ static void testPendingRaster(const caption::CanvasApi& api){
         const bool drawn=paint(next);
         std::cerr<<(rolling?"LyricGroup":"Layer")<<" pending: drawn="<<drawn
                  <<" waiting="<<waiting<<" draws="<<draws-priorDraws<<" uploads="<<uploads-priorUploads<<'\n';
-        continued&=drawn&&waiting&&uploads==priorUploads&&draws==priorDraws+1&&box.x==before.x&&box.y==before.y;
+        continued&=drawn&&waiting&&uploads==priorUploads&&draws==priorDraws+(rolling?3:2)&&
+            box.x==before.x&&box.y==before.y;
         if(!rolling)assert(shown.empty());
         source.pending=waiting=false;
-        assert(paint(next)&&!waiting&&uploads==priorUploads+1);
+        assert(paint(next)&&!waiting&&uploads==priorUploads+(rolling?1:2));
         if(!rolling)assert(shown==std::vector<uint64_t>{2});
     }
     lyrics.clear(api);layer.clear(api);
     assert(continued&&"Pending rasters must draw the committed texture");
     std::cout<<"PASS pending layer and rolling lyric rasters draw the committed texture until replacement\n";
+}
+static void testIndependentStyles(const caption::CanvasApi& api,const caption::Fonts& fonts){
+    using namespace caption;
+    vise_draw_api_v1 hud{};
+    hud.viewport_width=1920;hud.viewport_height=1600;
+    Anchor style;style.custom=true;style.language=Dual;
+    fonts.select(style.type,0);
+    style.opacity=58;
+    style.type.weight=400;style.type.ink=1;style.type.outline=1.3f;
+    style.originalStyle={70,82,800,5,4.5f};
+    style.titleStyle={120,94,500,7,2.7f};
+    style.nextScale=75;style.nextOpacity=42;
+    const std::wstring title=L"曲名",chinese=L"海岸\n灯光",original=L"Coast";
+    const std::wstring nextChinese=L"向南",nextOriginal=L"South";
+    auto makeLine=[&]{
+        Line line{1,title+L"\n"+chinese+L"\n"+original,title.size(),0x82f1e7,nextChinese+L"\n"+nextOriginal};
+        line.music=true;line.originalAt=title.size()+chinese.size()+2;line.nextOriginalAt=nextChinese.size()+1;
+        line.opacity=style.opacity;line.nextScale=style.nextScale;line.nextOpacity=style.nextOpacity;
+        line.applyStyles(style);
+        return line;
+    };
+    constexpr float px=40.f;
+    Box box;
+    for(bool gdi:{false,true}){
+        style.type.privateFontUnavailable=gdi;
+        const int limit=style.textLimit(hud.viewport_width);
+        Bitmap reference;
+        auto band=[&](const std::wstring& text,float base,const Anchor::SubStyle& sub){
+            auto face=style.type;
+            face.weight=sub.weight;face.ink=sub.ink;face.outline=sub.outline;
+            const int wrap=limit-2*std::max(0,padding(sub.outline)-padding(style.type.outline));
+            caption::Layer::Image result;
+            const float size=base*sub.scale/100.f;
+            auto render=gdi?&Bitmap::renderGdi:&Bitmap::renderDirect;
+            assert((reference.*render)(text,size,wrap,style.align,result.w,result.h,result.data,0,
+                                      0xffffff,face,nullptr));
+            for(size_t i=3;i<result.data.size();i+=4)
+                result.data[i]=uint8_t((result.data[i]*sub.opacity+50)/100);
+            return result;
+        };
+        auto sameBand=[&](const caption::Layer::Image& image,int top,const caption::Layer::Image& expected){
+            int left=(image.w-expected.w)*style.align/2;
+            assert(left>=0&&top+expected.h<=image.h);
+            for(int y=0;y<expected.h;y++){
+                auto row=expected.data.begin()+size_t(y)*expected.w*4;
+                assert(std::equal(row,row+expected.w*4,image.data.begin()+(size_t(top+y)*image.w+left)*4));
+            }
+        };
+        const Anchor::SubStyle base{100,style.opacity,style.type.weight,style.type.ink,style.type.outline};
+        auto heading=band(title,px,style.titleStyle),zh=band(chinese,px,base),orig=band(original,px,style.originalStyle);
+        const float nextPx=px*style.nextScale/100.f;
+        auto nextZh=band(nextChinese,nextPx,base),nextOrig=band(nextOriginal,nextPx,style.originalStyle);
+        auto line=makeLine();
+        LyricGroup rolling;
+        assert(rolling.paint(api,hud,style,line,false,box,nullptr,1000));
+        sameBand(*rolling.title.rasters.front(),0,heading);
+        sameBand(*rolling.current.rasters.front(),0,zh);
+        sameBand(*rolling.current.rasters.front(),zh.h,orig);
+        sameBand(*rolling.upcoming.rasters.front(),0,nextZh);
+        sameBand(*rolling.upcoming.rasters.front(),nextZh.h,nextOrig);
+        assert(rolling.lastLine.y>=box.y+heading.h&&rolling.lastNext.y>=rolling.lastLine.y+zh.h+orig.h);
+        assert(rolling.current.rendered.slot==style.type.slot&&rolling.current.rendered.family==style.type.family&&
+               rolling.current.rendered.fallback==style.type.fallback);
+        assert(std::abs(drawnAlpha.back()-style.nextOpacity*.01f)<.0001f);
+        rolling.clear(api);
+
+        caption::Layer compact;
+        assert(compact.paint(api,hud,style,{line},false,box));
+        auto mainHeight=heading.h+zh.h+orig.h;
+        const auto& image=*compact.rasters.front();
+        assert(image.mainHeight==mainHeight&&image.h==mainHeight+nextZh.h+nextOrig.h);
+        sameBand(image,0,heading);
+        sameBand(image,heading.h,zh);
+        sameBand(image,heading.h+zh.h,orig);
+        sameBand(image,mainHeight,nextZh);
+        sameBand(image,mainHeight+nextZh.h,nextOrig);
+        compact.clear(api);
+        line.next.clear();line.nextOriginalAt=0;
+        assert(compact.paint(api,hud,style,{line},false,box)&&compact.rasters.front()->h==mainHeight);
+        sameBand(*compact.rasters.front(),0,heading);
+        sameBand(*compact.rasters.front(),heading.h+zh.h,orig);
+
+        style.language=Original;
+        Line only{2,original,0,0xffffff,nextOriginal};only.music=true;only.nextScale=style.nextScale;
+        only.nextOpacity=style.nextOpacity;
+        only.applyStyles(style);
+        assert(compact.paint(api,hud,style,{only},false,box));
+        assert(compact.rasters.front()->mainHeight==orig.h&&compact.rasters.front()->h==orig.h+nextOrig.h);
+        sameBand(*compact.rasters.front(),0,orig);
+        sameBand(*compact.rasters.front(),orig.h,nextOrig);
+        compact.clear(api);
+        style.language=Dual;
+    }
+    std::cout<<"PASS DirectWrite and GDI independent title, Chinese, original and upcoming pixels\n";
+
+    style.type.privateFontUnavailable=false;
+    std::atomic_bool idle{};
+    RasterWorker worker(idle);
+    assert(worker.start());
+    caption::Layer compact;
+    LyricGroup rolling;
+    auto render=[&]{
+        const auto line=makeLine();
+        const auto deadline=GetTickCount64()+5000;
+        bool compactReady=false,rollingReady=false;
+        do {
+            RasterWorker::Frame source(worker,worker.generation(),1);
+            bool waiting=false;
+            compactReady=compact.paint(api,hud,style,{line},false,box,nullptr,{},1000,nullptr,&source,&waiting)&&!waiting;
+            waiting=false;
+            rollingReady=rolling.paint(api,hud,style,line,false,box,nullptr,1000,nullptr,&source,&waiting)&&
+                !waiting&&!rolling.partial;
+            if(compactReady&&rollingReady)return;
+            Sleep(1);
+        }while(GetTickCount64()<deadline);
+        assert(compactReady&&rollingReady);
+    };
+    render();
+    for(bool titleEdit:{false,true}){
+        auto& sub=titleEdit?style.titleStyle:style.originalStyle;
+        for(int field=0;field<5;++field){
+            const auto before=compact.rasters.front(),current=rolling.current.rasters.front(),
+                       heading=rolling.title.rasters.front(),upcoming=rolling.upcoming.rasters.front();
+            switch(field){
+                case 0: sub.scale+=5;break;
+                case 1: sub.opacity-=10;break;
+                case 2: sub.weight=600;break;
+                case 3: sub.ink=2;break;
+                case 4: sub.outline+=.5f;break;
+            }
+            render();
+            assert(before!=compact.rasters.front()&&before->data!=compact.rasters.front()->data);
+            assert((heading!=rolling.title.rasters.front())==titleEdit);
+            assert((current!=rolling.current.rasters.front())==!titleEdit);
+            assert((upcoming!=rolling.upcoming.rasters.front())==!titleEdit);
+        }
+    }
+    worker.stop();rolling.clear(api);compact.clear(api);
+    std::cout<<"PASS async compact and rolling caches invalidate all five attributes independently\n";
 }
 static void testAsyncRaster(const vise_host_api_v1& host,const caption::CanvasApi& api){
     using namespace std::chrono_literals;
@@ -343,8 +491,30 @@ static void testSupersampleCaches(const vise_host_api_v1& host,const caption::Ca
     drawFrame();
     const auto& lyric=*layers[3];
     assert(display.visible(5)&&lyric.rendered.supersample==1&&lyric.rasters.size()==1);
+
+    auto& music=display.anchors[3];
+    music.language=caption::Dual;
+    music.originalStyle={120,67,700,3,1.f};
+    music.titleStyle={75,72,500,7,3.f};
+    display.preview(3);
+    drawFrame();
+    assert(layers[2]->cached.front().mainStyle==music.titleStyle);
+    assert(layers[3]->cached.front().originalAt&&layers[3]->cached.front().originalStyle==music.originalStyle);
+    assert(layers[4]->cached.front().originalAt&&layers[4]->cached.front().originalStyle==music.originalStyle);
+    auto oldTitle=layers[2]->rasters.front(),oldUpcoming=layers[4]->rasters.front();
+    music.originalStyle.opacity=90;
+    display.preview(3);
+    drawFrame();
+    assert(layers[4]->rasters.front()!=oldUpcoming&&layers[2]->rasters.front()==oldTitle);
+    music.rolling=false;
+    display.preview(3);
+    drawFrame();
+    const auto& preview=FakeUI::barLayer(display,3).cached.front();
+    assert(preview.titleStyle==music.titleStyle&&preview.hasTitle()&&preview.originalStyle==music.originalStyle&&
+           preview.originalAt&&preview.next.empty());
     assert(display.disconnect(&host));
     std::cout<<"PASS supersample 4x/2x/1x/4x rerasterizes and uploads bar, overhead and three lyric textures\n";
+    std::cout<<"PASS edit preview updates bilingual lyrics and preserves independent title with rolling off\n";
 }
 static void testHudProfiling(const vise_host_api_v1& host,const caption::CanvasApi& api){
     static P clockCalls;
@@ -2231,6 +2401,7 @@ int main(){
     testSongTitleCache(dir);
     auto& d=r.configure(root);
     testDirectWrite(d.fonts,root);
+    testIndependentStyles(api,d.fonts);
     const auto importedFonts=root/L"dwrite-custom";
     for(auto name:{L"Custom1.ttf",L"Custom8.ttf",L"NotoSansSC-Regular.otf"})fs::remove(importedFonts/name);
     assert(fs::remove(importedFonts));
@@ -2244,9 +2415,17 @@ int main(){
         assert(loaded.anchors[0].language==caption::Dual&&loaded.anchors[1].language==caption::Chinese&&
                loaded.anchors[2].language==caption::Dual&&loaded.anchors[3].language==caption::Original);
         assert(loaded.showTitle==2&&loaded.showNotes==3);
+        for(const auto& anchor:loaded.anchors)
+            assert((anchor.originalStyle==Anchor::SubStyle{85,85,600,0,2.f}));
+        assert((loaded.anchors[3].titleStyle==Anchor::SubStyle{84,100,600,7,2.f}));
         loaded.anchors[0].language=caption::Original;
         loaded.anchors[1].language=caption::Dual;
         loaded.anchors[2].language=caption::Chinese;
+        assert(loaded.save());
+        assert(GetPrivateProfileIntW(L"Display",L"PoliceOrigScale",0,ini.c_str())==85);
+        assert(GetPrivateProfileIntW(L"Display",L"MusicTitleScale",0,ini.c_str())==84);
+        for(int i=0;i<4;i++)loaded.anchors[i].originalStyle={90+i,65-i,400+i*100,i,(23+i)/10.f};
+        loaded.anchors[3].titleStyle={115,72,800,6,3.9f};
         const auto saved=loaded.anchors;
         assert(loaded.save());
         loaded.configure(ini);
@@ -2254,8 +2433,16 @@ int main(){
         for(const auto* key:{L"PoliceBilingual",L"RadioBilingual",L"MusicBilingual"})
             assert(GetPrivateProfileIntW(L"Display",key,99,ini.c_str())==0);
         assert(GetPrivateProfileIntW(L"Display",L"NPCBilingual",99,ini.c_str())==1);
+        assert(DisplayConfig::writeConfig(ini,L"[Display]\r\nPoliceOrigScale=-1\r\nPoliceOrigOpacity=1000\r\n"
+            L"PoliceOrigWeight=749\r\nPoliceOrigInk=-1\r\nPoliceOrigOutlineTenths=66\r\n"
+            L"MusicTitleScale=999999999999999999999\r\nMusicTitleOpacity=-1\r\nMusicTitleWeight=999\r\n"
+            L"MusicTitleInk=999\r\nMusicTitleOutlineTenths=-1\r\nNPCOrigScale=bad\r\n"));
+        loaded.configure(ini);
+        assert((loaded.anchors[0].originalStyle==Anchor::SubStyle{50,100,700,0,6.f}));
+        assert((loaded.anchors[1].originalStyle==Anchor::SubStyle{85,85,600,0,2.f}));
+        assert((loaded.anchors[3].titleStyle==Anchor::SubStyle{200,0,800,int(palette.size())-1,0.f}));
         assert(fs::remove(ini));
-        std::cout<<"PASS independent language settings, legacy Bilingual migration and compatibility keys\n";
+        std::cout<<"PASS independent language and style settings, legacy defaults, round trip and clamping\n";
     }
     {
         auto ini=dir/L"roundtrip.ini";
@@ -2512,6 +2699,8 @@ int main(){
         d.anchors[3].rolling=true;d.anchors[3].language=caption::Dual;
         auto pair=d.formatCurrent(titledSong,5600);
         assert(pair.text=="歌曲一\n♪ lyric ♪\none"&&pair.next=="♪ 下一句 ♪\ntwo");
+        auto wide=caption::toLine(pair);
+        assert(wide&&wide->text.substr(wide->originalAt)==L"one"&&wide->next.substr(wide->nextOriginalAt)==L"two");
         d.showNotes=false;
         pair=d.formatCurrent(titledSong,5600);
         assert(pair.text=="歌曲一\nlyric\none"&&pair.next=="下一句\ntwo");
@@ -2521,6 +2710,9 @@ int main(){
         titledSong.nextOriginal.clear();
         pair=d.formatCurrent(titledSong,5600);
         assert(pair.text=="歌曲一\none"&&pair.next.empty());
+        titledSong.original.clear();
+        auto missing=d.formatCurrent(titledSong,5600);
+        assert(missing.text.empty()&&!caption::toLine(missing));
         d.anchors[3].rolling=false;d.anchors[3].language=caption::Chinese;
         d.anchors[3].custom=false;d.anchors[3].notification=true;
         assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
