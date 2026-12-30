@@ -10,7 +10,7 @@ using caption::Box;
 enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Scale,
     Align,Backdrop,Save,Cancel,Undo,Redo,Diagnostics,Record,Capture,Marker,Text,Corner,Speaker,
     FaceStep,Weight,InkColor,Outline,ApplyType,Category,Label,SongTitle,WidthLeft,WidthRight,AutoWidth,CenterX,Opacity,Bilingual,Rolling,NextScale,NextOpacity,MusicNotes,
-    Overhead,OverheadDistance,OverheadScale,SmoothMotion,Content,General,WidthSlider,NativePreview,FilterCategory};
+    Overhead,OverheadDistance,OverheadScale,SmoothMotion,Content,General,WidthSlider,NativePreview,FilterCategory,Supersample};
 enum class Page {Hidden,Levels,Editor,General,Tools,Recording};
 inline int mode(const caption::Anchor& a){return a.custom?2:a.notification?1:0;}
 inline constexpr int minWidthBP=2000,maxWidthBP=9500;
@@ -20,6 +20,7 @@ struct Model {
     bool testing{},capturing{},recording{},mouse{},canUndo{},canRedo{},editing{},dirty{},canReset{};
     bool showSpeaker{true},showTitle{true},showNotes{true},hasOriginals{};
     bool smoothMotion{true};
+    int supersample{4};
     std::array<int,4> threshold{},level{},modes{};
     std::array<bool,4> categories{},filtered{};
     int filterCount()const{return int(std::count(filtered.begin(),filtered.end(),true));}
@@ -55,7 +56,7 @@ struct Model {
                 return style==other.style&&fontLabel==other.fontLabel&&hasOriginals==other.hasOriginals;
             case Page::General:
                 return filterCount()==other.filterCount()&&showSpeaker==other.showSpeaker&&
-                       smoothMotion==other.smoothMotion&&hotkey==other.hotkey;
+                       smoothMotion==other.smoothMotion&&supersample==other.supersample&&hotkey==other.hotkey;
             case Page::Tools:
                 return recording==other.recording&&capturing==other.capturing&&diagnostics==other.diagnostics;
             default:return true;
@@ -286,8 +287,14 @@ struct Painter {
         text(left,224,325,30,L"自定义字幕平滑动效");
         button(510,225,114,m.smoothMotion?L"开启":L"关闭",Action::SmoothMotion,0,m.smoothMotion);
         divider(265);
-        text(left,275,workWidth,36,L"按 "+m.hotkey+L" 打开或关闭面板，Esc 关闭。",muted,14);
-        text(left,309,workWidth,36,L"拖动顶栏可移动面板。",muted,14);
+        text(left,279,260,30,L"自定义字体超采样");
+        static constexpr int ssValues[]={1,2,4};
+        static constexpr const wchar_t* ssLabels[]={L"1×",L"2×",L"4×"};
+        for(int n=0;n<3;++n)
+            button(456+n*58.f,280,52,ssLabels[n],Action::Supersample,ssValues[n],m.supersample==ssValues[n]);
+        divider(320);
+        text(left,332,workWidth,36,L"按 "+m.hotkey+L" 打开或关闭面板，Esc 关闭。",muted,14);
+        text(left,366,workWidth,36,L"拖动顶栏可移动面板。",muted,14);
     }
     void diagnostics(const Model& m){
         text(left,53,workWidth,40,L"诊断",white,21,0,true);

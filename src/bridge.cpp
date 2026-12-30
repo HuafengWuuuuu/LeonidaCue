@@ -510,12 +510,13 @@ struct Runtime {
  void updatePreview(){
   if(!live.ui)return;
   auto& d=live.ui->display;
-  d.preview(panel&&panelPage()==menu::Page::Editor&&d.anchors[live.selected].custom?int(live.selected):-1);
+  d.preview(panel&&panelPage()==menu::Page::Editor&&d.anchors[live.selected].custom?int(live.selected):-1,
+            layout.active?std::optional{layout.options.supersample}:std::nullopt);
  }
  void beginEdit(){
   if(layout.active)return;
   auto& d=live.ui->display;
-  layout={};layout.original=d.anchors;layout.options={d.showNotes,d.smoothMotion};layout.active=true;
+  layout={};layout.original=d.anchors;layout.options={d.showNotes,d.smoothMotion,d.supersample};layout.active=true;
  }
  void finishEdit(bool discard=false){
   if(!layout.active)return;
@@ -527,12 +528,15 @@ struct Runtime {
   }
   const bool savedNotes=d.showNotes;
   const bool savedMotion=d.smoothMotion;
+  const int savedSupersample=d.supersample;
   d.showNotes=layout.options.showNotes;d.smoothMotion=layout.options.smoothMotion;
+  d.supersample=layout.options.supersample;
   if(d.save()){
    layout.undo.clear();layout.redo.clear();updatePreview();layout.message=1;return;
   }
   d.showNotes=savedNotes;
   d.smoothMotion=savedMotion;
+  d.supersample=savedSupersample;
   // Retain the original file state and the in-memory draft for explicit reopen.
   layout.message=3;layout.suspended=true;panel=false;appearanceOpen=true;mouse.release();
   updatePreview();
@@ -623,7 +627,7 @@ struct Runtime {
     case Capture:captureClick=testMode;break;
     case Marker:if(testMode&&probe)probe->marker=i+1;break;
     case Mode:case Align:case Bilingual:case Rolling:case Overhead:
-    case MusicNotes:case SmoothMotion:case CenterX:case AutoWidth:
+    case MusicNotes:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
     case FaceStep:case InkColor:case ApplyType:case Reset:{
      if(action==Reset&&page==menu::Page::Levels){
       setLimit(0,false,true);
@@ -637,6 +641,14 @@ struct Runtime {
       else{d.smoothMotion=!d.smoothMotion;layout.message=3;}
       return;
      }
+     if(action==Supersample&&!layout.active){
+      const int previous=d.supersample;
+      d.supersample=caption::normalizeSupersample(i);
+      if(d.supersample==previous)break;
+      if(d.save()){layout.message=0;updatePreview();}
+      else{d.supersample=previous;layout.message=3;}
+      return;
+     }
      beginEdit();
      const auto previousOptions=layout.options;
      switch(action){
@@ -647,6 +659,7 @@ struct Runtime {
       case Overhead:a.overhead=i;break;
       case MusicNotes:layout.options.showNotes=!layout.options.showNotes;break;
       case SmoothMotion:layout.options.smoothMotion=!layout.options.smoothMotion;break;
+      case Supersample:layout.options.supersample=caption::normalizeSupersample(i);break;
       case CenterX:a.x=50;a.xFine=0;a.align=1;break;
       case AutoWidth:
        if(a.widthBP)a.widthBP=0;
@@ -823,6 +836,7 @@ struct Runtime {
   m.showTitle=live.ui->display.showTitle;
   m.showNotes=layout.active?layout.options.showNotes:live.ui->display.showNotes;
   m.smoothMotion=layout.active?layout.options.smoothMotion:live.ui->display.smoothMotion;
+  m.supersample=layout.active?layout.options.supersample:live.ui->display.supersample;
   m.categories=live.ui->display.categories;
   for(unsigned i=0;i<3;++i)m.labels[i]=live.ui->display.speaker(i);
   const auto& d=live.ui->display;

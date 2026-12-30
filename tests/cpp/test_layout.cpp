@@ -63,11 +63,69 @@ struct FakeUI {
     static const caption::Layer& barLayer(const CaptionDisplay& display,unsigned lane){
         return display.layers[lane];
     }
+    static auto supersampleLayers(const CaptionDisplay& display){
+        return std::array{&display.layers[0],&display.overheadLayers[0],&display.lyrics.title,
+                          &display.lyrics.current,&display.lyrics.upcoming};
+    }
 };
 static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
     d.size=sizeof d;d.viewport_width=vw;d.viewport_height=vh;
     hudCallback(hudUser,&d);
+}
+static void testSupersampleCaches(const vise_host_api_v1& host,const caption::CanvasApi& api){
+    CaptionDisplay display;
+    display.anchors[0].mode(2);
+    display.anchors[1].overhead=1; // The overhead renderer also supports native bar mode.
+    display.anchors[3].mode(2);
+    display.anchors[3].rolling=true;
+    display.smoothMotion=false;
+    assert(display.connect(&host,api));
+    const auto now=display.clockMs(),end=now+10000;
+    const caption::CaptionRow bar{1,end,0,"电台: 海岸大道\nRadio: Coast road",strlen("电台:"),0x82f1e7};
+    const caption::CaptionRow song{2,end,3,"标题\n当前歌词",strlen("标题"),0xffffff,{},"下一句"};
+    const caption::OverheadRow head{{3,end,1,"路人：你好"},{3,1,now,0,7,.2f,.4f,200,true}};
+    auto layers=FakeUI::supersampleLayers(display);
+    std::array<std::shared_ptr<caption::Layer::Image>,5> previous{},first{};
+    display.publish({bar,song},now,nullptr,false,{head});
+    for(int samples:{4,2,1,4}){
+        display.supersample=samples;
+        display.preview(-1);
+        const int before=uploads;
+        drawFrame();
+        assert(display.visible(1)&&display.visible(2)&&display.headVisible(3));
+        assert(uploads==before+int(layers.size()));
+        for(size_t i=0;i<layers.size();++i){
+            const auto& layer=*layers[i];
+            const auto raster=layer.rasters.at(0);
+            assert(layer.rasters.size()==1&&raster!=previous[i]&&layer.rendered.supersample==samples);
+            assert(layer.bitmap->dib.w==samples*raster->w&&layer.bitmap->dib.h==samples*raster->h);
+            if(!first[i])first[i]=raster;
+            else if(samples==4)assert(raster->data==first[i]->data);
+            else if(samples==1)assert(raster->data!=first[i]->data);
+            previous[i]=raster;
+        }
+        drawFrame();
+        assert(uploads==before+int(layers.size()));
+    }
+    // The departing lyric can be swapped into the current slot when an
+    // upcoming line repeats. The invalidated texture must then be replaced.
+    auto repeated=song;
+    repeated.token=4;repeated.cue=1;
+    repeated.text="标题\n下一句";repeated.next="当前歌词";
+    display.publish({bar,repeated},now,nullptr,true,{head});
+    drawFrame();
+    display.supersample=1;
+    display.preview(-1);
+    drawFrame();
+    repeated.token=5;repeated.cue=2;
+    repeated.text=song.text;repeated.next=song.next;
+    display.publish({bar,repeated},now,nullptr,true,{head});
+    drawFrame();
+    const auto& lyric=*layers[3];
+    assert(display.visible(5)&&lyric.rendered.supersample==1&&lyric.rasters.size()==1);
+    assert(display.disconnect(&host));
+    std::cout<<"PASS supersample 4x/2x/1x/4x rerasterizes and uploads bar, overhead and three lyric textures\n";
 }
 static void testHudProfiling(const vise_host_api_v1& host,const caption::CanvasApi& api){
     static P clockCalls;
@@ -582,6 +640,7 @@ static void testPanelTextureCache(){
     model.showTitle=false;repaint(0);
     model.page=Page::General;repaint(0);
     model.showSpeaker=false;repaint(0);
+    model.supersample=1;repaint(0);
 
     model.page=Page::Editor;repaint(0);
     model.style.custom=true;repaint(0);
@@ -623,7 +682,8 @@ static void testRasterResources(){
         Bitmap reference;
         assert(render(reference,freshW,freshH,fresh));
         assert(w==freshW&&h==freshH&&pixels==fresh);
-        return std::pair{Bitmap::samples(sample.px)*w,Bitmap::samples(sample.px)*h};
+        assert(reference.dib.w/w==reference.dib.h/h);
+        return std::tuple{w,h,reference.dib.w/w};
     };
     auto gdiCount=[] {return GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);};
     const DWORD baseline=gdiCount();
@@ -632,12 +692,12 @@ static void testRasterResources(){
         Sample large{L"路人 A: 今晚要一起去海边看落日吗？\nShould we go to the beach to watch the sunset?",42,1018,1,5};
         Sample shortLine{L"Hello",22,1018,0};
         compare(bitmap,shortLine);
-        auto [largeW,largeH]=compare(bitmap,large);
+        auto [largeW,largeH,largeSS]=compare(bitmap,large);
         auto retained=bitmap.dib.image;
-        auto [smallW,smallH]=compare(bitmap,shortLine);
+        auto [smallW,smallH,smallSS]=compare(bitmap,shortLine);
         assert(largeW>smallW&&largeH>smallH&&bitmap.dib.image==retained);
-        assert(bitmap.dib.w==largeW&&bitmap.dib.h==largeH&&bitmap.dib.stride==largeW);
-        compare(bitmap,{L"你好，路人！",64,500,2,0,{.weight=800,.ink=3,.outline=4}});
+        assert(largeSS==4&&smallSS==4&&bitmap.dib.w==largeW*4&&bitmap.dib.h==largeH*4&&bitmap.dib.stride==largeW*4);
+        assert(std::get<2>(compare(bitmap,{L"你好，路人！",64,500,2,0,{.weight=800,.ink=3,.outline=4}}))==4);
         compare(bitmap,{L"Dispatch: unit on the way\n调度：请前往海边",32,250,1,9,{.weight=400,.outline=0}});
         compare(bitmap,{L"今晚去海边看看吗？长句换行测试。",24,88,2,0,{.weight=700,.outline=1.25f}});
 
@@ -656,10 +716,15 @@ static void testRasterResources(){
 
         Sample giant{L"",32,1018,1,0,{.weight=400,.outline=0}};
         for(int i=0;i<17;++i)giant.text+=L"海边的灯光照亮了整条公路直到天亮\n";
-        retained=bitmap.dib.image;
-        auto [giantW,giantH]=compare(bitmap,giant);
-        assert(size_t(giantW)*giantH*4>Bitmap::maxDibBytes&&bitmap.dib.image==retained);
-        assert(gdiCount()<=baseline+Bitmap::maxFonts+2);
+        auto [giantW,giantH,giantSS]=compare(bitmap,giant);
+        assert(size_t(giantW)*giantH*4*4*4>Bitmap::maxDibBytes&&giantSS==2);
+        assert(size_t(bitmap.dib.w)*bitmap.dib.h*4<=Bitmap::maxDibBytes);
+        giant.limit=4500;
+        giant.text.clear();
+        for(int i=0;i<18;++i)giant.text+=std::wstring(128,L'路')+L'\n';
+        auto [wideW,wideH,wideSS]=compare(bitmap,giant);
+        assert(size_t(wideW)*wideH*2*2*4>Bitmap::maxDibBytes&&wideSS==1);
+        assert(size_t(bitmap.dib.w)*bitmap.dib.h*4<=Bitmap::maxDibBytes);
         compare(bitmap,shortLine);
 
         // Change the requested family (including the missing-face fallback)
@@ -708,6 +773,38 @@ static void testRasterResources(){
     }
     assert(gdiCount()==baseline);
     std::cout<<"PASS fresh and reused GDI pixels match, 128 rows stay bounded, clear and destruction restore GDI baseline\n";
+}
+static void testSupersamplePixels(){
+    using namespace caption;
+    const std::wstring text=L"调度中心: 嫌犯驶入市区。\nDispatch: Suspect downtown.";
+    Bitmap bitmap;
+    for(int samples:{1,2,4}){
+        Typeface type{.weight=400,.outline=2.f,.supersample=samples};
+        int w{},h{};
+        std::vector<uint8_t> regular,bold;
+        assert(bitmap.render(text,64,1018,1,w,h,regular,5,0xffd16a,type));
+        assert(bitmap.dib.w==samples*w&&bitmap.dib.h==samples*h);
+        assert(regular.size()==size_t(w)*h*4);
+        int outline=0,body=0,prefix=0;
+        for(size_t i=0;i<regular.size();i+=4){
+            auto r=regular[i],g=regular[i+1],b=regular[i+2],a=regular[i+3];
+            if(!a)assert(!(r||g||b));
+            outline+=a>180&&r<20;
+            body+=a>215&&r>200&&r==g&&g==b;
+            prefix+=a>215&&r>200&&b<140&&g>b;
+        }
+        assert(outline&&body&&prefix);
+        int previous=0;
+        for(int weight:{400,500,600,700,800}){
+            type.weight=weight;
+            assert(bitmap.render(text,64,1018,1,w,h,bold,5,0xffd16a,type));
+            int ink=0;
+            for(size_t i=0;i<bold.size();i+=4)ink+=bold[i]*bold[i+3]/255;
+            assert(ink>previous);
+            previous=ink;
+        }
+    }
+    std::cout<<"PASS supersample 1x/2x/4x bilingual pixels, prefix tint, outline and all five weight steps at 64px\n";
 }
 static void testPreviewCommands(){
     using namespace caption;
@@ -764,6 +861,7 @@ int main(){
     using namespace caption;
     testPreviewCommands();
     testRasterResources();
+    testSupersamplePixels();
     testPanelTextureCache();
     testMenuHitBoundaries();
     testNativePreviews();
@@ -1213,7 +1311,7 @@ int main(){
             assert(bitmap.render(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a));
             BITMAP info{};
             assert(GetObjectW(bitmap.dib.image,sizeof info,&info));
-            assert(info.bmWidth==Bitmap::samples(px)*w&&info.bmHeight==Bitmap::samples(px)*h);
+            assert(info.bmWidth==4*w&&info.bmHeight==4*h);
             assert(pixels.size()==size_t(w)*h*4&&w<=1024&&h<=1024);
             int soft=0,outline=0,body=0,head=0;
             for(size_t p=0;p<pixels.size();p+=4){
@@ -1693,6 +1791,7 @@ int main(){
     }
     testOverheadPublication(host,api);
     testHudProfiling(host,api);
+    testSupersampleCaches(host,api);
     testBarSnapshot(host,api);
     {
         NativeDialogue::Ticket t;
@@ -1756,7 +1855,8 @@ int main(){
         assert(previous.starts_with("[Display]\r\nPolice=NativeNotification\r\n"));
         assert(previous.find("RadioWidthBP=6500\r\n")!=std::string::npos);
         assert(previous.find("MusicOutline=17\r\nMusicOutlineTenths=17\r\n")!=std::string::npos);
-        assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nSmoothMotion=1\r\nShowSpeaker=1\r\n"));
+        assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nSmoothMotion=1\r\n"
+                                  "Supersample=4\r\nShowSpeaker=1\r\n"));
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY));
         saved.showTitle=true;saved.showNotes=false;
         auto noTemps=[&]{
@@ -1778,7 +1878,8 @@ int main(){
         assert(reopened.labels==saved.labels&&reopened.categories==saved.categories);
         const auto leftover=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
         std::ofstream(leftover,std::ios::binary)<<"leftover";
-        assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nSmoothMotion=1\r\nShowSpeaker=1\r\n"));
+        assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nSmoothMotion=1\r\n"
+                                               "Supersample=4\r\nShowSpeaker=1\r\n"));
         auto lockedTemp=CreateFileW(leftover.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
         assert(lockedTemp!=INVALID_HANDLE_VALUE);
         for(int i=0;i<16;++i){
@@ -1858,7 +1959,7 @@ int main(){
             assert(bitmap.render(L"路人：欢迎来到海边！",32,940,1,w,h,pixels,0,0xffffff,style));
             if(!d.fonts.faces[slot].file.empty()){
                 wchar_t actual[LF_FACESIZE]{};
-                assert(BitmapTest::face(bitmap,Bitmap::samples(32)*32,actual));
+                assert(BitmapTest::face(bitmap,4*32,actual));
                 assert(!_wcsicmp(actual,style.family.data()));
             }
             if(slot&&!d.fonts.faces[slot].file.empty()&&!d.fonts.faces[slot-1].file.empty())assert(pixels!=prior);
@@ -1887,7 +1988,7 @@ int main(){
         Bitmap fallback;
         assert(fallback.render(L"路人：你好",32,940,1,w,h,pixels,0,0xffffff,style));
         wchar_t actual[LF_FACESIZE]{};
-        assert(BitmapTest::face(fallback,Bitmap::samples(32)*32,actual)&&
+        assert(BitmapTest::face(fallback,4*32,actual)&&
                !_wcsicmp(actual,d.fonts.faces[0].name.c_str()));
         std::cout<<"PASS bundled Noto font, private face selection, separate body and label colors\n";
     }
@@ -2818,6 +2919,58 @@ int main(){
         press(Redo);press(Cancel);
         assert(d.smoothMotion&&d.showSpeaker&&stored()==1);
         std::cout<<"PASS general motion persistence and immediate saves preserve layout drafts\n";
+    }
+    {
+        const auto config=dir/L"Display.ini";
+        const auto legacy=dir/L"LegacyDisplay.ini";
+        CaptionDisplay loaded;
+        for(const auto* value:{L"",L"0",L"3",L"8",L"-2",L"2garbage"}){
+            std::wstring text=L"[Display]\r\n";
+            if(*value)text+=std::wstring(L"Supersample=")+value+L"\r\n";
+            assert(DisplayConfig::writeConfig(legacy,text));
+            loaded.supersample=1;
+            loaded.configure(legacy);
+            assert(loaded.supersample==4);
+        }
+        fs::remove(legacy);
+        auto stored=[&]{return GetPrivateProfileIntW(L"Display",L"Supersample",0,config.c_str());};
+        auto selected=[&]{return r.panelModel("ready").supersample;};
+        assert(d.supersample==4);
+        press(General);
+        const auto frame=refresh();
+        std::vector<menu::Hit> buttons;
+        for(const auto& hit:frame.controls)if(hit.action==Supersample)buttons.push_back(hit);
+        assert(buttons.size()==3);
+        for(size_t i=0;i<buttons.size();++i){
+            const auto& hit=buttons[i];
+            assert(hit.index==(1<<i));
+            const auto [x,y,w,h]=hit.area;
+            assert(frame.hit(x+w/2,y+h/2,r.selected).index==hit.index);
+            if(i)assert(buttons[i-1].area.x+buttons[i-1].area.w<x);
+        }
+        for(int samples:{1,2,4}){
+            press(Supersample,samples);
+            loaded.configure(config);
+            assert(!r.layout.active&&selected()==samples&&loaded.supersample==samples&&stored()==samples);
+        }
+        auto lockedConfig=lockFile(L"Display.ini");
+        press(Supersample,1);
+        assert(d.supersample==4&&selected()==4&&stored()==4&&r.layout.message==3);
+        CloseHandle(lockedConfig);
+
+        press(Select,3);press(Layout);press(General);press(Supersample,2);
+        assert(selected()==2&&d.supersample==4&&stored()==4&&r.layout.dirty(d));
+        press(Speaker);assert(stored()==4);press(Speaker);
+        press(Select,3);press(Undo);
+        assert(selected()==4&&!r.layout.dirty(d));
+        press(Redo);assert(selected()==2&&r.layout.dirty(d));
+        press(General);press(Supersample,1);press(Cancel);
+        assert(!r.layout.active&&selected()==4&&d.supersample==4&&stored()==4);
+
+        press(Select,3);press(Layout);press(General);press(Supersample,1);press(Save);
+        assert(!r.layout.active&&selected()==1&&d.supersample==1&&stored()==1);
+        press(Supersample,4);press(Select,3);
+        std::cout<<"PASS supersample INI defaults and validation, three hit targets, immediate rollback, and draft undo/redo/save/cancel\n";
     }
     press(Layout);press(Select,1);press(Mode,1);
     assert(d.anchors[1].notification&&!d.anchors[1].custom);
