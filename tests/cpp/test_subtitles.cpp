@@ -2395,7 +2395,7 @@ static void checkSampleRing(){
     assert(fgets(line,sizeof line,f)&&std::string_view(line).starts_with("recent,4,8,10000000,4,0,"));
     for(size_t i=1;i<perf::Ring::capacity;++i)assert(fgets(line,sizeof line,f));
     assert(fgets(line,sizeof line,f)&&std::string_view(line).starts_with("top,1,2,10000000,50000,0,"));
-    assert(std::string_view(line).ends_with(",1\n"));
+    assert(std::string_view(line).ends_with(",1,0,0,0,0,0,0,0\n"));
     assert(!fclose(f));
     std::cout<<"PASS ring wrap, session slowest samples and raw QPC CSV\n";
 }

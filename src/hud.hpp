@@ -2,6 +2,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "perf_ring.hpp"
 #include <vise.h>
 #include <algorithm>
 #include <array>
@@ -19,6 +20,25 @@
 // The renderer is called only from VISE's HUD callback. GDI rasterizes Chinese
 // into an off-screen bitmap; VISE owns all on-screen drawing and compositing.
 namespace caption {
+using lc::perf::HudStats;
+
+// Use the same QPC-backed microsecond clock as the enclosing HUD timer.
+// A null destination bypasses both the clock and the accumulator.
+class HudStageTimer {
+    lc::P* elapsed;
+    lc::P start;
+public:
+    explicit HudStageTimer(lc::P* elapsed):elapsed(elapsed),start(elapsed?lc::diagnosticUs():0){}
+    ~HudStageTimer(){if(elapsed)*elapsed+=lc::diagnosticUs()-start;}
+    void next(lc::P* destination){
+        if(!elapsed)return;
+        const auto now=lc::diagnosticUs();
+        *elapsed+=now-start;
+        elapsed=destination;
+        start=now;
+    }
+};
+
 inline constexpr int weightStep(int value){
     return (std::clamp(value,400,800)+50)/100*100;
 }
@@ -464,7 +484,7 @@ private:
     }
 public:
     bool render(const std::wstring& text,float px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,
-                size_t prefix=0,uint32_t rgb=0xffffff,const Typeface& type={}){
+                size_t prefix=0,uint32_t rgb=0xffffff,const Typeface& type={},HudStats* stats=nullptr){
         tooWide=false;
         if(limit<=0)return false;
         const DWORD thread=GetCurrentThreadId();
@@ -481,6 +501,7 @@ public:
         if(!font)return false;
         Selection selectedFont(dc,font);
         if(!selectedFont.old)return false;
+        HudStageTimer stage{stats?&stats->layoutUs:nullptr};
         // Measure once, then draw both runs on exactly the same baseline.
         // Wrap the whole sentence before splitting out the speaker's name.
         TEXTMETRICW metrics{};
@@ -509,6 +530,7 @@ public:
         h=int(runs.size())*lineHeight+2*pad;
         tooWide=longest>ss*limit;
         if(h>1024||tooWide)return false;
+        if(stats)stage.next(&stats->gdiUs);
         const int dibW=ss*w,dibH=ss*h;
         Dib extra;
         const bool oversized=size_t(dibW)*dibH*sizeof(uint32_t)>maxDibBytes;
@@ -526,8 +548,10 @@ public:
                 // Red marks the prefix in this private coverage mask.
                 SetTextColor(dc,RGB(255,0,0));
                 SIZE size{};
-                if(!TextOutW(dc,x,baseline,text.data()+at,lead)||
-                   !GetTextExtentPoint32W(dc,text.data()+at,lead,&size))return false;
+                if(!TextOutW(dc,x,baseline,text.data()+at,lead))return false;
+                if(stats)stage.next(&stats->layoutUs);
+                if(!GetTextExtentPoint32W(dc,text.data()+at,lead,&size))return false;
+                if(stats)stage.next(&stats->gdiUs);
                 x+=size.cx;
             }
             SetTextColor(dc,RGB(255,255,255));
@@ -535,6 +559,7 @@ public:
             baseline+=ss*lineHeight;
         }
         GdiFlush();
+        if(stats)stage.next(&stats->downsampleUs);
         // Coverage is grayscale, not LCD subpixels. Keep a separate color
         // tag for the speaker. Reduce to a half-pixel grid before weighting.
         auto src=static_cast<const uint32_t*>(surface.bits);
@@ -570,6 +595,7 @@ public:
             mask[(y+pad)*stride+x+pad]=uint8_t((sum+8)/16);
             rgba[4*(y*w+x)]=uint8_t(prefix&&bodyInk*2<sum);
         }
+        if(stats)stage.next(&stats->outlineUs);
         const auto body=palette.at(type.ink);
         // Round outline in output pixels. Interpolate its outer contour
         // instead of making a fixed two-pixel shadow more transparent.
@@ -750,8 +776,9 @@ struct Layer : Texture {
         Texture main,next;
         std::shared_ptr<Image> raster;
         void clear(const CanvasApi& api){main.clear(api);next.clear(api);raster.reset();}
-        bool upload(const CanvasApi& api,const std::shared_ptr<Image>& image){
+        bool upload(const CanvasApi& api,const std::shared_ptr<Image>& image,HudStats* stats){
             if(raster==image)return true;
+            HudStageTimer timer{stats?&stats->uploadUs:nullptr};
             auto write=[&](Texture& texture,int top,int h){
                 if(!h){texture.clear(api);return true;}
                 auto [cw,ch]=texture.capacity(image->w,h);
@@ -818,7 +845,8 @@ struct Layer : Texture {
         stopMotion();
     }
     bool upload(const CanvasApi& api,const std::vector<Line>& lines,float px,int limit,int justify,int cy,int vh,int cx,int vw,
-                const Typeface& type={},bool separate=false,bool compact=false,bool* exactLayoutFailed=nullptr){
+                const Typeface& type={},bool separate=false,bool compact=false,bool* exactLayoutFailed=nullptr,
+                HudStats* stats=nullptr){
         std::vector<std::shared_ptr<Image>> images(lines.size());
         std::vector<Seat> next;
         int w=0,h=0;
@@ -836,11 +864,15 @@ struct Layer : Texture {
                     });
                     if(match!=cached.end())images[i]=rasters[match-cached.begin()];
                 }
+                if(stats){
+                    if(images[i])++stats->cacheHits;
+                    else ++stats->cacheMisses;
+                }
                 if(!images[i]){
                     images[i]=std::make_shared<Image>();
                     auto& fresh=*images[i];
                     if(!bitmap)bitmap=std::make_unique<Bitmap>();
-                    if(!bitmap->render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type)){
+                    if(!bitmap->render(line.text,size,limit,justify,fresh.w,fresh.h,fresh.data,line.prefix,line.rgb,type,stats)){
                         if(bitmap->tooWide){tooWide=true;break;}
                         if(fresh.h<=1024)return false;
                     }else{
@@ -848,7 +880,7 @@ struct Layer : Texture {
                         if(!line.next.empty()){
                             Image below;
                             if(!bitmap->render(line.next,Line::nextSize(size,line.nextScale),limit,justify,
-                                              below.w,below.h,below.data,0,0xffffff,type)){
+                                              below.w,below.h,below.data,0,0xffffff,type,stats)){
                                 if(bitmap->tooWide){tooWide=true;break;}
                                 if(below.h<=1024)return false;
                                 fresh.h+=below.h;
@@ -904,12 +936,13 @@ struct Layer : Texture {
                 if(match!=parts.end())std::swap(parts[i],*match);
             }
             for(size_t i=0;i<images.size();++i)
-                if(!parts[i].upload(api,images[i])){clearTexture(api);return false;}
+                if(!parts[i].upload(api,images[i],stats)){clearTexture(api);return false;}
             for(size_t i=images.size();i<parts.size();++i)parts[i].clear(api);
             parts.resize(images.size());
         }else{
             for(auto& part:parts)part.clear(api);
             parts.clear();
+            HudStageTimer timer{stats?&stats->uploadUs:nullptr};
             auto [cw,ch]=capacity(w,h);
             std::vector<uint8_t> padded(size_t(cw)*ch*4,0);
             for(size_t i=0;i<images.size();++i){
@@ -926,11 +959,11 @@ struct Layer : Texture {
     }
     bool paintOverhead(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                        const Line& line,OverheadMotion& motion,uint32_t distanceCm,
-                       std::vector<Box>& occupied,float motionAlpha=1,uint64_t now=0,float rdt=0){
+                       std::vector<Box>& occupied,float motionAlpha=1,uint64_t now=0,float rdt=0,HudStats* stats=nullptr){
         const int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
         const int px=std::clamp(int(std::round(vh*a.overheadScale/4000.f)),12,108);
         const int limit=a.textLimit(float(vw)),justify=VISE_TEXT_ALIGN_CENTER;
-        auto refresh=[&]{return upload(api,{line},float(px),limit,justify,vh/2,vh,vw/2,vw,a.type);};
+        auto refresh=[&]{return upload(api,{line},float(px),limit,justify,vh/2,vh,vw/2,vw,a.type,false,false,nullptr,stats);};
         if(!id||!rasterSize||rendered!=a.type||px!=pixels||limit!=wrap||screen!=vh||viewport!=vw||
            !line.samePixels(cached.front())){
             if(!refresh()){clear(api);return false;}
@@ -991,7 +1024,7 @@ struct Layer : Texture {
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,
                const std::vector<Line>& lines,bool selected,Box& box,const std::vector<Box>* occupied=nullptr,
-               const std::vector<Timing>& timing={},uint64_t now=0){
+               const std::vector<Timing>& timing={},uint64_t now=0,HudStats* stats=nullptr){
         if(lines.empty())return false;
         const float vw=hud.viewport_width,vh=hud.viewport_height;
         int cy=int(std::round(vh*a.y/100.f)),cx=a.anchorX(vw);
@@ -1040,7 +1073,9 @@ struct Layer : Texture {
         if(compact)for(const auto& time:timing)
             from.push_back(topAt(oldPosition(time.token)-seats.begin(),now));
         const auto priorRasterSize=rasterSize;
-        auto refresh=[&]{return upload(api,lines,float(px),limit,a.align,cy,int(vh),cx,int(vw),a.type,separate,compact);};
+        auto refresh=[&]{
+            return upload(api,lines,float(px),limit,a.align,cy,int(vh),cx,int(vw),a.type,separate,compact,nullptr,stats);
+        };
         if(!needsUpload&&lines!=cached){
             needsUpload=!std::equal(lines.begin(),lines.end(),cached.begin(),cached.end(),
                 [](const Line& line,const Line& old){return line.samePixels(old);})||
@@ -1145,7 +1180,7 @@ struct LyricGroup {
         return layer.Texture::draw(api,layer.width,rect.x,rect.y,opacity,sx,sy);
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,const Line& line,
-               bool selected,Box& box,const std::vector<Box>* busy,uint64_t now){
+               bool selected,Box& box,const std::vector<Box>* busy,uint64_t now,HudStats* stats=nullptr){
         int vw=int(hud.viewport_width),vh=int(hud.viewport_height);
         int cx=a.anchorX(float(vw)),cy=int(std::round(vh*a.y/100.f));
         int px=std::clamp(int(std::round(vh*a.scale/4000.f)),12,108);
@@ -1186,7 +1221,7 @@ struct LyricGroup {
                 Line item{0,text,label?text.size():0,label?line.rgb:0xffffff};
                 if(same&&layer.id&&layer.cached.size()==1&&layer.cached[0]==item&&layer.pixels==size)return true;
                 return layer.upload(api,{item},size,limit,a.align,cy,vh,cx,vw,a.type,
-                                    false,false,&layoutFailure);
+                                    false,false,&layoutFailure,stats);
             };
             if(!prepare(title,name,float(std::max(10,(px*84+50)/100)),true)||
                !prepare(current,body,float(px))||
