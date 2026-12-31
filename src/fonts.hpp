@@ -1,5 +1,6 @@
 #pragma once
-#include "hud.hpp"
+#include "dwrite_raster.hpp"
+#include "hud_style.hpp"
 #include <filesystem>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -13,12 +14,11 @@ struct Fonts {
     // Slot 0 is the bundled Google Noto Sans SC fallback. Slots 1-8 are
     // optional fonts imported by the user into the Mod directory.
     std::array<Face,9> faces{};
-    std::shared_ptr<const DWriteFonts> direct;
     Fonts(){faces[0]={L"Noto Sans SC",L"Noto Sans SC",{}};}
     Fonts(const Fonts&)=delete;
     Fonts& operator=(const Fonts&)=delete;
     void clear(){
-        direct.reset();
+        resources.reset();
         for(auto& f:faces)if(!f.file.empty()){
             RemoveFontResourceExW(f.file.c_str(),FR_PRIVATE|FR_NOT_ENUM,nullptr);
             f={};
@@ -51,29 +51,32 @@ struct Fonts {
         Gdiplus::GdiplusShutdown(token);
         std::array<std::filesystem::path,9> files;
         for(size_t i=0;i<files.size();++i)files[i]=faces[i].file;
-        direct=DWriteFonts::load(files);
+        auto loaded=std::make_shared<TypefaceResources>();
+        loaded->direct=DWriteFonts::load(files);
+        for(size_t i=0;i<files.size();++i)
+            loaded->directUnavailable[i]=!files[i].empty()&&
+                (!loaded->direct||!loaded->direct->faces[i].collection);
+        resources=std::move(loaded);
     }
-    void select(Typeface& type,int slot)const{
+    void select(TypefaceBinding& type,int slot)const{
         type.slot=slot>=0&&slot<int(faces.size())&&!faces[slot].label.empty()?slot:0;
         if(faces[type.slot].label.empty())
             for(int i=0;i<int(faces.size());++i)if(!faces[i].label.empty()){type.slot=i;break;}
-        type.privateFonts=direct;
-        const auto missingInDirectWrite=[&](int i){
-            return !faces[i].file.empty()&&(!direct||!direct->faces[i].collection);
-        };
-        type.privateFontUnavailable=missingInDirectWrite(type.slot)||missingInDirectWrite(0);
+        type.resources=resources;
         type.family={};
         wcscpy_s(type.family.data(),type.family.size(),faces[type.slot].name.c_str());
         type.fallback={};
         if(!faces[0].file.empty())
             wcscpy_s(type.fallback.data(),type.fallback.size(),faces[0].name.c_str());
     }
-    void cycle(Typeface& type,int dir)const{
+    void cycle(TypefaceBinding& type,int dir)const{
         int slot=type.slot,n=int(faces.size());
         bool any=false;for(auto& face:faces)if(!face.label.empty()){any=true;break;}
         if(!any){type.slot=0;type.family={};return;}
         do{slot=(slot+n+dir)%n;}while(faces[slot].label.empty());
         select(type,slot);
     }
+private:
+    std::shared_ptr<const TypefaceResources> resources;
 };
 }

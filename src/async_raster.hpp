@@ -12,10 +12,10 @@ class RasterWorker {
         Line line;
         float px;
         int limit,align;
-        Typeface type;
+        TypefaceBinding type;
         unsigned fontRevision;
 
-        bool matches(const Line& other,float size,int width,int justify,const Typeface& font,
+        bool matches(const Line& other,float size,int width,int justify,const TypefaceBinding& font,
                      unsigned revision)const{
             return px==size&&limit==width&&align==justify&&fontRevision==revision&&
                 type.sameRaster(font)&&line.samePixels(other);
@@ -51,12 +51,13 @@ public:
     uint64_t generation()const{return current.load();}
     void invalidate(){
         std::list<Request> obsolete;
+        std::list<Prepared> expired;
         {
             std::lock_guard guard(mutex);
             current.fetch_add(1);
-            // Pending requests must not occupy slots in the next generation.
-            // Completed images remain reusable when their full raster key matches.
             obsolete.splice(obsolete.begin(),queue);
+            expired.splice(expired.begin(),ready);
+            readyBytes=0;
         }
     }
     void setProfiling(bool value){profiling=value;}
@@ -70,7 +71,8 @@ public:
         Frame(RasterWorker& worker,uint64_t generation,unsigned revision):
             worker(worker),generation(generation),revision(revision){}
         std::optional<Layer::RasterResult> get(const Line& line,float px,int limit,int align,
-                                               const Typeface& type)override{
+                                               const TypefaceBinding& type)override{
+            if(generation!=worker.generation())return {};
             auto match=[&](const Key& key){return key.matches(line,px,limit,align,type,revision);};
             for(const auto& entry:acquired)if(match(entry->key))return entry->result;
             auto entry=worker.acquire(match,line,px,limit,align,type,revision,generation);
@@ -88,7 +90,7 @@ public:
 private:
 #ifdef LC_TEST
     friend struct RasterWorkerTest;
-    void (*beforeRaster)(){};
+    bool (*beforeRaster)(){};
 #endif
     static constexpr size_t entryLimit=96;
     static constexpr size_t cacheByteLimit=64*1024*1024;
@@ -107,7 +109,7 @@ private:
 
     template<class Match>
     Prepared acquire(Match match,const Line& line,float px,int limit,int align,
-                     const Typeface& type,unsigned revision,uint64_t generation){
+                     const TypefaceBinding& type,unsigned revision,uint64_t generation){
         std::unique_lock guard(mutex,std::try_to_lock);
         if(!guard||stopped||generation!=current.load())return {};
         for(auto it=ready.begin();it!=ready.end();++it)if(match((*it)->key)){
@@ -141,17 +143,19 @@ private:
             HudStats stats{};
             std::list<Prepared> completed,evicted;
             try{
-#ifdef LC_TEST
-                if(beforeRaster)beforeRaster();
-#endif
                 if(bitmapRevision!=key.fontRevision){
                     // A reloaded face can have the same family name as the old file.
                     bitmap.clear();
                     bitmapRevision=key.fontRevision;
                 }
-                auto result=Layer::rasterize(bitmap,key.line,key.px,key.limit,key.align,key.type,
-                                             profiling.load()?&stats:nullptr);
-                completed.push_back(std::make_shared<Ready>(Ready{key,std::move(result)}));
+                Layer::RasterResult result{};
+#ifdef LC_TEST
+                if(!beforeRaster||beforeRaster())
+#endif
+                    result=Layer::rasterize(bitmap,key.line,key.px,key.limit,key.align,key.type,
+                                            profiling.load()?&stats:nullptr);
+                if(result.image||result.tooWide)
+                    completed.push_back(std::make_shared<Ready>(Ready{key,std::move(result)}));
             }catch(...){
                 // An allocation failure leaves the request eligible for retry.
             }
