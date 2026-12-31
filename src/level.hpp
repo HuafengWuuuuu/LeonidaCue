@@ -1,6 +1,7 @@
 #pragma once
 #include "observer.hpp"
 #include "lifecycle_gate.hpp"
+#include "scanner.hpp"
 #include <bit>
 
 // The send callback is synchronous. Never retain samples, allocate, log,
@@ -21,13 +22,6 @@ struct Settings {
         ++revision;
     }
 };
-constexpr U hashName(const char* s){
-    U h=0;
-    for(;*s;s++){h=(h+U(*s))*1025;h^=h>>6;}
-    h*=9;return (h^(h>>11))*32769;
-}
-// Keep fixed bus names out of the mixer callback, including in non-inlined builds.
-consteval U hash(const char* s){return hashName(s);}
 constexpr U family(U h){
     if(h==hash("speech")||h==hash("scannerpos")||h==hash("scannerfe")||h==hash("Pad"))return 1;
     if(h==hash("radio"))return 2;
@@ -35,9 +29,6 @@ constexpr U family(U h){
     constexpr U radio[]={0xb20acf4e,0x9ba8a28a,0x8d9e0675,0x723f983,0xf90e5d58,0x74af9d5,0xf9155d6a,0x31f94f31};
     for(U i=0;i<8;i++){if(h==speech[i])return 1;if(h==radio[i])return 2;}
     return 0;
-}
-template<class T> inline T at(P ptr,U offset){
-    T x;std::memcpy(&x,(const void*)(ptr+offset),sizeof x);return x;
 }
 // Maximum lane mean square, not a sum across different or parallel routes.
 // 4dce080 signed cutoff and 4dce3f1 inclusive ramp. -1 means unknown.
@@ -84,7 +75,6 @@ struct PathPeak {
         if(x>=0&&y>out){in=x;out=y;tick=t;bus=h;at=stamp;}
     }
 };
-#include "scanner.hpp"
 struct Batch {
     float power=-1;
     U count{},unknown{},bus{};

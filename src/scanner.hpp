@@ -1,5 +1,29 @@
 #pragma once
-// Included inside lc::level. One scratch block for the current mixer iteration.
+#include "voice_probe.hpp"
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstring>
+
+namespace lc::level {
+using voice::B;
+using voice::H;
+using voice::P;
+using voice::U;
+
+constexpr U hashName(const char* s){
+    U h=0;
+    for(;*s;s++){h=(h+U(*s))*1025;h^=h>>6;}
+    h*=9;return (h^(h>>11))*32769;
+}
+// Keep fixed bus names out of the mixer callback, including in non-inlined builds.
+consteval U hash(const char* s){return hashName(s);}
+template<class T> inline T at(P ptr,U offset){
+    T x;std::memcpy(&x,(const void*)(ptr+offset),sizeof x);return x;
+}
+
+// One scratch block for the current mixer iteration.
 // No game pointers are dereferenced after the callback that validated them.
 namespace spatialGate {
 enum Reason : U { Direct=0, Missing=1, SharedDsp=2, SharedPos=3, Front=4,
@@ -151,3 +175,4 @@ inline U checkPos(P base,P table,U count,P up){
     return Direct;
 }
 } // namespace spatialGate
+} // namespace lc::level

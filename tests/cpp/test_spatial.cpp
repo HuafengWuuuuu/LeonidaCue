@@ -1429,7 +1429,9 @@ static void checkNativeHeadModes(P image,P node){
         s.overheadPool=0x40002;
         s.overheadToken=ticket.line.token=24;
         ticket.observation={1930,24,6,{}};
-        assert(!tick(1930).slot(24)&&!ui.display.visible(24));
+        assert(tick(1930).slot(24)&&ui.display.visible(24));
+        FakeUI::checkPedText(ui,24,true,"路人对白");
+        assert(ticket.line.original.empty());
         ticket.line.original="Pedestrian line";
         assert(tick(1950).slot(24)&&ui.display.visible(24));
         FakeUI::checkPedText(ui,24,true,"Pedestrian line");
@@ -2022,6 +2024,21 @@ int main(){
     auto hit=range();
     assert(hit.distance==200&&hit.reason==receiver::Native&&!hit.missing);
     assert(!hit.expired(hit.nativeAt+150)&&hit.expired(hit.nativeAt+151));
+    // The nearer direct receiver must not inherit a stale timestamp from the other one.
+    put(raw+0x200,0x6a,H(0x3c00));
+    for(bool nativeFirst:{false,true}){
+        put(list,0,nativeFirst?obj:r);
+        put(list,8,nativeFirst?r:obj);
+        const auto direct=range();
+        assert(direct.distance==100&&direct.reason==receiver::Multiple&&direct.requested);
+        assert(!direct.nativeAt&&!direct.expired(hit.nativeAt+151));
+        put(r,0x3f0,Point{34,0,0});
+        const auto nearestNative=range();
+        assert(nearestNative.distance==200&&nearestNative.nativeAt==hit.nativeAt);
+        put(r,0x3f0,Point{32,0,0});
+    }
+    put(list,0,r);put(list,8,obj);
+    put(raw+0x200,0x6a,H(0));
     receiver::Sample old{};
     receiver::Key key{};
     assert(receiver::identity(obj,table,key));

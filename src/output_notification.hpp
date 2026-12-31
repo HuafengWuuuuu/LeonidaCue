@@ -41,13 +41,16 @@ class NotificationOutput {
         // Update timing and source identity even when the game keeps the same toast.
         if(rows==notifications_){notifications_=std::move(rows);return;}
         if(!host_||!host_->emit_event)return;
+        const auto remainingMs=[now=events.now()](const NotificationRow& row){
+            return row.until>now?row.until-now:0;
+        };
         std::string payload=events.requestsReceipt()?"{\"receipt\":true,\"items\":[":"{\"items\":[";
         for(size_t i=0;i<rows.size();++i){
             if(i)payload+=',';
             const auto& row=rows[i];
             payload+="{\"token\":"+std::to_string(row.key)+
                 ",\"kind\":"+std::to_string(row.line.kind)+
-                ",\"remainingMs\":"+std::to_string(row.until-events.now())+
+                ",\"remainingMs\":"+std::to_string(remainingMs(row))+
                 ",\"text\":\""+json(row.line.text)+"\"}";
         }
         payload+="]}";
@@ -57,9 +60,9 @@ class NotificationOutput {
             return;
         }
         for(const auto& row:rows)if(std::find(notifications_.begin(),notifications_.end(),row)==notifications_.end())
-            events.emit("notice_submit",row.line,uint32_t(row.key),row.until-events.now());
+            events.emit("notice_submit",row.line,uint32_t(row.key),remainingMs(row));
         for(const auto& old:notifications_)if(std::find(rows.begin(),rows.end(),old)==rows.end())
-            events.emit("notice_remove",old.line,uint32_t(old.key),old.until>events.now()?old.until-events.now():0);
+            events.emit("notice_remove",old.line,uint32_t(old.key),remainingMs(old));
         notifications_=std::move(rows);
     }
 

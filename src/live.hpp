@@ -893,7 +893,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         const auto now=trace.now;
         for(auto& [node,s]:states){
             const auto& t=s.ticket;
-            if(!activePed(t,now)||!caption::hasSelectedLanguage(t.line,style.language)||
+            if(!activePed(t,now)||!NativeDialogue::hasSelectedLanguage(t.line,style.language)||
                std::find(options.begin(),options.end(),&t)==options.end())continue;
             const bool barEligible=selectable(t,now);
             const auto* binding=overheadTracker.binding(t.line.token);
@@ -916,7 +916,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         // before retaining a ticket whose decoder no longer supplies an option.
         for(const auto& head:ui->headTickets()){
             const auto& t=head.ticket;
-            if(!caption::hasSelectedLanguage(t.line,style.language))continue;
+            if(!NativeDialogue::hasSelectedLanguage(t.line,style.language))continue;
             const auto* binding=overheadTracker.binding(t.line.token);
             if(!binding||t.deadline<=now)continue;
             const auto source=states.find(binding->node);
@@ -1125,7 +1125,7 @@ struct Live : LiveSelection<NativeDialogue::Ticket> {
         const auto& npcStyle=ui->display.anchors[1];
         std::erase_if(options,[&](const auto* ticket){
             const auto& line=ticket->line;
-            return !caption::hasSelectedLanguage(line,ui->display.anchors[line.kind].language);
+            return !NativeDialogue::hasSelectedLanguage(line,ui->display.anchors[line.kind].language);
         });
         const bool overheadEnabled=subject.a&&npcStyle.overhead&&liveHost()&&ui->display.overheadAvailable();
         applyLevels(options,subject,overheadEnabled);

@@ -242,11 +242,17 @@ template<class Reader> struct Snapshot {
             if(!known){error=receiver::NoSound;++out.missing;continue;}
             if(!positive)continue;
             ++out.positive;
-            U dist=receiverDistance(r,station,state,out);
-            if(dist==NA){error=out.reason;++out.missing;}
+            Range candidate;
+            U dist=receiverDistance(r,station,state,candidate);
+            out.requested|=candidate.requested;
+            if(dist==NA){error=candidate.reason;++out.missing;}
             else if(!same(list+8*i,r)||!same(r+0x1c0,station)||!same(r+0x38c,state)){
                 error=receiver::Changed;++out.missing;
-            }else out.distance=std::min(out.distance,dist);
+            }else if(dist<out.distance){
+                out.distance=dist;
+                out.nativeAt=candidate.nativeAt;
+                out.reason=candidate.reason;
+            }
         }
         if(!same(station+0x354,out.total)||!same(station+0x358,list)||
            !same(station+8,H(control)))return {NA,0,1};

@@ -1,6 +1,13 @@
 #pragma once
+#include "display.hpp"
+#include "vise.h"
+#include <algorithm>
+#include <cmath>
 #include <format>
+#include <iterator>
 #include <mutex>
+#include <optional>
+#include <vector>
 namespace lc {
 // A launcher can feed mouse counts directly to the camera before PAD actions.
 // Only the active editor owns these movements. Never register a replacement
