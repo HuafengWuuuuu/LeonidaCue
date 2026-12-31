@@ -913,7 +913,8 @@ static void testMenuHitBoundaries(){
         const auto hit=frame.hit(x,y,selected);
         assert(hit.action==action&&hit.index==index);
     };
-    check(30,30,-1,Action::Select,3);
+    check(29,29,-1,Action::Select,3);
+    check(30,30,-1,Action::None,0);
     check(45,45,1,Action::None,0);
     check(220,140,0,Action::Corner,0);
     check(90,120,0,Action::WidthLeft,0);
@@ -928,6 +929,99 @@ static void testMenuHitBoundaries(){
     frame.captionHandles=false;
     check(160,120,3,Action::None,0);
     std::cout<<"PASS menu caption hit bounds, panel precedence and selection priority\n";
+}
+static void testPanelGeometry(){
+    using enum menu::Action;
+    using Page=menu::Page;
+    using Target=menu::StyleTarget;
+    menu::Surface surface;
+    std::vector<uint8_t> pixels;
+    menu::Model model;
+    model.testing=model.editing=model.dirty=model.canReset=model.canUndo=model.canRedo=true;
+    model.capturing=true;
+    for(auto page:{Page::Levels,Page::Editor,Page::General,Page::Tools})
+      for(int mode:{0,1,2})for(int category=0;category<4;++category)
+        for(int requested=0;requested<=int(Target::Overhead);++requested)
+          for(bool enabled:{false,true}){
+            model.page=page;model.selected=category;model.style.mode(mode);
+            model.style.language=enabled?caption::Dual:requested%2;
+            model.style.overhead=enabled?2:0;
+            model.style.rolling=enabled;
+            model.showTitle=enabled?3:0;
+            model.styleTarget=static_cast<Target>(requested);
+            assert(surface.raster(model,pixels));
+            assert(pixels.size()==1024*733*4);
+            const auto& hits=surface.controls;
+            const auto count=[&](menu::Action action){
+                return std::count_if(hits.begin(),hits.end(),[&](const auto& hit){return hit.action==action;});
+            };
+            const auto expect=[&](menu::Action action,int index,float x,float y,float w,float h){
+                const auto hit=std::find_if(hits.begin(),hits.end(),[&](const auto& hit){
+                    return hit.action==action&&hit.index==index;
+                });
+                assert(hit!=hits.end());
+                const auto b=hit->area;
+                assert(b.x==x&&b.y==y&&b.w==w&&b.h==h);
+            };
+            assert(count(Category)==4&&count(Select)==4);
+            for(int i=0;i<4;++i){
+                expect(Select,i,8,56+38.f*i,70,32);
+                expect(Category,i,78,56+38.f*i,40,32);
+            }
+            expect(Close,0,596,8,28,28);
+            expect(Undo,0,12,422,54,28);expect(Redo,0,72,422,54,28);
+            expect(Cancel,0,494,422,58,28);expect(Save,0,560,422,64,28);
+            if(page==Page::Levels||page==Page::Editor){
+                expect(Content,0,142,88,112,28);expect(Layout,0,262,88,112,28);
+                expect(Reset,0,132,422,80,28);
+            }
+            if(page==Page::Levels){
+                assert(count(Bilingual)==3&&count(NativePreview)==(mode!=2));
+                assert(count(SongTitle)==(category==3?(mode==2?1:4):0));
+                assert(count(MusicNotes)==(category==3?4:0));
+                assert(count(OverheadDistance)==(category==1&&enabled));
+                assert(count(OverheadScale)==0&&count(NextScale)==0&&count(NextOpacity)==0);
+                assert(count(Scale)==0&&count(Backdrop)==0);
+                if(category!=3)expect(Label,category,580,166,44,24);
+                else if(mode==2)expect(SongTitle,0,580,166,44,24);
+                expect(FilterCategory,category,580,category==3?250.f:214.f,44,24);
+            }
+            if(page==Page::Editor){
+                assert(count(Bilingual)==0&&count(MusicNotes)==0&&count(SongTitle)==0);
+                if(mode==2){
+                    expect(CenterX,0,262,126,52,28);expect(AutoWidth,0,320,126,76,28);
+                    expect(WidthSlider,0,412,141,208,14);
+                    expect(FaceStep,-1,178,164,24,24);expect(FaceStep,1,314,164,24,24);
+                    expect(ApplyType,0,344,162,96,28);expect(ResetStyle,0,542,208,82,28);
+                    const auto target=menu::availableStyle(model.styleTarget,category,model.style,model.showTitle);
+                    assert(count(SelectStyle)==(enabled?2+(category==3?2:category==1):1));
+                    assert(count(NextScale)==(target==Target::Next)&&count(NextOpacity)==(target==Target::Next));
+                    assert(count(OverheadScale)==(target==Target::Overhead));
+                    if(target!=Target::Next&&target!=Target::Overhead)
+                        for(int i=0;i<int(caption::palette.size());++i)expect(InkColor,i,221+i*51.f,352,38,24);
+                }else{
+                    expect(NativePreview,0,142,198,140,28);
+                    assert(count(Scale)==0&&count(SelectStyle)==0);
+                }
+            }
+            if(page==Page::General){
+                expect(Speaker,0,580,176,44,24);expect(SmoothMotion,0,580,238,44,24);
+                assert(count(Supersample)==3);
+            }
+            if(page==Page::Tools)assert(count(Record)==1&&count(Capture)==1&&count(Marker)==9);
+            for(size_t i=0;i<hits.size();++i){
+                const auto b=hits[i].area;
+                assert(b.w>0&&b.h>0&&b.x>=0&&b.y>=0&&b.x+b.w<=640&&b.y+b.h<=458);
+                for(size_t j=0;j<i;++j){
+                    const auto o=hits[j].area;
+                    assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
+                    const float x=std::max(b.x,o.x),y=std::max(b.y,o.y);
+                    assert(!(hits[i].contains(x,y)&&hits[j].contains(x,y)));
+                }
+            }
+        }
+    surface.clear({});
+    std::cout<<"PASS 480 panel geometry combinations, exact control positions and zero hit overlap\n";
 }
 static void testPanelTextureCache(){
     using namespace menu;
@@ -1427,6 +1521,7 @@ int main(){
     testOutlineEquivalence();
     testPanelTextureCache();
     testMenuHitBoundaries();
+    testPanelGeometry();
     testNativePreviews();
     {
         // An up event must follow the owner of its down event, including
@@ -2846,67 +2941,6 @@ int main(){
         assert(d.setPanel(r.panelModel("ready")));drawFrame();return d.geometry(r.mouse.pos);
     };
     {
-        menu::Surface surface;
-        std::vector<uint8_t> pixels;
-        menu::Model model;
-        model.page=menu::Page::Editor;
-        model.testing=model.editing=model.dirty=model.canReset=model.canUndo=model.canRedo=true;
-        for(int mode:{0,1,2})for(int category=0;category<4;++category)
-          for(int language:{caption::Chinese,caption::Original,caption::Dual})
-            for(int requested=0;requested<(mode==2?3:1);++requested){
-                model.selected=category;model.style.mode(mode);model.style.language=language;
-                model.styleTarget=menu::availableStyle(static_cast<menu::StyleTarget>(requested),
-                                                       category,language,model.showTitle);
-                assert(surface.raster(model,pixels));
-                const auto& hits=surface.controls;
-                const auto expect=[&](menu::Action action,int index,float x,float y,float w,float h){
-                    const auto hit=std::find_if(hits.begin(),hits.end(),[&](const auto& hit){
-                        return hit.action==action&&hit.index==index;
-                    });
-                    assert(hit!=hits.end());
-                    const auto b=hit->area;
-                    assert(b.x==x&&b.y==y&&b.w==w&&b.h==h);
-                };
-                for(int i=0;i<3;++i)
-                    expect(Bilingual,i,mode==2?364+i*88.f:232+i*90.f,mode==2?126.f:198.f,84,28);
-                if(mode==2){
-                    expect(Align,0,178,126,34,28);expect(Align,1,216,126,34,28);
-                    expect(Align,2,254,126,34,28);expect(CenterX,0,294,126,50,28);
-                    expect(AutoWidth,0,142,162,64,28);expect(WidthSlider,0,216,174,162,20);
-                    expect(FaceStep,-1,396,162,26,28);expect(FaceStep,1,536,162,26,28);
-                    expect(ApplyType,0,566,162,58,28);
-                    if(language!=caption::Original)expect(SelectStyle,0,142,204,108,26);
-                    if(language!=caption::Chinese)expect(SelectStyle,1,256,204,108,26);
-                    if(category==3)expect(SelectStyle,2,370,204,108,26);
-                    expect(ResetStyle,0,536,204,88,26);
-                    expect(Scale,0,146,256,224,20);expect(Weight,0,396,256,224,20);
-                    expect(Opacity,0,146,296,224,20);expect(Outline,0,396,296,224,20);
-                    expect(Backdrop,0,146,336,224,20);
-                    for(int i=0;i<int(caption::palette.size());++i)expect(InkColor,i,221+i*51.f,366,38,26);
-                }else{
-                    expect(NativePreview,0,142,240,156,28);
-                    if(category==3){
-                        expect(SongTitle,0,232,284,72,28);expect(SongTitle,1,310,284,76,28);
-                        expect(SongTitle,2,392,284,76,28);expect(SongTitle,3,474,284,88,28);
-                        expect(MusicNotes,0,232,326,72,28);expect(MusicNotes,1,310,326,76,28);
-                        expect(MusicNotes,2,392,326,76,28);expect(MusicNotes,3,474,326,88,28);
-                    }
-                }
-                for(size_t i=0;i<hits.size();++i){
-                    const auto b=hits[i].area;
-                    assert(b.w>0&&b.h>0&&b.x>=0&&b.y>=0&&b.x+b.w<=640&&b.y+b.h<=458);
-                    for(size_t j=0;j<i;++j){
-                        const auto o=hits[j].area;
-                        assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
-                        const float x=std::max(b.x,o.x),y=std::max(b.y,o.y);
-                        assert(!(hits[i].contains(x,y)&&hits[j].contains(x,y)));
-                    }
-                }
-            }
-        surface.clear({});
-        std::cout<<"PASS layered appearance hit geometry across custom styles, languages and native modes\n";
-    }
-    {
         auto f=refresh();
         auto move=std::find_if(f.controls.begin(),f.controls.end(),[](auto& h){return h.action==Move;});
         assert(move!=f.controls.end());
@@ -2935,6 +2969,17 @@ int main(){
         route.motion.acceptLow(game,GetTickCount64(),WM_LBUTTONUP,packet);
         tick();assert(!r.mouse.pressed&&r.mouse.drag.action==None);
         route.stop();pos=original;
+        const auto right=std::find_if(f.controls.begin(),f.controls.end(),[&](const auto& hit){
+            return hit.action==Move&&hit.area.x>f.panel.x+f.panel.w/2;
+        });
+        assert(right!=f.controls.end());
+        const float x=right->area.x+right->area.w/2,y=right->area.y+right->area.h/2;
+        r.pointer(f,x,y,true);
+        assert(std::abs(pos.dx-original.dx)<.0001f&&std::abs(pos.dy-original.dy)<.0001f);
+        r.pointer(f,x+20,y+10,true);
+        assert(std::abs(pos.dx-original.dx-20/f.vw)<.0001f&&std::abs(pos.dy-original.dy-10/f.vh)<.0001f);
+        r.pointer(f,x+20,y+10,false);
+        pos=original;
         std::cout<<"PASS center-locked title drag through actual HUD hit testing\n";
     }
     for(bool testing:{true,false}){
@@ -3212,12 +3257,12 @@ int main(){
     press(FilterCategory,1);
     assert(r.thresholds[1].enabled&&!r.thresholds[0].enabled);
     press(General);press(Filter);
-    press(Select,1);press(Category,1);
+    press(Select,0);press(Category,1);assert(r.selected==0&&!d.enabled(1));
     press(Select,2);press(Label,2);
     CaptionDisplay settings;settings.configure(dir/L"Display.ini");assert(settings.showTitle==1);
     assert(!settings.enabled(1)&&settings.enabled(0)&&!settings.speaker(2)&&settings.speaker(1)&&settings.speaker(3));
     settings.fonts.clear();
-    press(Select,1);press(Category,1);
+    press(General);press(Category,1);assert(r.panelModel("ready").page==menu::Page::General&&d.enabled(1));
     press(Select,2);press(Label,2);
     auto lockFile=[&](const wchar_t* file){
         HANDLE h=CreateFileW((dir/file).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
@@ -3349,10 +3394,10 @@ int main(){
         for(int mode:{0,1}){
             press(Mode,mode);
             assert(has(Overhead)&&!has(OverheadDistance)&&!has(OverheadScale));
-            press(Overhead,1);assert(has(OverheadDistance)&&has(OverheadScale));
-            press(OverheadDistance,0,.75f);press(OverheadScale,0,.5f);
-            assert(d.anchors[1].overheadDistance==31&&d.anchors[1].overheadScale==125);
-            press(Undo);press(Undo);
+            press(Overhead,1);assert(has(OverheadDistance)&&!has(OverheadScale));
+            press(OverheadDistance,0,.75f);
+            assert(d.anchors[1].overheadDistance==31&&d.anchors[1].overheadScale==100);
+            press(Undo);
             press(Overhead,2);assert(d.anchors[1].overheadOnly());
             press(Overhead);assert(!has(OverheadScale));
         }
@@ -3361,18 +3406,26 @@ int main(){
         const auto off=r.panelModel("ready");
         press(Overhead,1);
         const auto on=r.panelModel("ready");
-        assert(d.anchors[1].overhead==1&&has(OverheadDistance)&&has(OverheadScale)&&!on.sameVisual(off));
+        assert(d.anchors[1].overhead==1&&has(OverheadDistance)&&!has(OverheadScale)&&!on.sameVisual(off));
         auto otherDistance=on;++otherDistance.style.overheadDistance;
         assert(!on.sameVisual(otherDistance));
         press(Undo);assert(!d.anchors[1].overhead&&!has(OverheadDistance));
         press(Redo);assert(d.anchors[1].overhead==1&&has(OverheadDistance));
-        press(Overhead,2);assert(d.anchors[1].overhead==2&&has(OverheadScale));
-        press(Overhead);assert(d.anchors[1].overhead==0&&!has(OverheadScale));
+        press(Overhead,2);assert(d.anchors[1].overhead==2&&has(OverheadDistance));
+        press(Overhead);assert(d.anchors[1].overhead==0&&!has(OverheadDistance));
         press(Undo);assert(d.anchors[1].overhead==2);
+        press(Layout);press(SelectStyle,int(menu::StyleTarget::Overhead));
+        assert(has(OverheadScale)&&!has(OverheadDistance));
         press(OverheadScale,0,0.f);assert(d.anchors[1].overheadScale==50);
         press(OverheadScale,0,1.f);assert(d.anchors[1].overheadScale==200);
         press(Undo);assert(d.anchors[1].overheadScale==50);
         press(Redo);assert(d.anchors[1].overheadScale==200);
+        press(ResetStyle);assert(d.anchors[1].overheadScale==100&&d.anchors[1].overhead==2);
+        press(Undo);assert(d.anchors[1].overheadScale==200);
+        press(Content);press(Overhead);press(Layout);
+        assert(r.panelModel("ready").styleTarget==menu::StyleTarget::Chinese&&!has(OverheadScale));
+        press(Undo);assert(d.anchors[1].overhead==2);
+        press(Content);
         press(OverheadDistance,0,0.f);assert(d.anchors[1].overheadDistance==5);
         press(OverheadDistance,0,1.f);assert(d.anchors[1].overheadDistance==40);
         press(Undo);assert(d.anchors[1].overheadDistance==5);
@@ -3398,7 +3451,9 @@ int main(){
 
         press(Cancel);assert(d.anchors==original);
         press(Select,1);press(Content);press(Mode,2);press(Overhead,2);
-        press(OverheadDistance,0,.75f);press(OverheadScale,0,.5f);press(Save);
+        press(OverheadDistance,0,.75f);
+        press(Layout);press(SelectStyle,int(menu::StyleTarget::Overhead));
+        press(OverheadScale,0,.5f);press(Save);
         const auto saved=d.anchors[1];
         assert(iniValue(config,L"NPCOverhead")==2&&iniValue(config,L"NPCOverheadDistance")==31&&
                iniValue(config,L"NPCOverheadScale")==125);
@@ -3418,12 +3473,19 @@ int main(){
         auto original=d.anchors;
         press(Layout);press(Select,3);press(Mode,2);
         press(Opacity,0,.35f);press(Backdrop,0,.8f);
-        press(Bilingual,caption::Original);press(Content);press(Rolling);
+        press(Content);press(Bilingual,caption::Original);press(Rolling);
+        press(Layout);press(SelectStyle,int(menu::StyleTarget::Next));
         press(NextScale,0,.25f);press(NextOpacity,0,.55f);
         auto style=d.anchors[3];
         assert(style.opacity==35&&style.backdrop==80&&style.nextScale==75&&style.nextOpacity==55);
         assert(style.language==caption::Original&&style.rolling&&d.anchors[0]==original[0]);
         press(Undo);assert(d.anchors[3].nextOpacity==65);press(Redo);
+        press(ResetStyle);
+        assert(d.anchors[3].nextScale==80&&d.anchors[3].nextOpacity==65&&d.anchors[3].rolling);
+        press(Undo);assert(d.anchors[3]==style);
+        press(Content);press(Rolling);press(Layout);
+        assert(r.panelModel("ready").styleTarget==menu::StyleTarget::Original);
+        press(Undo);assert(d.anchors[3]==style);
         press(Save);
         CaptionDisplay savedStyle;savedStyle.configure(dir/L"Display.ini");
         assert(savedStyle.anchors[3]==style);
@@ -3535,21 +3597,21 @@ int main(){
             auto frame=refresh();
             const auto count=std::count_if(frame.controls.begin(),frame.controls.end(),[&](auto& hit){
                 auto b=hit.area;
-                return hit.index==3&&hit.action==MusicNotes&&frame.hit(b.x+b.w/2,b.y+b.h/2,3).action==MusicNotes;
+                return hit.action==MusicNotes&&frame.hit(b.x+b.w/2,b.y+b.h/2,3).action==MusicNotes;
             });
-            assert(count==1);
-            press(MusicNotes,3);assert(notes()==2&&r.layout.dirty(d)&&stored(L"MusicNotes")==1);
+            assert(count==4);
+            press(MusicNotes,2);assert(notes()==2&&r.layout.dirty(d)&&stored(L"MusicNotes")==1);
             press(Undo);assert(notes()==1);
             press(Redo);assert(notes()==2);
-            for(int next:{3,0,1}){press(MusicNotes,3);assert(notes()==next);}
+            for(int next:{3,0,1}){press(MusicNotes,next);assert(notes()==next);}
             const int nextTitle=mode==2?0:2;
-            press(SongTitle,3);assert(title()==nextTitle&&r.layout.dirty(d)&&stored(L"MusicTitle")==1);
+            press(SongTitle,nextTitle);assert(title()==nextTitle&&r.layout.dirty(d)&&stored(L"MusicTitle")==1);
             press(Undo);assert(title()==1);
             press(Redo);assert(title()==nextTitle);
-            if(mode!=2)for(int next:{3,0}){press(SongTitle,3);assert(title()==next);}
-            press(SongTitle,3);assert(title()==1);
+            if(mode!=2)for(int next:{3,0}){press(SongTitle,next);assert(title()==next);}
+            press(SongTitle,mode==2?0:1);assert(title()==1);
         }
-        press(MusicNotes,3);press(SongTitle,3);press(Layout);press(Scale,0,.75f);
+        press(MusicNotes,2);press(SongTitle);press(Layout);press(Scale,0,.75f);
         const auto changed=d.anchors[3];
         press(Reset);assert(notes()==1&&title()==1&&d.anchors[3].scale==defaults[3].scale);
         press(Undo);assert(notes()==2&&title()==0&&d.anchors[3]==changed);
@@ -3560,7 +3622,7 @@ int main(){
         for(auto& hit:refresh().controls)assert(hit.action!=MusicNotes);
         press(Cancel);assert(d.showNotes==1&&d.showTitle==1&&d.anchors==original&&stored(L"MusicNotes")==1);
 
-        press(Select,3);press(MusicNotes,3);press(SongTitle,3);
+        press(Select,3);press(MusicNotes,2);press(SongTitle,2);
         const auto changedTitle=title();
         auto lock=lockFile(L"Display.ini");
         press(Save);assert(!r.panel&&r.layout.suspended&&d.showNotes==1&&stored(L"MusicTitle")==1);
@@ -3573,7 +3635,7 @@ int main(){
         press(Cancel);assert(d.showNotes==2&&stored(L"MusicNotes")==2);
         press(Layout);press(Reset);press(Save);
         assert(d.showNotes==1&&d.showTitle==1&&d.anchors==original&&stored(L"MusicNotes")==1&&stored(L"MusicTitle")==1);
-        std::cout<<"PASS music notes and title cycles, mixed history, reset, cancel, failed save retry and persistence\n";
+        std::cout<<"PASS music notes and title segments, mixed history, reset, cancel, failed save retry and persistence\n";
     }
     {
         using Target=menu::StyleTarget;
@@ -3585,17 +3647,17 @@ int main(){
                 return hit.action==SelectStyle&&hit.index==int(t);
             });
         };
-        press(Select,3);press(Layout);press(Mode,2);press(Bilingual,caption::Dual);
+        press(Select,3);press(Mode,2);press(Bilingual,caption::Dual);press(Layout);
         const auto chinese=r.panelModel("ready");
         const auto steps=r.layout.undo.size();
         press(SelectStyle,int(Target::Original));
         assert(target()==Target::Original&&!chinese.sameVisual(r.panelModel("ready"))&&r.layout.undo.size()==steps);
-        press(Bilingual,caption::Chinese);
+        press(Content);press(Bilingual,caption::Chinese);press(Layout);
         assert(target()==Target::Chinese&&!tabAvailable(Target::Original));
-        press(Bilingual,caption::Original);
+        press(Content);press(Bilingual,caption::Original);press(Layout);
         assert(target()==Target::Original&&!tabAvailable(Target::Chinese));
-        press(Bilingual,caption::Dual);press(SelectStyle,int(Target::Title));
-        press(Content);press(SongTitle,3);press(Layout);
+        press(Content);press(Bilingual,caption::Dual);press(Layout);press(SelectStyle,int(Target::Title));
+        press(Content);press(SongTitle);press(Layout);
         assert(target()==Target::Chinese&&!tabAvailable(Target::Title));
         press(Undo);assert(tabAvailable(Target::Title));
         press(SelectStyle,int(Target::Title));press(Select,2);
@@ -3706,7 +3768,7 @@ int main(){
             assert(hit.index==(1<<i));
             const auto [x,y,w,h]=hit.area;
             assert(frame.hit(x+w/2,y+h/2,r.selected).index==hit.index);
-            if(i)assert(buttons[i-1].area.x+buttons[i-1].area.w<x);
+            if(i)assert(buttons[i-1].area.x+buttons[i-1].area.w<=x);
         }
         for(int samples:{1,2,4}){
             press(Supersample,samples);
@@ -3756,6 +3818,8 @@ int main(){
         assert(clicks.modes.size()==size_t(mode+1)&&clicks.modes.back()==U(mode));
         assert(r.panelModel("ready").note==L"当前无法预览，请稍后重试");
     }
+    press(Content);press(NativePreview);
+    assert(clicks.modes.size()==3&&clicks.modes.back()==1);
     r.setTap(nullptr);
     press(Cancel);
     {
@@ -3763,7 +3827,7 @@ int main(){
         const auto config=dir/L"Display.ini";
         CaptionDisplay loaded;
         for(int mode:{0,1}){
-            press(Layout);press(Select,1);press(Mode,mode);
+            press(Select,1);press(Mode,mode);
             const auto frame=refresh();
             const auto preview=std::find_if(frame.controls.begin(),frame.controls.end(),
                 [](const auto& hit){return hit.action==NativePreview;});
@@ -3777,14 +3841,14 @@ int main(){
             press(Bilingual,next);assert(d.anchors[1].language==next&&r.layout.dirty(d));
             press(Undo);assert(d.anchors[1].language==before);
             press(Redo);assert(d.anchors[1].language==next);
-            press(Reset);assert(d.anchors[1].language==caption::Chinese);
+            press(Layout);press(Reset);assert(d.anchors[1].language==caption::Chinese);
             press(Undo);assert(d.anchors[1].language==next);
             press(Save);
             loaded.configure(config);
             assert(!loaded.anchors[1].custom&&loaded.anchors[1].notification==(mode==1)&&
                    loaded.anchors[1].language==next);
         }
-        press(Select,3);press(Layout);
+        press(Select,3);
         for(int mode:{0,1}){
             press(Mode,mode);
             press(Bilingual,caption::Dual);
@@ -3806,7 +3870,7 @@ int main(){
             assert(d.showTitle==1&&d.showNotes==1&&r.layout.dirty(d));
         }
         press(Cancel);assert(d.showTitle==1&&d.showNotes==1&&d.anchors[3]==original[3]);
-        press(Layout);press(Mode,1);press(SongTitle,3);press(MusicNotes,3);press(Save);
+        press(Mode,1);press(SongTitle,3);press(MusicNotes,3);press(Save);
         loaded.configure(config);assert(loaded.showTitle==3&&loaded.showNotes==3);
         d.showTitle=1;d.showNotes=1;
         d.anchors=original;d.preview(-1);assert(d.save());
@@ -3839,11 +3903,15 @@ int main(){
     auto before=d.anchors;
     press(ApplyType);
     for(int i=0;i<4;++i){
-        assert(d.anchors[i].type==style.type&&d.anchors[i].custom==before[i].custom);
-        assert(d.anchors[i].scale==before[i].scale&&d.anchors[i].x==before[i].x&&d.anchors[i].widthBP==before[i].widthBP);
+        auto expected=before[i];
+        d.fonts.select(expected.type,applied);
+        assert(d.anchors[i]==expected);
     }
-    press(Undo);assert(d.anchors==before);
-    press(Redo);assert(d.anchors[1].type.slot==applied);
+    if(d.anchors!=before){
+        const auto synchronized=d.anchors;
+        press(Undo);assert(d.anchors==before);
+        press(Redo);assert(d.anchors==synchronized);
+    }
     press(FaceStep,1);assert(style.type.slot==slots[3%slots.size()]&&d.anchors[1].type.slot==applied);
     press(Save);
     CaptionDisplay reload;reload.configure(dir/L"Display.ini");
