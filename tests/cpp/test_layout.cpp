@@ -11,7 +11,7 @@ using namespace lc;
 
 namespace caption {
 struct RasterWorkerTest {
-    static void before(RasterWorker& worker,void (*callback)()){worker.beforeRaster=callback;}
+    static void before(RasterWorker& worker,bool (*callback)()){worker.beforeRaster=callback;}
     static bool joined(const RasterWorker& worker){return !worker.thread.joinable();}
     static bool stopping(RasterWorker& worker){
         std::lock_guard guard(worker.mutex);
@@ -21,6 +21,10 @@ struct RasterWorkerTest {
         std::lock_guard guard(worker.mutex);
         return worker.queue.size();
     }
+    static bool drained(RasterWorker& worker){
+        std::lock_guard guard(worker.mutex);
+        return worker.queue.empty()&&!worker.active;
+    }
     static bool cached(RasterWorker& worker,const std::wstring& text){
         std::lock_guard guard(worker.mutex);
         return std::any_of(worker.ready.begin(),worker.ready.end(),[&](const auto& entry){
@@ -29,6 +33,11 @@ struct RasterWorkerTest {
     }
 };
 struct BitmapTest {
+    static bool usedGdi(const Bitmap& bitmap){return bitmap.dc!=nullptr;}
+    static int cachedFontReferences(const Bitmap& bitmap){
+        return int(bool(bitmap.direct.format))+int(bool(bitmap.direct.formatCollection))+
+            int(bool(bitmap.direct.layout_));
+    }
     static bool face(Bitmap& bitmap,int height,wchar_t (&actual)[LF_FACESIZE]){
         for(const auto& entry:bitmap.fonts)if(entry.font&&entry.height==height){
             Bitmap::Selection selected(bitmap.dc,entry.font);
@@ -99,7 +108,7 @@ static void testPendingRaster(const caption::CanvasApi& api){
         bool pending{};
         caption::Bitmap bitmap;
         std::optional<caption::Layer::RasterResult> get(const caption::Line& line,float px,int limit,int align,
-                                                       const caption::Typeface& type)override{
+                                                       const caption::TypefaceBinding& type)override{
             if(pending&&line.text.find(L"Replacement")!=std::wstring::npos)return {};
             return caption::Layer::rasterize(bitmap,line,px,limit,align,type,nullptr);
         }
@@ -149,6 +158,12 @@ static void testPendingRaster(const caption::CanvasApi& api){
     assert(continued&&"Pending rasters must draw the committed texture");
     std::cout<<"PASS pending layer and rolling lyric rasters draw the committed texture until replacement\n";
 }
+static void forceGdi(caption::TypefaceBinding& type){
+    auto unavailable=std::make_shared<caption::TypefaceResources>(*type.resources);
+    unavailable->directUnavailable[0]=true;
+    type.resources=std::move(unavailable);
+}
+
 static void testIndependentStyles(const caption::CanvasApi& api,const caption::Fonts& fonts){
     using namespace caption;
     vise_draw_api_v1 hud{};
@@ -172,7 +187,7 @@ static void testIndependentStyles(const caption::CanvasApi& api,const caption::F
     constexpr float px=40.f;
     Box box;
     for(bool gdi:{false,true}){
-        style.type.privateFontUnavailable=gdi;
+        if(gdi)forceGdi(style.type);
         const int limit=style.textLimit(hud.viewport_width);
         Bitmap reference;
         auto band=[&](const std::wstring& text,float base,const Anchor::SubStyle& sub){
@@ -239,11 +254,15 @@ static void testIndependentStyles(const caption::CanvasApi& api,const caption::F
         sameBand(*compact.rasters.front(),0,orig);
         sameBand(*compact.rasters.front(),orig.h,nextOrig);
         compact.clear(api);
+        assert(rolling.paint(api,hud,style,only,false,box,nullptr,1000));
+        sameBand(*rolling.upcoming.rasters.front(),0,nextOrig);
+        assert(std::abs(drawnAlpha.back()-style.opacity*style.nextOpacity*.0001f)<.0001f);
+        rolling.clear(api);
         style.language=Dual;
     }
     std::cout<<"PASS DirectWrite and GDI independent title, Chinese, original and upcoming pixels\n";
 
-    style.type.privateFontUnavailable=false;
+    fonts.select(style.type,0);
     std::atomic_bool idle{};
     RasterWorker worker(idle);
     assert(worker.start());
@@ -288,6 +307,37 @@ static void testIndependentStyles(const caption::CanvasApi& api,const caption::F
     worker.stop();rolling.clear(api);compact.clear(api);
     std::cout<<"PASS async compact and rolling caches invalidate all five attributes independently\n";
 }
+static void testRasterRetry(){
+    using namespace caption;
+    using namespace std::chrono_literals;
+    static std::atomic_int attempts{};
+    std::atomic_bool idle{};
+    RasterWorker worker(idle);
+    RasterWorkerTest::before(worker,+[]{return ++attempts!=1;});
+    assert(worker.start());
+    const Line line{1,L"Retry the same raster"};
+    RasterWorker::Frame frame(worker,worker.generation(),0);
+    auto waitFor=[&](auto done){
+        const auto deadline=std::chrono::steady_clock::now()+5s;
+        do{
+            if(done())return;
+            std::this_thread::sleep_for(1ms);
+        }while(std::chrono::steady_clock::now()<deadline);
+        assert(false&&"Raster retry did not run");
+    };
+    auto get=[&]{return frame.get(line,24,300,0,Typeface{});};
+    waitFor([&]{
+        if(attempts==0)assert(!get());
+        return attempts==1&&RasterWorkerTest::drained(worker);
+    });
+    assert(!RasterWorkerTest::cached(worker,line.text));
+    waitFor([&]{auto result=get();return result&&result->image;});
+    assert(attempts==2&&RasterWorkerTest::cached(worker,line.text));
+    worker.invalidate();
+    assert(!RasterWorkerTest::cached(worker,line.text)&&!get());
+    std::cout<<"PASS transient raster failure retries the same key and invalidation expires ready images\n";
+}
+
 static void testAsyncRaster(const vise_host_api_v1& host,const caption::CanvasApi& api){
     using namespace std::chrono_literals;
     using caption::RasterWorkerTest;
@@ -301,6 +351,7 @@ static void testAsyncRaster(const vise_host_api_v1& host,const caption::CanvasAp
             entered.release();
             assert(release.try_acquire_for(5s));
         }
+        return true;
     };
     for(int cycle=0;cycle<3;++cycle){
         CaptionDisplay display;
@@ -1344,19 +1395,37 @@ static void testOutlineEquivalence(){
 
 static void testDirectWrite(const caption::Fonts& fonts,const fs::path& fixtures){
     using namespace caption;
-    Typeface type;
+    TypefaceBinding type{Typeface{}};
     fonts.select(type,0);
-    assert(type.privateFonts&&type.privateFonts->faces[0].collection);
-    assert(type.privateFonts->faces[0].family==L"Noto Sans SC");
+    assert(type.privateFonts()&&type.privateFonts()->faces[0].collection);
+    assert(type.privateFonts()->faces[0].family==L"Noto Sans SC");
     for(size_t i=1;i<fonts.faces.size();++i)
-        if(!fonts.faces[i].file.empty())assert(type.privateFonts->faces[i].collection);
+        if(!fonts.faces[i].file.empty())assert(type.privateFonts()->faces[i].collection);
     const std::wstring mixed=L"调度: 海边公路 ♪\nDispatch: The suspect is taking the long road downtown. "
                              L"请继续沿公路向东并在路口转弯。";
     constexpr uint32_t prefixRgb=0xffd169;
     Bitmap bitmap;
     std::vector<uint8_t> pixels;
     int w{},h{};
-    auto render=[&](const std::wstring& text,int limit,int align,size_t prefix,const Typeface& face){
+    {
+        auto reset=type;
+        reset.weight=800;
+        reset={};
+        assert(reset.weight==600&&reset.resources==type.resources);
+        assert(reset.privateFonts()->faces[0].collection==type.privateFonts()->faces[0].collection);
+        Bitmap overflow;
+        assert(!overflow.render(L"路",40,8,0,w,h,pixels,0,prefixRgb,type));
+        assert(overflow.tooWide&&!BitmapTest::usedGdi(overflow));
+        std::wstring tall;
+        for(int i=0;i<40;++i)tall+=L"路\n";
+        assert(!overflow.render(tall,40,275,0,w,h,pixels,0,prefixRgb,type));
+        assert(overflow.tooWide&&!BitmapTest::usedGdi(overflow));
+        assert(overflow.renderDirect(L"路",40,275,0,w,h,pixels,0,prefixRgb,reset));
+        assert(BitmapTest::cachedFontReferences(overflow)==2);
+        overflow.clear();
+        assert(!BitmapTest::cachedFontReferences(overflow));
+    }
+    auto render=[&](const std::wstring& text,int limit,int align,size_t prefix,const TypefaceBinding& face){
         assert(bitmap.renderDirect(text,40,limit,align,w,h,pixels,prefix,prefixRgb,face));
         assert(pixels.size()==size_t(w)*h*4);
         assert(w<=limit+2*padding(face.outline));
@@ -1439,9 +1508,9 @@ static void testDirectWrite(const caption::Fonts& fonts,const fs::path& fixtures
         Fonts imports;
         imports.load(importDir);
         for(int slot:{1,8}){
-            Typeface imported;
+            TypefaceBinding imported{Typeface{}};
             imports.select(imported,slot);
-            assert(imported.slot==slot&&imported.privateFonts&&imported.privateFonts->faces[slot].collection);
+            assert(imported.slot==slot&&imported.privateFonts()&&imported.privateFonts()->faces[slot].collection);
             render(L"Arial font，中文 ♪",430,0,0,imported);
             assert(std::any_of(pixels.begin(),pixels.end(),[](uint8_t c){return c!=0;}));
         }
@@ -1455,7 +1524,7 @@ static void testDirectWrite(const caption::Fonts& fonts,const fs::path& fixtures
     assert(gdi.renderGdi(mixed,40,275,1,otherW,otherH,other,3,prefixRgb,type));
     assert(w==otherW&&h==otherH&&other==pixels);
     auto brokenCollection=type;
-    brokenCollection.privateFontUnavailable=true;
+    forceGdi(brokenCollection);
     Bitmap privateFallback;
     assert(privateFallback.render(mixed,40,275,1,w,h,pixels,3,prefixRgb,brokenCollection));
     assert(privateFallback.dib.image&&w==otherW&&h==otherH&&pixels==other);
@@ -1967,7 +2036,7 @@ int main(){
             int w{},h{};std::vector<uint8_t> pixels;
             Bitmap bitmap;
             assert(bitmap.renderGdi(L"调度中心: 嫌犯驶入市区。",px,1018,1,w,h,pixels,5,0xffd16a,
-                                    {.supersample=4}));
+                                    Typeface{.supersample=4}));
             BITMAP info{};
             assert(GetObjectW(bitmap.dib.image,sizeof info,&info));
             assert(info.bmWidth==4*w&&info.bmHeight==4*h);
@@ -2452,6 +2521,7 @@ int main(){
     testHudProfiling(host,api);
     testSupersampleCaches(host,api);
     testPendingRaster(api);
+    testRasterRetry();
     testAsyncRaster(host,api);
     testBarSnapshot(host,api);
     {
@@ -2658,7 +2728,7 @@ int main(){
         std::vector<uint8_t> prior,pixels;
         for(int slot=0;slot<9;++slot){
             if(slot>=1&&!fs::is_regular_file(resources/fontFiles[slot]))continue;
-            Typeface style;d.fonts.select(style,slot);
+            TypefaceBinding style{Typeface{}};d.fonts.select(style,slot);
             assert(style.slot==slot);
             Bitmap bitmap;int w,h;
             assert(bitmap.renderGdi(L"路人：欢迎来到海边！",32,940,1,w,h,pixels,0,0xffffff,style));
@@ -2679,7 +2749,7 @@ int main(){
                 assert(ink>prev);prev=ink;
             }
         }
-        Typeface style;style.outline=0;style.ink=2;style.weight=400;
+        TypefaceBinding style{Typeface{.weight=400,.ink=2,.outline=0.f}};
         int w,h;
         assert(Bitmap{}.render(L"路人：你好",32,940,1,w,h,pixels,3,0x00ffff,style));
         bool cyan=false,gold=false;
@@ -2833,12 +2903,14 @@ int main(){
         vise_draw_api_v1 draw{};draw.viewport_width=1920;draw.viewport_height=1080;
         Box box;std::vector<Box> other;
         Line line{50,L"歌名\n第一句\nOne",2,0x82f1e7};
+        line.music=true;
         line.next=L"第二句\nTwo";line.track=100;line.station=1;line.cue=2;
         auto frame=[&](uint64_t when){
             seen.clear();assert(group.paint(recording,draw,style,line,false,box,&other,when));
         };
         frame(1000);assert(seen.size()==3);
         auto title=seen[0],first=seen[1],from=seen[2];
+        assert(std::abs(from.alpha-style.opacity*style.nextOpacity*.0001f)<.0001f);
         auto previousUpcoming=group.upcoming.rasters.front();
         line.text=L"歌名\n第二句\nTwo";line.next=L"第三句\nThree";++line.token;++line.cue;
         frame(1100);assert(group.started==1100&&seen.size()==3);
@@ -4179,6 +4251,7 @@ int main(){
             std::vector<float> backdrops;
             CaptionDisplay* clearDuringDraw{};
             std::function<void()> publishDuringDraw;
+            const DWriteFonts* renderedFonts{};
         } frameContext{display,api.draw,boxes};
         auto headApi=api;
         headApi.ctx=&frameContext;
@@ -4187,6 +4260,7 @@ int main(){
             if(const auto* layer=FakeUI::overheadLayer(frame.display,id)){
                 // Exclude transparent canvas padding when checking placement.
                 frame.boxes.push_back({x,y,w/layer->capacityW*layer->width,h/layer->capacityH*layer->height});
+                frame.renderedFonts=layer->rendered.privateFonts();
                 if(auto* display=std::exchange(frame.clearDuringDraw,nullptr))display->clearOverhead();
                 if(auto publish=std::exchange(frame.publishDuringDraw,{}))publish();
             }
@@ -4386,6 +4460,7 @@ int main(){
             publishHead();
             assert(display.visible(504)&&boxes.front().w>0&&style.backdrop==50);
             assert(drawnAlpha.size()==1&&drawnAlpha.back()>0&&style.opacity==0);
+            assert(style.type.privateFonts()&&frameContext.renderedFonts==style.type.privateFonts());
             display.clear();frame();
         }
         auto& style=display.anchors[1];

@@ -30,6 +30,13 @@ class DWriteFonts {
     using Factory=Microsoft::WRL::ComPtr<IDWriteFactory3>;
     template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
 public:
+    static Factory createFactory(){
+        Factory factory;
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory3),
+                            reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
+        return factory;
+    }
+
     struct Face {
         ComPtr<IDWriteFontCollection1> collection;
         std::wstring family;
@@ -37,36 +44,20 @@ public:
     std::array<Face,9> faces;
     ComPtr<IDWriteFontFallback> fallback;
 
-    static IDWriteFactory3* factory(){
-        // The factory and the published font collections are shared. Layouts
-        // and writable scratch belong to each rasterizer.
-        static const Factory shared=[]{
-            Factory result;
-            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory3),
-                                reinterpret_cast<IUnknown**>(result.GetAddressOf()));
-            return result;
-        }();
-        return shared.Get();
-    }
-
     static std::shared_ptr<const DWriteFonts> load(const std::array<std::filesystem::path,9>& files){
-        auto* dwrite=factory();
+        auto dwrite=createFactory();
         if(!dwrite)return {};
         auto fonts=std::make_shared<DWriteFonts>();
         for(size_t i=0;i<files.size();++i)
-            if(!files[i].empty())fonts->faces[i]=loadFace(*dwrite,files[i]);
+            if(!files[i].empty())fonts->faces[i]=loadFace(*dwrite.Get(),files[i]);
         auto& bundled=fonts->faces.front();
-        fonts->fallback=makeFallback(*dwrite,bundled);
+        fonts->fallback=makeFallback(*dwrite.Get(),bundled);
         if(!fonts->fallback)return {};
         return fonts;
     }
 
-    static IDWriteFontFallback* systemFallback(){
-        static const auto fallback=[]{
-            auto* dwrite=factory();
-            return dwrite?makeFallback(*dwrite,{}):ComPtr<IDWriteFontFallback>{};
-        }();
-        return fallback.Get();
+    static ComPtr<IDWriteFontFallback> createSystemFallback(IDWriteFactory3& factory){
+        return makeFallback(factory,{});
     }
 
 private:
@@ -149,7 +140,8 @@ public:
                                           float(limit),0.f,&next)))return false;
         ComPtr<IDWriteTextLayout2> settings;
         if(FAILED(next.As(&settings)))return false;
-        auto* fallback=fonts?fonts->fallback.Get():DWriteFonts::systemFallback();
+        if(!fonts&&!systemFallback)systemFallback=DWriteFonts::createSystemFallback(factory);
+        auto* fallback=fonts?fonts->fallback.Get():systemFallback.Get();
         if(!fallback||FAILED(settings->SetFontFallback(fallback)))return false;
         // The effect tags glyph runs without splitting the paragraph's shaping.
         if(prefix&&FAILED(next->SetDrawingEffect(this,{0,UINT32(prefix)})))return false;
@@ -200,8 +192,18 @@ public:
     int stride()const{return pitch;}
     const uint32_t* pixels()const{return pixels_.data();}
     void discardLayout(){layout_.Reset();}
+    void clearFontCache(){
+        discardLayout();
+        format.Reset();
+        formatCollection.Reset();
+        formatFamily.clear();
+        formatSize=0;
+    }
 
 private:
+#ifdef LC_TEST
+    friend struct BitmapTest;
+#endif
     struct Span {LONG first,last;};
     std::vector<uint32_t> pixels_;
     std::vector<uint8_t> coverage;
@@ -213,6 +215,7 @@ private:
     float formatSize{};
     std::wstring formatFamily;
     ComPtr<IDWriteTextLayout> layout_;
+    ComPtr<IDWriteFontFallback> systemFallback;
 
     // DirectWrite calls the renderer synchronously and the layout/effects
     // never escape this object. The owner controls the renderer's lifetime.
