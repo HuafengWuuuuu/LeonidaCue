@@ -611,9 +611,10 @@ struct LayoutEditor {
         if(undo.size()==64)undo.erase(undo.begin());
         undo.push_back({kind,from,{},previousOptions});redo.clear();changed=true;
     }
-    void applyType(CaptionDisplay::Layout& anchors,U selected){
+    void applyFont(CaptionDisplay::Layout& anchors,U selected,const caption::Fonts& fonts){
         auto before=anchors;
-        for(auto& a:anchors)a.type=before[selected].type;
+        const int slot=before[selected].type.slot;
+        for(auto& a:anchors)if(a.type.slot!=slot)fonts.select(a.type,slot);
         if(before==anchors)return;
         if(undo.size()==64)undo.erase(undo.begin());
         undo.push_back({selected,{},before});redo.clear();changed=true;

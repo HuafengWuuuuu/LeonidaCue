@@ -512,7 +512,7 @@ struct Runtime {
   auto& d=live.ui->display;
   const auto& a=d.anchors[live.selected];
   if(layout.active)
-   layout.styleTarget=menu::availableStyle(layout.styleTarget,live.selected,a.language,layout.options.showTitle);
+   layout.styleTarget=menu::availableStyle(layout.styleTarget,live.selected,a,layout.options.showTitle);
   d.preview(panel&&panelPage()==menu::Page::Editor&&a.custom?int(live.selected):-1,
             layout.active?std::optional{layout.options.supersample}:std::nullopt);
  }
@@ -609,12 +609,13 @@ struct Runtime {
    auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
    switch(action){
     case Close:closePanel();return;
+    case Move:mouse.drag.area=f.panel;break;
     case Select:toolsOpen=false;generalOpen=false;break;
     case Content:appearanceOpen=false;break;
     case Layout:appearanceOpen=true;beginEdit();break;
     case SelectStyle:{
      const auto target=static_cast<menu::StyleTarget>(i);
-     if(menu::styleAvailable(target,live.selected,a.language,layout.options.showTitle))
+     if(menu::styleAvailable(target,live.selected,a,layout.options.showTitle))
       layout.styleTarget=target;
      break;
     }
@@ -624,12 +625,13 @@ struct Runtime {
      if(layout.active)layout.restore(action==Undo,d.anchors,live.selected);
      break;
     case NativePreview:
-     if(page==menu::Page::Editor&&!a.custom){
+     if((page==menu::Page::Levels||page==menu::Page::Editor)&&!a.custom){
       live.trace.now=us()/1000;
       const bool available=targetState=="ready"&&live.initialized&&!live.disabled&&
                            !(tickNow?live.previewPaused(tickNow):live.previewPaused());
       layout.message=live.ui->previewNative(live.selected,live.trace,available,
-                                           layout.options.showNotes,layout.options.showTitle)?5:6;
+                                           layout.active?layout.options.showNotes:d.showNotes,
+                                           layout.active?layout.options.showTitle:d.showTitle)?5:6;
      }
      return;
     case FilterCategory:setLimit(0,false,false,false,true);break;
@@ -670,13 +672,8 @@ struct Runtime {
       case Bilingual:a.language=i;break;
       case Rolling:a.rolling=!a.rolling;break;
       case Overhead:a.overhead=i;break;
-      case MusicNotes:
-       layout.options.showNotes=page==menu::Page::Editor?i:(layout.options.showNotes+1)%4;
-       break;
-      case SongTitle:
-       layout.options.showTitle=page==menu::Page::Editor?i:
-                                a.custom?!layout.options.showTitle:(layout.options.showTitle+1)%4;
-       break;
+      case MusicNotes:layout.options.showNotes=i;break;
+      case SongTitle:layout.options.showTitle=a.custom?!layout.options.showTitle:i;break;
       case SmoothMotion:layout.options.smoothMotion=!layout.options.smoothMotion;break;
       case Supersample:layout.options.supersample=caption::normalizeSupersample(i);break;
       case CenterX:a.x=50;a.xFine=0;a.align=1;break;
@@ -692,10 +689,16 @@ struct Runtime {
        menu::setSubStyle(a,layout.styleTarget,style);
        break;
       }
-      case ResetStyle:
-       menu::setSubStyle(a,layout.styleTarget,menu::subStyle(caption::defaults[live.selected],layout.styleTarget));
+      case ResetStyle:{
+       const auto& defaults=caption::defaults[live.selected];
+       switch(layout.styleTarget){
+        case menu::StyleTarget::Next:a.nextScale=defaults.nextScale;a.nextOpacity=defaults.nextOpacity;break;
+        case menu::StyleTarget::Overhead:a.overheadScale=defaults.overheadScale;break;
+        default:menu::setSubStyle(a,layout.styleTarget,menu::subStyle(defaults,layout.styleTarget));break;
+       }
        break;
-      case ApplyType:layout.applyType(d.anchors,live.selected);break;
+      }
+      case ApplyType:layout.applyFont(d.anchors,live.selected,d.fonts);break;
       case Reset:
        a=resetAnchor();
        if(a.custom)layout.options.smoothMotion=true;
@@ -877,13 +880,12 @@ struct Runtime {
   for(int i=0;i<4;++i){
    m.filtered[i]=live.thresholds[i].enabled;
    m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;
-   m.modes[i]=menu::mode(d.anchors[i]);
   }
   m.style=d.anchors[live.selected];
   m.hasOriginals=bootstrap.status==0&&live.catalog.hasOriginals();
   m.page=panelPage();
   if(m.page==menu::Page::Editor&&m.style.custom){
-   m.styleTarget=menu::availableStyle(layout.styleTarget,m.selected,m.style.language,m.showTitle);
+   m.styleTarget=menu::availableStyle(layout.styleTarget,m.selected,m.style,m.showTitle);
    m.fontLabel=d.fonts.faces[m.style.type.slot].label;
    if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
   }
