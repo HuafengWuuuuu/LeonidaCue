@@ -26,17 +26,26 @@ public:
     size_t titleCount()const{return titles.size();}
     bool titleTableLoaded()const{return titles.loaded;}
     bool hasSongTitle(uint32_t track)const{return titles.has(track);}
+    static int nativeSongTitleMask(int language,int title){
+        return language==caption::Dual?title:int(title!=0);
+    }
     caption::TextLines songLines(const cue::Choice& c,bool custom,bool nativeColor,
                                  size_t* prefix=nullptr,bool* titleApplied=nullptr)const{
         const int language=anchors[3].language;
         auto lines=caption::lyricLines(c.text,c.original,language,showNotes);
-        if(!showTitle||!enabled(3)||lines.first.empty())return lines;
-        auto& target=!custom&&language==caption::Dual&&showTitle==2?lines.second:lines.first;
-        if(target.empty())return lines;
-        auto titled=titles.withTitle(c.track,target,custom,nativeColor);
-        if(prefix&&custom&&titled.size()>target.size())*prefix=titled.size()-target.size()-1;
-        if(titleApplied)*titleApplied=titled.size()>target.size();
-        target=std::move(titled);
+        if(titleApplied)*titleApplied=false;
+        if(!showTitle||!enabled(3))return lines;
+        const auto addTitle=[&](std::string& target){
+            if(target.empty())return;
+            auto titled=titles.withTitle(c.track,target,custom,nativeColor);
+            if(titled.size()==target.size())return;
+            if(prefix&&custom)*prefix=titled.size()-target.size()-1;
+            if(titleApplied)*titleApplied=true;
+            target=std::move(titled);
+        };
+        const int mask=custom?1:nativeSongTitleMask(language,showTitle);
+        if(mask&1)addTitle(lines.first);
+        if(mask&2)addTitle(lines.second);
         return lines;
     }
     std::string songText(const cue::Choice& c)const{

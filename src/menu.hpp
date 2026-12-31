@@ -241,7 +241,7 @@ struct Painter {
         button(left,131,112,m.categories[i]?L"字幕  开":L"字幕  关",Action::Category,i,m.categories[i]);
         if(i<3)button(262,131,112,m.labels[i]?L"说话人  开":L"说话人  关",Action::Label,i,m.labels[i]);
         else{
-            static constexpr const wchar_t* titles[]={L"歌名 关",L"歌名 挂中文",L"歌名 挂原文"};
+            static constexpr const wchar_t* titles[]={L"歌名 关",L"歌名 仅中",L"歌名 仅原",L"歌名 双开"};
             static constexpr const wchar_t* notes[]={L"音符 关",L"音符 仅中",L"音符 仅原",L"音符 双开"};
             const auto* title=a.custom&&m.showTitle?L"歌名 开":titles[m.showTitle];
             button(262,131,112,title,Action::SongTitle,i,m.showTitle!=0);
@@ -289,8 +289,9 @@ struct Painter {
             if(m.selected==3){
                 text(left,284,80,28,L"歌名位置",muted,14);
                 button(232,284,72,L"关闭",Action::SongTitle,0,m.showTitle==0);
-                button(310,284,92,L"挂中文行",Action::SongTitle,1,m.showTitle==1);
-                button(408,284,92,L"挂原文行",Action::SongTitle,2,m.showTitle==2);
+                button(310,284,76,L"仅中文",Action::SongTitle,1,m.showTitle==1);
+                button(392,284,76,L"仅原文",Action::SongTitle,2,m.showTitle==2);
+                button(474,284,88,L"两行都开",Action::SongTitle,3,m.showTitle==3);
                 text(left,326,80,28,L"歌词音符",muted,14);
                 button(232,326,72,L"关闭",Action::MusicNotes,0,m.showNotes==0);
                 button(310,326,76,L"仅中文",Action::MusicNotes,1,m.showNotes==1);

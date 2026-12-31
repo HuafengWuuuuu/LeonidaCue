@@ -675,7 +675,7 @@ struct Runtime {
        break;
       case SongTitle:
        layout.options.showTitle=page==menu::Page::Editor?i:
-                                a.custom?!layout.options.showTitle:(layout.options.showTitle+1)%3;
+                                a.custom?!layout.options.showTitle:(layout.options.showTitle+1)%4;
        break;
       case SmoothMotion:layout.options.smoothMotion=!layout.options.smoothMotion;break;
       case Supersample:layout.options.supersample=caption::normalizeSupersample(i);break;
