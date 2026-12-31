@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
-import shutil
+import tempfile
+import zipfile
 from pathlib import Path
 
 from common import PROJECT_ROOT, verify_release_catalog
+from install_manifest import MANUAL
 
 
 def main() -> None:
@@ -16,25 +18,21 @@ def main() -> None:
                         "release" / "LeonidaCue-manual.zip")
     args = parser.parse_args()
     source = args.source.resolve()
-    plugin = source / "plugins/LeonidaCue"
-    for name in ("手动安装说明.txt", "manual-install.en.txt", "scripts/diagnostic.luau", "plugins/LeonidaCue/LeonidaCue.ini",
-                 "plugins/LeonidaCue/catalog.bin", "plugins/LeonidaCue/catalog.version"):
-        if not (source / name).is_file() or not (source / name).stat().st_size:
-            raise RuntimeError(f"missing or empty manual package file: {name}")
-    verify_release_catalog(plugin)
-    if not (source / "plugins/LeonidaAudioBridge.asi").is_file():
-        raise RuntimeError(f"missing staged plugin: {source}")
-    if not (source / "plugins/LeonidaCue/song-titles.tsv").is_file():
-        raise RuntimeError("staged package is missing song-titles.tsv")
-    if not (source / "plugins/LeonidaCue/fonts/NotoSansSC-Regular.otf").is_file():
-        raise RuntimeError("staged package is missing the bundled Noto Sans SC font")
-    if not (source / "plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt").is_file():
-        raise RuntimeError("staged package is missing the Noto Sans SC license")
+    for entry in MANUAL:
+        file = source / entry.destination
+        if not file.is_file() or not file.stat().st_size:
+            raise RuntimeError(f"missing or empty manual package file: {entry.destination}")
+    verify_release_catalog(source / "plugins/LeonidaCue")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    stem = args.output.with_suffix("")
-    archive = Path(shutil.make_archive(str(stem), "zip", root_dir=source))
-    if archive != args.output:
-        archive.replace(args.output)
+    with tempfile.NamedTemporaryFile(dir=args.output.parent, suffix=".tmp", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for entry in MANUAL:
+                archive.write(source / entry.destination, entry.destination)
+        temporary.replace(args.output)
+    finally:
+        temporary.unlink(missing_ok=True)
     print(args.output)
 
 

@@ -6,10 +6,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from install_manifest import ENTRIES, MANUAL, PAYLOAD
+import package_manual
 
 
 class ManualPackage(unittest.TestCase):
@@ -17,14 +21,16 @@ class ManualPackage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "app"
             mod = source / "plugins/LeonidaCue"
-            archive = Path(temp) / "manual.zip"
-            for name in ("plugins/LeonidaAudioBridge.asi", "scripts/diagnostic.luau",
-                         "plugins/LeonidaCue/LeonidaCue.ini", "plugins/LeonidaCue/song-titles.tsv",
-                         "plugins/LeonidaCue/fonts/NotoSansSC-Regular.otf",
-                         "plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt"):
-                file = source / name
+            archive = Path(temp) / "manual-0.8.80"
+            neighbor = Path(temp) / "manual-0.8.zip"
+            neighbor.write_bytes(b"existing archive")
+            for entry in MANUAL:
+                if entry.destination in {"手动安装说明.txt", "manual-install.en.txt"}:
+                    continue
+                file = source / entry.destination
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"fixture")
+            (source / "untracked.txt").write_bytes(b"outside the manifest")
 
             def package():
                 return subprocess.run([sys.executable, ROOT / "scripts/package_manual.py",
@@ -51,7 +57,9 @@ class ManualPackage(unittest.TestCase):
             stamp.write_text("profile version " + hashlib.sha256(catalog).hexdigest(), encoding="ascii")
             result = package()
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(neighbor.read_bytes(), b"existing archive")
             with zipfile.ZipFile(archive) as z:
+                self.assertEqual(z.namelist(), [entry.destination for entry in MANUAL])
                 self.assertEqual(z.read("手动安装说明.txt"), guide)
                 self.assertEqual(z.read("manual-install.en.txt"), english)
                 for token in ("PanelHotkey=Equals", "Ctrl+F11", "catalog.version", "Custom8.ttf"):
@@ -59,3 +67,23 @@ class ManualPackage(unittest.TestCase):
                         self.assertIn(token, document.decode("utf-8"))
                 self.assertEqual(z.read("plugins/LeonidaCue/catalog.bin"), catalog)
                 self.assertEqual(z.read("plugins/LeonidaCue/catalog.version"), stamp.read_bytes())
+
+            previous = archive.read_bytes()
+            original_write = zipfile.ZipFile.write
+
+            def broken_write(zip_file, *args):
+                original_write(zip_file, *args)
+                raise OSError("simulated zip error")
+
+            with mock.patch.object(sys, "argv", ["package_manual", "--source", str(source),
+                                                "--output", str(archive)]):
+                with mock.patch.object(zipfile.ZipFile, "write", broken_write):
+                    with self.assertRaisesRegex(OSError, "simulated zip error"):
+                        package_manual.main()
+            self.assertEqual(archive.read_bytes(), previous)
+            self.assertEqual(list(Path(temp).glob("*.tmp")), [])
+
+    def test_resource_order_keeps_existing_installer_ids(self):
+        self.assertEqual([ENTRIES.index(entry) for entry in PAYLOAD],
+                         [1, 2, 3, 4, 5, 6, 9, 10, 26, 27, 28])
+        self.assertTrue(set(PAYLOAD).issubset(MANUAL))

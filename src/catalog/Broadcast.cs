@@ -5,27 +5,41 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 
 internal sealed partial class Catalog {
+    // DeflateStream buffers input. Deliver one byte per read so Position
+    // points to the zlib trailer when the last DEFLATE block finishes.
+    sealed class DeflateInput:MemoryStream {
+        internal DeflateInput(byte[] packed):base(packed,2,packed.Length-2,false){}
+        public override int Read(byte[] buffer,int offset,int count){
+            return base.Read(buffer,offset,Math.Min(count,1));
+        }
+    }
+    static int DecodePage(byte[] packed,byte[] page,out int used){
+        Check(packed.Length>=6&&packed[0]==120&&packed[1]==218,"Unsupported table boundary");
+        int end;
+        using(var src=new DeflateInput(packed))
+        using(var inflate=new DeflateStream(src,CompressionMode.Decompress)){
+            used=0;
+            int n;
+            while(used<page.Length&&(n=inflate.Read(page,used,page.Length-used))>0)used+=n;
+            end=2+(int)src.Position;
+        }
+        Check(used<=65536&&used>0,"Bad compressed page");
+        uint a=1,b=0;
+        for(int j=0;j<used;j++){a=(a+page[j])%65521;b=(b+a)%65521;}
+        Check(end<=packed.Length-4&&packed[end]==(b>>8)&&packed[end+1]==(b&255)&&
+              packed[end+2]==(a>>8)&&packed[end+3]==(a&255),"Bad audio table checksum");
+        return end+4;
+    }
     // Game build 1.0.2.1 stores the two tables in independently compressed pages.
     void Pages(MemoryStream dest,long cursor,int pages) {
         byte[] page=new byte[65537];
         for(int i=0;i<pages;i++) {
-            byte[] packed=Bytes(cursor,66000);
-            Check(packed[0]==120 && packed[1]==218,"Unsupported table boundary");
-            int used=0;
-            using(var src=new MemoryStream(packed,2,packed.Length-2,false))
-            using(var inflate=new DeflateStream(src,CompressionMode.Decompress)) {
-                int n;
-                while(used<page.Length && (n=inflate.Read(page,used,page.Length-used))>0)used+=n;
-            }
-            Check(used<=65536 && used>0,"Bad compressed page");
+            Check(cursor>=0&&cursor<capacity,"Invalid audio offset");
+            byte[] packed=Bytes(cursor,(int)Math.Min(66000,capacity-cursor));
+            int used;
+            int end=DecodePage(packed,page,out used);
             dest.Write(page,0,used);
-            uint a=1,b=0;
-            for(int j=0;j<used;j++){a=(a+page[j])%65521;b=(b+a)%65521;}
-            int pos=2;
-            for(;pos<packed.Length-4;pos++)
-                if(packed[pos]==(b>>8)&&packed[pos+1]==(b&255)&&packed[pos+2]==(a>>8)&&packed[pos+3]==(a&255))break;
-            Check(pos<packed.Length-4,"Bad audio table checksum");
-            cursor+=(pos+19)&~15;
+            cursor+=(end+15)&~15;
         }
     }
     class Track {public uint id,wave,ms; public Span asset;}

@@ -3,33 +3,17 @@ using System.IO;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
 
 internal static partial class Setup {
-    // Only these paths may be changed. Backup manifests never provide filesystem paths.
-    internal static readonly string[] Files=new string[]{
-        "plugins/LeonidaCue/LeonidaCatalog.exe","plugins/LeonidaCue/MinHook-LICENSE.txt",
-        "scripts/diagnostic.luau","plugins/LeonidaAudioBridge.asi","plugins/LeonidaCue/LeonidaCue.ini",
-        "plugins/LeonidaCue/LICENSE.txt","plugins/LeonidaCue/THIRD_PARTY_NOTICES.md",
-        "plugins/LeonidaCue/pack.zh-Hans.zip","plugins/LeonidaCue/Display.ini",
-        "plugins/LeonidaCue/catalog.bin","plugins/LeonidaCue/catalog.version",
-        "plugins/LeonidaCue/fonts/LXGWWenKaiGBLite-Regular.ttf","plugins/LeonidaCue/fonts/LXGWWenKaiGBLite-OFL.txt",
-        "plugins/LeonidaCue/fonts/ChillRoundGothic-Regular.ttf","plugins/LeonidaCue/fonts/ChillRoundGothic-OFL.txt"
-    }.Concat(Enumerable.Range(1,8).Select(n=>"plugins/LeonidaCue/fonts/Custom"+n+".ttf"))
-     .Concat(new[]{"plugins/LeonidaCue/fonts/MiSans.ttf",
-                  "plugins/LeonidaCue/fonts/MicrosoftYaHeiUI.ttf",
-                  "plugins/LeonidaCue/fonts/SimSun.ttf",
-                  "plugins/LeonidaCue/song-titles.tsv",
-                  "plugins/LeonidaCue/fonts/NotoSansSC-Regular.otf",
-                  "plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt"}).ToArray();
-    const int TitlesIndex=26;
+    internal static readonly string[] Files=InstallManifest.Files;
     const int UserFonts=15;
-    static readonly int[] LegacyCleanup={0,7,11,12,13,14,23,24,25};
-    // Keep the ASI first so uninstall disables it before removing its resources.
-    static readonly int[] RemovalFiles=new[]{3,2,1,5,6,9,10,27,28,TitlesIndex}.Concat(LegacyCleanup).ToArray();
-    static readonly int[] ResourceFiles={1,2,3,4,5,6,9,10,TitlesIndex,27,28};
+    static readonly int[] LegacyCleanup=InstallManifest.Legacy;
+    // Disable the ASI before removing its resources.
+    static readonly int[] RemovalFiles=new[]{3}.Concat(InstallManifest.Removable.Where(i=>i!=3))
+                                               .Concat(LegacyCleanup).ToArray();
+    static readonly int[] ResourceFiles=InstallManifest.Payload;
     const string Store=".leonida-install";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
     internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null,string hotkey=null){
@@ -67,11 +51,10 @@ internal static partial class Setup {
     }
     static Dictionary<int,byte[]> Payload(Runner runner){
         var data=new Dictionary<int,byte[]>();
-        for(int resource=0;resource<ResourceFiles.Length;resource++){
-            int index=ResourceFiles[resource];
+        foreach(int index in ResourceFiles){
             // Existing settings, comments and encoding are left byte-for-byte intact.
             if(index==4&&File.Exists(runner.At(Files[index])))continue;
-            using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("file"+resource))
+            using(var s=InstallManifest.Open(index))
             using(var m=new MemoryStream()){
                 if(s==null||s.Length==0)throw new IOException("安装文件不完整 "+Files[index]);
                 s.CopyTo(m);
@@ -107,10 +90,17 @@ internal static partial class Setup {
     }
     static void Point(string folder,string name,string id){
         string tmp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
-        using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write)){
-            var bytes=Utf8.GetBytes(id);stream.Write(bytes,0,bytes.Length);stream.Flush(true);
-        }
-        Replace(tmp,Path.Combine(folder,name));
+        bool created=false;
+        try{
+            using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write)){
+                created=true;
+                var bytes=Utf8.GetBytes(id);stream.Write(bytes,0,bytes.Length);stream.Flush(true);
+            }
+            Replace(tmp,Path.Combine(folder,name));
+        }finally{if(created)Cleanup(()=>File.Delete(tmp));}
+    }
+    internal static void Cleanup(Action action){
+        try{action();}catch(IOException){}catch(UnauthorizedAccessException){}
     }
     internal static void CheckState(Runner runner){
         string dir=runner.At(Store);
@@ -166,10 +156,13 @@ internal static partial class Setup {
             if(item.Before==null)File.Delete(dest);
             else{
                 string tmp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
-                File.Copy(Path.Combine(folder,item.Index+".bak"),tmp);
-                if(Hash(tmp)!=item.Before)throw new IOException("备份校验失败。");
-                if(Snapshot(dest)!=item.After)throw new IOException("回滚期间文件发生变化 "+dest);
-                Replace(tmp,dest);
+                try{
+                    File.Copy(Path.Combine(folder,item.Index+".bak"),tmp);
+                    if(Hash(tmp)!=item.Before)throw new IOException("备份校验失败。");
+                    if(Snapshot(dest)!=item.After)throw new IOException("回滚期间文件发生变化 "+dest);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    Replace(tmp,dest);
+                }finally{Cleanup(()=>File.Delete(tmp));}
             }
             if(Snapshot(dest)!=item.Before)throw new IOException("恢复校验失败 "+dest);
         }
@@ -204,7 +197,7 @@ internal static partial class Setup {
                 return;
             }
             CheckState(runner);
-            string id=Guid.NewGuid().ToString("N"),work=Path.Combine(dir,"work-"+id);
+            string id=Guid.NewGuid().ToString("N");
             var journal=new Journal{Target=runner.Root,Parent=previous,Removal=remove,Items=new List<Entry>()};
             string iniBefore=remove?null:Snapshot(runner.At(Files[4]));
             var data=remove?new Dictionary<int,byte[]>():Payload(runner);
@@ -214,61 +207,54 @@ internal static partial class Setup {
                 data[4]=PanelHotkey.Update(ini,hotkey);
             }
             if(!remove&&fonts!=null)ImportFonts(runner,data,fonts);
-            try{
-                string script=runner.At(Files[2]);
-                if(File.Exists(script)&&!File.ReadAllText(script).Contains("leonida.bridge.status"))
-                    throw new IOException("diagnostic.luau 属于其他程序，已保留原文件。请先确认文件归属。");
-                if(remove){
-                    // Disable the ASI first. Keep both user INIs and unrelated files.
-                    foreach(int i in RemovalFiles){
-                        string old=Snapshot(runner.At(Files[i]));
-                        if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old});
-                    }
-                }else{
-                    if(data.ContainsKey(9)&&data.ContainsKey(10))progress("正在校验预构建字幕映射表…");
-                    else if(!runner.Indexed())throw new IOException("安装包缺少预构建映射表。");
-                    else progress("已校验现有字幕映射表，直接复用。");
-                    foreach(var pair in data.OrderBy(p=>p.Key==3?Files.Length:p.Key)){
-                        int i=pair.Key;
-                        string old=Snapshot(runner.At(Files[i]));
-                        if(i==4&&old!=iniBefore)throw new IOException("配置已变化，请重新检查。");
-                        string next=Digest(pair.Value);
-                        if(old!=next)journal.Items.Add(new Entry{Index=i,Before=old,After=next});
-                    }
-                    // The catalog helper, subtitle pack and fixed fonts are
-                    // retired. Record their backups with the rest of the upgrade.
-                    foreach(int i in LegacyCleanup){
-                        string old=Snapshot(runner.At(Files[i]));
-                        if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old,After=null});
-                    }
+            string script=runner.At(Files[2]);
+            if(File.Exists(script)&&!File.ReadAllText(script).Contains("leonida.bridge.status"))
+                throw new IOException("diagnostic.luau 属于其他程序，已保留原文件。请先确认文件归属。");
+            if(remove){
+                // Disable the ASI first. Keep both user INIs and unrelated files.
+                foreach(int i in RemovalFiles){
+                    string old=Snapshot(runner.At(Files[i]));
+                    if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old});
                 }
-                if(journal.Items.Count==0)return;
-                progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");
-                try{Apply(runner,dir,id,work,data,journal);}
-                catch{
-                    // Only discard staging for a transaction that was never
-                    // committed or has already been completely recovered.
-                    string failed=Path.Combine(dir,id);
-                    if(Directory.Exists(failed)&&ReadId(dir,"pending")!=id&&ReadId(dir,"latest")!=id){
-                        foreach(var item in journal.Items){
-                            File.Delete(Path.Combine(failed,item.Index+".new"));
-                            File.Delete(Path.Combine(failed,item.Index+".bak"));
-                        }
-                        File.Delete(Path.Combine(failed,"manifest.json"));
-                        Directory.Delete(failed);
-                    }
-                    throw;
+            }else{
+                if(data.ContainsKey(9)&&data.ContainsKey(10))progress("正在校验预构建字幕映射表…");
+                else if(!runner.Indexed())throw new IOException("安装包缺少预构建映射表。");
+                else progress("已校验现有字幕映射表，直接复用。");
+                foreach(var pair in data.OrderBy(p=>p.Key==3?Files.Length:p.Key)){
+                    int i=pair.Key;
+                    string old=Snapshot(runner.At(Files[i]));
+                    if(i==4&&old!=iniBefore)throw new IOException("配置已变化，请重新检查。");
+                    string next=Digest(pair.Value);
+                    if(old!=next)journal.Items.Add(new Entry{Index=i,Before=old,After=next});
                 }
-            }finally{
-                if(Directory.Exists(work)){
-                    foreach(string file in new[]{"catalog.bin","catalog.version","part.sqlite","cues","text"})
-                        File.Delete(Path.Combine(work,file));
-                    Directory.Delete(work);
+                // The catalog helper, subtitle pack and fixed fonts are
+                // retired. Record their backups with the rest of the upgrade.
+                foreach(int i in LegacyCleanup){
+                    string old=Snapshot(runner.At(Files[i]));
+                    if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old,After=null});
                 }
+            }
+            if(journal.Items.Count==0)return;
+            progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");
+            try{Apply(runner,dir,id,data,journal);}
+            catch{
+                // Keep recovery data whenever the pointer state cannot be verified.
+                Cleanup(()=>DiscardFailed(dir,id,journal));
+                throw;
             }
         }
     }
-    static void Apply(Runner runner,string dir,string id,string work,Dictionary<int,byte[]> data,Journal journal){
+    static void DiscardFailed(string dir,string id,Journal journal){
+        string failed=Path.Combine(dir,id);
+        if(!Directory.Exists(failed)||ReadId(dir,"pending")==id||ReadId(dir,"latest")==id)return;
+        foreach(var item in journal.Items){
+            Cleanup(()=>File.Delete(Path.Combine(failed,item.Index+".new")));
+            Cleanup(()=>File.Delete(Path.Combine(failed,item.Index+".bak")));
+        }
+        Cleanup(()=>File.Delete(Path.Combine(failed,"manifest.json")));
+        Cleanup(()=>Directory.Delete(failed));
+    }
+    static void Apply(Runner runner,string dir,string id,Dictionary<int,byte[]> data,Journal journal){
         string host=HostState(runner),folder=Path.Combine(dir,id);
         Directory.CreateDirectory(folder);
         // Stage and validate every replacement and backup before touching the first live file.
@@ -298,8 +284,8 @@ internal static partial class Setup {
             Point(dir,"latest",id);Point(dir,"pending","");
         }catch(Exception error){
             try{Restore(runner,dir,id,true);}
-            catch(Exception restore){throw new IOException(error.Message+" 恢复未完成，请保留备份并重试回滚。"+restore.Message);}
-            throw new IOException("已自动恢复原文件。"+error.Message);
+            catch(Exception restore){throw new IOException(error.Message+" 恢复未完成，请保留备份并重试回滚。"+restore.Message,new AggregateException(error,restore));}
+            throw new IOException("已自动恢复原文件。"+error.Message,error);
         }
     }
 }

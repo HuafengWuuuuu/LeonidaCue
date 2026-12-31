@@ -6,31 +6,24 @@ import sys
 from pathlib import Path
 
 from common import PROJECT_ROOT, find_csc, require_file, run_checked
+from install_manifest import MANIFEST, PAYLOAD
 
 
 def build_installer(output: Path, app: Path | None = None) -> None:
     root = PROJECT_ROOT
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    bridge = (app / "plugins/LeonidaAudioBridge.asi"
-              if app else output / "LeonidaAudioBridge.asi")
-    files = [root / "third_party/minhook/LICENSE.txt",
-             root / "runtime/diagnostic.luau", bridge,
-             root / "runtime/LeonidaCue.ini", root / "LICENSE",
-             root / "THIRD_PARTY_NOTICES.md"]
-    # The installer and manual package consume the same release inputs. The
-    # installer never reads the game directory or rebuilds this data.
-    files.extend([output / "catalog.bin", output / "catalog.version", output / "song-titles.tsv",
-                  root / "third_party/fonts/NotoSansSC-Regular.otf",
-                  root / "third_party/fonts/NotoSansSC-OFL.txt"])
-    files = [require_file(path) for path in files]
-    resources: list[str] = []
-    for index, path in enumerate(files):
+    resources = [f"/resource:{MANIFEST},install-manifest"]
+    for index, entry in enumerate(PAYLOAD):
+        path = (app / entry.destination if app and entry.source == "build/LeonidaAudioBridge.asi"
+                else entry.input_path(output))
+        require_file(path)
         path = path.resolve()
         if "," in str(path):
             raise RuntimeError(f"csc resource paths cannot contain commas: {path}")
         resources.append(f"/resource:{path},file{index}")
     source = sorted((root / "installer").glob("*.cs"))
+    source.append(root / "src/catalog/TextFile.cs")
     run_checked([
         find_csc(), "/nologo", "/platform:x64", "/optimize+", "/codepage:65001",
         "/target:exe", "/main:Setup", "/r:System.IO.Compression.dll",

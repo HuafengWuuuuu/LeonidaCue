@@ -1,0 +1,34 @@
+# kind	destination	source
+# Keep installer rows in order. Their positions identify files in existing rollback journals.
+legacy	plugins/LeonidaCue/LeonidaCatalog.exe
+payload	plugins/LeonidaCue/MinHook-LICENSE.txt	third_party/minhook/LICENSE.txt
+payload	scripts/diagnostic.luau	runtime/diagnostic.luau
+payload	plugins/LeonidaAudioBridge.asi	build/LeonidaAudioBridge.asi
+config	plugins/LeonidaCue/LeonidaCue.ini	runtime/LeonidaCue.ini
+payload	plugins/LeonidaCue/LICENSE.txt	LICENSE
+payload	plugins/LeonidaCue/THIRD_PARTY_NOTICES.md	THIRD_PARTY_NOTICES.md
+legacy	plugins/LeonidaCue/pack.zh-Hans.zip
+user	plugins/LeonidaCue/Display.ini
+payload	plugins/LeonidaCue/catalog.bin	build/catalog.bin
+payload	plugins/LeonidaCue/catalog.version	build/catalog.version
+legacy	plugins/LeonidaCue/fonts/LXGWWenKaiGBLite-Regular.ttf
+legacy	plugins/LeonidaCue/fonts/LXGWWenKaiGBLite-OFL.txt
+legacy	plugins/LeonidaCue/fonts/ChillRoundGothic-Regular.ttf
+legacy	plugins/LeonidaCue/fonts/ChillRoundGothic-OFL.txt
+user	plugins/LeonidaCue/fonts/Custom1.ttf
+user	plugins/LeonidaCue/fonts/Custom2.ttf
+user	plugins/LeonidaCue/fonts/Custom3.ttf
+user	plugins/LeonidaCue/fonts/Custom4.ttf
+user	plugins/LeonidaCue/fonts/Custom5.ttf
+user	plugins/LeonidaCue/fonts/Custom6.ttf
+user	plugins/LeonidaCue/fonts/Custom7.ttf
+user	plugins/LeonidaCue/fonts/Custom8.ttf
+legacy	plugins/LeonidaCue/fonts/MiSans.ttf
+legacy	plugins/LeonidaCue/fonts/MicrosoftYaHeiUI.ttf
+legacy	plugins/LeonidaCue/fonts/SimSun.ttf
+payload	plugins/LeonidaCue/song-titles.tsv	build/song-titles.tsv
+payload	plugins/LeonidaCue/fonts/NotoSansSC-Regular.otf	third_party/fonts/NotoSansSC-Regular.otf
+payload	plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt	third_party/fonts/NotoSansSC-OFL.txt
+manual	手动安装说明.txt	docs/manual-install.txt
+manual	manual-install.en.txt	docs/manual-install.en.txt
+manual	plugins/LeonidaCue/THIRD_PARTY_NOTICES.en.md	THIRD_PARTY_NOTICES.en.md

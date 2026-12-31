@@ -1,8 +1,8 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Linq;
 using System.Net;
-using System.Reflection;
 using System.Diagnostics;
 using System.ComponentModel;
 using System.Threading;
@@ -31,7 +31,7 @@ internal sealed class InstallerUpdate {
     }
     internal static Version Current(){
         // Match the script embedded by this installer, independent of the selected game.
-        using(var reader=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("file1"))){
+        using(var reader=new StreamReader(InstallManifest.Open(2))){
             var match=Regex.Match(reader.ReadToEnd(),@"e\.version\s*==\s*""(\d+\.\d+\.\d+)""");
             if(!match.Success)throw new InvalidDataException("无法识别当前安装器的版本。");
             return new Version(match.Groups[1].Value);
@@ -56,7 +56,22 @@ internal sealed class InstallerUpdate {
             (url.Host=="api.github.com"||url.Host=="github.com"||
              url.Host=="release-assets.githubusercontent.com"||url.Host=="objects.githubusercontent.com");
     }
-    static HttpWebResponse Get(string address){
+    internal static T WithResponse<T>(HttpWebRequest request,CancellationToken cancel,Func<HttpWebResponse,T> read){
+        using(cancel.Register(request.Abort)){
+            try{
+                cancel.ThrowIfCancellationRequested();
+                using(var response=(HttpWebResponse)request.GetResponse())return read(response);
+            }catch(WebException e){
+                if(e.Response!=null)e.Response.Dispose();
+                cancel.ThrowIfCancellationRequested();
+                throw;
+            }catch(IOException){
+                cancel.ThrowIfCancellationRequested();
+                throw;
+            }
+        }
+    }
+    static T Get<T>(string address,CancellationToken cancel,Func<Stream,T> read){
         var url=new Uri(address);
         ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
         for(int hop=0;hop<5&&Allowed(url);hop++){
@@ -64,40 +79,50 @@ internal sealed class InstallerUpdate {
             request.UserAgent="LeonidaCue-Installer";
             request.AllowAutoRedirect=false;
             request.Timeout=15000;request.ReadWriteTimeout=30000;
-            var response=(HttpWebResponse)request.GetResponse();
-            if(response.StatusCode==HttpStatusCode.OK)return response;
-            using(response){
+            T result=default(T);
+            bool success=WithResponse(request,cancel,response=>{
+                if(response.StatusCode==HttpStatusCode.OK){
+                    using(var stream=response.GetResponseStream())result=read(stream);
+                    return true;
+                }
                 int status=(int)response.StatusCode;
                 var location=response.Headers["Location"];
-                if(status<300||status>=400||String.IsNullOrEmpty(location))break;
-                url=new Uri(url,location);
-            }
+                url=status>=300&&status<400&&!String.IsNullOrEmpty(location)?new Uri(url,location):null;
+                return false;
+            });
+            if(success)return result;
+            if(url==null)break;
         }
         throw new InvalidDataException("更新地址无效或重定向过多。");
     }
     internal static InstallerUpdate Latest(Version current){
-        using(var response=Get("https://api.github.com/repos/"+Repo+"/releases/latest"))
-        using(var stream=response.GetResponseStream())
-        using(var data=new MemoryStream()){
-            byte[] buffer=new byte[16384];int n;
-            while((n=stream.Read(buffer,0,buffer.Length))>0){
-                if(data.Length+n>1024*1024)throw new InvalidDataException("版本信息过大。");
-                data.Write(buffer,0,n);
+        return Get("https://api.github.com/repos/"+Repo+"/releases/latest",CancellationToken.None,stream=>{
+            using(var data=new MemoryStream()){
+                byte[] buffer=new byte[16384];int n;
+                while((n=stream.Read(buffer,0,buffer.Length))>0){
+                    if(data.Length+n>1024*1024)throw new InvalidDataException("版本信息过大。");
+                    data.Write(buffer,0,n);
+                }
+                return Parse(Encoding.UTF8.GetString(data.ToArray()),current);
             }
-            return Parse(Encoding.UTF8.GetString(data.ToArray()),current);
-        }
+        });
     }
-    internal void Download(string stage,Action<int> report){
-        using(var response=Get("https://github.com/"+Repo+"/releases/download/v"+Version+"/"+AssetName))
-        using(var stream=response.GetResponseStream())Save(stream,stage,report);
+    internal void Download(string stage,Action<int> report,CancellationToken cancel){
+        Get("https://github.com/"+Repo+"/releases/download/v"+Version+"/"+AssetName,cancel,stream=>{
+            Save(stream,stage,report,cancel);
+            return true;
+        });
     }
-    internal void Save(Stream input,string stage,Action<int> report){
+    internal void Save(Stream input,string stage,Action<int> report,CancellationToken cancel=default(CancellationToken)){
         bool created=false;
         try{
             using(var output=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                 created=true;
                 byte[] buffer=new byte[131072];int n,previous=-1;
-                while((n=input.Read(buffer,0,buffer.Length))>0){
+                while(true){
+                    cancel.ThrowIfCancellationRequested();
+                    n=input.Read(buffer,0,buffer.Length);
+                    if(n==0)break;
                     if(output.Length+n>size)throw new InvalidDataException("安装器大小不匹配。");
                     output.Write(buffer,0,n);
                     int percent=(int)(output.Length*100/size);
@@ -106,9 +131,10 @@ internal sealed class InstallerUpdate {
                 }
                 if(output.Length!=size)throw new InvalidDataException("下载不完整。");
             }
+            cancel.ThrowIfCancellationRequested();
             if(!String.Equals(Setup.Hash(stage),digest,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("安装器 SHA-256 校验失败。");
-        }catch{if(created)File.Delete(stage);throw;}
+        }catch{if(created)Setup.Cleanup(()=>File.Delete(stage));throw;}
     }
     const string PreviousKey="LEONIDA_INSTALLER_PREVIOUS";
     const int StartupProbeMs=350;

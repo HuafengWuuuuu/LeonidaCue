@@ -47,13 +47,11 @@ internal static class PanelHotkey {
     }
     internal static string Label(string key){return key.Replace(Default,"=");}
 
-    // Interpret only ASCII keys. The byte-preserving encoding keeps ANSI,
-    // UTF-8, unknown settings, BOMs and mixed line endings intact on update.
+    // Keep legacy bytes intact when editing the ASCII shortcut setting.
     static string ReadOrEdit(byte[] bytes,string replacement,out byte[] result){
         result=null;
-        bool wide=bytes.Length>=2&&bytes[0]==255&&bytes[1]==254;
-        int start=wide?2:bytes.Length>=3&&bytes[0]==239&&bytes[1]==187&&bytes[2]==191?3:0;
-        Encoding codec=wide?new UnicodeEncoding(false,false,true):Encoding.GetEncoding(28591);
+        int start;
+        Encoding codec=TextFile.Detect(bytes,out start,true);
         string text=codec.GetString(bytes,start,bytes.Length-start);
         string nl=text.Contains("\r\n")?"\r\n":"\n";
         int insert=-1,from=-1,to=-1;

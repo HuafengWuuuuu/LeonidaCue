@@ -36,17 +36,19 @@ def main() -> None:
                  "third_party/VISE-LICENSE.txt", "third_party/Luau-LICENSE.txt"):
         (output / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(PROJECT_ROOT / name, output / name)
-    for name in ("build.py", "common.py", "helper.py", "installer.py", "song_titles.py", "package_manual.py"):
+    for name in ("build.py", "common.py", "helper.py", "installer.py", "install_manifest.py",
+                 "catalog.py", "song_titles.py", "package_manual.py"):
         shutil.copy2(PROJECT_ROOT / "scripts" / name, output / "scripts" / name)
     shutil.copy2(PROJECT_ROOT / "scripts/release_build.py", output / "build.py")
     for source in (PROJECT_ROOT / "installer").glob("*.cs"):
         shutil.copy2(source, output / "installer" / source.name)
+    shutil.copy2(PROJECT_ROOT / "installer/files.txt", output / "installer/files.txt")
     for source in (PROJECT_ROOT / "runtime/LeonidaCue.ini", PROJECT_ROOT / "runtime/diagnostic.luau"):
         shutil.copy2(source, output / "runtime" / source.name)
     shutil.copytree(PROJECT_ROOT / "third_party/minhook", output / "third_party/minhook")
     shutil.copytree(PROJECT_ROOT / "third_party/fonts", output / "third_party/fonts", ignore=shutil.ignore_patterns("*.ttf", "*.ttc"))
-    for name in ("Program.cs", "Audio.cs", "Broadcast.cs", "GamePath.cs"):
-        shutil.copy2(PROJECT_ROOT / "src/catalog" / name, output / "src/catalog" / name)
+    for source in (PROJECT_ROOT / "src/catalog").glob("*.cs"):
+        shutil.copy2(source, output / "src/catalog" / source.name)
     queue = deque(["bridge.cpp"])
     while queue:
         name = queue.popleft()

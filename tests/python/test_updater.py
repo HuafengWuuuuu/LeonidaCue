@@ -18,7 +18,9 @@ class UpdateTest(unittest.TestCase):
                 str(csc), "/nologo", "/codepage:65001", "/main:TestUpdate",
                 "/r:System.IO.Compression.dll", "/r:System.Web.Extensions.dll",
                 "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", f"/out:{exe}",
+                "/resource:"+str(root / "installer/files.txt")+",install-manifest",
                 "/resource:"+str(root / "runtime/diagnostic.luau")+",file1",
+                root / "src/catalog/TextFile.cs",
                 *sorted((root / "installer").glob("*.cs")), root / "tests/TestUpdate.cs",
             ], check=True)
             subprocess.run([str(exe), "test"], check=True, timeout=20)

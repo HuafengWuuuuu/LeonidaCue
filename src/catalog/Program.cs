@@ -62,12 +62,24 @@ internal sealed partial class Catalog {
                     Commit(v,stamp);
                     Log("Local catalog ready.");
                     return 0;
-                } finally {
-                    foreach(string f in Directory.GetFiles(work))File.Delete(f);
-                    Directory.Delete(work);
-                }
+                } finally { CleanWork(work); }
             }
         } catch(Exception e) { Log(e.Message);return valid?4:10; }
+    }
+
+    static void CleanWork(string work) {
+        string[] files;
+        try { files=Directory.GetFiles(work); }
+        catch(IOException) { files=new string[0]; }
+        catch(UnauthorizedAccessException) { files=new string[0]; }
+        foreach(string file in files) {
+            try { File.Delete(file); }
+            catch(IOException) {}
+            catch(UnauthorizedAccessException) {}
+        }
+        try { Directory.Delete(work); }
+        catch(IOException) {}
+        catch(UnauthorizedAccessException) {}
     }
 
     // Read only the verified release databases. No provider installation required.

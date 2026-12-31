@@ -131,12 +131,37 @@ def exercise_self_update(root: Path) -> None:
     source.write_text(r"""
 using System;
 using System.IO;
+using System.Reflection;
 using System.Threading;
 
 static class SelfUpdateProbe {
     static void Check(bool ok,string label){
         if(!ok)throw new Exception(label);
         Console.WriteLine("PASS installer self-update "+label);
+    }
+
+    static void CheckCleanup(string root){
+        string id=Guid.NewGuid().ToString("N");
+        string failed=Path.Combine(root,id);
+        Directory.CreateDirectory(Path.Combine(failed,"1.new"));
+        File.WriteAllText(Path.Combine(failed,"1.bak"),"backup");
+        File.WriteAllText(Path.Combine(failed,"2.new"),"replacement");
+        File.WriteAllText(Path.Combine(failed,"manifest.json"),"fixture");
+        var journal=new Setup.Journal{Items=new System.Collections.Generic.List<Setup.Entry>{
+            new Setup.Entry{Index=1},new Setup.Entry{Index=2}
+        }};
+        var method=typeof(Setup).GetMethod("DiscardFailed",BindingFlags.Static|BindingFlags.NonPublic);
+        var failure=new IOException("primary operation failed");
+        try{
+            try{throw failure;}
+            catch{
+                method.Invoke(null,new object[]{root,id,journal});
+                throw;
+            }
+        }catch(IOException e){Check(Object.ReferenceEquals(e,failure),"cleanup preserves the primary error");}
+        Check(Directory.Exists(Path.Combine(failed,"1.new"))&&
+              !File.Exists(Path.Combine(failed,"1.bak"))&&!File.Exists(Path.Combine(failed,"2.new"))&&
+              !File.Exists(Path.Combine(failed,"manifest.json")),"cleanup continues after an undeletable entry");
     }
 
     static void Main(){
@@ -150,6 +175,7 @@ static class SelfUpdateProbe {
         string json="{\"tag_name\":\"v2.0.0\",\"draft\":false,\"prerelease\":false,\"assets\":"+
             "[{\"name\":\"LeonidaInstaller.exe\",\"size\":3,\"digest\":\"sha256:"+Setup.Hash(stage)+"\"}]}";
         var update=InstallerUpdate.Parse(json,new Version(1,0));
+        CheckCleanup(root);
         int attempts=0;
         string backup=null;
         update.Replace(path,stage,(next,previous)=>{
@@ -203,12 +229,15 @@ static class SelfUpdateProbe {
 }
 """, encoding="utf-8")
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    production = Path(__file__).resolve().parents[1] / "installer"
+    repo = Path(__file__).resolve().parents[1]
+    production = repo / "installer"
     probe = root / "SelfUpdateProbe.exe"
     subprocess.run([str(compiler), "/nologo", "/platform:x64", "/codepage:65001",
                     "/main:SelfUpdateProbe", "/r:System.Web.Extensions.dll",
                     "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
-                    f"/out:{probe}", str(source), *map(str, sorted(production.glob("*.cs")))],
+                    f"/resource:{production / 'files.txt'},install-manifest",
+                    f"/out:{probe}", str(source), str(repo / "src/catalog/TextFile.cs"),
+                    *map(str, sorted(production.glob("*.cs")))],
                    check=True, cwd=root)
     subprocess.run([str(probe)], check=True, cwd=root, timeout=30)
 
@@ -278,9 +307,11 @@ static class FontPreviewProbe {
     subprocess.run([str(compiler), "/nologo", "/platform:x64", "/codepage:65001",
                     "/main:FontPreviewProbe", "/r:System.Web.Extensions.dll",
                     "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
+                    f"/resource:{repo / 'installer/files.txt'},install-manifest",
                     f"/resource:{repo / 'runtime/diagnostic.luau'},file1",
                     f"/resource:{repo / 'third_party/fonts/NotoSansSC-Regular.otf'},file9",
-                    f"/out:{probe}", str(source), *map(str, sorted((repo / "installer").glob("*.cs")))],
+                    f"/out:{probe}", str(source), str(repo / "src/catalog/TextFile.cs"),
+                    *map(str, sorted((repo / "installer").glob("*.cs")))],
                    check=True, cwd=root)
     subprocess.run([str(probe), str(root), str(first), str(replacement)],
                    check=True, cwd=root, timeout=30)
@@ -347,6 +378,17 @@ def main() -> None:
         check(catalog.is_file() and stamp.is_file() and titles.is_file() and
               asi.is_file() and script.is_file(),
               "install embeds catalog and song titles", output)
+        repo = Path(__file__).resolve().parents[1]
+        for row in (repo / "installer/files.txt").read_text(encoding="utf-8").splitlines():
+            if not row or row.startswith("#"):
+                continue
+            kind, destination, *sources = row.split("\t")
+            if kind not in {"payload", "config"}:
+                continue
+            source = sources[0]
+            expected = (args.build_dir / source.removeprefix("build/") if source.startswith("build/")
+                        else repo / source)
+            check(digest(target / destination) == digest(expected), f"manifest resource {destination}", output)
         check(digest(titles) == digest(args.build_dir / "song-titles.tsv"),
               "installer and staged song titles are identical", output)
         check(stamp.read_text(encoding="utf-8").split()[-1] == digest(catalog),
@@ -385,11 +427,12 @@ def main() -> None:
         check(updated == settings.read_bytes(), "repair retains custom chord", output)
         output = invoke(0, "--rollback")
         check(before == digest(settings), "restore exact pre-hotkey INI", output)
-        for encoding in ("utf-8-sig", "utf-16"):
+        for encoding, bom in (("utf-8-sig", b""), ("utf-16-le", b"\xff\xfe"),
+                              ("utf-16-be", b"\xfe\xff"), ("gbk", b"")):
             original = "[Other]\nPanelHotkey=F8\n[LeonidaCue]\n; 注释\nPanelHotkey=F11\nTestMode=1"
-            settings.write_bytes(original.encode(encoding))
+            settings.write_bytes(bom + original.encode(encoding))
             output = invoke(0, "--install", key="alt+m")
-            check(settings.read_bytes() == original.replace("=F11", "=Alt+M").encode(encoding),
+            check(settings.read_bytes() == bom + original.replace("=F11", "=Alt+M").encode(encoding),
                   "edit correct section and preserve BOM and line endings", output)
             output = invoke(0, "--verify")
             check("PanelHotkey=Alt+M" in output, "installer reads saved shortcut", output)
@@ -424,6 +467,7 @@ def main() -> None:
         output = invoke(0, "--uninstall")
         check(not asi.exists() and not script.exists() and not catalog.exists() and settings.exists(),
               "uninstall keeps user settings", output)
+        script.parent.rmdir()
         output = invoke(0, "--rollback")
         check(asi.exists() and script.exists() and catalog.exists(),
               "rollback restores installed files", output)
@@ -445,7 +489,8 @@ def main() -> None:
             )
         )
         exercise_font_preview(root, font_a, font_b)
-        picked = root / "picked.ttf"
+        picked = root / "font source" / "picked.ttf"
+        picked.parent.mkdir()
         shutil.copy2(font_a, picked)
         custom = minimal / "plugins/LeonidaCue/fonts"
         first = custom / "Custom1.ttf"
@@ -454,6 +499,15 @@ def main() -> None:
         check("New plugins/LeonidaCue/fonts/Custom1.ttf" in output and
               "Custom2.ttf" not in output and not first.exists(),
               "font verify deduplicates a repeated source without writing", output)
+        alias = root / "font junction"
+        link = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(alias), str(picked.parent)],
+                              capture_output=True)
+        check(link.returncode == 0, "create font junction fixture", str(link.stderr))
+        try:
+            output = invoke(1, "--verify", minimal, fonts=(alias / picked.name,))
+            check(not first.exists(), "font verify rejects a junction parent", output)
+        finally:
+            alias.rmdir()
         collection = root / "collection.ttc"
         shutil.copy2(font_collection, collection)
         output = invoke(0, "--verify", minimal, fonts=(collection,))
@@ -511,9 +565,8 @@ def main() -> None:
         system_marker = target / "System.exe"
         system_marker.touch()  # Runner checks the system process by name. This file is never executed.
         before = digest(settings)
-        output = invoke(1, "--install", key="F10")
-        check("无法读取进程路径" in output and digest(settings) == before,
-              "unreadable process path aborts installation before writing", output)
+        output = invoke(0, "--install", key="F10")
+        check(digest(settings) != before, "unreadable unrelated process allows installation", output)
         system_marker.unlink()
 
         exercise_self_update(root)
