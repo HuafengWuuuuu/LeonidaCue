@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "live_selection.hpp"
 #include "brief.hpp"
 #include "dialogue.hpp"
@@ -323,13 +324,13 @@ public:
     // a candidate, extend a deadline, or overrule pause, seek, reuse or stop.
     static bool mayHold(const Source& s,const Radio& r,P now);
     static bool recoverPosition(Ticket& ticket,P now);
-    void retry(U j,const Block<0x200>& n,std::vector<Ticket*>& options);
+    void retry(U j,const Block<game_offsets::node::snapshot_span>& n,std::vector<Ticket*>& options);
     // Keep an already verified program across a short decoder hand-off only.
     // Never start a track from the station clock or advance it with wall time.
     void retainProgram(std::vector<Ticket*>& options);
     // A type-0 node with no output buffer can keep counting samples.
     // Follow that identity for deduplication only. Never submit from this path.
-    bool noteSilent(U j,const Block<0x200>& n,bool confirmed);
+    bool noteSilent(U j,const Block<game_offsets::node::snapshot_span>& n,bool confirmed);
     // Only an inconclusive read can use this path. An inactive slot, paused
     // route, changed resource or real end must still clear the row immediately.
     void recoverReadMiss(Source& s,std::vector<Ticket*>& options);

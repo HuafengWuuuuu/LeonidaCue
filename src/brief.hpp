@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include <array>
 #include <cstdint>
 
@@ -27,20 +28,19 @@ struct BriefProbe {
         if(!checked){
             checked=true;
             std::array<uint8_t,7> a{},b{};
-            supported=read(image+0x1b91caa,a)&&read(image+0x44f4f02,b)&&
+            supported=read(image+game_offsets::brief::first_reference,a)&&read(image+game_offsets::brief::second_reference,b)&&
                 a==std::array<uint8_t,7>{0x48,0x8b,0x0d,0x17,0x31,0x29,0x08}&&
                 b==std::array<uint8_t,7>{0x48,0x8b,0x0d,0xbf,0xfe,0x92,0x05};
             if(!supported)trace.event("brief_unsupported");
         }
         if(!supported)return;
-        constexpr Address global=0x9e24dc8;
         Address p{},check{};
         Stats s{}; Ring r{};
-        if(!read(image+global,p)||p<=0xffff||p>=0x800000000000ull-0x720||
-           !read(p+0x710,s.ring)||!s.valid()||
-           (s.ring.count&&!read(p+0xdc+16*s.ring.write+0xc,s.kind))||
-           !s.valid()||!read(p+0x710,r)||r!=s.ring||
-           !read(image+global,check)||check!=p){
+        if(!read(image+game_offsets::brief::manager,p)||p<=0xffff||p>=0x800000000000ull-game_offsets::brief::checked_span||
+           !read(p+game_offsets::brief::ring,s.ring)||!s.valid()||
+           (s.ring.count&&!read(p+game_offsets::brief::entries+game_offsets::brief::entry_stride*s.ring.write+game_offsets::brief::entry_kind,s.kind))||
+           !s.valid()||!read(p+game_offsets::brief::ring,r)||r!=s.ring||
+           !read(image+game_offsets::brief::manager,check)||check!=p){
             if(!missing)trace.event("brief_unavailable");
             missing=true;return;
         }

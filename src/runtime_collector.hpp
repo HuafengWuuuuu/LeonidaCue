@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "host.hpp"
 #include "survey.hpp"
 
@@ -39,8 +40,8 @@ struct Collector:Probe {
    if(!invoke(0x05def27d30079634ull,{player.a,player.b,P(result)},0,h))return;
   }else if(!invoke(0x8173b594dc070a03ull,{player.a,player.b,P(result),0xffffffff},0,h))return;
   P n{},check{};std::array<Handle,512> list;
-  if(!result[0]||!rd(result[0]+16,n)||n>512||
-     (n&&!bytes(result[0]+40,list.data(),16*n))||!rd(result[0]+16,check)||check!=n){bad(71);return;}
+  if(!result[0]||!rd(result[0]+game_offsets::ped::nearby_count,n)||n>512||
+     (n&&!bytes(result[0]+game_offsets::ped::nearby_items,list.data(),16*n))||!rd(result[0]+game_offsets::ped::nearby_count,check)||check!=n){bad(71);return;}
   for(U j=0;j<n;j++){
    auto ped=list[j];U id=entityId(ped);
    if(cars){if(id)vehicles.push_back(ped);continue;}
@@ -86,15 +87,15 @@ struct Collector:Probe {
  // the script manager. Never map ambient voices from proximity alone.
  void conversationPairs(){
   P mgr{};U count{};
-  if(!rd(base+0xab739c0,mgr)||!mgr||!rd(mgr+0xb78,count)||count>36){bad(81);return;}
-  row(Extra,0,0xa01,{0xb78,count});
+  if(!rd(base+game_offsets::conversation::manager,mgr)||!mgr||!rd(mgr+game_offsets::conversation::count,count)||count>36){bad(81);return;}
+  row(Extra,0,0xa01,{game_offsets::conversation::count,count});
   Handle origin{};
   for(U i=0;i<count;i++){
    if(expired()){bad(82,i);break;}
    P object{},check{};U id{},line{},state{},again{};H lines{};
-   P slot=mgr+0xa58+P(i)*8;
-   if(!rd(slot,object)||!object||!rd(object+0x188,id)||!rd(object+0x19c,state)||
-      !rd(object+0x30,lines)||!rd(object+0x1e4,line)){bad(83,i);continue;}
+   P slot=mgr+game_offsets::conversation::slots+P(i)*8;
+   if(!rd(slot,object)||!object||!rd(object+game_offsets::conversation::id,id)||!rd(object+game_offsets::conversation::state,state)||
+      !rd(object+game_offsets::conversation::lines,lines)||!rd(object+game_offsets::conversation::current_line,line)){bad(83,i);continue;}
    if(!id||id==NA||(state&~1u)==8||line>=lines||
       one(0x76f3d6a5b7fca811ull,{id})!=line)continue;
    auto speaker=pair(0x169b4bafdab4fdbeull,{id,line});
@@ -109,10 +110,10 @@ struct Collector:Probe {
     return std::isfinite(d)?bits(d):NA;
    };
    U a=distance(speaker),b=distance(listener);
-   if(!rd(base+0xab739c0,check)||check!=mgr||!rd(slot,check)||check!=object||
-      !rd(object+0x188,again)||again!=id||!rd(object+0x1e4,again)||again!=line||
+   if(!rd(base+game_offsets::conversation::manager,check)||check!=mgr||!rd(slot,check)||check!=object||
+      !rd(object+game_offsets::conversation::id,again)||again!=id||!rd(object+game_offsets::conversation::current_line,again)||again!=line||
       one(0x76f3d6a5b7fca811ull,{id})!=line){bad(84,i);continue;}
-   row(Extra,i,0xa00,{0x188,id,line,state,entityId(speaker),entityId(listener),a,b});
+   row(Extra,i,0xa00,{game_offsets::conversation::id,id,line,state,entityId(speaker),entityId(listener),a,b});
   }
  }
  void pedestrians(){
@@ -174,12 +175,12 @@ struct Collector:Probe {
    change(8,loudness,Loudness,entityId(car));change(9,carOn,RadioOn,entityId(car));
   }
   Block<28> sliders;
-  if(rd(base+0x9f15e94,sliders)){
+  if(rd(base+game_offsets::mixer::volume_sliders,sliders)){
    row(Levels,0,0,{sliders.at<U>(4),sliders.at<U>(24),sliders.at<U>(0),sliders.at<U>(8),
       sliders.at<U>(12),sliders.at<U>(16),sliders.at<U>(20)});
    for(U i=0;i<7;i++)change(10+i,sliders.at<U>(4*i),Settings,i);
   }else bad(74);
-  if(!rd(base+0xa9246e8,banks))banks=0;
+  if(!rd(base+game_offsets::audio::bank_table,banks))banks=0;
   if(page->gap>250)page->mark(CallbackGap,U(page->gap));
   if(marker){page->mark(marker);page->hot=marker;marker=0;}
   page->done|=1u<<Core;++cur[Core].round;

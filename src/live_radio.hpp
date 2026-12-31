@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "live_pool.hpp"
 #include "cue.hpp"
 
@@ -65,8 +66,8 @@ struct StationTable {
         pendingStations=false;slots.fill({});
         P mgr{},vt{};U count{};
         Block<0x800> table;
-        if(!read<Bucket::RadioTable>(base+0xab5cdf8,mgr)||!read<Bucket::RadioTable>(mgr,vt)||vt!=base+0x61da110||
-           !read<Bucket::RadioTable>(mgr+0x840,count)||!count||count>256||!read<Bucket::RadioTable>(mgr+0x40,table)){
+        if(!read<Bucket::RadioTable>(base+game_offsets::radio::manager,mgr)||!read<Bucket::RadioTable>(mgr,vt)||vt!=base+game_offsets::radio::manager_vtable||
+           !read<Bucket::RadioTable>(mgr+game_offsets::radio::station_count,count)||!count||count>256||!read<Bucket::RadioTable>(mgr+game_offsets::radio::station_table,table)){
             ++failures;
             if constexpr(Diagnose)stats.tableUs+=live_pool::profileUs()-began;
             return;
@@ -78,7 +79,7 @@ struct StationTable {
             if constexpr(Diagnose){
                 if(st){
                     ++stats.firstIdReads;
-                    const P address=st+8;
+                    const P address=st+game_offsets::radio::station_control;
                     if(priorId){
                         const P gap=address>=priorId?address-priorId:priorId-address;
                         ++stats.idGaps[gap==0?0:gap<64?1:gap<512?2:gap<4096?3:gap<65536?4:5];
@@ -86,10 +87,10 @@ struct StationTable {
                     priorId=address;
                 }else priorId=0;
             }
-            if(!st||!read<Bucket::RadioTable>(st+8,id)||id>=slots.size())continue;
+            if(!st||!read<Bucket::RadioTable>(st+game_offsets::radio::station_control,id)||id>=slots.size())continue;
             auto& x=slots[id];
             if(x.object){x.duplicate=true;continue;}
-            x.object=st;x.address=mgr+0x40+8*i;
+            x.object=st;x.address=mgr+game_offsets::radio::station_table+8*i;
             if constexpr(Diagnose)++stats.slotsFilled;
         }
         if constexpr(Diagnose){++stats.built;stats.tableUs+=live_pool::profileUs()-began;}
@@ -118,9 +119,9 @@ struct StationTable {
         Block<0x640> st;
         P check{},asset{};U station{},currentStation{};H id{};
         bool inactive{};
-        if(!read<Bucket::RadioTable>(x.object,st)||st.at<H>(8)!=ctrl||
-           (inactive=!receiverActive(st.at<float>(0x638)))||
-           !(asset=st.at<P>(0x360))||!read<Bucket::RadioTable>(asset+8,station)||!station||station==NA)
+        if(!read<Bucket::RadioTable>(x.object,st)||st.at<H>(game_offsets::radio::station_control)!=ctrl||
+           (inactive=!receiverActive(st.at<float>(game_offsets::radio::station_gain)))||
+           !(asset=st.at<P>(game_offsets::radio::station_asset))||!read<Bucket::RadioTable>(asset+game_offsets::radio::asset_id,station)||!station||station==NA)
             return finish({},&Stats::native0,Diagnose&&inactive?&Stats::inactive:&Stats::invalid);
         Radio r{station,one(0x82c12348be8ef532ull,{station}),ctrl};
         auto native=&Stats::native1;
@@ -133,35 +134,35 @@ struct StationTable {
         }
         const auto recheckControl=[&]{
             if constexpr(Diagnose)++stats.activeIdReads;
-            return read<Bucket::RadioTable>(x.object+8,id)&&id==ctrl;
+            return read<Bucket::RadioTable>(x.object+game_offsets::radio::station_control,id)&&id==ctrl;
         };
-        if(!read<Bucket::RadioTable>(base+0xab5cdf8,check)||check!=manager||!read<Bucket::RadioTable>(x.address,check)||check!=x.object||
-           !recheckControl()||!read<Bucket::RadioTable>(x.object+0x360,check)||check!=asset||
-           !read<Bucket::RadioTable>(asset+8,currentStation)||currentStation!=station)
+        if(!read<Bucket::RadioTable>(base+game_offsets::radio::manager,check)||check!=manager||!read<Bucket::RadioTable>(x.address,check)||check!=x.object||
+           !recheckControl()||!read<Bucket::RadioTable>(x.object+game_offsets::radio::station_asset,check)||check!=asset||
+           !read<Bucket::RadioTable>(asset+game_offsets::radio::asset_id,currentStation)||currentStation!=station)
             return finish({},native,&Stats::invalid);
         r.object=x.object;r.asset=asset;
         return finish(x.data=r,native);
     }
 };
 
-inline bool stem(P banks,P node,P now,const Block<0x200>& n,auto& readMeta,Frame& f){
+inline bool stem(P banks,P node,P now,const Block<game_offsets::node::snapshot_span>& n,auto& readMeta,Frame& f){
     auto& id=f.id;
-    id.node=id.voice=node;id.bank=n.at<H>(0x68);id.ord=n.at<H>(0x6a);
-    id.clip=n.at<P>(0x70);id.decoder=n.at<P>(0x60);
-    id.length=n.at<U>(0xd8);id.rate=n.at<H>(0xbc);
-    f.channels=n.at<H>(0x78);f.sample=n.at<U>(0xac);
+    id.node=id.voice=node;id.bank=n.at<H>(game_offsets::node::bank);id.ord=n.at<H>(game_offsets::node::ordinal);
+    id.clip=n.at<P>(game_offsets::node::clip);id.decoder=n.at<P>(game_offsets::node::decoder);
+    id.length=n.at<U>(game_offsets::node::length);id.rate=n.at<H>(game_offsets::node::rate);
+    f.channels=n.at<H>(game_offsets::node::channels);f.sample=n.at<U>(game_offsets::node::sample);
     if(!id.clip||!id.decoder||id.bank>=32768||id.ord!=1||!id.rate||
        !id.length||f.sample>=id.length||!f.channels||f.channels>2)return false;
     Block<32> fmt;Block<24> refs;Block<16> header;U word{},index{};P resource{},clip{};
-    P bank=banks+P(id.bank)*0x868+8;
-    if(!readMeta(id.clip,fmt)||fmt.at<B>(28)!=11||fmt.at<B>(29)!=f.channels||
-       fmt.at<H>(8)!=id.rate||fmt.at<U>(0)!=id.length||
-       !readMeta(bank,id.resource)||!readMeta(id.resource+0x30,refs)||!readMeta(refs.at<P>(0),header)||
-       header.at<U>(0)!=0x54414441||header.at<B>(6)!=0x25||header.at<U>(8)!=2||
-       !readMeta(refs.at<P>(16)+4,word)||!readMeta(bank,resource)||resource!=id.resource)return false;
-    auto end=voice::pageFields<16>(node+0x68,readMeta);
-    if(!end.template get<8>(clip)||clip!=id.clip||!end.template get<0>(index)||index!=n.at<U>(0x68))return false;
-    f.total=n.at<P>(0x40);
+    P bank=banks+P(id.bank)*game_offsets::bank::stride+game_offsets::bank::resource;
+    if(!readMeta(id.clip,fmt)||fmt.at<B>(game_offsets::clip::format_codec)!=11||fmt.at<B>(game_offsets::clip::format_channels)!=f.channels||
+       fmt.at<H>(game_offsets::clip::format_rate)!=id.rate||fmt.at<U>(game_offsets::clip::format_samples)!=id.length||
+       !readMeta(bank,id.resource)||!readMeta(id.resource+game_offsets::bank::directory_refs,refs)||!readMeta(refs.at<P>(game_offsets::bank::header_ptr),header)||
+       header.at<U>(game_offsets::bank::magic)!=0x54414441||header.at<B>(game_offsets::bank::layout)!=0x25||header.at<U>(game_offsets::bank::stream_count)!=2||
+       !readMeta(refs.at<P>(game_offsets::bank::stream_words)+4,word)||!readMeta(bank,resource)||resource!=id.resource)return false;
+    auto end=voice::pageFields<16>(node+game_offsets::node::bank,readMeta);
+    if(!end.template get<game_offsets::node::bank_clip>(clip)||clip!=id.clip||!end.template get<game_offsets::node::bank_at_slice>(index)||index!=n.at<U>(game_offsets::node::bank))return false;
+    f.total=n.at<P>(game_offsets::node::total_samples);
     id.stream=word&0x1fffffff;
     f.enabled=f.source=true;f.ms=now;return true;
 }

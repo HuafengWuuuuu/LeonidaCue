@@ -1,11 +1,12 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "live_hook.hpp"
 #include "lifecycle_gate.hpp"
 
 // Observe the game's own world position result. Never invoke a getter from
 // the subtitle tick or retain a reference to the caller's output buffer.
 namespace lc::receiver {
-constexpr U getter=0x4ea6040, table=0x61d96f0;
+constexpr U getter=game_offsets::receiver::getter, table=game_offsets::receiver::vtable;
 struct Key {
     P object{},station{},transform{},a{},b{};
     U state{};
@@ -79,8 +80,8 @@ inline auto& original=hook.original; // Test fixture installs a synthetic getter
 inline bool identity(P object,P vt,Key& k) noexcept {
     __try {
         if(*(volatile P*)object!=vt)return false;
-        k={object,*(volatile P*)(object+0x1c0),*(volatile P*)(object+0x410),
-           *(volatile P*)(object+0x338),*(volatile P*)(object+0x340),*(volatile U*)(object+0x38c)};
+        k={object,*(volatile P*)(object+game_offsets::receiver::station),*(volatile P*)(object+game_offsets::receiver::transform),
+           *(volatile P*)(object+game_offsets::receiver::sound_a),*(volatile P*)(object+game_offsets::receiver::sound_b),*(volatile U*)(object+game_offsets::receiver::state)};
         return k.station&&k.transform&&k.state&&k.state!=4;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
@@ -119,7 +120,7 @@ inline U start(P base){
     void* target=(void*)(base+getter);
     B actual[sizeof expected]{};
     P slot{};
-    if(!ReadProcessMemory(GetCurrentProcess(),(void*)(base+table+0x40),&slot,sizeof slot,nullptr)||slot!=P(target)||
+    if(!ReadProcessMemory(GetCurrentProcess(),(void*)(base+table+game_offsets::receiver::vtable_position),&slot,sizeof slot,nullptr)||slot!=P(target)||
        !ReadProcessMemory(GetCurrentProcess(),target,actual,sizeof actual,nullptr)||
        std::memcmp(actual,expected,sizeof actual))return 2;
     if(hook.observer.address){

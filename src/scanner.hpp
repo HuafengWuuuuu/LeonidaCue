@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "voice_probe.hpp"
 #include <algorithm>
 #include <atomic>
@@ -156,22 +157,22 @@ inline Meter meter;
 // A single send count is necessary but insufficient. The corresponding
 // callback, mono selector and node binding are checked separately.
 inline bool activeMono(P b){
-    return at<U>(b,0x7dc)>0&&at<U>(b,0x7d0)==1&&at<B>(b,0x802)==1&&
-        !at<B>(b,0x80a)&&!at<B>(b,0x807)&&at<U>(b,0x7f8)==1;
+    return at<U>(b,game_offsets::bus::contributors)>0&&at<U>(b,game_offsets::bus::channels)==1&&at<B>(b,game_offsets::bus::source_selector)==1&&
+        !at<B>(b,game_offsets::bus::flag_80a)&&!at<B>(b,game_offsets::bus::flag_807)&&at<U>(b,game_offsets::bus::mode)==1;
 }
 inline U checkPos(P base,P table,U count,P up){
-    if(!activeMono(up)||at<U>(up,0x7dc)!=1)return SharedPos;
-    U links=at<U>(up,0x7c8);
+    if(!activeMono(up)||at<U>(up,game_offsets::bus::contributors)!=1)return SharedPos;
+    U links=at<U>(up,game_offsets::bus::input_count);
     if(!links)return Direct;
     if(links!=1)return SharedPos;
-    U id=at<H>(up,0x428);
+    U id=at<H>(up,game_offsets::bus::input_edges);
     if(id>=4096)return Unsupported;
-    P edge=base+0x9ac81c0+32*id;
-    U src=at<H>(edge,0x18);
-    if(src>=count||at<B>(edge,0x1a)!=at<U>(up,0x7d4))return Unsupported;
-    P fe=table+P(src)*0x820;
-    if(at<U>(fe,0x7d4)!=src||at<U>(fe,0x810)!=hash("scannerfe"))return SharedPos;
-    if(at<B>(fe,0x802)!=1||at<B>(fe,0x80a)!=1||at<U>(fe,0x7dc)!=0)return Front;
+    P edge=base+game_offsets::mixer::edges+game_offsets::edge::stride*id;
+    U src=at<H>(edge,game_offsets::edge::source);
+    if(src>=count||at<B>(edge,game_offsets::edge::destination)!=at<U>(up,game_offsets::bus::index))return Unsupported;
+    P fe=table+P(src)*game_offsets::bus::stride;
+    if(at<U>(fe,game_offsets::bus::index)!=src||at<U>(fe,game_offsets::bus::name_hash)!=hash("scannerfe"))return SharedPos;
+    if(at<B>(fe,game_offsets::bus::source_selector)!=1||at<B>(fe,game_offsets::bus::flag_80a)!=1||at<U>(fe,game_offsets::bus::contributors)!=0)return Front;
     return Direct;
 }
 } // namespace spatialGate

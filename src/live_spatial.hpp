@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "live.hpp"
 
 namespace lc {
@@ -7,7 +8,7 @@ inline P Live::resolvePed(P image,const Handle& handle){
     return testResolvePed?testResolvePed(image,handle):0;
 #else
     using Lookup=P(*)(const Handle*);
-    __try{return reinterpret_cast<Lookup>(image+0x4372d0)(&handle);}
+    __try{return reinterpret_cast<Lookup>(image+game_offsets::ped::lookup)(&handle);}
     __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
 #endif
 }
@@ -27,16 +28,16 @@ inline bool Live::nearbyActors(Handle player,P start,auto& snap,
         constexpr std::array<B,22> signature={0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,
             0x53,0x48,0x83,0xec,0x38,0x48,0x83,0x39,0,0x0f,0x84,0x3f,1,0};
         std::array<B,signature.size()> actual{};
-        lookupReady=read<Bucket::NearbyList>(base+0x4372d0,actual)&&actual==signature;
+        lookupReady=read<Bucket::NearbyList>(base+game_offsets::ped::lookup,actual)&&actual==signature;
     }
     if(!lookupReady)return false;
     alignas(16) P result[8]{};
     nativeQuery(0x8173b594dc070a03ull,{player.a,player.b,P(result),0xffffffff},0);
     P list=result[0],count{},after{};
     std::array<Handle,128> peds{};
-    if(!list||!read<Bucket::NearbyList>(list+16,count)||!count||count>peds.size()||
-       !live_pool::rpm<Bucket::NearbyList>(list+40,peds.data(),count*sizeof(Handle))||
-       !read<Bucket::NearbyList>(list+16,after)||after!=count)return false;
+    if(!list||!read<Bucket::NearbyList>(list+game_offsets::ped::nearby_count,count)||!count||count>peds.size()||
+       !live_pool::rpm<Bucket::NearbyList>(list+game_offsets::ped::nearby_items,peds.data(),count*sizeof(Handle))||
+       !read<Bucket::NearbyList>(list+game_offsets::ped::nearby_count,after)||after!=count)return false;
     for(size_t i=0;i<count;++i){
         if(!withinSpatialBudget(start))return false;
         auto h=peds[i];

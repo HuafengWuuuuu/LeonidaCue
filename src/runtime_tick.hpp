@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "runtime_core.hpp"
 
 namespace lc {
@@ -14,8 +15,8 @@ inline void Runtime::configure(){
 }
 
 inline bool Runtime::supported(vise_target_image_info_v1 t){
- return t.base_address&&t.image_size>=184995840&&t.image_size<=(1ull<<30)&&
-        t.coff_timestamp==0x6af783d4&&t.build.data&&std::string_view(t.build.data,t.build.len)=="1.0.2.1";
+ return t.base_address&&t.image_size>=game_offsets::image::min_size&&t.image_size<=game_offsets::image::max_size&&
+        t.coff_timestamp==game_offsets::image::coff_timestamp&&t.build.data&&std::string_view(t.build.data,t.build.len)==game_offsets::image::build;
 }
 
 inline void Runtime::tick(){
