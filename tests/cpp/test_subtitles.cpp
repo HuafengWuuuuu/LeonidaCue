@@ -1500,8 +1500,7 @@ struct FakeUI {
                         titled.display.showTitle=title;
                         bool applied=false;
                         const auto lines=titled.display.songLines(missing,false,true,nullptr,&applied);
-                        const std::string prefix=title==3?"~HC_0x20D8288E~歌名:~s~ ":"";
-                        assert(lines.first==prefix+missing.text&&lines.second.empty()&&applied==(title==3));
+                        assert(lines.first=="~HC_0x20D8288E~歌名:~s~ "+missing.text&&lines.second.empty()&&applied);
                     }
                 }
                 for(int mode:{0,1,2}){

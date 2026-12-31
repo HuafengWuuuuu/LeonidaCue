@@ -61,6 +61,9 @@ struct FakeUI {
     static void render(CaptionDisplay& display,const vise_draw_api_v1& draw,uint64_t now){
         display.render(draw,now);
     }
+    static void renderPending(CaptionDisplay& display,const vise_draw_api_v1& draw,uint64_t now){
+        display.render(draw,now,nullptr,true);
+    }
     static uint64_t laneRetry(const CaptionDisplay& display,unsigned lane){
         return display.laneRetryAt[lane].load();
     }
@@ -2262,6 +2265,65 @@ int main(){
     };
     api.destroy=[](void*,uint32_t){++destroyed;};
     {
+        static unsigned warnings{};
+        auto tracedHost=host;
+        tracedHost.log=[](void*,vise_log_level_t level,vise_str_view_t message){
+            assert(level==VISE_LOG_WARN);
+            const std::string_view text(message.data,message.len);
+            assert(text.find("dynamic Canvas")!=text.npos&&text.find("Display.ini")!=text.npos&&
+                   text.find("NativeSubtitle")!=text.npos);
+            ++warnings;
+        };
+        static bool unavailable=true;
+        auto external=api;
+        external.create=[](void*,uint32_t w,uint32_t h){
+            if(unavailable)return 0u;
+            canvasW=w;canvasH=h;return uint32_t(++created);
+        };
+        CaptionDisplay display;
+        assert(display.connect(&tracedHost,external));
+        menu::Model model;model.page=menu::Page::General;
+        assert(!display.setPanel(model));
+        vise_draw_api_v1 draw{};draw.viewport_width=1920;draw.viewport_height=1080;
+        const auto now=CaptionDisplay::clockMs();
+        FakeUI::render(display,draw,now);
+        FakeUI::render(display,draw,now+250);
+        assert(warnings==0&&display.ready());
+        for(uint64_t offset=500;offset<=2000;offset+=250)
+            FakeUI::render(display,draw,now+offset);
+        assert(warnings==1);
+        unavailable=false;
+        FakeUI::render(display,draw,now+2250);
+        assert(display.interactive()&&warnings==1);
+        unavailable=true;
+        rejectDraw=1; // Simulate loss of the old texture before create starts failing again.
+        for(uint64_t offset=2500;offset<=4500;offset+=250)
+            FakeUI::render(display,draw,now+offset);
+        assert(warnings==2&&display.disconnect(&tracedHost));
+        uploads=draws=created=destroyed=0;
+    }
+    for(bool rolling:{false,true}){
+        CaptionDisplay display;
+        assert(display.connect(&host,api));
+        display.anchors[3].mode(2);
+        display.anchors[3].rolling=rolling;
+        const auto now=CaptionDisplay::clockMs();
+        vise_draw_api_v1 draw{};draw.viewport_width=1920;draw.viewport_height=1080;
+        display.preview(3);
+        const int beforePreview=draws;
+        FakeUI::render(display,draw,now);
+        assert(draws>beforePreview);
+        display.preview(-1);
+        display.publish({{1,now+1000,3,"Live lyric"}},now+1);
+        const int beforeLive=draws;
+        FakeUI::renderPending(display,draw,now+1);
+        assert(draws==beforeLive&&!display.visible(1));
+        FakeUI::render(display,draw,now+2);
+        assert(draws>beforeLive&&display.visible(1));
+        assert(display.disconnect(&host));
+        uploads=draws=created=destroyed=0;
+    }
+    {
         caption::Layer layer;
         Anchor a{true,1,27,100,0};
         vise_draw_api_v1 hud{};hud.viewport_width=2560;hud.viewport_height=1440;
@@ -2566,8 +2628,37 @@ int main(){
     testSongTitleCache(dir);
     auto& d=r.configure(root);
     testDirectWrite(d.fonts,root);
-    testIndependentStyles(api,d.fonts);
     const auto importedFonts=root/L"dwrite-custom";
+    for(int mode:{0,1}){
+        Fonts bundledWithImports;
+        bundledWithImports.load(importedFonts);
+        CaptionDisplay display;
+        assert(display.connect(&host,api));
+        auto& anchor=display.anchors[1];
+        anchor.mode(mode);
+        anchor.overhead=1;
+        anchor.language=caption::Original;
+        bundledWithImports.select(anchor.type,1);
+        assert(anchor.type.slot==1);
+        const auto now=CaptionDisplay::clockMs();
+        cue::Choice cue;cue.kind=1;cue.token=1;cue.text="~HC_0x142600a0~路人:~s~ 收到。";cue.plain="收到。";
+        assert(caption::dialogueLines(cue,caption::Original,true).first==cue.text);
+        assert(display.formatCurrent(cue,now+1000).text=="路人: 收到。");
+        const auto head=display.formatOverhead(cue,now+1000,{});
+        assert(head.text=="收到。");
+        auto unlabelled=cue;
+        unlabelled.text="同语种保留的原始文本";
+        assert(display.formatOverhead(unlabelled,now+1000,{}).text==unlabelled.text);
+        display.publish({},now,nullptr,false,{{head,{1,1,now,0,7,.5f,.5f,500,true}}});
+        drawFrame();
+        assert(display.headVisible(1));
+        const auto* layer=FakeUI::overheadLayer(display,uint32_t(created));
+        assert(layer&&layer->rendered.slot==0&&layer->rendered.resources==anchor.type.resources);
+        assert(layer->rendered.privateFonts()&&layer->rendered.privateFonts()->faces[0].collection);
+        assert(std::wstring_view(layer->rendered.family.data())==L"Noto Sans SC");
+        assert(display.disconnect(&host));
+    }
+    testIndependentStyles(api,d.fonts);
     for(auto name:{L"Custom1.ttf",L"Custom8.ttf",L"NotoSansSC-Regular.otf"})fs::remove(importedFonts/name);
     assert(fs::remove(importedFonts));
     {
@@ -2874,10 +2965,10 @@ int main(){
         d.anchors[3].language=caption::Original;
         titledSong.nextOriginal.clear();
         pair=d.formatCurrent(titledSong,5600);
-        assert(pair.text=="歌曲一\none"&&pair.next.empty());
+        assert(pair.text=="歌曲一\none"&&pair.next=="下一句");
         titledSong.original.clear();
         auto missing=d.formatCurrent(titledSong,5600);
-        assert(missing.text.empty()&&!caption::toLine(missing));
+        assert(missing.text=="歌曲一\nlyric"&&caption::toLine(missing));
         d.anchors[3].rolling=false;d.anchors[3].language=caption::Chinese;
         d.anchors[3].custom=false;d.anchors[3].notification=true;
         assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
