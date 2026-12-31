@@ -583,6 +583,7 @@ inline const wchar_t* catalogMessage(U code){
 }
 struct LayoutEditor {
     bool active{},suspended{};
+    menu::StyleTarget styleTarget{};
     struct Options {
         int showNotes{1},showTitle{1};
         bool smoothMotion{true};
