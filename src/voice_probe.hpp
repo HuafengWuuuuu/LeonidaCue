@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 // 1.0.2.1, diagnostic only. No game function calls and no PCM reads.
 #include <array>
 #include <cstdio>
@@ -133,9 +134,9 @@ struct Stats {
     }
 };
 inline U decoderFamily(P image,P table) {
-    if(table==image+0x65f4730)return 1;
-    if(table==image+0x65f4fc0)return 2;
-    if(table==image+0x65f4f30)return 3;
+    if(table==image+game_offsets::decoder::opus_vtable)return 1;
+    if(table==image+game_offsets::decoder::family2_vtable)return 2;
+    if(table==image+game_offsets::decoder::family3_vtable)return 3;
     return 0;
 }
 inline bool codecMatches(U family,U code){
@@ -145,27 +146,27 @@ inline bool codecMatches(U family,U code){
 // 34eb0 -> 35362 / 352f7 consumes PCM, 4e38600 updates +40 and +ac.
 // This branch has no verified final bus gain. Report read, never audible.
 template<class Reader>
-bool standalone(P base,P banks,P node,P now,const Block<0x200>& n,Reader& read,Frame& f) {
+bool standalone(P base,P banks,P node,P now,const Block<game_offsets::node::snapshot_span>& n,Reader& read,Frame& f) {
     auto& id=f.id;
     id.voice=id.node=node;
-    id.clip=n.at<P>(0x70); id.decoder=n.at<P>(0x60);
-    id.bank=n.at<H>(0x68);id.ord=n.at<H>(0x6a);
-    id.size=n.at<U>(0xe0);id.length=n.at<U>(0xd8);id.rate=n.at<H>(0xbc);
+    id.clip=n.at<P>(game_offsets::node::clip); id.decoder=n.at<P>(game_offsets::node::decoder);
+    id.bank=n.at<H>(game_offsets::node::bank);id.ord=n.at<H>(game_offsets::node::ordinal);
+    id.size=n.at<U>(game_offsets::node::data_bytes);id.length=n.at<U>(game_offsets::node::length);id.rate=n.at<H>(game_offsets::node::rate);
     if(!id.clip||id.bank>=32768||id.ord>=32768||!id.size||!id.length||
-       n.at<H>(0x78)!=1||(id.rate!=32000 && id.rate!=48000))return false;
+       n.at<H>(game_offsets::node::channels)!=1||(id.rate!=32000 && id.rate!=48000))return false;
     Block<32> fmt;
-    if(!read(id.clip,fmt)||fmt.at<B>(28)!=11||fmt.at<H>(8)!=id.rate||
-       fmt.at<U>(0)!=id.length)return false;
-    P bank=banks+P(id.bank)*0x868;
+    if(!read(id.clip,fmt)||fmt.at<B>(game_offsets::clip::format_codec)!=11||fmt.at<H>(game_offsets::clip::format_rate)!=id.rate||
+       fmt.at<U>(game_offsets::clip::format_samples)!=id.length)return false;
+    P bank=banks+P(id.bank)*game_offsets::bank::stride;
     Block<24> refs;
     Block<16> header;
-    if(!read(bank+8,id.resource)||!id.resource||!read(id.resource+0x30,refs)||
-       !refs.at<P>(0)||!read(refs.at<P>(0),header)||header.at<U>(0)!=0x54414441||
-       header.at<B>(6)!=2)return false;
-    U num=header.at<U>(8),word{},first{};
-    P table=refs.at<P>(16);
+    if(!read(bank+game_offsets::bank::resource,id.resource)||!id.resource||!read(id.resource+game_offsets::bank::directory_refs,refs)||
+       !refs.at<P>(game_offsets::bank::header_ptr)||!read(refs.at<P>(game_offsets::bank::header_ptr),header)||header.at<U>(game_offsets::bank::magic)!=0x54414441||
+       header.at<B>(game_offsets::bank::layout)!=2)return false;
+    U num=header.at<U>(game_offsets::bank::stream_count),word{},first{};
+    P table=refs.at<P>(game_offsets::bank::stream_words);
     Block<20> tail;
-    if(!table||num<=id.ord||num>32768||header.at<U>(12)<32+4*num)return false;
+    if(!table||num<=id.ord||num>32768||header.at<U>(game_offsets::bank::directory_bytes)<32+4*num)return false;
     // The first two stream words and the existing tail read are contiguous
     // for one- and two-entry directories.
     Block<24> pair;
@@ -187,27 +188,27 @@ bool standalone(P base,P banks,P node,P now,const Block<0x200>& n,Reader& read,F
     std::memcpy(id.dir.bytes.data()+16,&first,4);
     std::memcpy(id.dir.bytes.data()+20,tail.bytes.data(),20);
     f.ms=now;f.source=true;
-    f.sample=n.at<U>(0xac);f.total=n.at<P>(0x40);
+    f.sample=n.at<U>(game_offsets::node::sample);f.total=n.at<P>(game_offsets::node::total_samples);
     f.initial=!id.decoder;
-    f.enabled=n.at<U>(0xc0)==1 && (n.at<B>(0x117)&3)==2 &&
-              n.at<U>(0xd0)!=0xffffffff && (n.at<B>(0x38)&3)!=3;
+    f.enabled=n.at<U>(game_offsets::node::enabled)==1 && (n.at<B>(game_offsets::node::decoder_flags)&3)==2 &&
+              n.at<U>(game_offsets::node::state)!=0xffffffff && (n.at<B>(game_offsets::node::flags)&3)!=3;
     if(id.decoder){
-        Block<0x140> dec;
+        Block<game_offsets::decoder::read_span> dec;
         Ring ring{};
-        if(!read(id.decoder,dec)||dec.at<P>(0)!=base+0x65f4730||dec.at<U>(8)!=11||
-           dec.at<U>(0x134)!=1)return false;
-        id.cursor=dec.at<P>(0x138);id.capacity=dec.at<U>(0x10c);
+        if(!read(id.decoder,dec)||dec.at<P>(game_offsets::decoder::vptr)!=base+game_offsets::decoder::opus_vtable||dec.at<U>(game_offsets::decoder::codec)!=11||
+           dec.at<U>(game_offsets::decoder::opus_count)!=1)return false;
+        id.cursor=dec.at<P>(game_offsets::decoder::opus_cursor);id.capacity=dec.at<U>(game_offsets::decoder::opus_capacity);
         if(!id.cursor||!id.capacity||!read(id.cursor,ring)||ring.base||
            ring.read>=id.capacity||(ring.read&1)||ring.available>id.capacity)return false;
         f.head=ring.read;f.queued=ring.available;
     }
     Block<0x120> end;
     P check{};
-    return read(node,end)&&end.at<P>(0)==base+0x65f4e20&&end.at<P>(0x60)==id.decoder&&
-           end.at<P>(0x70)==id.clip&&end.at<U>(0x68)==n.at<U>(0x68)&&
-           end.at<P>(0x40)==f.total&&end.at<U>(0xac)==f.sample&&
-           end.at<U>(0xc0)==n.at<U>(0xc0)&&end.at<U>(0xd0)==n.at<U>(0xd0)&&
-           end.at<B>(0x117)==n.at<B>(0x117)&&read(bank+8,check)&&check==id.resource;
+    return read(node,end)&&end.at<P>(game_offsets::node::vptr)==base+game_offsets::node::source_vtable&&end.at<P>(game_offsets::node::decoder)==id.decoder&&
+           end.at<P>(game_offsets::node::clip)==id.clip&&end.at<U>(game_offsets::node::bank)==n.at<U>(game_offsets::node::bank)&&
+           end.at<P>(game_offsets::node::total_samples)==f.total&&end.at<U>(game_offsets::node::sample)==f.sample&&
+           end.at<U>(game_offsets::node::enabled)==n.at<U>(game_offsets::node::enabled)&&end.at<U>(game_offsets::node::state)==n.at<U>(game_offsets::node::state)&&
+           end.at<B>(game_offsets::node::decoder_flags)==n.at<B>(game_offsets::node::decoder_flags)&&read(bank+game_offsets::bank::resource,check)&&check==id.resource;
 }
 template<class Reader,class Emit>
 Stats scan(P base,P now,Reader read,Emit emit,bool details=false) {
@@ -216,9 +217,9 @@ Stats scan(P base,P now,Reader read,Emit emit,bool details=false) {
     Block<256> bits;
     Block<2048> kinds;
     P banks{};
-    if(!read(base+0x9af29f8,pool)||!pool.base||!pool.count||pool.count>2048||
-       pool.stride<0x200||pool.stride>0x10000||!read(base+0x9aeb630,bits)||
-       !read(base+0x9aeb630+0xaa8,kinds)||!read(base+0xa9246e8,banks)||!banks){
+    if(!read(base+game_offsets::audio::node_pool,pool)||!pool.base||!pool.count||pool.count>2048||
+       pool.stride<0x200||pool.stride>0x10000||!read(base+game_offsets::audio::active_nodes,bits)||
+       !read(base+game_offsets::audio::active_nodes+game_offsets::audio::node_kinds_delta,kinds)||!read(base+game_offsets::audio::bank_table,banks)||!banks){
         ++s.invalid;return s;
     }
     std::vector<Frame> frames;
@@ -228,84 +229,84 @@ Stats scan(P base,P now,Reader read,Emit emit,bool details=false) {
         ++s.types[kinds.bytes[j]];
         ++s.active;
         P node=pool.base+P(j)*pool.stride;
-        Block<0x200> n;
+        Block<game_offsets::node::snapshot_span> n;
         if(!read(node,n)){++s.invalid;continue;}
-        constexpr U tables[]={0x65f4e20,0x65f4ad0,0,0x65f4d30,0x65f5050,0x65f49e0};
+        constexpr U tables[]={game_offsets::node::source_vtable,game_offsets::node::grouped_vtable,0,game_offsets::node::dsp_vtable,game_offsets::node::kind4_vtable,game_offsets::node::kind5_vtable};
         U kind=kinds.bytes[j];
         if(kind>=6||!tables[kind])continue;
-        if(n.at<P>(0)!=base+tables[kind]){++s.kindMismatch;continue;}
+        if(n.at<P>(game_offsets::node::vptr)!=base+tables[kind]){++s.kindMismatch;continue;}
         if(kind>1)continue;
         if(!kinds.bytes[j]){
-            if(n.at<P>(0)!=base+0x65f4e20)continue;
+            if(n.at<P>(game_offsets::node::vptr)!=base+game_offsets::node::source_vtable)continue;
             ++s.sources;
             // Sample the broader standalone population before the legacy mono filter.
             if(details){
-                H bank=n.at<H>(0x68),ord=n.at<H>(0x6a);
+                H bank=n.at<H>(game_offsets::node::bank),ord=n.at<H>(game_offsets::node::ordinal);
                 P resource{}; Block<24> refs; Block<16> header;
                 U flag=256,stream=~0u,word{};
-                if(bank<32768 && read(banks+P(bank)*0x868+8,resource) && resource &&
-                   read(resource+0x30,refs) && refs.at<P>(0) && read(refs.at<P>(0),header) &&
-                   header.at<U>(0)==0x54414441 && header.at<U>(8)<=32768 && ord<header.at<U>(8)){
-                    flag=header.at<B>(6);
-                    if(refs.at<P>(16) && read(refs.at<P>(16)+4*ord,word))stream=word&0x1fffffff;
+                if(bank<32768 && read(banks+P(bank)*game_offsets::bank::stride+game_offsets::bank::resource,resource) && resource &&
+                   read(resource+game_offsets::bank::directory_refs,refs) && refs.at<P>(game_offsets::bank::header_ptr) && read(refs.at<P>(game_offsets::bank::header_ptr),header) &&
+                   header.at<U>(game_offsets::bank::magic)==0x54414441 && header.at<U>(game_offsets::bank::stream_count)<=32768 && ord<header.at<U>(game_offsets::bank::stream_count)){
+                    flag=header.at<B>(game_offsets::bank::layout);
+                    if(refs.at<P>(game_offsets::bank::stream_words) && read(refs.at<P>(game_offsets::bank::stream_words)+4*ord,word))stream=word&0x1fffffff;
                 }
                 char key[100];
                 std::snprintf(key,sizeof key,"%u/%u/%u/%u/%u/%u/%u",flag,
-                    (n.at<U>(0x114)>>17)&15,U(n.at<H>(0x78)),U(n.at<H>(0xbc)),U(bank),U(ord),stream);
+                    (n.at<U>(game_offsets::node::codec_flags)>>17)&15,U(n.at<H>(game_offsets::node::channels)),U(n.at<H>(game_offsets::node::rate)),U(bank),U(ord),stream);
                 ++s.sourceShapes[key];
             }
             Frame f{};
             if(standalone(base,banks,node,now,n,read,f))frames.push_back(f);
             continue;
         }
-        if(n.at<P>(0)!=base+0x65f4ad0)continue;
+        if(n.at<P>(game_offsets::node::vptr)!=base+game_offsets::node::grouped_vtable)continue;
         ++s.nodes;
-        U groups=n.at<U>(0x10c);
-        if(groups>64||groups>n.at<U>(0x108)||!n.at<P>(0x110)){++s.badGroups;continue;}
+        U groups=n.at<U>(game_offsets::node::group_count);
+        if(groups>64||groups>n.at<U>(game_offsets::node::group_capacity)||!n.at<P>(game_offsets::node::groups)){++s.badGroups;continue;}
         for(U k=0;k<groups;++k){
             if(++groupSteps>512){++s.truncated;break;}
-            P gp=n.at<P>(0x110)+k*8,g{};
-            Block<0x1b0> group;
-            if(!read(gp,g)||!g||!read(g,group)||!group.at<P>(0)){++s.badGroups;continue;}
+            P gp=n.at<P>(game_offsets::node::groups)+k*8,g{};
+            Block<game_offsets::voice_group::read_span> group;
+            if(!read(gp,g)||!g||!read(g,group)||!group.at<P>(game_offsets::voice_group::vptr)){++s.badGroups;continue;}
             ++s.groups;
-            U count=group.at<U>(0xc4);
+            U count=group.at<U>(game_offsets::voice_group::count);
             if(!count){++s.emptyGroups;continue;}
-            if(count>32||!group.at<P>(0xc8)){++s.badGroups;continue;}
+            if(count>32||!group.at<P>(game_offsets::voice_group::table)){++s.badGroups;continue;}
             for(U l=0;l<count;++l){
                 if(++voiceSteps>512){++s.truncated;break;}
-                P vp=group.at<P>(0xc8)+8*l,v{};
-                Block<0x118> voice;
+                P vp=group.at<P>(game_offsets::voice_group::table)+8*l,v{};
+                Block<game_offsets::voice::read_span> voice;
                 if(!read(vp,v)||!v||!read(v,voice)){++s.badVoices;continue;}
                 ++s.voices;
                 auto inspectVoice=[&]()->const char* {
-                    U slot=voice.at<B>(0xc3),count=voice.at<B>(0xc2);
-                    if(voice.at<B>(0xc8)!=1)return "uninitialized";
-                    if(voice.at<B>(0x113)!=1)return "flag113";
+                    U slot=voice.at<B>(game_offsets::voice::current_slot),count=voice.at<B>(game_offsets::voice::slot_count);
+                    if(voice.at<B>(game_offsets::voice::initialized)!=1)return "uninitialized";
+                    if(voice.at<B>(game_offsets::voice::decoder_ready)!=1)return "flag113";
                     if(!count||count>3)return "slotCount";
                     if(slot>=count)return "slotIndex";
                     ++s.compressed;++s.slots[slot];
                     Frame f{};
                     auto& id=f.id;
                     id.node=node;id.group=g;id.voice=v;id.slot=H(slot);
-                    id.decoder=voice.at<P>(slot*0x30);id.clip=voice.at<P>(0xd0);
+                    id.decoder=voice.at<P>(slot*game_offsets::voice::slot_stride);id.clip=voice.at<P>(game_offsets::voice::clip);
                     U mask=0;
-                    for(U i=0;i<count;i++)if(voice.at<P>(i*0x30))mask|=1u<<i;
+                    for(U i=0;i<count;i++)if(voice.at<P>(i*game_offsets::voice::slot_stride))mask|=1u<<i;
                     // Even a missing current decoder can have a valid clip or a sibling slot.
                     U missingFormat=256;
                     if(!id.decoder && id.clip){
                         P info{};B code{};
-                        if(read(id.clip+0x30,info)&&info&&read(info+28,code))missingFormat=code;
+                        if(read(id.clip+game_offsets::clip::format,info)&&info&&read(info+game_offsets::clip::format_codec,code))missingFormat=code;
                     }
                     char shape[64];
                     std::snprintf(shape,sizeof shape,"%u/%u/%u/%u/%u/%u/%u",count,slot,mask,
-                        U(id.clip!=0),U(voice.at<B>(0xc7)),U(voice.at<B>(0xc9)),missingFormat);
+                        U(id.clip!=0),U(voice.at<B>(game_offsets::voice::enabled)),U(voice.at<B>(game_offsets::voice::initial)),missingFormat);
                     ++s.slotShapes[shape];
                     if(!id.decoder){++s.legacy[0];return "nullDecoder";}
                     if(!id.clip){++s.legacy[1];return "nullClip";}
-                    Block<0x140> dec;
+                    Block<game_offsets::decoder::read_span> dec;
                     if(!read(id.decoder,dec)){++s.legacy[2];return "decoderRead";}
-                    P tableId=dec.at<P>(0);
-                    U family=decoderFamily(base,tableId),codec=dec.at<U>(8);
+                    P tableId=dec.at<P>(game_offsets::decoder::vptr);
+                    U family=decoderFamily(base,tableId),codec=dec.at<U>(game_offsets::decoder::codec);
                     ++s.family[family];++s.legacy[family==1?4:3];
                     if(family==1)++s.opus;
                     if(++s.seen[id.decoder]>1)++s.sharedDecoders;
@@ -313,30 +314,30 @@ Stats scan(P base,P now,Reader read,Emit emit,bool details=false) {
                     if(!family)++s.otherTables[rva];
                     Block<0x60> c;Block<32> fmt;
                     if(!read(id.clip,c))return "clipRead";
-                    if(!c.at<P>(0x30))return "nullFormat";
-                    if(!read(c.at<P>(0x30),fmt))return "formatRead";
-                    U format=fmt.at<B>(28);++s.codec[format];
-                    id.bank=c.at<H>(0x50);id.ord=c.at<H>(0x52);id.size=c.at<U>(0x5c);
-                    id.length=fmt.at<U>(0);id.rate=fmt.at<H>(8);
+                    if(!c.at<P>(game_offsets::clip::format))return "nullFormat";
+                    if(!read(c.at<P>(game_offsets::clip::format),fmt))return "formatRead";
+                    U format=fmt.at<B>(game_offsets::clip::format_codec);++s.codec[format];
+                    id.bank=c.at<H>(game_offsets::clip::bank);id.ord=c.at<H>(game_offsets::clip::ordinal);id.size=c.at<U>(game_offsets::clip::data_bytes);
+                    id.length=fmt.at<U>(game_offsets::clip::format_samples);id.rate=fmt.at<H>(game_offsets::clip::format_rate);
                     if(id.bank>=32768||id.ord>=32768)return "invalidLocation";
-                    P b=banks+P(id.bank)*0x868;
+                    P b=banks+P(id.bank)*game_offsets::bank::stride;
                     Block<24> refs;Block<16> header;
-                    if(!read(b+8,id.resource)||!id.resource)return "noResource";
-                    if(!read(id.resource+0x30,refs)||!refs.at<P>(0)||!read(refs.at<P>(0),header))return "bankRead";
-                    if(header.at<U>(0)!=0x54414441)return "bankMagic";
-                    U layout=header.at<B>(6);++s.layout[layout];
-                    U num=header.at<U>(8),word{},first{};
-                    P table=refs.at<P>(16);
+                    if(!read(b+game_offsets::bank::resource,id.resource)||!id.resource)return "noResource";
+                    if(!read(id.resource+game_offsets::bank::directory_refs,refs)||!refs.at<P>(game_offsets::bank::header_ptr)||!read(refs.at<P>(game_offsets::bank::header_ptr),header))return "bankRead";
+                    if(header.at<U>(game_offsets::bank::magic)!=0x54414441)return "bankMagic";
+                    U layout=header.at<B>(game_offsets::bank::layout);++s.layout[layout];
+                    U num=header.at<U>(game_offsets::bank::stream_count),word{},first{};
+                    P table=refs.at<P>(game_offsets::bank::stream_words);
                     if(!table||num<=id.ord||num>32768||!read(table+4*id.ord,word))return "streamTable";
                     id.stream=word&0x1fffffff;
-                    U ro=family==1?0x100:0x10;
+                    U ro=family==1?game_offsets::decoder::opus_ring:game_offsets::decoder::other_ring;
                     Ring ring{};
-                    id.cursor=dec.at<P>(ro+0x38);id.capacity=dec.at<U>(ro+12);
+                    id.cursor=dec.at<P>(ro+game_offsets::decoder::ring_cursor);id.capacity=dec.at<U>(ro+game_offsets::decoder::ring_capacity);
                     bool ringOk=codecMatches(family,codec) && codec==format && id.cursor &&
-                        dec.at<U>(ro+0x34)==1 && id.capacity && read(id.cursor,ring);
+                        dec.at<U>(ro+game_offsets::decoder::ring_count)==1 && id.capacity && read(id.cursor,ring);
                     if(details && s.details.size()<32)
                         s.details.push_back({j,k,l,slot,format,rva,id.bank,id.ord,layout,id.stream,id.rate,
-                            fmt.at<B>(29),ringOk?ring.read:~0u,ringOk?ring.available:~0u});
+                            fmt.at<B>(game_offsets::clip::format_channels),ringOk?ring.read:~0u,ringOk?ring.available:~0u});
                     if(!family)return "otherDecoder";
                     if(!codecMatches(family,codec)||format!=codec)return "codecMismatch";
                     if(!ringOk)return "ringUnavailable";
@@ -345,34 +346,34 @@ Stats scan(P base,P now,Reader read,Emit emit,bool details=false) {
                     ++s.rings;
                     if(!id.size||!id.length||!id.rate)return "dimensions";
                     Block<0xb8> bank;
-                    if(!read(b,bank)||bank.at<H>(0xb4)!=id.bank)return "staleBank";
+                    if(!read(b,bank)||bank.at<H>(game_offsets::bank::index)!=id.bank)return "staleBank";
                     if(layout==0x25)return "stemNeedsBinding";
                     if(layout!=2&&layout!=0x21&&layout!=0x61)return "unknownLayout";
-                    if(header.at<U>(12)<32+4*num)return "shortDirectory";
-                    if(fmt.at<B>(29)!=1)return "multiChannel";
+                    if(header.at<U>(game_offsets::bank::directory_bytes)<32+4*num)return "shortDirectory";
+                    if(fmt.at<B>(game_offsets::clip::format_channels)!=1)return "multiChannel";
                     Block<20> tail;
                     if(!read(table,first)||!read(table+4*num-4,tail))return "directoryKey";
                     ++s.banks;
                     std::memcpy(id.dir.bytes.data(),header.bytes.data(),16);
                     std::memcpy(id.dir.bytes.data()+16,&first,4);
                     std::memcpy(id.dir.bytes.data()+20,tail.bytes.data(),20);
-                    id.origin=voice.at<U>(slot*0x30+0x18);
-                    U relative=voice.at<U>(slot*0x30+0x1c);
+                    id.origin=voice.at<U>(slot*game_offsets::voice::slot_stride+game_offsets::voice::slot_origin);
+                    U relative=voice.at<U>(slot*game_offsets::voice::slot_stride+game_offsets::voice::slot_sample);
                     if(id.origin>=id.length||relative>id.length-id.origin)return "position";
-                    f.sample=id.origin+relative;f.slotRate=voice.at<H>(slot*0x30+0x26);
-                    f.gain=voice.at<float>(0xa8);f.initial=voice.at<B>(0xc9)!=0;
-                    f.enabled=(group.at<B>(0x1a7)&0x40)&&voice.at<B>(0xc7)==1&&!voice.at<B>(0xc6);
-                    f.ms=now;f.mixTick=n.at<U>(0x1ec);f.head=ring.read;f.queued=ring.available;
+                    f.sample=id.origin+relative;f.slotRate=voice.at<H>(slot*game_offsets::voice::slot_stride+game_offsets::voice::slot_rate);
+                    f.gain=voice.at<float>(game_offsets::voice::gain);f.initial=voice.at<B>(game_offsets::voice::initial)!=0;
+                    f.enabled=(group.at<B>(game_offsets::voice_group::flags)&0x40)&&voice.at<B>(game_offsets::voice::enabled)==1&&!voice.at<B>(game_offsets::voice::paused);
+                    f.ms=now;f.mixTick=n.at<U>(game_offsets::node::mix_tick);f.head=ring.read;f.queued=ring.available;
                     P check{};
-                    Block<0x118> end;
+                    Block<game_offsets::voice::read_span> end;
                     U link{};
-                    if(!read(v,end)||end.at<H>(slot*0x30+0x26)!=f.slotRate||end.at<P>(0xd0)!=id.clip||end.at<B>(0xc3)!=slot||
-                       end.at<P>(slot*0x30)!=id.decoder||end.at<P>(slot*0x30+0x18)!=voice.at<P>(slot*0x30+0x18)||
-                       end.at<U>(0xc6)!=voice.at<U>(0xc6)||!read(gp,check)||check!=g||
-                       !read(vp,check)||check!=v||!read(id.clip+0x50,link)||link!=c.at<U>(0x50)||
-                       !read(b+8,check)||check!=id.resource||!read(id.decoder,check)||check!=tableId||
-                       !read(id.decoder+ro+0x38,check)||check!=id.cursor){++s.invalid;return "changed";}
-                    f.codec=format;f.channels=fmt.at<B>(29);
+                    if(!read(v,end)||end.at<H>(slot*game_offsets::voice::slot_stride+game_offsets::voice::slot_rate)!=f.slotRate||end.at<P>(game_offsets::voice::clip)!=id.clip||end.at<B>(game_offsets::voice::current_slot)!=slot||
+                       end.at<P>(slot*game_offsets::voice::slot_stride)!=id.decoder||end.at<P>(slot*game_offsets::voice::slot_stride+game_offsets::voice::slot_origin)!=voice.at<P>(slot*game_offsets::voice::slot_stride+game_offsets::voice::slot_origin)||
+                       end.at<U>(game_offsets::voice::paused)!=voice.at<U>(game_offsets::voice::paused)||!read(gp,check)||check!=g||
+                       !read(vp,check)||check!=v||!read(id.clip+game_offsets::clip::bank,link)||link!=c.at<U>(game_offsets::clip::bank)||
+                       !read(b+game_offsets::bank::resource,check)||check!=id.resource||!read(id.decoder,check)||check!=tableId||
+                       !read(id.decoder+ro+game_offsets::decoder::ring_cursor,check)||check!=id.cursor){++s.invalid;return "changed";}
+                    f.codec=format;f.channels=fmt.at<B>(game_offsets::clip::format_channels);
                     frames.push_back(f);
                     return "accepted";
                 };
@@ -381,7 +382,7 @@ Stats scan(P base,P now,Reader read,Emit emit,bool details=false) {
         }
     }
     Pool after{};
-    if(!read(base+0x9af29f8,after)||after!=pool){++s.invalid;return s;}
+    if(!read(base+game_offsets::audio::node_pool,after)||after!=pool){++s.invalid;return s;}
     for(auto& f:frames){emit(f);++s.frames;}
     return s;
 }

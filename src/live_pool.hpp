@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "capture_io.hpp"
 #include <bit>
 
@@ -109,7 +110,7 @@ struct NodeWindow {
     B bytes[4096];
     U first{},end{};
     bool get(const Pool& pool,const Block<256>& bits,const Block<2048>& types,
-             U j,Block<0x200>& node,auto reader){
+             U j,Block<game_offsets::node::snapshot_span>& node,auto reader){
         if(j<first||j>=end){
             P address=pool.base+P(j)*pool.stride;
             first=j;end=j+1;
@@ -150,7 +151,7 @@ struct NodeRuns {
     }
     void add(U index,P address){
         const P currentPage=address/4096;
-        const bool fits=address%4096<=4096-0x200;
+        const bool fits=address%4096<=4096-game_offsets::node::snapshot_span;
         if(length&&(index!=previous+1||currentPage!=page||!fits))finish();
         ++length;
         previous=index;
@@ -172,9 +173,9 @@ struct PoolSnapshot {
 
     bool load(P base){
         constexpr auto bucket=Bucket::PoolSnapshot;
-        return read<bucket>(base+0x9af29f8,pool)&&pool.base&&pool.count&&pool.count<=2048&&
-            pool.stride>=512&&pool.stride<=65536&&read<bucket>(base+0x9aeb630,bits)&&
-            read<bucket>(base+0x9aeb630+0xaa8,types)&&read<bucket>(base+0xa9246e8,banks)&&banks;
+        return read<bucket>(base+game_offsets::audio::node_pool,pool)&&pool.base&&pool.count&&pool.count<=2048&&
+            pool.stride>=512&&pool.stride<=65536&&read<bucket>(base+game_offsets::audio::active_nodes,bits)&&
+            read<bucket>(base+game_offsets::audio::active_nodes+game_offsets::audio::node_kinds_delta,types)&&read<bucket>(base+game_offsets::audio::bank_table,banks)&&banks;
     }
     ActiveSources active()const{return {bits,pool.count};}
 };

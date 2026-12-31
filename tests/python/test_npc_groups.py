@@ -159,14 +159,19 @@ class ConversationTests(unittest.TestCase):
         self.assertIsNone(self.speech_node(4))
 
     def test_spatial_observer_caller_and_node(self):
-        from pathlib import Path
         import re
         g = self.image
         code = (lc.PROJECT / 'src/ped_position.hpp').read_text(encoding='utf8')
-        guards = re.findall(r'matches\((target|0x[0-9a-f]+),\{([^}]+)\}', code)
+        offsets = (lc.PROJECT / 'src/game_offsets.hpp').read_text(encoding='utf8')
+        ped_offsets = re.search(r'namespace ped \{([^}]+)\}', offsets)
+        self.assertIsNotNone(ped_offsets)
+        rvas = dict(re.findall(r'\b(\w+) = (0x[0-9a-f]+);', ped_offsets[1]))
+        target = re.search(r'\btarget=game_offsets::ped::(\w+)', code)
+        self.assertIsNotNone(target)
+        guards = re.findall(r'matches\((?:(target)|game_offsets::ped::(\w+)),\{([^}]+)\}', code)
         self.assertEqual(len(guards),4)
-        for key, text in guards:
-            rva = 0x4dad4b0 if key == 'target' else int(key,16)
+        for alias, name, text in guards:
+            rva = int(rvas[target[1] if alias else name], 16)
             expected = bytes(int(v,0) for v in text.split(','))
             p = g.offset(rva)
             self.assertEqual(g.m[p:p+len(expected)], expected)

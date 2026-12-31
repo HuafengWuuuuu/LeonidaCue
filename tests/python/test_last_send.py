@@ -85,12 +85,15 @@ class LastSend(unittest.TestCase):
 
     def test_meter_guards_match_local_image(self):
         import re
-        from pathlib import Path
         text = (lc.PROJECT / 'src/level.hpp').read_text(encoding='utf-8-sig')
-        checks = re.findall(r'matches\((0x[0-9a-f]+),\{([^}]+)\}', text)
+        offsets = (lc.PROJECT / 'src/game_offsets.hpp').read_text(encoding='utf8')
+        mixer = re.search(r'namespace mixer \{([^}]+)\}', offsets)
+        self.assertIsNotNone(mixer)
+        rvas = dict(re.findall(r'\b(\w+) = (0x[0-9a-f]+);', mixer[1]))
+        checks = re.findall(r'matches\(game_offsets::mixer::(\w+),\{([^}]+)\}', text)
         self.assertEqual(len(checks), 4)
-        for rva, data in checks:
-            pos = self.g.offset(int(rva, 16))
+        for name, data in checks:
+            pos = self.g.offset(int(rvas[name], 16))
             expected = bytes(int(b, 0) for b in data.split(','))
             self.assertEqual(self.g.m[pos:pos+len(expected)], expected)
         from capture import joaat

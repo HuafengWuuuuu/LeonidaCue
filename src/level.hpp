@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "live_hook.hpp"
 #include "lifecycle_gate.hpp"
 #include "scanner.hpp"
@@ -34,14 +35,14 @@ constexpr U family(U h){
 // 4dce080 signed cutoff and 4dce3f1 inclusive ramp. -1 means unknown.
 inline float energy(const float* x,U n,P bus,const float* cur,const float* prev,bool* cleared=nullptr){
     if(cleared)*cleared=false;
-    if(!x||!cur||!prev||!n||n>16||at<U>(bus,0x7d0)<n||at<U>(bus,0x7d0)>16||
-       at<U>(bus,0x7f8)!=1||at<B>(bus,0x807)||at<B>(bus,0x802)||at<int>(bus,0x7e4)<0)return -1;
+    if(!x||!cur||!prev||!n||n>16||at<U>(bus,game_offsets::bus::channels)<n||at<U>(bus,game_offsets::bus::channels)>16||
+       at<U>(bus,game_offsets::bus::mode)!=1||at<B>(bus,game_offsets::bus::flag_807)||at<B>(bus,game_offsets::bus::source_selector)||at<int>(bus,game_offsets::bus::status)<0)return -1;
     U active=0;
     bool ramp=false;
     for(U i=0;i<n;i++){
         if(!std::isfinite(cur[i])||!std::isfinite(prev[i]))return -1;
         if(std::max(cur[i],prev[i])<=1e-5f)continue;
-        if(!at<P>(bus,0x670+8*i))return -1;
+        if(!at<P>(bus,game_offsets::bus::channel_pointers+8*i))return -1;
         active|=1u<<i;
         ramp|=cur[i]!=prev[i];
     }
@@ -366,57 +367,57 @@ inline auto& original=hook.original; // Test fixture installs a synthetic send.
 inline void receiver(U index,P input,U n,const float* samples,P bus,const float* cur,const float* prev,
                      const DecoupledGate::Lease& lease){
     const P image=lease.payload();
-    const P pool=image+0x9af29f8;
-    U stride=at<U>(pool,12);
-    if(index>=at<U>(pool,8)||stride<0x244||stride>65536)return;
-    P node=at<P>(pool,0)+P(index)*stride;
-    if(at<P>(node,0)!=image+0x65f4d30||at<B>(node,0x36)!=3)return;
-    if(at<U>(node,0x240)!=1||(at<B>(node,0x38)&2)||
-       at<U>(input,0x5f4)>=65535||at<U>(input,0x5f4)!=at<H>(node,8)||
-       !at<P>(node,0x40)||at<H>(node,0x48)!=0x3c00){
+    const P pool=image+game_offsets::audio::node_pool;
+    U stride=at<U>(pool,game_offsets::audio::pool_stride);
+    if(index>=at<U>(pool,game_offsets::audio::pool_count)||stride<0x244||stride>65536)return;
+    P node=at<P>(pool,game_offsets::audio::pool_base)+P(index)*stride;
+    if(at<P>(node,game_offsets::node::vptr)!=image+game_offsets::node::dsp_vtable||at<B>(node,game_offsets::node::kind)!=3)return;
+    if(at<U>(node,game_offsets::dsp::route_count)!=1||(at<B>(node,game_offsets::node::flags)&2)||
+       at<U>(input,game_offsets::input::buffer)>=65535||at<U>(input,game_offsets::input::buffer)!=at<H>(node,game_offsets::node::buffers)||
+       !at<P>(node,game_offsets::dsp::routes)||at<H>(node,game_offsets::dsp::route_format)!=0x3c00){
         // Never use a partial sum if another receiver of ScannerPos has
         // a composite selector or an unsupported scale.
         if(!spatialGate::meter.active.load(std::memory_order_relaxed))return;
-        P m=at<P>(image,0xa924088);
+        P m=at<P>(image,game_offsets::mixer::global);
         if(!m)return;
-        P table=at<P>(m,0x18);
-        U count=at<U>(m,0x14),slots=at<U>(node,0x240),t=at<U>(m,0x1548);
+        P table=at<P>(m,game_offsets::mixer::outputs);
+        U count=at<U>(m,game_offsets::mixer::bus_count),slots=at<U>(node,game_offsets::dsp::route_count),t=at<U>(m,game_offsets::mixer::tick);
         bool unclear=!table||count>4096||slots>32;
         for(U j=0;!unclear&&j<slots;j++){
-            U src=at<H>(node,0x4a+16*j);
-            if(src<count&&at<U>(table+P(src)*0x820,0x810)==hash("scannerpos"))unclear=true;
+            U src=at<H>(node,game_offsets::dsp::route_source+game_offsets::dsp::route_stride*j);
+            if(src<count&&at<U>(table+P(src)*game_offsets::bus::stride,game_offsets::bus::name_hash)==hash("scannerpos"))unclear=true;
         }
         if(unclear&&lease.current())spatialGate::meter.update(m,t,[&](auto& b){
             if(lease.current())b.reject(spatialGate::Unsupported);
         });
         return;
     }
-    P mixer=at<P>(image,0xa924088);
+    P mixer=at<P>(image,game_offsets::mixer::global);
     if(!mixer)return;
-    U tick=at<U>(mixer,0x1548),count=at<U>(mixer,0x14),src=at<H>(node,0x4a);
-    P table=at<P>(mixer,0x18);
-    if(!table||count>4096||src>=count||at<U>(bus,0x7d4)>=count||
-       table+P(at<U>(bus,0x7d4))*0x820!=bus)return;
-    P up=table+P(src)*0x820;
-    if(at<U>(up,0x7d4)!=src||at<B>(up,0x802)!=1)return;
-    U target=at<U>(bus,0x810),origin=at<U>(up,0x810);
+    U tick=at<U>(mixer,game_offsets::mixer::tick),count=at<U>(mixer,game_offsets::mixer::bus_count),src=at<H>(node,game_offsets::dsp::route_source);
+    P table=at<P>(mixer,game_offsets::mixer::outputs);
+    if(!table||count>4096||src>=count||at<U>(bus,game_offsets::bus::index)>=count||
+       table+P(at<U>(bus,game_offsets::bus::index))*game_offsets::bus::stride!=bus)return;
+    P up=table+P(src)*game_offsets::bus::stride;
+    if(at<U>(up,game_offsets::bus::index)!=src||at<B>(up,game_offsets::bus::source_selector)!=1)return;
+    U target=at<U>(bus,game_offsets::bus::name_hash),origin=at<U>(up,game_offsets::bus::name_hash);
     const bool toMix=target==hash("sfx mix");
     const bool spatial=toMix&&origin==hash("scannerpos");
     const bool speech=target==hash("scannerpos")||target==hash("scannerfe");
     const bool room=target==hash("spatial_reverb")&&origin==hash("scannerpos");
     const bool bed=target==hash("bed channels")&&origin==hash("scannerfe");
     auto stable=[&]{
-        return at<U>(mixer,0x1548)==tick&&at<H>(node,0x4a)==src&&at<H>(input,0x5f8)==index&&
-               at<U>(bus,0x810)==target&&at<U>(up,0x810)==origin;
+        return at<U>(mixer,game_offsets::mixer::tick)==tick&&at<H>(node,game_offsets::dsp::route_source)==src&&at<H>(input,game_offsets::input::node_index)==index&&
+               at<U>(bus,game_offsets::bus::name_hash)==target&&at<U>(up,game_offsets::bus::name_hash)==origin;
     };
     int lane=speech?speechLane(origin):radioLane(origin,true);
     bool cleared=false;
     float measured=spatial?energy(samples,n,bus,cur,prev,&cleared):-1;
     if(spatialGate::meter.active.load(std::memory_order_relaxed)==mixer&&
        (origin==hash("scannerpos")||speech)){
-        const bool mono=at<P>(node,0x40)==1;
-        const bool validDsp=spatialGate::activeMono(up)&&!at<U>(up,0x7c8);
-        const bool shared=at<U>(up,0x7dc)>1;
+        const bool mono=at<P>(node,game_offsets::dsp::routes)==1;
+        const bool validDsp=spatialGate::activeMono(up)&&!at<U>(up,game_offsets::bus::input_count);
+        const bool shared=at<U>(up,game_offsets::bus::contributors)>1;
         const bool fromPos=origin==hash("scannerpos");
         const U reason=fromPos?spatialGate::checkPos(image,table,count,up):0;
         if(!spatial)measured=energy(samples,n,bus,cur,prev);
@@ -441,7 +442,7 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
         });
     }
     if(room||bed){
-        float power=(!samples||at<B>(bus,0x802))?0:measured>=0?measured:energy(samples,n,bus,cur,prev);
+        float power=(!samples||at<B>(bus,game_offsets::bus::source_selector))?0:measured>=0?measured:energy(samples,n,bus,cur,prev);
         if(stable()&&power>=0)(room?scannerReverb:scannerBed)[tick%32].publish(tick,mixer,power,lease);
         return;
     }
@@ -449,29 +450,29 @@ inline void receiver(U index,P input,U n,const float* samples,P bus,const float*
         // 4dcc9b1 counts sends before this callback. Require a single
         // active ordinary send, never use the intermediate level as a gate.
         int slot=dynSlot(target);
-        if(slot>=0&&lane>=0&&origin==monoRadio[lane]&&at<P>(node,0x40)==1&&
-           n==1&&at<U>(bus,0x7d0)==1&&at<U>(bus,0x7dc)==1&&
+        if(slot>=0&&lane>=0&&origin==monoRadio[lane]&&at<P>(node,game_offsets::dsp::routes)==1&&
+           n==1&&at<U>(bus,game_offsets::bus::channels)==1&&at<U>(bus,game_offsets::bus::contributors)==1&&
            samples&&cur&&prev&&std::isfinite(*cur)&&std::isfinite(*prev)&&
-           std::max(*cur,*prev)>1e-5f&&!at<B>(bus,0x802)&&!at<B>(bus,0x807)&&
-           at<U>(bus,0x7f8)==1&&at<int>(bus,0x7e4)>=0&&at<P>(bus,0x670)&&stable())
+           std::max(*cur,*prev)>1e-5f&&!at<B>(bus,game_offsets::bus::source_selector)&&!at<B>(bus,game_offsets::bus::flag_807)&&
+           at<U>(bus,game_offsets::bus::mode)==1&&at<int>(bus,game_offsets::bus::status)>=0&&at<P>(bus,game_offsets::bus::channel_pointers)&&stable())
             relays[slot].bind(mixer,tick,bus,lane,lease);
         return;
     }
     bool relayed=false;
     if(toMix&&!spatial&&lane<0){
         int slot=dynSlot(origin);
-        if(slot<0||at<P>(node,0x40)!=1||at<U>(up,0x7d0)!=1||at<U>(up,0x7dc)!=1)return;
+        if(slot<0||at<P>(node,game_offsets::dsp::routes)!=1||at<U>(up,game_offsets::bus::channels)!=1||at<U>(up,game_offsets::bus::contributors)!=1)return;
         lane=relays[slot].resolve(mixer,tick,up,lease);relayed=true;
     }
     if(lane<0&&!spatial)return;
-    float power=(!samples||at<B>(bus,0x802))?0:
+    float power=(!samples||at<B>(bus,game_offsets::bus::source_selector))?0:
         (spatial||measured>=0)?measured:energy(samples,n,bus,cur,prev);
     if(!stable())return;
     if(spatial){
         scannerPosOutput[tick%32].publish(tick,mixer,power,lease,cleared);
         return;
     }
-    if(relayed&&at<U>(up,0x7dc)!=1)return;
+    if(relayed&&at<U>(up,game_offsets::bus::contributors)!=1)return;
     if(target==hash("scannerpos"))scannerPosIn[lane][tick%32].publish(tick,mixer,power,lease);
     if(target==hash("scannerfe"))scannerFEIn[lane][tick%32].publish(tick,mixer,power,lease);
     auto& sink=speech?scanner:(relayed?dynamicReturns:returns);
@@ -482,18 +483,18 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
     const P image=lease.payload();
     Binding id=w.id;
     if(!id.node||w.until.load(std::memory_order_relaxed)<now)return;
-    U target=at<U>(bus,0x810);
+    U target=at<U>(bus,game_offsets::bus::name_hash);
     if(!lease.current())return;
     if(w.batch.progress<3){w.batch.progress=3;w.batch.target=target;}
     if(family(target)!=id.family)return;
     if(w.batch.progress<4){w.batch.progress=4;w.batch.target=target;}
-    const P pool=image+0x9af29f8;
-    U lane=at<H>(input,0x5fa);
-    U buf=at<U>(input,0x5f4);
-    if(index>=at<U>(pool,8)||at<P>(pool,0)+P(index)*at<U>(pool,12)!=id.node||
-       lane>=4||buf>=0xffff||at<H>(id.node,8+2*lane)!=buf||
-       at<P>(id.node,0)!=image+0x65f4e20||at<P>(id.node,0x60)!=id.decoder||
-       at<P>(id.node,0x70)!=id.clip||at<U>(id.node,0x68)!=id.bankOrd||!lease.current())return;
+    const P pool=image+game_offsets::audio::node_pool;
+    U lane=at<H>(input,game_offsets::input::lane);
+    U buf=at<U>(input,game_offsets::input::buffer);
+    if(index>=at<U>(pool,game_offsets::audio::pool_count)||at<P>(pool,game_offsets::audio::pool_base)+P(index)*at<U>(pool,game_offsets::audio::pool_stride)!=id.node||
+       lane>=4||buf>=0xffff||at<H>(id.node,game_offsets::node::buffers+2*lane)!=buf||
+       at<P>(id.node,game_offsets::node::vptr)!=image+game_offsets::node::source_vtable||at<P>(id.node,game_offsets::node::decoder)!=id.decoder||
+       at<P>(id.node,game_offsets::node::clip)!=id.clip||at<U>(id.node,game_offsets::node::bank)!=id.bankOrd||!lease.current())return;
     // Here the native 4dccc25 gate is about to run. Unlike later polling,
     // null input or a closed bus proves zero contribution for this send.
     if(w.batch.progress<5){w.batch.progress=5;w.batch.target=target;}
@@ -502,34 +503,34 @@ inline void observe(Watch& w,U index,P input,U n,const float* samples,P bus,
         // comparing a source gain. A plain Radio bus has no verified lane.
         const int route=radioLane(target);
         if(route<0){w.batch.progress=8;return;}
-        if(!samples||at<B>(bus,0x802)){w.batch.progress=9;return;}
-        P mixer=at<P>(image,0xa924088);
+        if(!samples||at<B>(bus,game_offsets::bus::source_selector)){w.batch.progress=9;return;}
+        P mixer=at<P>(image,game_offsets::mixer::global);
         if(!mixer)return;
-        U tick=at<U>(mixer,0x1548);
-        if(at<P>(id.node,0x60)!=id.decoder||at<P>(id.node,0x70)!=id.clip||
-           at<U>(id.node,0x68)!=id.bankOrd||at<H>(input,0x5f8)!=index||
-           at<U>(bus,0x810)!=target||at<U>(mixer,0x1548)!=tick||!lease.current())return;
+        U tick=at<U>(mixer,game_offsets::mixer::tick);
+        if(at<P>(id.node,game_offsets::node::decoder)!=id.decoder||at<P>(id.node,game_offsets::node::clip)!=id.clip||
+           at<U>(id.node,game_offsets::node::bank)!=id.bankOrd||at<H>(input,game_offsets::input::node_index)!=index||
+           at<U>(bus,game_offsets::bus::name_hash)!=target||at<U>(mixer,game_offsets::mixer::tick)!=tick||!lease.current())return;
         w.batch.progress=6;
         w.direct(mixer,tick,target,route,-1.f,now);
         return;
     }
-    float value=(!samples||at<B>(bus,0x802))?0:energy(samples,n,bus,current,previous);
-    if(at<P>(id.node,0x60)==id.decoder&&at<P>(id.node,0x70)==id.clip&&
-       at<U>(id.node,0x68)==id.bankOrd&&at<H>(input,0x5f8)==index&&lease.current())
+    float value=(!samples||at<B>(bus,game_offsets::bus::source_selector))?0:energy(samples,n,bus,current,previous);
+    if(at<P>(id.node,game_offsets::node::decoder)==id.decoder&&at<P>(id.node,game_offsets::node::clip)==id.clip&&
+       at<U>(id.node,game_offsets::node::bank)==id.bankOrd&&at<H>(input,game_offsets::input::node_index)==index&&lease.current())
     {
         int lane=speechLane(target);
 
         if(lane>=0&&value>=0){
             w.batch.progress=6;w.batch.target=target;
-            P mixer=at<P>(image,0xa924088);
+            P mixer=at<P>(image,game_offsets::mixer::global);
             if(mixer){
-                U tick=at<U>(mixer,0x1548),slot=at<U>(bus,0x7d4);
-                bool observePos=id.police&&value>0&&n==1&&slot<at<U>(mixer,0x14)&&
-                    slot<4096&&at<P>(mixer,0x18)+P(slot)*0x820==bus&&
-                    at<U>(bus,0x7dc)>0&&lease.current()&&spatialGate::meter.begin(mixer,tick);
+                U tick=at<U>(mixer,game_offsets::mixer::tick),slot=at<U>(bus,game_offsets::bus::index);
+                bool observePos=id.police&&value>0&&n==1&&slot<at<U>(mixer,game_offsets::mixer::bus_count)&&
+                    slot<4096&&at<P>(mixer,game_offsets::mixer::outputs)+P(slot)*game_offsets::bus::stride==bus&&
+                    at<U>(bus,game_offsets::bus::contributors)>0&&lease.current()&&spatialGate::meter.begin(mixer,tick);
                 if(!lease.current())return;
                 if(w.direct(mixer,tick,target,lane,value,now,observePos?bus:0)&&observePos)return;
-                if(id.police&&value>0)w.batch.spatialFallback|=1u<<(at<U>(bus,0x7dc)>1?
+                if(id.police&&value>0)w.batch.spatialFallback|=1u<<(at<U>(bus,game_offsets::bus::contributors)>1?
                     spatialGate::SharedDsp:spatialGate::Missing);
             }
         }
@@ -541,13 +542,13 @@ inline void meter(P input,U n,const float* samples,P bus,const float* current,co
     Watch* volatile acquired=nullptr;
     __try{
         if(spatialGate::meter.active.load(std::memory_order_acquire)){
-            P m=at<P>(lease.payload(),0xa924088);
-            U tick=m?at<U>(m,0x1548):0;
+            P m=at<P>(lease.payload(),game_offsets::mixer::global);
+            U tick=m?at<U>(m,game_offsets::mixer::tick):0;
             if(m&&lease.current())spatialGate::meter.advance(m,tick);
         }
-        U index=at<H>(input,0x5f8);
+        U index=at<H>(input,game_offsets::input::node_index);
         if(index>=2048)return;
-        U target=at<U>(bus,0x810);
+        U target=at<U>(bus,game_offsets::bus::name_hash);
         bool auxiliary=target==hash("spatial_reverb")||target==hash("bed channels");
         if(auxiliary||target==hash("sfx mix")||target==hash("scannerpos")||target==hash("scannerfe")||
            dynSlot(target)>=0||spatialGate::meter.active.load(std::memory_order_relaxed)){
@@ -586,14 +587,14 @@ inline bool signatures(P base){
         return ReadProcessMemory(GetCurrentProcess(),(void*)(base+offset),bytes,expected.size(),&size)
             &&size==expected.size()&&!memcmp(bytes,expected.begin(),size);
     };
-    return matches(0x4dccc10,{0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec,0x58})
-        &&matches(0x4dcca0d,{0xe8,0xfe,1,0,0,0xc5,0xfc,0x10,6})
-        &&matches(0x4dcccc4,{0x80,0xbf,7,8,0,0,0,0x75,0x6d,0x83,0xbf,0xf8,7,0,0,1})
-        &&matches(0x4dce080,{0xc4,0x81,0x7a,0x10,0x0c,0xb1,0xc4,0x81,0x7a,0x10,4,0xb0});
+    return matches(game_offsets::mixer::send_hook,{0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec,0x58})
+        &&matches(game_offsets::mixer::send_call,{0xe8,0xfe,1,0,0,0xc5,0xfc,0x10,6})
+        &&matches(game_offsets::mixer::send_mode_check,{0x80,0xbf,7,8,0,0,0,0x75,0x6d,0x83,0xbf,0xf8,7,0,0,1})
+        &&matches(game_offsets::mixer::send_gain_check,{0xc4,0x81,0x7a,0x10,0x0c,0xb1,0xc4,0x81,0x7a,0x10,4,0xb0});
 }
 inline U start(P base){
     if(!signatures(base))return 1;
-    void* addr=(void*)(base+0x4dccc10);
+    void* addr=(void*)(base+game_offsets::mixer::send_hook);
     if(hook.observer.address){
         if(image!=base||faults.load()||!hook.observer.resume(addr))return 2;
     }else{

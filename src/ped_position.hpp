@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include <intrin.h>
 #include "spatial.hpp"
 #include "live_hook.hpp"
@@ -33,7 +34,7 @@ inline std::atomic<P> image{};
 inline std::atomic<U> faults{};
 using Mixer=P(*)(P,P,P,P);
 inline live_hooks::Hook<Mixer> hook;
-constexpr U target=0x4dad4b0, caller=0x148193b;
+constexpr U target=game_offsets::ped::position_hook, caller=game_offsets::ped::position_return;
 inline void watch(U j,P token){
     if(j>=slots.size())return;
     auto& slot=slots[j];
@@ -62,26 +63,26 @@ template<class T> inline T get(P p,U offset){
 // with the higher level speech request (which uses +126 instead of +21c).
 inline bool readPoint(P base,P ctx,P work,P generation,U& j,Sample& out,bool& fault) noexcept {
     __try {
-        P owner=get<P>(ctx,0x6d8); // [rbp+aa8], ctx = rbp+3d0
-        if(!owner||!work||get<P>(owner,0x100)!=work)return false;
-        j=get<H>(owner,0x21c);
+        P owner=get<P>(ctx,game_offsets::ped::context_owner); // [rbp+aa8], ctx = rbp+3d0
+        if(!owner||!work||get<P>(owner,game_offsets::ped::owner_work)!=work)return false;
+        j=get<H>(owner,game_offsets::ped::owner_node);
         if(j>=slots.size()||slots[j].wantedGeneration.load(std::memory_order_acquire)!=generation)
             return false;
         out.token=slots[j].wanted.load(std::memory_order_acquire);
         if(!out.token)return false;
-        P table=base+0x9af29f8;
-        P first=get<P>(table,0);
-        U count=get<U>(table,8),stride=get<U>(table,12);
+        P table=base+game_offsets::audio::node_pool;
+        P first=get<P>(table,game_offsets::audio::pool_base);
+        U count=get<U>(table,game_offsets::audio::pool_count),stride=get<U>(table,game_offsets::audio::pool_stride);
         if(!first||j>=count||count>2048||stride<512||stride>65536)return false;
         P n=first+P(j)*stride;
-        if(get<P>(n,0)!=base+0x65f4e20)return false;
+        if(get<P>(n,game_offsets::node::vptr)!=base+game_offsets::node::source_vtable)return false;
         auto& k=out.identity;
-        k={n,get<P>(n,0x60),get<P>(n,0x70),get<U>(n,0x68),get<H>(n,0x34)};
-        spatial::Point p{get<float>(ctx,0x10),get<float>(ctx,0x14),get<float>(ctx,0x18)};
-        if(!k.decoder||!k.clip||k.control!=get<H>(owner,0x232)||
-           !p.valid()||(!p.x&&!p.y&&!p.z)||get<H>(owner,0x21c)!=j||
-           get<P>(n,0x60)!=k.decoder||get<P>(n,0x70)!=k.clip||
-           get<U>(n,0x68)!=k.bankOrd||get<H>(n,0x34)!=k.control)return false;
+        k={n,get<P>(n,game_offsets::node::decoder),get<P>(n,game_offsets::node::clip),get<U>(n,game_offsets::node::bank),get<H>(n,game_offsets::node::control)};
+        spatial::Point p{get<float>(ctx,game_offsets::ped::context_x),get<float>(ctx,game_offsets::ped::context_y),get<float>(ctx,game_offsets::ped::context_z)};
+        if(!k.decoder||!k.clip||k.control!=get<H>(owner,game_offsets::ped::owner_control)||
+           !p.valid()||(!p.x&&!p.y&&!p.z)||get<H>(owner,game_offsets::ped::owner_node)!=j||
+           get<P>(n,game_offsets::node::decoder)!=k.decoder||get<P>(n,game_offsets::node::clip)!=k.clip||
+           get<U>(n,game_offsets::node::bank)!=k.bankOrd||get<H>(n,game_offsets::node::control)!=k.control)return false;
         out.position=p;
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){fault=true;return false;}
@@ -123,9 +124,9 @@ inline U start(P base){
             !std::memcmp(bytes,expected.begin(),expected.size());
     };
     if(!matches(target,{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x98,4,0,0})||
-       !matches(0x147eb9b,{0x48,0x89,0x9d,0xa8,0x0a,0,0})||
-       !matches(0x14818a4,{0x4c,0x8d,0xb5,0xd0,3,0,0,0xc5,0xf8,0x57,0xc0,0x4c,0x8b,0x8d,0xa8,0x0a,0,0})||
-       !matches(0x1481920,{0x4d,0x8b,0x84,0x24,0,1,0,0,0x48,0x8b,0x0d,0x21,0xed,0x9c,8,
+       !matches(game_offsets::ped::position_owner_check,{0x48,0x89,0x9d,0xa8,0x0a,0,0})||
+       !matches(game_offsets::ped::position_context_check,{0x4c,0x8d,0xb5,0xd0,3,0,0,0xc5,0xf8,0x57,0xc0,0x4c,0x8b,0x8d,0xa8,0x0a,0,0})||
+       !matches(game_offsets::ped::position_call_check,{0x4d,0x8b,0x84,0x24,0,1,0,0,0x48,0x8b,0x0d,0x21,0xed,0x9c,8,
                             0x48,0x83,0xec,0x20,0x4c,0x89,0xf2,0xe8,0x75,0xbb,0x92,3}))return 2;
     void* fn=(void*)(base+target);
     if(hook.observer.address){

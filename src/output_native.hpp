@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game_offsets.hpp"
 #include "dialogue_policy.hpp"
 #include "live_pool.hpp"
 #include "native_priority.hpp"
@@ -15,16 +16,16 @@ namespace dialogue {
 // Game build 1.0.2.1, verified against the four VIper subtitle signatures.
 // Script tick owns the game-facing state. Only handles owned by this bridge are removed.
 class NativeOutput {
-    static constexpr uint32_t manager_rva = 0x0ab7eca0;
-    static constexpr uint32_t next_id_rva = 0x06979778;
-    static constexpr uint32_t init_rva = 0x02a91b50;
-    static constexpr uint32_t add_rva = 0x01419460;
-    static constexpr uint32_t remove_rva = 0x0116f130;
+    static constexpr uint32_t manager_rva = game_offsets::subtitle::manager;
+    static constexpr uint32_t next_id_rva = game_offsets::subtitle::next_id;
+    static constexpr uint32_t init_rva = game_offsets::subtitle::init;
+    static constexpr uint32_t add_rva = game_offsets::subtitle::add;
+    static constexpr uint32_t remove_rva = game_offsets::subtitle::remove;
     static constexpr uint32_t max_groups = 256;
     static constexpr uint32_t max_display_categories = 5;
     static constexpr uint32_t max_display_ids = 256;
-    static constexpr size_t group_size = 0x710;
-    static constexpr size_t row_size = 0x70;
+    static constexpr size_t group_size = game_offsets::subtitle::group_stride;
+    static constexpr size_t row_size = game_offsets::subtitle::row_stride;
     static constexpr uint32_t max_pending = 20;
     static constexpr uint64_t retryDelayMs = 250;
 
@@ -143,16 +144,16 @@ private:
             return read(base + rva, bytes.data(), expected.size()) &&
                 std::memcmp(bytes.data(), expected.begin(), expected.size()) == 0;
         };
-        if (target.coff_timestamp != 0x6af783d4 || target.image_size < 184995840 || target.image_size > (1ull << 30) ||
-            !matches(0x0116f102, {0x48,0x8b,0x0d,0x97,0xfb,0xa0,0x09,0x8b,0x50,0x10,0xe8}) ||
+        if (target.coff_timestamp != game_offsets::image::coff_timestamp || target.image_size < game_offsets::image::min_size || target.image_size > game_offsets::image::max_size ||
+            !matches(game_offsets::subtitle::manager_reference, {0x48,0x8b,0x0d,0x97,0xfb,0xa0,0x09,0x8b,0x50,0x10,0xe8}) ||
             !matches(init_rva, {0x41,0x57,0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x28,
                                0x8b,0xac,0x24,0x88,0x00,0x00,0x00,0x44,0x8b,0xbc,0x24,0x80}) ||
             !matches(add_rva, {0x56,0x57,0x48,0x83,0xec,0x28,0x48,0x89,0xd6,0x45,0x84,0xc0,0x74,0x0e}) ||
-            !matches(0x0141947c, {0x8b,0x3d,0xf6,0x02,0x56,0x05,0x48,0x89,0xf2,0x8d,0x47,0x01}) ||
+            !matches(game_offsets::subtitle::next_id_reference, {0x8b,0x3d,0xf6,0x02,0x56,0x05,0x48,0x89,0xf2,0x8d,0x47,0x01}) ||
             !matches(remove_rva, {0x8b,0x41,0x6c,0x44,0x8b,0x49,0x68,0x44,0x39,0xc8,0x74,0x1c}) ||
-            !matches(0x02aac54a, {0x48,0x8d,0x4c,0x01,0x20,0x89,0x51,0xf0,0xc5,0xf8,0x77,0xe8}) ||
-            !matches(0x02aac930, {0x48,0x8d,0x41,0x08,0x48,0x89,0xce,0x48,0x83,0xc1,0x58}) ||
-            !matches(0x02aac84a, {0x8d,0x48,0x01,0x89,0xc0,0xb2,0x01,0x89,0x4b,0x04,0x4c,0x89,0xf1,0x41,0x89,0x74,0x85,0x00})) {
+            !matches(game_offsets::subtitle::record_check, {0x48,0x8d,0x4c,0x01,0x20,0x89,0x51,0xf0,0xc5,0xf8,0x77,0xe8}) ||
+            !matches(game_offsets::subtitle::category_check, {0x48,0x8d,0x41,0x08,0x48,0x89,0xce,0x48,0x83,0xc1,0x58}) ||
+            !matches(game_offsets::subtitle::queue_check, {0x8d,0x48,0x01,0x89,0xc0,0xb2,0x01,0x89,0x4b,0x04,0x4c,0x89,0xf1,0x41,0x89,0x74,0x85,0x00})) {
             unavailable_ = true;
             log("Leonida Cue: unsupported subtitle manager signatures; disabled");
             return false;
@@ -173,14 +174,14 @@ private:
         const uint32_t home = (hash >> 7) & (groups - 1);
         for (uint32_t offset = 0; offset < groups; ++offset) {
             const uintptr_t group = table + ((home + offset) & (groups - 1)) * group_size;
-            std::array<uint8_t, 16> flags{};
+            std::array<uint8_t, game_offsets::subtitle::group_control_bytes> flags{};
             if (!read(group, flags)) return false;
             for (size_t index = 0; index < flags.size(); ++index) {
                 if (flags[index] != (hash & 0x7f)) continue;
                 uint32_t key{};
-                const uintptr_t header = group + 0x10 + index * row_size;
+                const uintptr_t header = group + game_offsets::subtitle::group_control_bytes + index * row_size;
                 if (!read(header, key)) return false;
-                if (key == id) { record = header + 0x10; return true; }
+                if (key == id) { record = header + game_offsets::subtitle::record_header; return true; }
             }
         }
         return true;
@@ -188,10 +189,10 @@ private:
 
     static bool find_pending_record(uintptr_t manager, uint32_t pending, uint32_t id, uintptr_t& record) {
         for (uint32_t i = 0; i < pending; ++i) {
-            const uintptr_t queued = manager + 0x120 + i * row_size;
+            const uintptr_t queued = manager + game_offsets::subtitle::pending_rows + i * row_size;
             uint32_t queuedId{};
             if (!read(queued, queuedId)) return false;
-            if (queuedId == id) { record = queued + 0x10; return true; }
+            if (queuedId == id) { record = queued + game_offsets::subtitle::record_header; return true; }
         }
         return true;
     }
@@ -220,17 +221,17 @@ private:
 
     bool inspect(Snapshot& state, uint64_t nowMs) const {
         uintptr_t manager{};
-        std::array<uint8_t, 0x118> header{};
+        std::array<uint8_t, game_offsets::subtitle::header_span> header{};
         if (!read(base_ + manager_rva, manager) || !read(manager, header)) return false;
         state.manager = manager;
-        state.pending = field<uint32_t>(header, 0x114);
-        state.live = field<uint32_t>(header, 0x5c);
-        const auto groups = field<uint32_t>(header, 0x58);
-        const auto table = field<uintptr_t>(header, 0x60);
-        const auto remove_count = field<uint32_t>(header, 0x6c);
-        const auto remove_limit = field<uint32_t>(header, 0x68);
+        state.pending = field<uint32_t>(header, game_offsets::subtitle::pending_count);
+        state.live = field<uint32_t>(header, game_offsets::subtitle::live_count);
+        const auto groups = field<uint32_t>(header, game_offsets::subtitle::group_count);
+        const auto table = field<uintptr_t>(header, game_offsets::subtitle::groups);
+        const auto remove_count = field<uint32_t>(header, game_offsets::subtitle::remove_count);
+        const auto remove_limit = field<uint32_t>(header, game_offsets::subtitle::remove_limit);
         state.remove_queue_has_room = remove_count < remove_limit && remove_limit <= max_pending;
-        const auto display_categories = field<uint32_t>(header, 0x4);
+        const auto display_categories = field<uint32_t>(header, game_offsets::subtitle::display_count);
         if (state.pending > max_pending || groups > max_groups || (groups & (groups - 1)) ||
             state.live > groups * 16 || (state.live && !table) ||
             display_categories > max_display_categories ||
@@ -301,10 +302,10 @@ private:
         for (uint32_t category = 0; category < display_categories; ++category) {
             // Use the first header's descriptors, all rechecked against the
             // final header below before this snapshot can be published.
-            const auto offset = 0x08 + category * 0x10;
+            const auto offset = game_offsets::subtitle::display_arrays + category * game_offsets::subtitle::display_stride;
             const auto capacity = field<uint32_t>(header, offset);
-            const auto count = field<uint32_t>(header, offset + 4);
-            const auto ids = field<uintptr_t>(header, offset + 8);
+            const auto count = field<uint32_t>(header, offset + game_offsets::subtitle::display_length);
+            const auto ids = field<uintptr_t>(header, offset + game_offsets::subtitle::display_ids);
             if (count > capacity || count > max_display_ids || (count && !ids)) return false;
             std::array<uint32_t, max_display_ids> displayed{};
             if (count && !read(ids, displayed.data(), count * sizeof(uint32_t))) return false;
@@ -338,16 +339,16 @@ private:
                 if (!matchedRetiring) state.story_visible = true;
             }
         }
-        std::array<uint8_t, 0x118> checked{};
+        std::array<uint8_t, game_offsets::subtitle::header_span> checked{};
         uint32_t checked_id{};
         uintptr_t checked_manager{};
         if (!read(manager, checked) || !read(base_ + next_id_rva, checked_id) ||
             !read(base_ + manager_rva, checked_manager) || manager != checked_manager ||
-            state.next_id != checked_id || state.pending != field<uint32_t>(checked, 0x114) ||
-            state.live != field<uint32_t>(checked, 0x5c) || table != field<uintptr_t>(checked, 0x60) ||
-            groups != field<uint32_t>(checked, 0x58) ||
-            display_categories != field<uint32_t>(checked, 0x4) ||
-            std::memcmp(header.data() + 8, checked.data() + 8, display_categories * 0x10) != 0) return false;
+            state.next_id != checked_id || state.pending != field<uint32_t>(checked, game_offsets::subtitle::pending_count) ||
+            state.live != field<uint32_t>(checked, game_offsets::subtitle::live_count) || table != field<uintptr_t>(checked, game_offsets::subtitle::groups) ||
+            groups != field<uint32_t>(checked, game_offsets::subtitle::group_count) ||
+            display_categories != field<uint32_t>(checked, game_offsets::subtitle::display_count) ||
+            std::memcmp(header.data() + game_offsets::subtitle::display_arrays, checked.data() + game_offsets::subtitle::display_arrays, display_categories * game_offsets::subtitle::display_stride) != 0) return false;
         return true;
     }
 
@@ -362,8 +363,8 @@ private:
             reinterpret_cast<Init>(base + init_rva)(record, 7, ms, text, 0, 0xb5ee7624);
             const uint32_t mode = 1;
             const uint32_t flags = 0x4200;
-            std::memcpy(record + 0x3c, &mode, sizeof(mode));
-            std::memcpy(record + 0x4c, &flags, sizeof(flags));
+            std::memcpy(record + game_offsets::subtitle::record_mode, &mode, sizeof(mode));
+            std::memcpy(record + game_offsets::subtitle::record_flags, &flags, sizeof(flags));
             id = reinterpret_cast<Add>(base + add_rva)(manager, record, 1);
             return true;
 #endif
@@ -412,18 +413,18 @@ private:
     static TextCheck record_text(uintptr_t record, std::string_view expected,
                                  uintptr_t* storage = nullptr, uintptr_t previousStorage = 0) {
         // The native queue stores the decoded UTF-8 in the game's own string object.
-        std::array<uint8_t, 16> string{};
+        std::array<uint8_t, game_offsets::subtitle::string_span> string{};
         std::array<char, 1000> bytes{};
-        if (!record || !read<Bucket::StringRead>(record + 0x10, string)) return TextCheck::unknown;
-        if (string[15] & 0x80) {
-            const size_t size = string[15] & 0x7f;
+        if (!record || !read<Bucket::StringRead>(record + game_offsets::subtitle::record_text, string)) return TextCheck::unknown;
+        if (string[game_offsets::subtitle::text_flags] & 0x80) {
+            const size_t size = string[game_offsets::subtitle::text_flags] & 0x7f;
             if (size > 14 || string[size]) return TextCheck::unknown;
             if (previousStorage) return TextCheck::different;
             return std::string_view(reinterpret_cast<const char*>(string.data()), size) == expected
                 ? TextCheck::match : TextCheck::different;
         }
-        const auto size = field<uint16_t>(string, 8);
-        const auto data = field<uintptr_t>(string, 0);
+        const auto size = field<uint16_t>(string, game_offsets::subtitle::text_size);
+        const auto data = field<uintptr_t>(string, game_offsets::subtitle::text_data);
         if (!size || size >= bytes.size() ||
             !read<Bucket::StringRead>(data, bytes.data(), size + 1) || bytes[size]) return TextCheck::unknown;
         if (previousStorage && data != previousStorage) return TextCheck::different;
@@ -557,7 +558,7 @@ public:
         uintptr_t manager{};
         if(!read(base_+next_id_rva,next)||next!=state.next_id||
            !read(base_+manager_rva,manager)||manager!=state.manager||
-           !read(manager+0x114,queued)||queued)return false;
+           !read(manager+game_offsets::subtitle::pending_count,queued)||queued)return false;
         id=next;
         const auto nowMs=events.now();
         if(!game_add(base_,manager,text,duration,id)){
@@ -662,7 +663,7 @@ public:
         uintptr_t manager{};
         if(!read(base_+next_id_rva,next)||next!=s.next_id||
            !read(base_+manager_rva,manager)||manager!=s.manager||
-           !read(manager+0x114,queued)||queued)return;
+           !read(manager+game_offsets::subtitle::pending_count,queued)||queued)return;
         id=next;
         if(!game_add(base_,manager,text.c_str(),duration,id)){
             retryAfterMs=nowMs+retryDelayMs;

@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "capture_io.hpp"
 #include <set>
 namespace lc {
@@ -64,17 +65,17 @@ struct Probe {
  struct Directory {P resource{},table{};Block<16> header{};U size{},count{},flag{};};
  bool directory(U bank,Directory& d){
   Block<24> refs;
-  if(!banks||bank>=32768||(bankCount&&bank>=bankCount)||!rd(banks+bank*0x868ull+8,d.resource)||!d.resource||
-     !rd(d.resource+0x30,refs)||!refs.at<P>(0)||!rd(refs.at<P>(0),d.header)||
-     d.header.at<U>(0)!=0x54414441)return false;
-  d.table=refs.at<P>(16);d.count=d.header.at<U>(8);d.size=d.header.at<U>(12);d.flag=d.header.at<B>(6);
+  if(!banks||bank>=32768||(bankCount&&bank>=bankCount)||!rd(banks+bank*static_cast<unsigned long long>(game_offsets::bank::stride)+game_offsets::bank::resource,d.resource)||!d.resource||
+     !rd(d.resource+game_offsets::bank::directory_refs,refs)||!refs.at<P>(game_offsets::bank::header_ptr)||!rd(refs.at<P>(game_offsets::bank::header_ptr),d.header)||
+     d.header.at<U>(game_offsets::bank::magic)!=0x54414441)return false;
+  d.table=refs.at<P>(game_offsets::bank::stream_words);d.count=d.header.at<U>(game_offsets::bank::stream_count);d.size=d.header.at<U>(game_offsets::bank::directory_bytes);d.flag=d.header.at<B>(game_offsets::bank::layout);
   return d.table&&d.count&&d.count<=32768&&d.size>=16+4*d.count&&d.size<=0x1000000;
  }
  // Only ADAT header and directory words. Payload offsets are never dereferenced.
  void entry(U object,U sub,H bank,H ord,U gen){
   bankRef(bank);Directory d;U w=0;P check{};
   if(!directory(bank,d)||ord>=d.count||!rd(d.table+4*ord,w)||
-     !rd(banks+bank*0x868ull+8,check)||check!=d.resource){bad(10,object);return;}
+     !rd(banks+bank*static_cast<unsigned long long>(game_offsets::bank::stride)+game_offsets::bank::resource,check)||check!=d.resource){bad(10,object);return;}
   row(Entry,object,sub,{bank,ord,token(d.resource),d.flag,w&0x1fffffff,w>>29,d.count,d.size,gen});
  }
  // Stream words only. Never traverse an offset to a data chunk.
@@ -82,7 +83,7 @@ struct Probe {
  void bank(U index){
   U id=bankCount?index:bankOrder[index];Directory d;
   P resource{};
-  if(!rd(banks+id*0x868ull+8,resource)){bad(11,id);return;}
+  if(!rd(banks+id*static_cast<unsigned long long>(game_offsets::bank::stride)+game_offsets::bank::resource,resource)){bad(11,id);return;}
   if(!resource)return;
   if(!directory(id,d)){bad(11,id);return;}
   U first{},last{};Block<16> desc;
@@ -91,10 +92,10 @@ struct Probe {
   U begin=d.flag==2?16:20+2*d.count+(d.flag==0x61?4:0);
   bool ok=known&&d.size>=begin+4*d.count+16&&rd(d.table+4*d.count,desc);
   P end{};
-  if(!rd(banks+id*0x868ull+8,end)||end!=d.resource){bad(13,id);return;}
+  if(!rd(banks+id*static_cast<unsigned long long>(game_offsets::bank::stride)+game_offsets::bank::resource,end)||end!=d.resource){bad(13,id);return;}
   U gen=generation(Bank,id,0,d.resource,d.table,first);
   row(Bank,id,0,{token(d.resource),gen,d.flag,d.count,d.size,first,last,
-   d.header.at<U>(0),d.header.at<U>(4),U(ok),desc.at<U>(0),desc.at<U>(4),desc.at<U>(8),desc.at<U>(12)});
+   d.header.at<U>(game_offsets::bank::magic),d.header.at<U>(game_offsets::bank::header_field_4),U(ok),desc.at<U>(0),desc.at<U>(4),desc.at<U>(8),desc.at<U>(12)});
   if(!known){bad(32,id);return;}
   U pages=(d.count+55)/56;
   auto& cursor=resumePage[id];
@@ -103,7 +104,7 @@ struct Probe {
    U start=(cursor%pages)*56,n=std::min(56u,d.count-start);
    std::array<U,56> raw;
    cursor=(cursor+1)%pages;
-   if(!bytes(d.table+4*start,raw.data(),4*n)||!rd(banks+id*0x868ull+8,end)||end!=d.resource){bad(19,id);break;}
+   if(!bytes(d.table+4*start,raw.data(),4*n)||!rd(banks+id*static_cast<unsigned long long>(game_offsets::bank::stride)+game_offsets::bank::resource,end)||end!=d.resource){bad(19,id);break;}
    auto& r=row(DirectoryPage,id,start,{gen,d.flag,start,n});
    std::copy_n(raw.begin(),n,r.x+4);r.n+=n;
   }
@@ -112,13 +113,13 @@ struct Probe {
   if(!p)return;
   Block<16> head;
   if(!rd(p,head)){bad(14,parent);return;}
-  P vt=head.at<P>(0);U fam=decoderFamily(base,vt),code=head.at<U>(8),id=token(p);
+  P vt=head.at<P>(game_offsets::decoder::vptr);U fam=decoderFamily(base,vt),code=head.at<U>(game_offsets::decoder::codec),id=token(p);
   Block<0x40> ring;
   U n=0,cap=0;P cursor=0;
-  if(fam&&codecMatches(fam,code)&&rd(p+(fam==1?0x100:0x10),ring)){
-   n=ring.at<U>(0x34);cap=ring.at<U>(0xc);cursor=ring.at<P>(0x38);
+  if(fam&&codecMatches(fam,code)&&rd(p+(fam==1?game_offsets::decoder::opus_ring:game_offsets::decoder::other_ring),ring)){
+   n=ring.at<U>(game_offsets::decoder::ring_count);cap=ring.at<U>(game_offsets::decoder::ring_capacity);cursor=ring.at<P>(game_offsets::decoder::ring_cursor);
   }
-  row(Decoder,parent,slot,{id,generation(Decoder,parent,slot,p,vt,cursor),rva(vt),fam,code,expected,n,cap,token(cursor),head.at<U>(12)});
+  row(Decoder,parent,slot,{id,generation(Decoder,parent,slot,p,vt,cursor),rva(vt),fam,code,expected,n,cap,token(cursor),head.at<U>(game_offsets::decoder::field_c)});
   if(slot)++nLayerDecs;else ++nDecs;
   if(!cursor||!cap||n>16||!n){bad(15,parent);return;}
   for(U ch=0;ch<n;ch++){
@@ -136,83 +137,83 @@ struct Probe {
    if(!requested[i])continue;
    if(expired()){bad(59,i);break;}
    Block<0x1a4> b;
-   if(!rd(outputs+P(i)*0x820+0x670,b)||b.at<U>(0x164)!=i||b.at<U>(0x160)>16){
+   if(!rd(outputs+P(i)*game_offsets::bus::stride+game_offsets::bus::channel_pointers,b)||b.at<U>(game_offsets::bus::output_index)!=i||b.at<U>(game_offsets::bus::output_channels)>16){
     bad(49,i);continue;
    }
    U present=0;
-   for(U c=0;c<b.at<U>(0x160);++c)if(b.at<P>(c*8))present|=1u<<c;
-   row(Extra,i,0x700,{0x7e4,mixTick,b.at<U>(0x1a0),b.at<U>(0x160),
-       b.at<U>(0x174),present,b.at<U>(0x188)});
+   for(U c=0;c<b.at<U>(game_offsets::bus::output_channels);++c)if(b.at<P>(c*8))present|=1u<<c;
+   row(Extra,i,0x700,{game_offsets::bus::status,mixTick,b.at<U>(game_offsets::bus::output_hash),b.at<U>(game_offsets::bus::output_channels),
+       b.at<U>(game_offsets::bus::output_status),present,b.at<U>(game_offsets::bus::output_mode)});
   }
  }
  // For inputs, bind to the input generation and buffer read during this
  // sweep. A previous node scan may be tens of milliseconds out of date.
  void selectors(P p,U id,U gen,bool inputPass,U buffer=NA){
   Block<0x24c> a,b;
-  if(pool.stride<sizeof a||!rd(p,a)||a.at<P>(0)!=base+0x65f4d30||
-     a.at<B>(0x36)!=3||a.at<U>(0x240)>32||
-     (inputPass&&buffer!=a.at<H>(8))||!rd(p,b)||b.at<P>(0)!=a.at<P>(0)||
-     b.at<B>(0x36)!=3||a.at<U>(0x240)!=b.at<U>(0x240)||a.at<H>(8)!=b.at<H>(8)||
-     a.at<U>(0x248)!=b.at<U>(0x248)||a.at<B>(0x38)!=b.at<B>(0x38)||
-     std::memcmp(a.bytes.data()+0x40,b.bytes.data()+0x40,16*a.at<U>(0x240))){
+  if(pool.stride<sizeof a||!rd(p,a)||a.at<P>(game_offsets::node::vptr)!=base+game_offsets::node::dsp_vtable||
+     a.at<B>(game_offsets::node::kind)!=3||a.at<U>(game_offsets::dsp::route_count)>32||
+     (inputPass&&buffer!=a.at<H>(game_offsets::node::buffers))||!rd(p,b)||b.at<P>(game_offsets::node::vptr)!=a.at<P>(game_offsets::node::vptr)||
+     b.at<B>(game_offsets::node::kind)!=3||a.at<U>(game_offsets::dsp::route_count)!=b.at<U>(game_offsets::dsp::route_count)||a.at<H>(game_offsets::node::buffers)!=b.at<H>(game_offsets::node::buffers)||
+     a.at<U>(game_offsets::dsp::field_248)!=b.at<U>(game_offsets::dsp::field_248)||a.at<B>(game_offsets::node::flags)!=b.at<B>(game_offsets::node::flags)||
+     std::memcmp(a.bytes.data()+game_offsets::dsp::routes,b.bytes.data()+game_offsets::dsp::routes,game_offsets::dsp::route_stride*a.at<U>(game_offsets::dsp::route_count))){
     bad(inputPass?48:34,id);return;
   }
   U sub=inputPass?0x500:0x100;
-  row(Extra,id,sub,{0x240,gen,a.at<U>(0x240),a.at<H>(8),a.at<B>(0x38),a.at<U>(0x248)});
-  for(U slot=0;slot<a.at<U>(0x240);++slot){
-   U off=0x40+16*slot;
-   U upstream=a.at<H>(off+10);
+  row(Extra,id,sub,{game_offsets::dsp::route_count,gen,a.at<U>(game_offsets::dsp::route_count),a.at<H>(game_offsets::node::buffers),a.at<B>(game_offsets::node::flags),a.at<U>(game_offsets::dsp::field_248)});
+  for(U slot=0;slot<a.at<U>(game_offsets::dsp::route_count);++slot){
+   U off=game_offsets::dsp::routes+game_offsets::dsp::route_stride*slot;
+   U upstream=a.at<H>(off+game_offsets::dsp::route_source_in_entry);
    if(inputPass&&upstream<requested.size())requested[upstream]=true;
-   row(Extra,id,sub+0x100+slot,{off,gen,a.at<H>(off+10),a.at<U>(off),a.at<U>(off+4),a.at<H>(off+8)});
+   row(Extra,id,sub+0x100+slot,{off,gen,a.at<H>(off+game_offsets::dsp::route_source_in_entry),a.at<U>(off),a.at<U>(off+game_offsets::dsp::route_value_b),a.at<H>(off+game_offsets::dsp::route_value_c)});
   }
  }
  // Observe dispatch conditions, not a claim that the output call occurred.
  void outputBranch(){
   P vt{},fn{},sink{},out{},post{};U last{},tick{},count=NA;Block<2> switches;
   Block<2> conditions;U ba=NA,bb=NA;
-  if(!rd(mixer,vt)||!vt||!rd(vt+0xa8,fn)||!rd(mixer+8,sink)||
-     !rd(mixer+0x3cdfa,switches)||!rd(mixer+0x154c,last)||
-     !rd(mixer+0x18,out)||out!=outputs||!rd(vt+0x80,post)){bad(57);return;}
-  if(vt==base+0x65f48b0&&post==base+0x5267350){
-   if(!rd(mixer+0x3ceba,conditions)||!rd(mixer+0x3d3fc,count)){bad(58);return;}
+  if(!rd(mixer,vt)||!vt||!rd(vt+game_offsets::mixer::render_vslot,fn)||!rd(mixer+game_offsets::mixer::sink,sink)||
+     !rd(mixer+game_offsets::mixer::switches,switches)||!rd(mixer+game_offsets::mixer::last_tick,last)||
+     !rd(mixer+game_offsets::mixer::outputs,out)||out!=outputs||!rd(vt+game_offsets::mixer::post_vslot,post)){bad(57);return;}
+  if(vt==base+game_offsets::mixer::vtable&&post==base+game_offsets::mixer::post_process){
+   if(!rd(mixer+game_offsets::mixer::conditions,conditions)||!rd(mixer+game_offsets::mixer::condition_count,count)){bad(58);return;}
    ba=conditions.at<B>(0);bb=conditions.at<B>(1);
   }
-  if(!rd(mixer+0x1548,tick)){bad(57);return;}
-  row(Extra,0,0x400,{0x3cdfa,mixTick,tick,rva(fn),switches.at<B>(0),switches.at<B>(1),U(sink!=0),last,rva(post),ba,bb,count});
+  if(!rd(mixer+game_offsets::mixer::tick,tick)){bad(57);return;}
+  row(Extra,0,0x400,{game_offsets::mixer::switches,mixTick,tick,rva(fn),switches.at<B>(0),switches.at<B>(1),U(sink!=0),last,rva(post),ba,bb,count});
  }
  void node(U j){
   if(!(active.bytes[j/8]&(1u<<(j%8))))return;
   ++nNodes;P p=pool.base+P(j)*pool.stride;
-  Block<0x200> n;
+  Block<game_offsets::node::snapshot_span> n;
   if(!rd(p,n)){bad(20,j);return;}
-  U kind=kinds.bytes[j],vt=rva(n.at<P>(0));
-  bool standalone=kind==0&&vt==0x65f4e20;
-  U gen=generation(Node,j,0,n.at<P>(0),standalone?P(n.at<U>(0x68))<<8:kind,standalone?n.at<P>(0x70):0);
+  U kind=kinds.bytes[j],vt=rva(n.at<P>(game_offsets::node::vptr));
+  bool standalone=kind==0&&vt==game_offsets::node::source_vtable;
+  U gen=generation(Node,j,0,n.at<P>(game_offsets::node::vptr),standalone?P(n.at<U>(game_offsets::node::bank))<<8:kind,standalone?n.at<P>(game_offsets::node::clip):0);
   auto output=[&](U o)->U{return standalone?n.at<H>(o):NA;};
   row(Node,j,0,{gen,kind,vt,output(8),output(10),output(12),output(14)});
-  if(kind==1&&vt==0x65f4ad0)stageNodes.push_back(j);
+  if(kind==1&&vt==game_offsets::node::grouped_vtable)stageNodes.push_back(j);
   if(!standalone){
    if(kind==3)selectors(p,j,gen,false);
    if(kind==0)bad(21,j);
-   if(kind==1&&vt==0x65f4ad0)row(Extra,j,8,{0x108,n.at<U>(0x108),n.at<U>(0x10c),n.at<U>(0x1ec)});
+   if(kind==1&&vt==game_offsets::node::grouped_vtable)row(Extra,j,8,{game_offsets::node::group_capacity,n.at<U>(game_offsets::node::group_capacity),n.at<U>(game_offsets::node::group_count),n.at<U>(game_offsets::node::mix_tick)});
    return;
   }
-  H b=n.at<H>(0x68),ord=n.at<H>(0x6a);
-  U code=(n.at<U>(0x114)>>17)&15;
+  H b=n.at<H>(game_offsets::node::bank),ord=n.at<H>(game_offsets::node::ordinal);
+  U code=(n.at<U>(game_offsets::node::codec_flags)>>17)&15;
   Block<32> fmt;
-  bool formatted=n.at<P>(0x70)&&rd(n.at<P>(0x70),fmt);
-  if(!formatted&&n.at<P>(0x70))bad(33,j);
+  bool formatted=n.at<P>(game_offsets::node::clip)&&rd(n.at<P>(game_offsets::node::clip),fmt);
+  if(!formatted&&n.at<P>(game_offsets::node::clip))bad(33,j);
   auto link=route(base,p,reader());
   Block<0x120> again;
-  if(!rd(p,again)||again.at<P>(0x60)!=n.at<P>(0x60)||again.at<P>(0x70)!=n.at<P>(0x70)||
-     again.at<U>(0x68)!=n.at<U>(0x68)){bad(22,j);return;}
-  row(Source,j,0,{gen,b,ord,code,n.at<H>(0x78),n.at<H>(0xbc),n.at<U>(0xd8),n.at<U>(0xe0),
-      n.at<U>(0xac),n.at<U>(0x40),n.at<U>(0x44),n.at<U>(0xc0),n.at<U>(0xd0),n.at<B>(0x117),
-      n.at<B>(0x38),n.at<H>(0x34),n.at<B>(0x37),U(link.paused),token(n.at<P>(0x60)),token(n.at<P>(0x70)),
-      n.at<U>(0xec),n.at<U>(0xdc),n.at<U>(0x114),formatted?fmt.at<B>(28):NA,
-      formatted?fmt.at<B>(29):NA,formatted?fmt.at<H>(8):NA,formatted?fmt.at<U>(0):NA});
+  if(!rd(p,again)||again.at<P>(game_offsets::node::decoder)!=n.at<P>(game_offsets::node::decoder)||again.at<P>(game_offsets::node::clip)!=n.at<P>(game_offsets::node::clip)||
+     again.at<U>(game_offsets::node::bank)!=n.at<U>(game_offsets::node::bank)){bad(22,j);return;}
+  row(Source,j,0,{gen,b,ord,code,n.at<H>(game_offsets::node::channels),n.at<H>(game_offsets::node::rate),n.at<U>(game_offsets::node::length),n.at<U>(game_offsets::node::data_bytes),
+      n.at<U>(game_offsets::node::sample),n.at<U>(game_offsets::node::total_samples),n.at<U>(game_offsets::node::total_samples_high),n.at<U>(game_offsets::node::enabled),n.at<U>(game_offsets::node::state),n.at<B>(game_offsets::node::decoder_flags),
+      n.at<B>(game_offsets::node::flags),n.at<H>(game_offsets::node::control),n.at<B>(game_offsets::node::channel),U(link.paused),token(n.at<P>(game_offsets::node::decoder)),token(n.at<P>(game_offsets::node::clip)),
+      n.at<U>(game_offsets::node::field_ec),n.at<U>(game_offsets::node::field_dc),n.at<U>(game_offsets::node::codec_flags),formatted?fmt.at<B>(game_offsets::clip::format_codec):NA,
+      formatted?fmt.at<B>(game_offsets::clip::format_channels):NA,formatted?fmt.at<H>(game_offsets::clip::format_rate):NA,formatted?fmt.at<U>(game_offsets::clip::format_samples):NA});
   if(b<32768&&ord<32768)entry(j,0,b,ord,gen);
-  decoder(j,0,n.at<P>(0x60),code);
+  decoder(j,0,n.at<P>(game_offsets::node::decoder),code);
  }
  struct LayerRef {U node,g,v;P group,voice,ref;U tick;};
  std::vector<LayerRef> layers;
@@ -224,42 +225,42 @@ struct Probe {
    U j=groupNodes[groupNode];
    if(expired()){bad(23,j);return false;}
    if(j>=pool.count){bad(23,j);continue;}
-   Block<0x200> n;
-   if(!rd(pool.base+P(j)*pool.stride,n)||n.at<P>(0)!=base+0x65f4ad0){bad(24,j);continue;}
-   U count=n.at<U>(0x10c);
-   if(count>64||count>n.at<U>(0x108)){bad(25,j);continue;}
+   Block<game_offsets::node::snapshot_span> n;
+   if(!rd(pool.base+P(j)*pool.stride,n)||n.at<P>(game_offsets::node::vptr)!=base+game_offsets::node::grouped_vtable){bad(24,j);continue;}
+   U count=n.at<U>(game_offsets::node::group_count);
+   if(count>64||count>n.at<U>(game_offsets::node::group_capacity)){bad(25,j);continue;}
    for(;groupIndex<count;++groupIndex){
     if(expired()){bad(23,j);return false;}
     U k=groupIndex;
-    P p{};Block<0x1b0> g;
-    if(!rd(n.at<P>(0x110)+8*k,p)||!p||!rd(p,g)){bad(26,j);continue;}
-    U voices=g.at<U>(0xc4);
-    row(Group,j,k,{token(p),voices,g.at<B>(0x1a7),n.at<U>(0x1ec),g.at<U>(0xc0)});
+    P p{};Block<game_offsets::voice_group::read_span> g;
+    if(!rd(n.at<P>(game_offsets::node::groups)+8*k,p)||!p||!rd(p,g)){bad(26,j);continue;}
+    U voices=g.at<U>(game_offsets::voice_group::count);
+    row(Group,j,k,{token(p),voices,g.at<B>(game_offsets::voice_group::flags),n.at<U>(game_offsets::node::mix_tick),g.at<U>(game_offsets::voice_group::field_c0)});
     if(voices>32){bad(27,j);continue;}
-    P table[32]{},addr=g.at<P>(0xc8);
+    P table[32]{},addr=g.at<P>(game_offsets::voice_group::table);
     if(voices&&!bytes(addr,table,8*voices)){bad(28,j);continue;}
-    for(U l=0;l<voices;l++)layers.push_back({j,k,l,p,table[l],addr+8*l,n.at<U>(0x1ec)});
+    for(U l=0;l<voices;l++)layers.push_back({j,k,l,p,table[l],addr+8*l,n.at<U>(game_offsets::node::mix_tick)});
    }
   }
   building=false;return true;
  }
  void layer(U idx){
-  auto a=layers[idx];P p=a.voice,check{};Block<0x118> v;
+  auto a=layers[idx];P p=a.voice,check{};Block<game_offsets::voice::read_span> v;
   if(!p||!rd(p,v)||!rd(a.ref,check)||check!=p){bad(29,idx);return;}
-  P clip=v.at<P>(0xd0);
+  P clip=v.at<P>(game_offsets::voice::clip);
   U id=token(p,a.group),gen=generation(Layer,id,0,p,a.group,clip);
-  U count=v.at<B>(0xc2),current=v.at<B>(0xc3),init=v.at<B>(0xc8);
+  U count=v.at<B>(game_offsets::voice::slot_count),current=v.at<B>(game_offsets::voice::current_slot),init=v.at<B>(game_offsets::voice::initialized);
   U bank=NA,ord=NA,z=0,rate=0,len=0,code=NA,ch=NA;
   Block<0x60> c;Block<32> fmt;
   if(init&&clip&&rd(clip,c)){
-   bank=c.at<H>(0x50);ord=c.at<H>(0x52);z=c.at<U>(0x5c);
-   if(c.at<P>(0x30)&&rd(c.at<P>(0x30),fmt)){
-    rate=fmt.at<H>(8);len=fmt.at<U>(0);code=fmt.at<B>(28);ch=fmt.at<B>(29);
+   bank=c.at<H>(game_offsets::clip::bank);ord=c.at<H>(game_offsets::clip::ordinal);z=c.at<U>(game_offsets::clip::data_bytes);
+   if(c.at<P>(game_offsets::clip::format)&&rd(c.at<P>(game_offsets::clip::format),fmt)){
+    rate=fmt.at<H>(game_offsets::clip::format_rate);len=fmt.at<U>(game_offsets::clip::format_samples);code=fmt.at<B>(game_offsets::clip::format_codec);ch=fmt.at<B>(game_offsets::clip::format_channels);
    }
   }
   row(Layer,id,0,{gen,a.node,a.g,a.v,token(clip),bank,ord,code,ch,rate,len,z,count,current,
-    v.at<B>(0xc4),init,v.at<B>(0xc9),v.at<B>(0xc6),v.at<B>(0xc7),v.at<B>(0x113),v.at<U>(0xa8),
-    v.at<U>(0xac),v.at<U>(0xb0),v.at<U>(0xf4),a.tick,token(a.group)});
+    v.at<B>(game_offsets::voice::field_c4),init,v.at<B>(game_offsets::voice::initial),v.at<B>(game_offsets::voice::paused),v.at<B>(game_offsets::voice::enabled),v.at<B>(game_offsets::voice::decoder_ready),v.at<U>(game_offsets::voice::gain),
+    v.at<U>(game_offsets::voice::field_ac),v.at<U>(game_offsets::voice::field_b0),v.at<U>(game_offsets::voice::field_f4),a.tick,token(a.group)});
   if(!init)return;
   if(!clip||code==NA)bad(34,id);
   ++nVoices;
@@ -267,50 +268,50 @@ struct Probe {
   if(count>3){bad(30,id);return;}
   U before=page->count;
   for(U s=0;s<count;s++){
-   U o=s*0x30;P d=v.at<P>(o);
-   row(Slot,id,s,{gen,generation(Slot,id,s,d,clip,v.at<U>(o+0x18)),token(d),
-     v.at<U>(o+0x18),v.at<U>(o+0x1c),v.at<U>(o+0x20),v.at<H>(o+0x24),v.at<H>(o+0x26),v.at<B>(o+0x28),U(current==s)});
+   U o=s*game_offsets::voice::slot_stride;P d=v.at<P>(o);
+   row(Slot,id,s,{gen,generation(Slot,id,s,d,clip,v.at<U>(o+game_offsets::voice::slot_origin)),token(d),
+     v.at<U>(o+game_offsets::voice::slot_origin),v.at<U>(o+game_offsets::voice::slot_sample),v.at<U>(o+game_offsets::voice::slot_field_20),v.at<H>(o+game_offsets::voice::slot_field_24),v.at<H>(o+game_offsets::voice::slot_rate),v.at<B>(o+game_offsets::voice::slot_field_28),U(current==s)});
    if(d)decoder(id,s+1,d,code);
   }
-  Block<0x118> end;
-  if(!rd(p,end)||end.at<P>(0xd0)!=clip||end.at<H>(0xc2)!=v.at<H>(0xc2)||
-     (current<count&&end.at<P>(current*0x30)!=v.at<P>(current*0x30))){
+  Block<game_offsets::voice::read_span> end;
+  if(!rd(p,end)||end.at<P>(game_offsets::voice::clip)!=clip||end.at<H>(game_offsets::voice::slot_count)!=v.at<H>(game_offsets::voice::slot_count)||
+     (current<count&&end.at<P>(current*game_offsets::voice::slot_stride)!=v.at<P>(current*game_offsets::voice::slot_stride))){
     page->count=before;bad(31,id);
   }
  }
 
  void input(U i){
-  P addr=inputs+P(i)*0x600;
-  Block<0x600> v;
+  P addr=inputs+P(i)*game_offsets::input::stride;
+  Block<game_offsets::input::stride> v;
   if(!rd(addr,v)){bad(40,i);return;}
-  P table=v.at<P>(0x240);
-  U n=v.at<U>(0x234),node=v.at<H>(0x5f8),buffer=v.at<U>(0x5f4),ch=v.at<H>(0x5fa);
+  P table=v.at<P>(game_offsets::input::routes);
+  U n=v.at<U>(game_offsets::input::route_count),node=v.at<H>(game_offsets::input::node_index),buffer=v.at<U>(game_offsets::input::buffer),ch=v.at<H>(game_offsets::input::lane);
   U gen=generation(Input,i,0,node,buffer,ch);
   auto read=reader();
-  auto l=measure(addr,gen,ms,v.at<P>(0x5e0),v.at<U>(0x5e8),meters[i],read,true);
+  auto l=measure(addr,gen,ms,v.at<P>(game_offsets::input::ring),v.at<U>(game_offsets::input::cursor),meters[i],read,true);
   U before=page->count;
-  row(Input,i,0,{gen,node,buffer,ch,v.at<U>(0x5b0),v.at<B>(0x5fc),n,v.at<U>(0x5e8),bits(l.peak),bits(l.rms),mixTick,
-    masks.at<U>(0),masks.at<U>(4),masks.at<U>(8)});
-  if(l.rms>=0)row(Extra,i,0x800,{0x5e8,gen,mixTick,v.at<U>(0x5e8),bits(l.first),bits(l.second)});
+  row(Input,i,0,{gen,node,buffer,ch,v.at<U>(game_offsets::input::state),v.at<B>(game_offsets::input::flags),n,v.at<U>(game_offsets::input::cursor),bits(l.peak),bits(l.rms),mixTick,
+    masks.at<U>(game_offsets::input::filter_mask_first),masks.at<U>(game_offsets::input::filter_mask_second),masks.at<U>(game_offsets::input::filter_mask_third)});
+  if(l.rms>=0)row(Extra,i,0x800,{game_offsets::input::cursor,gen,mixTick,v.at<U>(game_offsets::input::cursor),bits(l.first),bits(l.second)});
   for(U j=0;j<7;j++){
-   U o=j*24;
-   if(!v.at<B>(o+21))continue;
-   auto& r=row(Filter,i,j,{gen,v.at<B>(o+20),v.at<B>(o+21),v.at<B>(o+0xa8+20)});
-   for(U k=0;k<5;k++)r.x[r.n++]=v.at<U>(o+0xa8+4*k);
+   U o=j*game_offsets::input::filter_stride;
+   if(!v.at<B>(o+game_offsets::input::filter_enabled))continue;
+   auto& r=row(Filter,i,j,{gen,v.at<B>(o+game_offsets::input::filter_type),v.at<B>(o+game_offsets::input::filter_enabled),v.at<B>(o+game_offsets::input::filter_alternate+game_offsets::input::filter_type)});
+   for(U k=0;k<5;k++)r.x[r.n++]=v.at<U>(o+game_offsets::input::filter_alternate+4*k);
   }
-  if(n>256||n>v.at<U>(0x230)||(n&&!table)){bad(41,i);return;}
+  if(n>256||n>v.at<U>(game_offsets::input::route_capacity)||(n&&!table)){bad(41,i);return;}
   for(U j=0;j<n;++j){
    if(expired()){bad(42,i);break;}
-   Block<144> s;
-   if(!rd(table+144*j,s)){bad(43,i);continue;}
-   U id=s.at<H>(128)&32767,w{};
-   if(id>=4096||!rd(base+0x9ac81c0+id*32+24,w)||(w&65535)!=i){bad(44,i);continue;}
+   Block<game_offsets::input::send_stride> s;
+   if(!rd(table+game_offsets::input::send_stride*j,s)){bad(43,i);continue;}
+   U id=s.at<H>(game_offsets::input::send_edge)&32767,w{};
+   if(id>=4096||!rd(base+game_offsets::mixer::edges+id*game_offsets::edge::stride+game_offsets::edge::source,w)||(w&65535)!=i){bad(44,i);continue;}
    U dst=w>>16&255,channels=1+(w>>24&63);
    if(channels>16||dst>=busCount){bad(45,i);continue;}
    requested[dst]=true;
    U ramp=0,inv=w>>30&1;
    for(U c=0;c<channels;c++){
-    float a=s.at<float>(4*c),b=s.at<float>(64+4*c);
+    float a=s.at<float>(4*c),b=s.at<float>(game_offsets::input::send_previous+4*c);
     if(!std::isfinite(a)||!std::isfinite(b)){bad(46,i);inv=2;}
     if(a<0||b<0)inv|=1;
     if(std::abs(a-b)>1e-5f)ramp=1;
@@ -321,91 +322,91 @@ struct Probe {
   if(buffer<65535&&node<pool.count&&node<kinds.bytes.size()&&kinds.bytes[node]==3)
    selectors(pool.base+P(node)*pool.stride,i,gen,true,buffer);
   P again{};Block<16> tail;
-  if(!rd(addr+0x240,again)||again!=table||!rd(addr+0x5f0,tail)||std::memcmp(tail.bytes.data(),v.bytes.data()+0x5f0,16)){
+  if(!rd(addr+game_offsets::input::routes,again)||again!=table||!rd(addr+game_offsets::input::binding,tail)||std::memcmp(tail.bytes.data(),v.bytes.data()+game_offsets::input::binding,16)){
    page->count=before;bad(47,i);
   }
  }
  void bus(U i){
-  P addr=outputs+P(i)*0x820;
-  Block<0x820> b;
+  P addr=outputs+P(i)*game_offsets::bus::stride;
+  Block<game_offsets::bus::stride> b;
   if(!rd(addr,b)){bad(50,i);return;}
-  U n=b.at<U>(0x7cc),ch=b.at<U>(0x7d0),id=b.at<U>(0x7d4);
-  auto& r=row(Bus,i,0,{id,b.at<U>(0x810),ch,n,b.at<U>(0x7dc),b.at<U>(0x7f8),
-   U(b.at<int>(0x7e4)<0),b.at<B>(0x806),b.at<B>(0x80c),mixTick});
+  U n=b.at<U>(game_offsets::bus::output_count),ch=b.at<U>(game_offsets::bus::channels),id=b.at<U>(game_offsets::bus::index);
+  auto& r=row(Bus,i,0,{id,b.at<U>(game_offsets::bus::name_hash),ch,n,b.at<U>(game_offsets::bus::contributors),b.at<U>(game_offsets::bus::mode),
+   U(b.at<int>(game_offsets::bus::status)<0),b.at<B>(game_offsets::bus::flag_806),b.at<B>(game_offsets::bus::flag_80c),mixTick});
   if(id!=i||ch>16||n>16){bad(51,i);return;}
-  for(U o:{0x90u,0x2d0u})for(U c=0;c<ch;c++)r.x[r.n++]=b.at<U>(o+4*c);
+  for(U o:{game_offsets::bus::rms_unsigned,game_offsets::bus::peak_unsigned})for(U c=0;c<ch;c++)r.x[r.n++]=b.at<U>(o+4*c);
   U present=0,valid=0;
   for(U c=0;c<ch;++c){
-   if(b.at<P>(0x670+8*c))present|=1u<<c;
-   if(b.at<H>(0x628+2*c)!=0xffff)valid|=1u<<c;
+   if(b.at<P>(game_offsets::bus::channel_pointers+8*c))present|=1u<<c;
+   if(b.at<H>(game_offsets::bus::channel_indices+2*c)!=0xffff)valid|=1u<<c;
   }
-  row(Extra,i,0x300,{0x802,b.at<B>(0x802),b.at<B>(0x80a),b.at<U>(0x7e4),mixTick,b.at<B>(0x808),b.at<B>(0x809),present,valid});
+  row(Extra,i,0x300,{game_offsets::bus::source_selector,b.at<B>(game_offsets::bus::source_selector),b.at<B>(game_offsets::bus::flag_80a),b.at<U>(game_offsets::bus::status),mixTick,b.at<B>(game_offsets::bus::flag_808),b.at<B>(game_offsets::bus::flag_809),present,valid});
   // The 36 processor slots belong to the shared bus. Record presence
   // only. A populated slot is not proof of an enabled effect.
   P processors=0;
-  for(U j=0;j<36;++j)if(b.at<P>(0x508+8*j))processors|=P(1)<<j;
-  row(Extra,i,0x801,{0x508,mixTick,U(processors),U(processors>>32),U(b.at<P>(0x7b0)!=0),
-      b.at<B>(0x807),b.at<B>(0x804),b.at<B>(0x805),b.at<U>(0x7fc)});
+  for(U j=0;j<36;++j)if(b.at<P>(game_offsets::bus::processors+8*j))processors|=P(1)<<j;
+  row(Extra,i,0x801,{game_offsets::bus::processors,mixTick,U(processors),U(processors>>32),U(b.at<P>(game_offsets::bus::field_7b0)!=0),
+      b.at<B>(game_offsets::bus::flag_807),b.at<B>(game_offsets::bus::flag_804),b.at<B>(game_offsets::bus::flag_805),b.at<U>(game_offsets::bus::field_7fc)});
   for(U j=0;j<n;j++){
-   U edge=b.at<H>(0x4e8+2*j);Block<32> a,check;
-   P link=base+0x9ac81c0+32*edge;
-   if(edge>=4096||!rd(link,a)||a.at<H>(24)!=i){bad(52,i);continue;}
-   U dst=a.at<B>(26),flags=a.at<B>(27),idx=a.at<H>(20);
+   U edge=b.at<H>(game_offsets::bus::output_edges+2*j);Block<32> a,check;
+   P link=base+game_offsets::mixer::edges+game_offsets::edge::stride*edge;
+   if(edge>=4096||!rd(link,a)||a.at<H>(game_offsets::edge::source)!=i){bad(52,i);continue;}
+   U dst=a.at<B>(game_offsets::edge::destination),flags=a.at<B>(game_offsets::edge::flags),idx=a.at<H>(game_offsets::edge::gain_index);
    Block<64> gains,again;
-   P p=base+0x9ab81c0+64*idx;
+   P p=base+game_offsets::mixer::edge_gains+game_offsets::edge::gain_stride*idx;
    bool simple=!(flags&0x38)&&idx<1024&&rd(p,gains)&&rd(p,again)&&gains==again;
    H edgeNow{};
-   if(!rd(link,check)||a!=check||!rd(addr+0x4e8+2*j,edgeNow)||edgeNow!=edge){bad(53,i);continue;}
-   row(Extra,i,0x900+j,{0x4e8+2*j,mixTick,edge,dst,a.at<U>(0),a.at<U>(4),a.at<U>(8),a.at<U>(12)});
-   auto& e=row(Edge,i,j,{edge,dst,flags,idx,a.at<H>(22),U(simple),U(dst<busCount)});
+   if(!rd(link,check)||a!=check||!rd(addr+game_offsets::bus::output_edges+2*j,edgeNow)||edgeNow!=edge){bad(53,i);continue;}
+   row(Extra,i,0x900+j,{game_offsets::bus::output_edges+2*j,mixTick,edge,dst,a.at<U>(game_offsets::edge::field_0),a.at<U>(game_offsets::edge::field_4),a.at<U>(game_offsets::edge::field_8),a.at<U>(game_offsets::edge::field_c)});
+   auto& e=row(Edge,i,j,{edge,dst,flags,idx,a.at<H>(game_offsets::edge::field_22),U(simple),U(dst<busCount)});
    if(simple)for(U k=0;k<16;k++)e.x[e.n++]=gains.at<U>(4*k);
   }
  }
  P tableCat{},resolved{},stations{};U countCat{};
  void category(U i){
-  Block<16> ref;Block<0x140> a;Block<0x70> b;
-  if(!rd(tableCat+i*16,ref)||!ref.at<P>(0)||!rd(ref.at<P>(0),a)){bad(60,i);return;}
-  U own=a.at<H>(0x10a);P again{};
-  bool valid=resolved&&own<countCat&&rd(resolved+0x70*own,b);
-  if(!rd(tableCat+i*16,again)||again!=ref.at<P>(0)){bad(61,i);return;}
-  auto& r=row(Category,i,0,{ref.at<U>(8),own,a.at<H>(0x108),a.at<U>(0),a.at<U>(0x70),a.at<B>(0x13c),
-    valid?b.at<U>(0):NA,a.at<U>(0xb8),a.at<U>(0xbc),valid?b.at<U>(0x48):NA,valid?b.at<U>(0x4c):NA});
+  Block<game_offsets::mixer::category_ref_stride> ref;Block<0x140> a;Block<game_offsets::mixer::resolved_category_stride> b;
+  if(!rd(tableCat+i*game_offsets::mixer::category_ref_stride,ref)||!ref.at<P>(game_offsets::mixer::category_ref_pointer)||!rd(ref.at<P>(game_offsets::mixer::category_ref_pointer),a)){bad(60,i);return;}
+  U own=a.at<H>(game_offsets::mixer::category_index);P again{};
+  bool valid=resolved&&own<countCat&&rd(resolved+game_offsets::mixer::resolved_category_stride*own,b);
+  if(!rd(tableCat+i*game_offsets::mixer::category_ref_stride,again)||again!=ref.at<P>(game_offsets::mixer::category_ref_pointer)){bad(61,i);return;}
+  auto& r=row(Category,i,0,{ref.at<U>(game_offsets::mixer::category_ref_flags),own,a.at<H>(game_offsets::mixer::category_parent),a.at<U>(game_offsets::mixer::category_first_field),a.at<U>(game_offsets::mixer::category_gain),a.at<B>(game_offsets::mixer::category_flags),
+    valid?b.at<U>(game_offsets::mixer::resolved_category_first_field):NA,a.at<U>(game_offsets::mixer::category_field_b8),a.at<U>(game_offsets::mixer::category_field_bc),valid?b.at<U>(game_offsets::mixer::resolved_category_field_48):NA,valid?b.at<U>(game_offsets::mixer::resolved_category_field_4c):NA});
   // Offsets in the numeric category parameter bank, never follow untyped words.
-  if(level<3||cur[Cats].round%4==1)for(U o=4;o<=0x20;o+=4)r.x[r.n++]=a.at<U>(o);
+  if(level<3||cur[Cats].round%4==1)for(U o=game_offsets::mixer::category_first_parameter;o<=game_offsets::mixer::category_last_parameter;o+=4)r.x[r.n++]=a.at<U>(o);
  }
  void control(U i){
   Block<4> state;
-  if(!rd(mixer+0x1660+0x3030+0x468*i+0x460,state)){bad(55,i);return;}
-  row(Control,i,0,{state.at<B>(0),state.at<B>(1),state.at<B>(2),state.at<B>(3)});
+  if(!rd(mixer+game_offsets::mixer::control_region+game_offsets::mixer::controls+game_offsets::mixer::control_stride*i+game_offsets::mixer::control_state,state)){bad(55,i);return;}
+  row(Control,i,0,{state.at<B>(game_offsets::mixer::control_active),state.at<B>(game_offsets::mixer::control_field_1),state.at<B>(game_offsets::mixer::control_paused),state.at<B>(game_offsets::mixer::control_field_3)});
  }
  void station(U i){
   P st{},again{};Block<0x660> r;
-  if(!rd(stations+0x40+i*8,st)||!st||!rd(st,r)||!rd(stations+0x40+i*8,again)||again!=st){bad(63,i);return;}
-  U name{};P asset=r.at<P>(0x360);
-  if(!asset||!rd(asset+8,name))name=NA;
-  row(Station,i,0,{token(st),name,r.at<H>(8),r.at<U>(0x634),r.at<U>(0x638),r.at<U>(0x63c),r.at<B>(0x64e),r.at<B>(0x658)});
+  if(!rd(stations+game_offsets::radio::station_table+i*8,st)||!st||!rd(st,r)||!rd(stations+game_offsets::radio::station_table+i*8,again)||again!=st){bad(63,i);return;}
+  U name{};P asset=r.at<P>(game_offsets::radio::station_asset);
+  if(!asset||!rd(asset+game_offsets::radio::asset_id,name))name=NA;
+  row(Station,i,0,{token(st),name,r.at<H>(game_offsets::radio::station_control),r.at<U>(game_offsets::radio::station_634),r.at<U>(game_offsets::radio::station_gain),r.at<U>(game_offsets::radio::station_63c),r.at<B>(game_offsets::radio::station_64e),r.at<B>(game_offsets::radio::station_658)});
  }
  struct Line {U handle,which,category;Lines text;};
  std::unordered_set<U> currentLines;
  void subtitles(){
-  P m{},again{};Block<0x118> h,end;
-  if(!rd(base+0xab7eca0,m)||!m||!rd(m,h)||h.at<U>(4)>5||h.at<U>(0x114)>20){bad(64);return;}
+  P m{},again{};Block<game_offsets::subtitle::header_span> h,end;
+  if(!rd(base+game_offsets::subtitle::manager,m)||!m||!rd(m,h)||h.at<U>(game_offsets::subtitle::display_count)>5||h.at<U>(game_offsets::subtitle::pending_count)>20){bad(64);return;}
   auto read=reader();std::vector<Line> lines;
-  for(U i=0;i<h.at<U>(4);i++){
-   U off=8+16*i,n=h.at<U>(off+4);
+  for(U i=0;i<h.at<U>(game_offsets::subtitle::display_count);i++){
+   U off=game_offsets::subtitle::display_arrays+game_offsets::subtitle::display_stride*i,n=h.at<U>(off+game_offsets::subtitle::display_length);
    if(n>256||n>h.at<U>(off)){bad(65,i);return;}
    for(U j=0;j<n;j++){
     U id{};
-    if(expired()||!rd(h.at<P>(off+8)+4*j,id)){bad(66,i);return;}
+    if(expired()||!rd(h.at<P>(off+game_offsets::subtitle::display_ids)+4*j,id)){bad(66,i);return;}
     Line l{id,1,i,{}};activeLine(h,id,read,l.text);lines.push_back(std::move(l));
    }
   }
-  for(U j=0;j<h.at<U>(0x114);j++){
-   U id{};if(!rd(m+0x120+j*0x70,id)){bad(67,j);return;}
-   Line l{id,0,j,{}};lineAt(m+0x130+j*0x70,read,l.text);lines.push_back(std::move(l));
+  for(U j=0;j<h.at<U>(game_offsets::subtitle::pending_count);j++){
+   U id{};if(!rd(m+game_offsets::subtitle::pending_rows+j*game_offsets::subtitle::row_stride,id)){bad(67,j);return;}
+   Line l{id,0,j,{}};lineAt(m+(game_offsets::subtitle::pending_text)+j*game_offsets::subtitle::row_stride,read,l.text);lines.push_back(std::move(l));
   }
-  if(!rd(base+0xab7eca0,again)||m!=again||!rd(m,end)||end.at<U>(0x114)!=h.at<U>(0x114)||
-      std::memcmp(h.bytes.data()+4,end.bytes.data()+4,84)){bad(68);return;}
+  if(!rd(base+game_offsets::subtitle::manager,again)||m!=again||!rd(m,end)||end.at<U>(game_offsets::subtitle::pending_count)!=h.at<U>(game_offsets::subtitle::pending_count)||
+      std::memcmp(h.bytes.data()+game_offsets::subtitle::display_count,end.bytes.data()+game_offsets::subtitle::display_count,game_offsets::subtitle::display_check_span)){bad(68);return;}
   std::unordered_set<U> visible;
   for(auto& l:lines){
    if(l.which)visible.insert(l.handle);
@@ -433,8 +434,8 @@ struct Probe {
   switch(mod){
   case Nodes:{
    Pool p{};
-   if(!rd(base+0x9af29f8,p)||!p.base||!p.count||p.count>2048||p.stride<512||p.stride>65536||
-    !rd(base+0x9aeb630,active)||!rd(base+0x9aeb630+0xaa8,kinds)){bad(1);break;}
+   if(!rd(base+game_offsets::audio::node_pool,p)||!p.base||!p.count||p.count>2048||p.stride<512||p.stride>65536||
+    !rd(base+game_offsets::audio::active_nodes,active)||!rd(base+game_offsets::audio::active_nodes+game_offsets::audio::node_kinds_delta,kinds)){bad(1);break;}
    if(p!=pool){pool=p;page->mark(PoolReset,p.count,p.stride);cur[Nodes].next=0;cur[Layers].next=0;building=false;layers.clear();layerNodes.clear();}
    if(!cur[Nodes].next){stageNodes.clear();nNodes=nDecs=0;}
    row(PoolState,0,0,{token(p.base),p.count,p.stride});
@@ -451,11 +452,11 @@ struct Probe {
    if(!cur[Layers].next){voices=nVoices;layerDecs=nLayerDecs;decs=sourceDecs+layerDecs;}
    break;
   case Inputs:case Buses:
-   if(!rd(base+0xa924088,mixer)||!mixer||!rd(mixer+0x14,busCount)||!busCount||busCount>4096||
-    !rd(mixer+0x18,outputs)||!outputs||!rd(mixer+0x28,inputs)||!inputs||
-    !rd(mixer+0x1540,inCount)||!rd(mixer+0x1548,mixTick)){bad(54);break;}
+   if(!rd(base+game_offsets::mixer::global,mixer)||!mixer||!rd(mixer+game_offsets::mixer::bus_count,busCount)||!busCount||busCount>4096||
+    !rd(mixer+game_offsets::mixer::outputs,outputs)||!outputs||!rd(mixer+game_offsets::mixer::inputs,inputs)||!inputs||
+    !rd(mixer+game_offsets::mixer::input_count,inCount)||!rd(mixer+game_offsets::mixer::tick,mixTick)){bad(54);break;}
    if(mod==Inputs){
-    if(!rd(base+0x9aea944,masks)){masks={};bad(56);}
+    if(!rd(base+game_offsets::mixer::filter_masks,masks)){masks={};bad(56);}
     requested.fill(false);requested[0]=true;
     row(MixerState,0,0,{inCount,busCount,mixTick});
     sweep(U(inCount)+205,level>=5?50:25,[&](U i){if(i<inCount)input(i);else control(i-inCount);});
@@ -464,16 +465,16 @@ struct Probe {
    }else sweep(busCount,level>=4?150:50,[&](U i){bus(i);});
    break;
   case Cats:
-   if(!rd(base+0xaa282ec,countCat)||!countCat||countCat>8192||
-      !rd(base+0xaa282f8,tableCat)||!tableCat||!rd(base+0x9f148e8,resolved)){bad(62);break;}
+   if(!rd(base+game_offsets::mixer::category_count,countCat)||!countCat||countCat>8192||
+      !rd(base+game_offsets::mixer::category_table,tableCat)||!tableCat||!rd(base+game_offsets::mixer::resolved_categories,resolved)){bad(62);break;}
    categories=countCat;
    sweep(countCat,level>=4?100:50,[&](U i){category(i);});
    break;
   case Radio:{
    U n{};P vt{},st{},veh{};B driving{},on{};
-   if(!rd(base+0xab5cdf8,stations)||!stations||!rd(stations,vt)||vt!=base+0x61da110||
-      !rd(stations+0x840,n)||n>256){bad(69);break;}
-   if(!rd(stations+0xf60,st)||!rd(stations+0xf90,veh)||!rd(stations+0xfff,driving)||!rd(stations+0x1000,on))bad(76);
+   if(!rd(base+game_offsets::radio::manager,stations)||!stations||!rd(stations,vt)||vt!=base+game_offsets::radio::manager_vtable||
+      !rd(stations+game_offsets::radio::station_count,n)||n>256){bad(69);break;}
+   if(!rd(stations+game_offsets::radio::manager_f60,st)||!rd(stations+game_offsets::radio::manager_f90,veh)||!rd(stations+game_offsets::radio::manager_fff,driving)||!rd(stations+game_offsets::radio::manager_1000,on))bad(76);
    row(RadioState,0,0,{n,token(st),token(veh),driving,on});
    sweep(n,level>=4?200:50,[&](U i){station(i);});
    break;}
@@ -481,7 +482,7 @@ struct Probe {
   case Banks:
    if(!banks){bad(11);break;}
    if(!cur[Banks].next){
-    if(!rd(base+0x9ab806c,bankCount)||bankCount>32768||!bankCount){bankCount=0;bad(17);}
+    if(!rd(base+game_offsets::audio::bank_count,bankCount)||bankCount>32768||!bankCount){bankCount=0;bad(17);}
    }
    sweep(bankCount?bankCount:U(bankOrder.size()),level?1500:500,[&](U i){bank(i);});break;
   }

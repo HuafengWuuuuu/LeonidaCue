@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "live_pool.hpp"
 #include "spatial.hpp"
 #include "cue.hpp"
@@ -114,18 +115,18 @@ struct EntitySample {
 
 inline EntitySample entityPosition(P base,U poolId,auto read,const Target* target=nullptr){
     spatial::Snapshot<decltype(read)> snap{base,read,{}};
-    if(!read(base+0xabb6918,snap.pool)||!snap.pool)return {};
-    const auto header=voice::pageFields<0x34>(snap.pool,read);
-    if(!header.template get<0>(snap.entities)||!snap.entities||
-       !header.template get<8>(snap.stride)||snap.stride<0xa0||snap.stride>0x100000||
-       !header.template get<0x28>(snap.flags)||!snap.flags||!header.template get<0x30>(snap.mask))return {};
+    if(!read(base+game_offsets::ped::pool,snap.pool)||!snap.pool)return {};
+    const auto header=voice::pageFields<game_offsets::ped::pool_header_span>(snap.pool,read);
+    if(!header.template get<game_offsets::ped::pool_entities>(snap.entities)||!snap.entities||
+       !header.template get<game_offsets::ped::pool_stride>(snap.stride)||snap.stride<0xa0||snap.stride>0x100000||
+       !header.template get<game_offsets::ped::pool_flags>(snap.flags)||!snap.flags||!header.template get<game_offsets::ped::pool_mask>(snap.mask))return {};
     snap.ready=true;
     const auto address=snap.entityAddress(poolId);
     if(!address)return {};
     const P ped=*address;
     if(!ped)return {{},0,Binding::EntityGone};
     spatial::Packed pos{};
-    const bool readPosition=read(ped+0x70,pos);
+    const bool readPosition=read(ped+game_offsets::ped::position,pos);
     Binding binding=Binding::Current;
     if(target){
         spatial::Member speaker{};
@@ -136,20 +137,20 @@ inline EntitySample entityPosition(P base,U poolId,auto read,const Target* targe
             P clip{};
             U bankOrd{};
             if((participant&&(speaker.id!=poolId||speaker.link.node!=target->node))||
-               (read(id.node+0x70,clip)&&clip&&clip!=id.clip)||
-               (read(id.node+0x68,bankOrd)&&bankOrd&&bankOrd!=(U(id.bank)|(U(id.ord)<<16))))
+               (read(id.node+game_offsets::node::clip,clip)&&clip&&clip!=id.clip)||
+               (read(id.node+game_offsets::node::bank,bankOrd)&&bankOrd&&bankOrd!=(U(id.bank)|(U(id.ord)<<16))))
                 binding=Binding::PlaybackChanged;
         }
     }
-    if(!snap.same(base+0xabb6918,snap.pool))return {};
+    if(!snap.same(base+game_offsets::ped::pool,snap.pool))return {};
     // Re-read the pool layout before checking the entity's generation again.
-    const auto end=voice::pageFields<0x34>(snap.pool,snap.rd);
+    const auto end=voice::pageFields<game_offsets::ped::pool_header_span>(snap.pool,snap.rd);
     P entities{},flags{};
     U stride{},mask{};
-    if(!end.template get<0>(entities)||entities!=snap.entities||
-       !end.template get<8>(stride)||stride!=snap.stride||
-       !end.template get<0x28>(flags)||flags!=snap.flags||
-       !end.template get<0x30>(mask)||mask!=snap.mask)return {};
+    if(!end.template get<game_offsets::ped::pool_entities>(entities)||entities!=snap.entities||
+       !end.template get<game_offsets::ped::pool_stride>(stride)||stride!=snap.stride||
+       !end.template get<game_offsets::ped::pool_flags>(flags)||flags!=snap.flags||
+       !end.template get<game_offsets::ped::pool_mask>(mask)||mask!=snap.mask)return {};
     const auto rechecked=snap.entityAddress(poolId);
     if(!rechecked)return {};
     if(*rechecked!=ped)return {{},0,Binding::EntityGone};

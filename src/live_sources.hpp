@@ -1,4 +1,5 @@
 #pragma once
+#include "game_offsets.hpp"
 #include "live.hpp"
 
 namespace lc {
@@ -219,16 +220,16 @@ inline bool Live::recoverPosition(Ticket& ticket,P now){
     return true;
 }
 
-inline void Live::retry(U j,const Block<0x200>& n,std::vector<Ticket*>& options){
+inline void Live::retry(U j,const Block<game_offsets::node::snapshot_span>& n,std::vector<Ticket*>& options){
     auto it=states.find(j);if(it==states.end())return;
     auto& s=it->second;auto& t=s.ticket;
     Radio r=t.line.kind>=2?resolveStation(s.control):Radio{};
     if(!mayHold(s,r,trace.now)||!ui->presenting(t.line.token))return;
     auto& id=s.prev.id;
-    if(n.at<P>(0x60)!=id.decoder||n.at<P>(0x70)!=id.clip||n.at<H>(0x68)!=id.bank||
-       n.at<H>(0x6a)!=id.ord||n.at<H>(0x34)!=s.control||(n.at<B>(0x38)&3)==3||
-       n.at<U>(0xac)<s.prev.sample||n.at<U>(0xac)>=id.length)return;
-    if(t.line.kind<2&&n.at<U>(0xc0)!=1)return;
+    if(n.at<P>(game_offsets::node::decoder)!=id.decoder||n.at<P>(game_offsets::node::clip)!=id.clip||n.at<H>(game_offsets::node::bank)!=id.bank||
+       n.at<H>(game_offsets::node::ordinal)!=id.ord||n.at<H>(game_offsets::node::control)!=s.control||(n.at<B>(game_offsets::node::flags)&3)==3||
+       n.at<U>(game_offsets::node::sample)<s.prev.sample||n.at<U>(game_offsets::node::sample)>=id.length)return;
+    if(t.line.kind<2&&n.at<U>(game_offsets::node::enabled)!=1)return;
     if(!recoverPosition(t,trace.now))return;
     options.push_back(&t);
     trace.event("read_gap",t.line,j,trace.now-s.advanced);
@@ -254,19 +255,19 @@ inline void Live::retainProgram(std::vector<Ticket*>& options){
     }
 }
 
-inline bool Live::noteSilent(U j,const Block<0x200>& n,bool confirmed){
+inline bool Live::noteSilent(U j,const Block<game_offsets::node::snapshot_span>& n,bool confirmed){
     auto it=states.find(j);
     if(it==states.end())return false;
     auto& s=it->second;
     auto& t=s.ticket;
     const auto& id=s.prev.id;
-    U sample=n.at<U>(0xac);
-    P total=n.at<P>(0x40);
+    U sample=n.at<U>(game_offsets::node::sample);
+    P total=n.at<P>(game_offsets::node::total_samples);
     if(!t.line.token||t.done||t.line.kind>=2||t.deadline<=trace.now||
-       (!s.silentRun&&!confirmed)||!s.prev.source||n.at<H>(8)!=0xffff||
-       n.at<P>(0x60)||n.at<P>(0x70)!=id.clip||n.at<H>(0x68)!=id.bank||
-       n.at<H>(0x6a)!=id.ord||n.at<H>(0x34)!=s.control||n.at<H>(0xbc)!=id.rate||
-       n.at<U>(0xd8)!=id.length||n.at<U>(0xc0)!=1||(n.at<B>(0x38)&3)==3||
+       (!s.silentRun&&!confirmed)||!s.prev.source||n.at<H>(game_offsets::node::buffers)!=0xffff||
+       n.at<P>(game_offsets::node::decoder)||n.at<P>(game_offsets::node::clip)!=id.clip||n.at<H>(game_offsets::node::bank)!=id.bank||
+       n.at<H>(game_offsets::node::ordinal)!=id.ord||n.at<H>(game_offsets::node::control)!=s.control||n.at<H>(game_offsets::node::rate)!=id.rate||
+       n.at<U>(game_offsets::node::length)!=id.length||n.at<U>(game_offsets::node::enabled)!=1||(n.at<B>(game_offsets::node::flags)&3)==3||
        trace.now<=s.last||trace.now-s.last>150||sample<=s.prev.sample||sample>=id.length||
        total<s.prev.total||total-s.prev.total!=sample-s.prev.sample||
        sample-s.prev.sample>1024+(trace.now-s.last)*id.rate*2/1000)return false;
@@ -311,7 +312,7 @@ inline bool Live::scan(std::vector<Ticket*>& options){
     U j;
     while(active.next(j)){
         if(types.bytes[j]!=0)continue;
-        P node=pool.base+P(j)*pool.stride;Block<0x200> n;
+        P node=pool.base+P(j)*pool.stride;Block<game_offsets::node::snapshot_span> n;
         if(stats)runs.add(j,node);
         using enum live_pool::ReadProfile::Decoder;
         live_pool::DecoderTimer early(BeforeObserve);
@@ -324,37 +325,37 @@ inline bool Live::scan(std::vector<Ticket*>& options){
             if(it!=states.end()&&it->second.prev.id.node==node)recoverReadMiss(it->second,options);
             continue;
         }
-        const bool known=n.at<P>(0)==base+0x65f4e20;
+        const bool known=n.at<P>(game_offsets::node::vptr)==base+game_offsets::node::source_vtable;
         if(stats){++stats->headers;stats->unknownVtable+=!known;}
         if(!known){detachHead();continue;}
-        if(!n.at<P>(0x60)){
+        if(!n.at<P>(game_offsets::node::decoder)){
             auto it=states.find(j);
-            if(it!=states.end()&&it->second.prev.id.node==node&&n.at<H>(8)==0xffff){
+            if(it!=states.end()&&it->second.prev.id.node==node&&n.at<H>(game_offsets::node::buffers)==0xffff){
                 auto token=it->second.ticket.line.token;
                 Block<0xe0> again;
                 if(token&&it->second.ticket.line.kind<2){
                     live_pool::DecoderTimer timer(SilentRecheck);
-                    if(reader(node,again)&&again.at<P>(0)==n.at<P>(0)&&
-                   again.at<H>(8)==0xffff&&!again.at<P>(0x60)&&
-                   again.at<P>(0x70)==n.at<P>(0x70)&&again.at<U>(0x68)==n.at<U>(0x68)&&
-                   again.at<P>(0x40)==n.at<P>(0x40)&&again.at<U>(0xac)==n.at<U>(0xac))
+                    if(reader(node,again)&&again.at<P>(game_offsets::node::vptr)==n.at<P>(game_offsets::node::vptr)&&
+                   again.at<H>(game_offsets::node::buffers)==0xffff&&!again.at<P>(game_offsets::node::decoder)&&
+                   again.at<P>(game_offsets::node::clip)==n.at<P>(game_offsets::node::clip)&&again.at<U>(game_offsets::node::bank)==n.at<U>(game_offsets::node::bank)&&
+                   again.at<P>(game_offsets::node::total_samples)==n.at<P>(game_offsets::node::total_samples)&&again.at<U>(game_offsets::node::sample)==n.at<U>(game_offsets::node::sample))
                         noteSilent(j,n,ui&&ui->confirmed(token));
                 }
             }
             continue;
         }
-        U ctrl=n.at<H>(0x34);Frame f{};
+        U ctrl=n.at<H>(game_offsets::node::control);Frame f{};
         auto fallback=[&]{
             live_pool::DecoderTimer timer(RetryFallback);
             retry(j,n,options);
         };
-        const bool layered=ctrl<radio.slots.size()&&n.at<H>(0x6a)==1&&[&]{
+        const bool layered=ctrl<radio.slots.size()&&n.at<H>(game_offsets::node::ordinal)==1&&[&]{
             live_pool::DecoderTimer timer(Stem);
             return live_radio::stem(banks,node,trace.now,n,reader,f);
         }();
         if(!layered){
             f={};
-            if(n.at<H>(0x78)!=1||![&]{
+            if(n.at<H>(game_offsets::node::channels)!=1||![&]{
                 live_pool::DecoderTimer timer(Standalone);
                 return standalone(base,banks,node,trace.now,n,reader,f);
             }()){
@@ -382,9 +383,9 @@ inline bool Live::scan(std::vector<Ticket*>& options){
             if(prior!=states.end()&&prior->second.resumePending){
                 live_pool::DecoderTimer timer(Route);
                 Block<0x78> current;
-                if(!reader(node+0x40,current)||current.at<P>(0)!=f.total||
-                   current.at<P>(0x20)!=f.id.decoder||current.at<U>(0x28)!=n.at<U>(0x68)||
-                   current.at<P>(0x30)!=f.id.clip||current.at<U>(0x6c)!=f.sample)continue;
+                if(!reader(node+game_offsets::node::total_samples,current)||current.at<P>(game_offsets::node::current_total)!=f.total||
+                   current.at<P>(game_offsets::node::current_decoder)!=f.id.decoder||current.at<U>(game_offsets::node::current_bank)!=n.at<U>(game_offsets::node::bank)||
+                   current.at<P>(game_offsets::node::current_clip)!=f.id.clip||current.at<U>(game_offsets::node::current_sample)!=f.sample)continue;
             }
         }
         auto before=options.size();
