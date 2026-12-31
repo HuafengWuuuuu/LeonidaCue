@@ -17,7 +17,8 @@ internal sealed partial class Catalog {
         string file=Path.Combine(root,"LeonidaCue.ini");
         if(!File.Exists(file))return null;
         bool section=false;
-        foreach(string line in File.ReadLines(file,Utf8)){
+        using(var reader=new StringReader(TextFile.Read(file)))
+        for(string line;(line=reader.ReadLine())!=null;){
             string s=line.Trim();
             if(s.StartsWith("["))section=s.Equals("[LeonidaCue]",StringComparison.OrdinalIgnoreCase);
             int split=s.IndexOf('=');
@@ -31,7 +32,7 @@ internal sealed partial class Catalog {
         string cfg=Path.Combine(folder,"launcher-config.json");
         if(!File.Exists(cfg))return null;
         try {
-            var settings=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(cfg,Utf8));
+            var settings=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(TextFile.Read(cfg));
             object p,value;
             if(settings==null || !settings.TryGetValue("paths",out p))return null;
             var paths=p as Dictionary<string,object>;
@@ -62,7 +63,7 @@ internal sealed partial class Catalog {
         bool bin=runner.Parent!=null&&runner.Name.Equals("bin",StringComparison.OrdinalIgnoreCase);
         if(larp&&bin){
             string file=Path.Combine(runner.Parent.FullName,"game-dir.txt");
-            if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
+            if(File.Exists(file))yield return TextFile.ReadLine(file);
         }
         // Bundles may keep their game path next to the selected launcher
         // while loading VISE several directories below it. Prefer local data.
@@ -75,7 +76,7 @@ internal sealed partial class Catalog {
                !dir.FullName.StartsWith(limit.FullName.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))break;
             yield return VodkaPath(dir.FullName);
             string file=Path.Combine(dir.FullName,"game-dir.txt");
-            if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
+            if(File.Exists(file))yield return TextFile.ReadLine(file);
             yield return dir.FullName;
             nativePaths.Add(Path.Combine(dir.FullName,"larp-game-dir.txt"));
             if(dir.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase))break;
@@ -90,7 +91,7 @@ internal sealed partial class Catalog {
         if(larp&&bin&&runner.FullName.Equals(limit.FullName,StringComparison.OrdinalIgnoreCase))
             nativePaths.Add(Path.Combine(runner.Parent.FullName,"larp-game-dir.txt"));
         foreach(string file in nativePaths)
-            if(File.Exists(file))using(var reader=new StreamReader(file,Utf8))yield return reader.ReadLine();
+            if(File.Exists(file))yield return TextFile.ReadLine(file);
         yield return Environment.GetEnvironmentVariable("DARNER_GAME_DIR");
     }
 

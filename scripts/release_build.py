@@ -6,5 +6,7 @@ from pathlib import Path
 
 if __name__ == "__main__":
     here = Path(__file__).resolve().parent
-    scripts = here / "scripts" if (here / "scripts/build.py").is_file() else here
-    raise SystemExit(subprocess.call([sys.executable, scripts / "build.py", "--release", *sys.argv[1:]]))
+    build = here / "scripts/build.py"
+    if not build.is_file():
+        build = here / "build.py"
+    raise SystemExit(subprocess.call([sys.executable, build, "--release", *sys.argv[1:]]))

@@ -1,5 +1,10 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Reflection;
 class TestUpdate {
     static void Check(bool ok){if(!ok)throw new Exception("unexpected update result");}
@@ -7,6 +12,48 @@ class TestUpdate {
         try{task();}catch(InvalidDataException){return;}
         throw new Exception("unsafe update accepted");
     }
+    static void CheckCancellation(InstallerUpdate update,string stage,bool sendBody){
+        var listener=new TcpListener(IPAddress.Loopback,0);
+        listener.Start();
+        try{
+            using(var cancel=new CancellationTokenSource())
+            using(var reached=new ManualResetEventSlim()){
+                var request=(HttpWebRequest)WebRequest.Create("http://127.0.0.1:"+((IPEndPoint)listener.LocalEndpoint).Port);
+                request.Proxy=null;
+                request.ReadWriteTimeout=30000;
+                var task=Task.Run(()=>{
+                    try{
+                        InstallerUpdate.WithResponse(request,cancel.Token,response=>{
+                            using(var body=response.GetResponseStream())
+                                update.Save(body,stage,p=>reached.Set(),cancel.Token);
+                            return true;
+                        });
+                        return false;
+                    }catch(OperationCanceledException){return true;}
+                });
+                using(var socket=listener.AcceptTcpClient())
+                using(var stream=socket.GetStream()){
+                    socket.ReceiveTimeout=5000;
+                    int size=0,newlines=0;
+                    while(newlines<2&&size++<8192){
+                        int b=stream.ReadByte();
+                        if(b<0)throw new IOException("missing HTTP request");
+                        if(b=='\n')newlines++;
+                        else if(b!='\r')newlines=0;
+                    }
+                    if(sendBody){
+                        byte[] header=Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nn");
+                        stream.Write(header,0,header.Length);
+                        Check(reached.Wait(5000));
+                    }
+                    cancel.Cancel();
+                    if(!task.Wait(3000)||!task.Result||File.Exists(stage))
+                        throw new Exception(sendBody?"stalled response body was not canceled":"response wait was not canceled");
+                }
+            }
+        }finally{listener.Stop();}
+    }
+
     [STAThread]
     static int Main(string[] args){
         try{Exercise(args);return 0;}
@@ -48,6 +95,8 @@ class TestUpdate {
         Check(InstallerUpdate.Allowed(new Uri("https://release-assets.githubusercontent.com/x")));
         var bytes=File.ReadAllBytes(path);
         var stage=path+".stage";
+        CheckCancellation(release,stage,false);
+        CheckCancellation(release,stage,true);
         File.WriteAllText(stage,"existing");
         try{release.Save(new MemoryStream(bytes),stage,null);throw new Exception("replaced unrelated staging file");}
         catch(IOException){}

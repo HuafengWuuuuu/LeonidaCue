@@ -8,6 +8,7 @@ from pathlib import Path
 
 from common import BUILD_DIR, PROJECT_ROOT, configured_path, find_executable, load_config, run_checked, verify_release_catalog
 from installer import build_installer
+from install_manifest import MANUAL
 
 
 def main() -> None:
@@ -19,17 +20,26 @@ def main() -> None:
     parser.add_argument("--vise", type=Path)
     args = parser.parse_args()
     output = PROJECT_ROOT / "build" if args.release else BUILD_DIR
-    vise = args.vise.resolve() if args.vise else configured_path(load_config(), "vise")
+    config = load_config() if args.release or args.vise is None else {}
+    vise = args.vise.resolve() if args.vise else configured_path(config, "vise")
     if not vise or not (vise / "vise.h").is_file():
         raise RuntimeError("Specify --vise <VISE include directory> or set vise in paths.json")
     cl = find_executable("cl.exe")
     output.mkdir(parents=True, exist_ok=True)
     if args.release:
-        for name in ("catalog.bin", "catalog.version", "song-titles.tsv"):
-            source=BUILD_DIR/name
+        catalog_inputs = configured_path(config, "catalog") or BUILD_DIR
+        bridge_source = "build/LeonidaAudioBridge.asi"
+        for entry in MANUAL:
+            if not entry.source.startswith("build/") or entry.source == bridge_source:
+                continue
+            inputs = (catalog_inputs if entry.source in {"build/catalog.bin", "build/catalog.version"}
+                      else BUILD_DIR)
+            source = entry.input_path(inputs)
+            destination = entry.input_path(output)
             if not source.is_file():
                 raise RuntimeError(f"缺少发布输入 {source}")
-            shutil.copy2(source,output/name)
+            if source.resolve() != destination.resolve():
+                shutil.copy2(source, destination)
         verify_release_catalog(output)
     if not args.test_only:
         if not (output / "catalog.bin").is_file() or not (output / "catalog.version").is_file():
@@ -84,24 +94,10 @@ def main() -> None:
         app = output / "app"
         if app.exists():
             shutil.rmtree(app)
-        plugin = app / "plugins/LeonidaCue"
-        plugin.mkdir(parents=True, exist_ok=True)
-        (app / "scripts").mkdir(exist_ok=True)
-        shutil.copy2(PROJECT_ROOT / "docs/manual-install.txt", app / "手动安装说明.txt")
-        shutil.copy2(PROJECT_ROOT / "docs/manual-install.en.txt", app)
-        shutil.copy2(output / "LeonidaAudioBridge.asi", plugin.parent)
-        shutil.copy2(output / "catalog.bin", plugin)
-        shutil.copy2(output / "catalog.version", plugin)
-        shutil.copy2(output / "song-titles.tsv", plugin)
-        shutil.copy2(PROJECT_ROOT / "runtime/LeonidaCue.ini", plugin)
-        shutil.copy2(PROJECT_ROOT / "runtime/diagnostic.luau", app / "scripts")
-        shutil.copy2(PROJECT_ROOT / "third_party/minhook/LICENSE.txt", plugin / "MinHook-LICENSE.txt")
-        shutil.copy2(PROJECT_ROOT / "LICENSE", plugin / "LICENSE.txt")
-        shutil.copy2(PROJECT_ROOT / "THIRD_PARTY_NOTICES.md", plugin)
-        shutil.copy2(PROJECT_ROOT / "THIRD_PARTY_NOTICES.en.md", plugin)
-        (plugin / "fonts").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(PROJECT_ROOT / "third_party/fonts/NotoSansSC-Regular.otf", plugin / "fonts/NotoSansSC-Regular.otf")
-        shutil.copy2(PROJECT_ROOT / "third_party/fonts/NotoSansSC-OFL.txt", plugin / "fonts/NotoSansSC-OFL.txt")
+        for entry in MANUAL:
+            destination = app / entry.destination
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(entry.input_path(output), destination)
     print(f"Build output: {output}")
 
 

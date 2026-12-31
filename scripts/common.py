@@ -13,7 +13,8 @@ from typing import Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_ROOT = PROJECT_ROOT.with_name(PROJECT_ROOT.name + ".local")
-BUILD_DIR = LOCAL_ROOT / "build"
+# Standalone exports use their own build/ for prebuilt inputs and outputs.
+BUILD_DIR = (PROJECT_ROOT if (PROJECT_ROOT / "build.py").is_file() else LOCAL_ROOT) / "build"
 CONFIG_FILE = LOCAL_ROOT / "paths.json"
 
 
@@ -92,11 +93,14 @@ def verify_release_catalog(directory: Path) -> None:
             raise RuntimeError("Expected a bilingual release catalog")
 
 
-def copy_atomic(source: Path, destination: Path) -> None:
+def copy_atomic(source: Path | bytes, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".tmp-" + os.urandom(8).hex())
     try:
-        shutil.copy2(source, temporary)
+        if isinstance(source, bytes):
+            temporary.write_bytes(source)
+        else:
+            shutil.copy2(source, temporary)
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)

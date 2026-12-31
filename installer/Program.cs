@@ -33,23 +33,29 @@ internal sealed partial class Runner {
         int self;
         using(var current=Process.GetCurrentProcess())self=current.Id;
         foreach(string name in names){
-            foreach(var proc in Process.GetProcessesByName(name))using(proc){
-                if(proc.Id==self)continue;
-                string path;
-                try{
-                    var module=proc.MainModule;
-                    path=module==null?null:module.FileName;
-                }catch(InvalidOperationException e){throw UnreadableProcess(name,proc.Id,e);}
-                 catch(Win32Exception e){throw UnreadableProcess(name,proc.Id,e);}
-                 catch(UnauthorizedAccessException e){throw UnreadableProcess(name,proc.Id,e);}
-                if(String.IsNullOrWhiteSpace(path))throw UnreadableProcess(name,proc.Id,null);
-                if(String.Equals(path,SelectedExe,StringComparison.OrdinalIgnoreCase)||path.StartsWith(Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase) || name=="game_scarlett_master")
-                    throw new IOException("请先退出游戏和所选启动器。 "+name);
+            var processes=Process.GetProcessesByName(name);
+            try{
+                foreach(var proc in processes){
+                    if(proc.Id==self)continue;
+                    string path=null;
+                    try{
+                        if(proc.HasExited)continue;
+                        var module=proc.MainModule;
+                        path=module==null?null:module.FileName;
+                    }catch(InvalidOperationException){continue;}
+                     catch(Win32Exception){}
+                     catch(UnauthorizedAccessException){}
+                    // The title itself blocks even when Windows hides its path.
+                    // Same-name launcher processes require a matching executable path.
+                    if(String.Equals(name,"game_scarlett_master",StringComparison.OrdinalIgnoreCase)||
+                       (path!=null&&(String.Equals(path,SelectedExe,StringComparison.OrdinalIgnoreCase)||
+                        path.StartsWith(Root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))))
+                        throw new IOException("请先退出游戏和所选启动器。 "+name);
+                }
+            }finally{
+                foreach(var proc in processes)proc.Dispose();
             }
         }
-    }
-    static IOException UnreadableProcess(string name,int pid,Exception cause){
-        return new IOException("无法读取进程路径，已停止操作。请退出游戏和所选启动器后重试。 "+name+" (PID "+pid+")",cause);
     }
     internal const string Requirement="需要 VISE 0.7.1 及以上版本";
     const int ComponentJsonLimit=8*1024*1024;

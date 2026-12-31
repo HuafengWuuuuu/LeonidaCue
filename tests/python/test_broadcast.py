@@ -6,6 +6,10 @@ from types import SimpleNamespace
 from broadcast import FrameLog,StemIndex,radio_frame
 from broadcast_filter import candidate, classify, read, write
 import struct
+import json
+import os
+import subprocess
+import zlib
 
 
 class TestRadio(unittest.TestCase):
@@ -92,6 +96,110 @@ class TestRadio(unittest.TestCase):
             self.assertEqual(states['150'],'waiting_progress')
             self.assertEqual(states['250'],'unverified_owner')
             self.assertEqual(states['350'],'radio_off')
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PROBE = r"""
+using System;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using System.Reflection;
+
+static class CatalogProbe {
+    static int Main(string[] args){
+        Console.OutputEncoding=System.Text.Encoding.UTF8;
+        const BindingFlags instance=BindingFlags.Instance|BindingFlags.NonPublic;
+        const BindingFlags statics=BindingFlags.Static|BindingFlags.NonPublic;
+        string mode=args[0], path=args[1];
+        var type=typeof(Catalog);
+        try{
+            if(mode=="pages"){
+                var catalog=new Catalog();
+                using(var file=File.OpenRead(path))
+                using(var map=MemoryMappedFile.CreateFromFile(file,null,0,MemoryMappedFileAccess.Read,
+                    HandleInheritability.None,true))
+                using(var result=new MemoryStream()){
+                    type.GetField("capacity",instance).SetValue(catalog,file.Length);
+                    type.GetField("map",instance).SetValue(catalog,map);
+                    try{
+                        type.GetMethod("Pages",instance).Invoke(catalog,new object[]{result,0L,Int32.Parse(args[2])});
+                        File.WriteAllBytes(args[3],result.ToArray());
+                    }finally{
+                        var view=type.GetField("view",instance).GetValue(catalog) as IDisposable;
+                        if(view!=null)view.Dispose();
+                    }
+                }
+            }else{
+                type.GetField("root",statics).SetValue(null,path);
+                if(mode=="ini")
+                    Console.Write((string)type.GetMethod("ManualPath",statics).Invoke(null,null));
+                else if(mode=="json")
+                    Console.Write((string)type.GetMethod("VodkaPath",statics).Invoke(null,new object[]{path}));
+                else
+                    Console.Write(TextFile.ReadLine(Path.Combine(path,"game-dir.txt")));
+            }
+            return 0;
+        }catch(TargetInvocationException e){
+            if(e.InnerException is InvalidDataException)return 2;
+            throw;
+        }
+    }
+}
+"""
+
+
+@unittest.skipUnless(os.name == "nt", "requires Windows .NET Framework")
+class TestCatalogPages(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.directory = Path(temporary.name)
+        source = cls.directory / "CatalogProbe.cs"
+        source.write_text(PROBE, encoding="utf-8")
+        cls.exe = cls.directory / "CatalogProbe.exe"
+        compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        subprocess.run([str(compiler), "/nologo", "/platform:x64", "/codepage:65001",
+                        "/main:CatalogProbe", "/r:System.Web.Extensions.dll",
+                        "/r:System.IO.Compression.dll", f"/out:{cls.exe}", str(source),
+                        *map(str, sorted((ROOT / "src/catalog").glob("*.cs")))], check=True)
+
+    def read_pages(self, packed, pages, expected=None):
+        source = self.directory / "audio.rpf"
+        output = self.directory / "pages.bin"
+        source.write_bytes(packed)
+        result = subprocess.run([self.exe, "pages", source, str(pages), output], capture_output=True)
+        self.assertEqual(result.returncode, 2 if expected is None else 0, result.stderr)
+        if expected is not None:
+            self.assertEqual(output.read_bytes(), expected)
+
+    def test_consumes_the_real_trailer_and_accepts_exact_eof(self):
+        first = bytes(range(256)) * 256
+        second = "尾页".encode() * 20
+        frame = zlib.compress(first, 9)
+        padded = frame + bytes((-len(frame)) % 16)
+        self.read_pages(padded + zlib.compress(second, 9), 2, first + second)
+
+    def test_rejects_wrong_trailer_even_with_matching_checksum_later(self):
+        frame = zlib.compress(b"catalog page" * 512, 9)
+        self.read_pages(frame[:-4] + b"\0" * 4 + frame[-4:] + bytes(66000), 1)
+        self.read_pages(frame[:-1], 1)
+        self.read_pages(zlib.compress(b"A" * 65537, 9), 1)
+
+    def test_path_hints_accept_wide_and_legacy_chinese_text(self):
+        game = r"E:\游戏目录\罪城"
+        files = {
+            "ini": ("LeonidaCue.ini", "[LeonidaCue]\r\n; 注释\r\nGameDir=" + game),
+            "json": ("launcher-config.json", json.dumps({"paths": {"gameDir": game}}, ensure_ascii=False)),
+            "txt": ("game-dir.txt", game + "\r\nignored"),
+        }
+        for codec, bom in (("utf-8", b""), ("utf-8-sig", b""), ("gbk", b""),
+                           ("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff")):
+            for mode, (name, content) in files.items():
+                with self.subTest(mode=mode, codec=codec):
+                    (self.directory / name).write_bytes(bom + content.encode(codec))
+                    result = subprocess.run([self.exe, mode, self.directory], capture_output=True, check=True)
+                    self.assertEqual(result.stdout.decode("utf-8-sig"), game)
 
 
 if __name__=='__main__':unittest.main()

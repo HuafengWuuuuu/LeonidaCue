@@ -7,7 +7,7 @@ import json
 import urllib.request
 from pathlib import Path
 
-from common import BUILD_DIR
+from common import BUILD_DIR, copy_atomic
 
 URL = "https://raw.githubusercontent.com/liusihang/GTAVI-LocalizationPlus-Translations/eeeb9e0643c6c5707ad23f64087957829308f126/catalog/music/resource.json"
 RAW_SHA256 = "4f34826290a6fea5bd9cb2d1725a5d04f9ef163d66d12bfd63edff294022ca03"
@@ -43,10 +43,7 @@ def main() -> None:
         with urllib.request.urlopen(URL, timeout=20) as response:
             raw = response.read()
     table = make_table(raw)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = args.output.with_suffix(args.output.suffix + ".tmp")
-    temporary.write_bytes(table)
-    temporary.replace(args.output)
+    copy_atomic(table, args.output)
     print(f"Wrote {args.output} ({len(table)} bytes)")
 
 
