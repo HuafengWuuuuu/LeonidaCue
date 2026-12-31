@@ -5,8 +5,8 @@ using System.Collections.Generic;
 using System.Web.Script.Serialization;
 
 internal sealed partial class Catalog {
-    internal const string PackHash = "6a7d16ebe924553c70994cd92a9772ec21c8ce0e8c4e465cbdb6d70a3053b789";
-    internal const string Profile = "1.0.2.1-v1.4.1-4";
+    internal const string PackHash = "194cbe20ee7afdf7a06fe03a8aeb5bc03616e886f01b27411e2d1f1a48985320";
+    internal const string Profile = "1.0.2.1-v1.5.0-4";
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false,true);
     static string root;
     internal const long AudioSize=28543454672L;

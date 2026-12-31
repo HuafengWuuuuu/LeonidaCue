@@ -39,7 +39,7 @@ internal sealed partial class Catalog {
         if(!File.Exists(zip))return valid?2:3;
         try {
             using(var file=File.OpenRead(zip)) {
-                if(Digest(file)!=PackHash){Log("Unsupported or damaged pack. Expected v1.4.1 Simplified Chinese.");return valid?4:5;}
+                if(Digest(file)!=PackHash){Log("Unsupported or damaged pack. Expected v1.5.0 Simplified Chinese.");return valid?4:5;}
                 if(valid)return 0;
                 string game;
                 int result=LocateGame(title,out game);

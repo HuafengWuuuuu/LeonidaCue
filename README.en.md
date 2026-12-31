@@ -72,7 +72,7 @@ Subtitle matching and display happen locally. Diagnostic capture in test mode is
 
 ## Acknowledgments
 
-- [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.4.1) supplies the v1.4.1 Simplified Chinese translations, original text and timings.
+- [GTAVI LocalizationPlus Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/releases/tag/v1.5.0) supplies the v1.5.0 Simplified Chinese translations, original text and timings.
 - [LeonidaSub](https://github.com/Rakanrkk/LeonidaSub) provided inspiration for features including subtitle presentation and overhead subtitles for pedestrians.
 - [VISE](https://github.com/letilav0/VISE) provides the plugin runtime and drawing interfaces.
 - [MinHook](https://github.com/TsudaKageyu/minhook) provides low-level support for observing game audio processing.
@@ -84,4 +84,4 @@ Subtitle matching and display happen locally. Diagnostic capture in test mode is
 
 ## License
 
-The project's source code and documentation are released under the [MIT License](LICENSE). Third-party dependencies and subtitle translations retain their respective licenses. See the [third-party notices](THIRD_PARTY_NOTICES.en.md) and [subtitle license](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.4.1/LICENSE-TRANSLATIONS.md).
+The project's source code and documentation are released under the [MIT License](LICENSE). Third-party dependencies and subtitle translations retain their respective licenses. See the [third-party notices](THIRD_PARTY_NOTICES.en.md) and [subtitle license](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations/blob/v1.5.0/LICENSE-TRANSLATIONS.md).
