@@ -43,7 +43,7 @@ public:
             if(titleApplied)*titleApplied=true;
             target=std::move(titled);
         };
-        const int mask=custom?1:nativeSongTitleMask(language,showTitle);
+        const int mask=custom||lines.second.empty()?1:nativeSongTitleMask(language,showTitle);
         if(mask&1)addTitle(lines.first);
         if(mask&2)addTitle(lines.second);
         return lines;
@@ -151,7 +151,7 @@ public:
         hudSmoothMotion=smoothMotion;
         hudSupersample=supersample;
         submitEditPreview(-1);
-        hudIdle=false;
+        wakeHud();
     }
     void preview(int selected,std::optional<int> sampling={}){
         std::lock_guard guard(lock);
@@ -160,18 +160,18 @@ public:
         if(hudSupersample!=samples){
             hudSupersample=samples;
             ++fontRevision;
-            hudIdle=false;
+            wakeHud();
         }
         submitEditPreview(selected);
         if(auto focus=panel.selected();focus>=0){
-            hudIdle=false;
             laneRetryAt[focus]=0;
         }
     }
     bool setPanel(menu::Model model){
         std::lock_guard guard(lock);
+        const bool wasHidden=panel.hidden();
         panel.submit(caption::PreviewCommand{panel.nextGeneration(),std::move(model)},clockMs);
-        if(!panel.hidden())hudIdle=false;
+        if(!wasHidden||!panel.hidden())wakeHud();
         return connected()&&ready()&&panel.retryAt()<=clockMs();
     }
     menu::Frame geometry(menu::Pointer point){
@@ -237,7 +237,7 @@ public:
                 break;
             }
         }
-        if(changed)hudIdle=false;
+        if(changed)wakeHud();
     }
     void publish(std::vector<Row> rows,uint64_t now,const std::unordered_set<std::string>* originals=nullptr,
                  bool lyricsResolved=false,std::vector<caption::OverheadRow> overhead={},
@@ -289,7 +289,7 @@ public:
             replaceOverhead(std::move(overhead));
         }
         submitEditPreview(panel.selected());
-        hudIdle=false;
+        wakeHud();
 #ifdef LC_TEST
         if(!connected()){
             painted.clear();for(auto& row:current)painted.push_back(row.token);
@@ -306,7 +306,7 @@ public:
         if(pendingOverhead.empty())return;
         std::lock_guard guard(lock);
         replaceOverhead({});
-        hudIdle=false;
+        wakeHud();
     }
     void clear(){
         current.clear();
@@ -321,8 +321,8 @@ public:
         for(auto& revision:motionRevision)++revision;
         if(!pendingOverhead.empty()){
             replaceOverhead({});
-            hudIdle=false;
         }
+        wakeHud();
     }
     bool connect(const vise_host_api_v1* host){
         if(!hudHost)hudHost=host;
@@ -419,9 +419,11 @@ private:
     void submitEditPreview(int selected){
         caption::EditPreview edit{anchors,selected};
         edit.setSupersample(hudSupersample);
-        const auto prior=panel.snapshot(clockMs()).edit;
-        if(prior.selected!=edit.selected||prior.style!=edit.style)raster.invalidate();
+        const auto& prior=panel.editPreview();
+        if(prior.sameRendering(edit))return;
+        raster.invalidate();
         panel.submit(caption::PreviewCommand{panel.nextGeneration(),std::move(edit)});
+        wakeHud();
     }
     // Shared with the HUD under lock. Script-side presenting() reads its own writes.
     std::vector<caption::OverheadRow> pendingOverhead;
@@ -473,11 +475,63 @@ private:
     std::atomic<uint64_t> beat{};
     using HudGate=lc::ContextGate<CaptionDisplay>;
     lc::ContextRegistration<CaptionDisplay,vise_handle_t> hud;
-    // Writers wake the HUD under lock. Only a fully cleared frame can park it.
-    std::atomic_bool hudIdle{};
-    caption::RasterWorker raster{hudIdle};
+    // Script writes wake the render loop while holding lock. The raster worker
+    // has a separate completion signal because it never takes the frame lock.
+    std::atomic_bool parked{};
+    std::atomic_bool rasterIdle{true};
+    void wakeHud(){parked=false;}
+    bool hudParked(){return parked.load()&&rasterIdle.exchange(true);}
+    caption::RasterWorker raster{rasterIdle};
     caption::CanvasApi canvas{};
+    struct CanvasFrame {
+        const caption::CanvasApi& host;
+        bool failed{},drew{};
+        caption::CanvasApi api(){
+            caption::CanvasApi wrapped{};
+            wrapped.size=host.size;
+            wrapped.ctx=this;
+            wrapped.create=[](void* ctx,uint32_t w,uint32_t h){
+                auto& frame=*static_cast<CanvasFrame*>(ctx);
+                const auto id=frame.host.create(frame.host.ctx,w,h);
+                frame.failed|=!id;
+                return id;
+            };
+            wrapped.update=[](void* ctx,uint32_t id,const uint8_t* pixels,size_t bytes,uint32_t pitch){
+                auto& frame=*static_cast<CanvasFrame*>(ctx);
+                const auto ok=frame.host.update(frame.host.ctx,id,pixels,bytes,pitch);
+                frame.failed|=!ok;
+                return ok;
+            };
+            wrapped.draw=[](void* ctx,uint32_t id,float x,float y,float w,float h,float r,float g,float b,float a){
+                auto& frame=*static_cast<CanvasFrame*>(ctx);
+                const auto ok=frame.host.draw(frame.host.ctx,id,x,y,w,h,r,g,b,a);
+                frame.failed|=!ok;
+                frame.drew|=ok!=0;
+                return ok;
+            };
+            wrapped.destroy=[](void* ctx,uint32_t id){
+                auto& frame=*static_cast<CanvasFrame*>(ctx);
+                frame.host.destroy(frame.host.ctx,id);
+            };
+            return wrapped;
+        }
+    };
+    unsigned failedCanvasFrames{};
+    void diagnoseCanvas(const CanvasFrame& frame){
+        if(frame.drew){failedCanvasFrames=0;return;}
+        // Count attempted frames only. Panel retries and async raster work can
+        // both leave gaps between Canvas calls.
+        constexpr unsigned warningThreshold=3;
+        if(!frame.failed||failedCanvasFrames>=warningThreshold)return;
+        if(++failedCanvasFrames==warningThreshold&&hudHost&&hudHost->log){
+            constexpr char reason[]="Leonida Cue: HUD callbacks are active, but the current external HUD does not support "
+                "working dynamic Canvas rendering. Set the affected subtitle categories to NativeSubtitle in Display.ini "
+                "as a temporary fallback.";
+            hudHost->log(hudHost->ctx,VISE_LOG_WARN,{reason,sizeof(reason)-1});
+        }
+    }
     std::atomic_flag rendering{};
+    bool paintedEditorPreview{};
     // The serialized HUD callback owns its copy. Observation-only updates in
     // pending do not change any of the fields used in drawing or HUD events.
     uint64_t renderedBarRevision{};
@@ -529,7 +583,8 @@ private:
         ++overheadRevision;
     }
 
-    std::array<uint64_t,overheadLimit> paintOverhead(const vise_draw_api_v1& draw,const Anchor& style,
+    std::array<uint64_t,overheadLimit> paintOverhead(const caption::CanvasApi& api,
+                                         const vise_draw_api_v1& draw,const Anchor& style,
                                          uint64_t now,std::span<const caption::OverheadRow> overheadRows,
                                          std::vector<caption::Box>& occupied,
                                          std::array<caption::Timing,overheadLimit>& timing,bool smooth,bool trackMotion,
@@ -564,8 +619,7 @@ private:
                 index=std::find(used.begin(),used.end(),false)-used.begin();
                 used[index]=true;
             }
-            line->opacity=style.opacity;
-            if(style.custom)line->applyStyles(style);
+            caption::applyTextStyle(*line,style,style.custom);
             auto& motion=overheadMotion[index];
             if(trackMotion){
                 if(!motion.sameActor(slot))flushOverheadMotion(motion);
@@ -583,7 +637,7 @@ private:
             timing[i].start=std::max(timing[i].start,motion.start);
             if(smooth&&slot.fadeUntil)timing[i].until=std::min(timing[i].until,slot.fadeUntil);
             const float alpha=smooth?timing[i].overheadAlpha(now):1.f;
-            if(alpha>0&&overheadLayers[index].paintOverhead(canvas,draw,style,*line,motion,
+            if(alpha>0&&overheadLayers[index].paintOverhead(api,draw,style,*line,motion,
                     slot.distanceCm,occupied,alpha,now,rdt,stats,source)){
                 shown[i]=slot.token;
                 if(trackMotion)motion.stats.draw.record(now,occupied.back().x,occupied.back().y);
@@ -667,7 +721,7 @@ private:
         beat=now;
         // VISE dispatches this callback even with the overlay hidden. Keep
         // the heartbeat, but skip the shared model lock and empty frame work.
-        if(hudIdle.load())return;
+        if(hudParked())return;
         std::vector<const Row*> rows;
         std::vector<caption::OverheadRow> overheadRows;
         caption::PreviewSnapshot preview{};
@@ -701,7 +755,7 @@ private:
             if(emptyFrame){
                 panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
                 // A retrying panel is only temporarily hidden.
-                if(panel.hidden())hudIdle=true;
+                if(panel.hidden())parked=true;
             }
             // A delayed script callback is not an instruction to hide a cue.
             // Explicit clears and each cue's original deadline remain authoritative.
@@ -727,6 +781,15 @@ private:
             convertedLines.clear();
             barLinesDirty=false;
         }
+        const auto focus=preview.edit.selected;
+        if(std::exchange(paintedEditorPreview,focus>=0)&&focus<0){
+            // Only live textures may be held while waiting for another cue.
+            for(auto& layer:layers){
+                layer.clearTexture(canvas);
+                layer.forgetPresentation();
+            }
+            lyrics.clear(canvas);
+        }
         if(emptyFrame){
             misses.fill(0);
             for(auto& layer:layers)layer.forgetPresentation();
@@ -735,9 +798,10 @@ private:
             return;
         }
         const auto& style=preview.edit.style;
-        const auto focus=preview.edit.selected;
         const auto& model=preview.model;
         const auto& cursor=preview.pointer;
+        CanvasFrame canvasFrame{canvas};
+        const auto api=canvasFrame.api();
         caption::RasterWorker::Frame rasters{raster,rasterGeneration,renderedFontRevision};
         auto* source=async?&rasters:nullptr;
         std::vector<caption::Line> lines[4];
@@ -746,37 +810,9 @@ private:
         unsigned faults=0;
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
-            for(int i=0;i<4;++i){
-                auto line=example(i,i==3||(model.showSpeaker&&model.labels[i]),false);
-                const int language=style[i].language;
-                static constexpr const wchar_t* sample[]={L"Any units nearby?",L"Beach tonight?",L"Coming up next",L"South along the coast"};
-                if(i==3){
-                    const auto musicSample=[&](std::wstring& text,size_t& originalAt,
-                                               std::wstring chinese,std::wstring original){
-                        if(model.showNotes&1)chinese=L"♪ "+chinese+L" ♪";
-                        if(model.showNotes&2)original=L"♪ "+original+L" ♪";
-                        text+=language==caption::Original?original:chinese;
-                        if(language==caption::Dual){
-                            originalAt=text.size()+1;
-                            text+=L"\n"+original;
-                        }
-                    };
-                    const auto body=line.text.substr(line.prefix+1);
-                    if(model.showTitle)line.text.resize(line.prefix+1);
-                    else{line.text.clear();line.prefix=0;}
-                    musicSample(line.text,line.originalAt,body,sample[i]);
-                    if(style[i].rolling)
-                        musicSample(line.next,line.nextOriginalAt,L"沿途亮起灯光",L"The lights come on");
-                }else if(language==caption::Original){
-                    line.text.resize(line.prefix?line.prefix+1:0);
-                    line.text+=sample[i];
-                }else if(language==caption::Dual){
-                    line.originalAt=line.text.size()+1;
-                    line.text+=L"\n";
-                    line.text+=sample[i];
-                }
-                lines[i].push_back(std::move(line));
-            }
+            for(int i=0;i<4;++i)
+                lines[i].push_back(caption::editorExample(i,i==3||(model.showSpeaker&&model.labels[i]),
+                    style[i].language,style[i].rolling,model.showTitle,model.showNotes));
         }else if(!rows.empty()){
             if(barLinesDirty){
                 std::vector<std::optional<caption::Line>> next;
@@ -809,26 +845,19 @@ private:
             const auto retryAt=laneRetryAt[i].load();
             if(now<retryAt)continue;
             caption::Box box;
-            for(auto& line:lines[i]){
-                line.opacity=style[i].opacity;
-                line.applyStyles(style[i]);
-                if(!line.next.empty()){
-                    line.nextScale=style[i].nextScale;
-                    line.nextOpacity=style[i].nextOpacity;
-                }
-            }
+            for(auto& line:lines[i])caption::applyTextStyle(line,style[i]);
             bool drawn=false,waiting=false;
             auto busy=focus<0?&occupied:nullptr;
             const bool rolling=i==3&&style[i].rolling&&lines[i].size()==1;
             if(rolling){
-                drawn=lyrics.paint(canvas,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats,source,&waiting);
+                drawn=lyrics.paint(api,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats,source,&waiting);
                 if(drawn){
                     layers[i].forgetPresentation();
                     if(focus<0&&!waiting)shown.push_back(lines[i].front().token);
                 }
             }
             if(!drawn&&(!waiting||(rolling&&lyrics.compactLayout)))
-                drawn=layers[i].paint(canvas,draw,style[i],lines[i],i==focus,box,busy,timing[i],now,stats,source,
+                drawn=layers[i].paint(api,draw,style[i],lines[i],i==focus,box,busy,timing[i],now,stats,source,
                                       &waiting,focus<0?&shown:nullptr);
             if(!drawn){
                 if(waiting)continue;
@@ -852,21 +881,21 @@ private:
             for(auto& box:occupied){box.x-=3;box.w+=6;}
             auto headStyle=style[1];
             if(!headStyle.custom){
-                auto fallback=headStyle.type.fallback;
-                const int samples=headStyle.type.supersample;
-                headStyle.type={};
-                headStyle.type.fallback=fallback;
-                headStyle.type.supersample=samples;
+                headStyle.type=caption::Typeface{.supersample=headStyle.type.supersample};
+                // Anchor carries the binding snapshot, so font reload on the
+                // script thread cannot change the resources used by this frame.
+                headStyle.type.family=style[1].type.fallback;
+                headStyle.type.fallback=style[1].type.fallback;
                 headStyle.widthBP=0;
                 headStyle.opacity=100;
             }
             headStyle.backdrop=0;
-            shownOverhead=paintOverhead(draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion,
+            shownOverhead=paintOverhead(api,draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion,
                                        stats,source);
         }else clearOverheadLayers(trackMotion);
         if(model.page!=menu::Page::Hidden){
             try{
-                panelOk=panelLayer.draw(canvas,model,cursor,geometry);
+                panelOk=panelLayer.draw(api,model,cursor,geometry);
                 if(!panelOk)panel.retryAfter(now);
                 if(cursor.x>=0&&cursor.y>=0&&model.mouse){
                     auto x=cursor.x*geometry.vw,y=cursor.y*geometry.vh;
@@ -881,6 +910,7 @@ private:
                 }
             }catch(...){panelOk=false;panel.retryAfter(now);}
         }
+        diagnoseCanvas(canvasFrame);
         std::lock_guard guard(lock);
         // A script clear or replacement may have arrived during host drawing.
         if(pendingOverheadRevision!=overheadRevision){

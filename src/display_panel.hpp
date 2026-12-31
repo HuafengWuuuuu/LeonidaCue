@@ -13,6 +13,10 @@ struct EditPreview {
     void setSupersample(int value){
         for(auto& anchor:style)anchor.type.supersample=value;
     }
+    bool sameRendering(const EditPreview& other)const{
+        return selected==other.selected&&std::equal(style.begin(),style.end(),other.style.begin(),
+            [](const auto& a,const auto& b){return a==b&&a.type.sameRaster(b.type);});
+    }
 };
 
 template<class Value>
@@ -34,6 +38,7 @@ class DisplayPanel {
 public:
     uint64_t nextGeneration()const{return generation+1;}
     int selected()const{return edit.selected;}
+    const EditPreview& editPreview()const{return edit;}
     bool hidden()const{return model.page==menu::Page::Hidden;}
     bool painted()const{return panelPainted.load();}
     uint64_t deadline()const{return pageDeadline.load();}

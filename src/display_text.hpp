@@ -114,10 +114,12 @@ struct TextLines {
     }
 };
 inline bool hasSelectedLanguage(const cue::Choice& c,int language){
-    return language!=Original||!c.original.empty();
+    return language!=Original||!c.original.empty()||!c.text.empty();
 }
 inline TextLines dialogueLines(const cue::Choice& c,int language,bool includeSpeaker){
     if(!hasSelectedLanguage(c,language))return {};
+    if(language==Original&&c.original.empty())
+        return {includeSpeaker||!c.text.starts_with("~HC_0x")?c.text:bodyText(c),{}};
     if(language==Original){
         std::string first;
         if(includeSpeaker&&c.text.starts_with("~HC_0x")){
@@ -129,7 +131,9 @@ inline TextLines dialogueLines(const cue::Choice& c,int language,bool includeSpe
         }
         return {first+c.original,{}};
     }
-    return {includeSpeaker?c.text:bodyText(c),language==Dual&&c.original!=bodyText(c)?c.original:std::string{}};
+    auto body=bodyText(c);
+    auto second=language==Dual&&c.original!=body?c.original:std::string{};
+    return {includeSpeaker?c.text:std::move(body),std::move(second)};
 }
 inline TextLines lyricLines(std::string_view chinese,std::string_view original,int language,int notes){
     chinese=withoutMusicNotes(chinese);
@@ -137,7 +141,7 @@ inline TextLines lyricLines(std::string_view chinese,std::string_view original,i
     const auto decorate=[](std::string_view text,bool enabled){
         return enabled?withMusicNotes(std::string(text)):std::string(text);
     };
-    if(language==Original)return {decorate(original,notes&2),{}};
+    if(language==Original)return {decorate(original.empty()?chinese:original,notes&2),{}};
     return {decorate(chinese,notes&1),language==Dual&&original!=chinese?decorate(original,notes&2):std::string{}};
 }
 inline Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
@@ -157,5 +161,45 @@ inline Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
         line.rgb=0xffffff;
     }
     return line;
+}
+
+inline Line editorExample(unsigned kind,bool speaker,int language,bool rolling,int title,int notes){
+    auto line=example(kind,speaker,false);
+    static constexpr const wchar_t* original[]{
+        L"Any units nearby?",L"Beach tonight?",L"Coming up next",L"South along the coast"};
+    if(kind==3){
+        auto body=line.text.substr(line.prefix+1);
+        if(title)line.text.resize(line.prefix+1);
+        else{line.text.clear();line.prefix=0;}
+        const auto appendLyrics=[&](std::wstring& dest,size_t& originalAt,std::wstring chinese,std::wstring english){
+            if(notes&1)chinese=L"♪ "+chinese+L" ♪";
+            if(notes&2)english=L"♪ "+english+L" ♪";
+            dest+=language==Original?english:chinese;
+            if(language==Dual){
+                originalAt=dest.size()+1;
+                dest+=L"\n"+english;
+            }
+        };
+        appendLyrics(line.text,line.originalAt,std::move(body),original[kind]);
+        if(rolling)appendLyrics(line.next,line.nextOriginalAt,L"沿途亮起灯光",L"The lights come on");
+    }else if(language==Original){
+        line.text.resize(line.prefix?line.prefix+1:0);
+        line.text+=original[kind];
+    }else if(language==Dual){
+        line.originalAt=line.text.size()+1;
+        line.text+=L"\n";
+        line.text+=original[kind];
+    }
+    return line;
+}
+
+// Line owns the per-band opacity used by rasterization and its draw alpha.
+inline void applyTextStyle(Line& line,const Anchor& style,bool useSubStyles=true){
+    line.opacity=style.opacity;
+    if(useSubStyles)line.applyStyles(style);
+    if(!line.next.empty()){
+        line.nextScale=style.nextScale;
+        line.nextOpacity=style.nextOpacity;
+    }
 }
 }

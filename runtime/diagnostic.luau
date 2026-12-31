@@ -105,15 +105,19 @@ vise.ui.on_hud(function()
     if not s or s.chinese == 1 then return end
     -- Changing pages also clears chinese until the new page has been drawn.
     local unavailable = s.panel == 1 and s.panelUnavailable == 1
-    local recording = s.testMode == 1 and s.audio >= 1 and s.audio <= 3
+    local audio = tonumber(s.audio) or 0
+    local recording = s.testMode == 1 and audio >= 1 and audio <= 3
     if not unavailable and not recording then return end
     vise.ui.window("Leonida Cue | Settings", function()
-        if unavailable then vise.ui.text("HUD unavailable. Retrying panel display.") end
-        if recording then vise.ui.text("Recording " .. s.audioTime .. "s") end
+        if unavailable then
+            vise.ui.text("HUD unavailable. The settings panel could not draw and will retry automatically.")
+            vise.ui.text("If custom subtitles are also missing, set the affected categories to NativeSubtitle in Display.ini.")
+        end
+        if recording then vise.ui.text("Recording " .. (s.audioTime or 0) .. "s") end
         if unavailable then
             if s.target == "unsupported" then vise.ui.text("Unsupported game version. Requires 1.0.2.1.")
             elseif s.target == "waiting" then vise.ui.text("Waiting for VISE game version.") end
-            if s.catalog ~= 0 then vise.ui.text("Subtitle status " .. s.catalog) end
+            if s.catalog and s.catalog ~= 0 then vise.ui.text("Subtitle status " .. s.catalog) end
         end
     end)
 end)

@@ -74,30 +74,35 @@ struct Model {
     StyleTarget styleTarget{};
     std::wstring note,diagnostics,fontLabel,hotkey;
     bool operator==(const Model&)const=default;
-    // Only the panel texture and its controls are cached. The display draws
-    // the pointer and hover outline separately using the current mouse state.
-    bool sameVisual(const Model& other)const{
-        if(page!=other.page||note!=other.note)return false;
-        if(page==Page::Hidden||page==Page::Recording)return true;
-        if(selected!=other.selected||testing!=other.testing||categories!=other.categories||
-           canUndo!=other.canUndo||canRedo!=other.canRedo||
-           editing!=other.editing||dirty!=other.dirty||canReset!=other.canReset)return false;
-        switch(page){
-            case Page::Levels:
-                return style==other.style&&reading(selected)==other.reading(selected)&&
-                       threshold[selected]==other.threshold[selected]&&labels==other.labels&&
-                       showTitle==other.showTitle&&showNotes==other.showNotes;
-            case Page::Editor:
-                return style==other.style&&styleTarget==other.styleTarget&&fontLabel==other.fontLabel&&
-                       hasOriginals==other.hasOriginals&&showTitle==other.showTitle&&showNotes==other.showNotes;
-            case Page::General:
-                return filterCount()==other.filterCount()&&showSpeaker==other.showSpeaker&&
-                       smoothMotion==other.smoothMotion&&supersample==other.supersample&&hotkey==other.hotkey;
-            case Page::Tools:
-                return recording==other.recording&&capturing==other.capturing&&diagnostics==other.diagnostics;
-            default:return true;
-        }
+    bool categoryPage()const{return page==Page::Levels||page==Page::Editor;}
+    std::wstring footerHint()const{
+        if(!note.empty())return note;
+        if(page==Page::General)
+            return editing?L"外观草稿仍处于编辑中，可保存或取消":L"通用设置即时生效并自动保存";
+        if(page==Page::Editor&&style.custom)
+            return style.language!=caption::Chinese&&!hasOriginals?L"当前字幕库仅含中文":
+                L"拖动字幕框移动，左右调宽，四角调字号";
+        return dirty?L"修改后点击右侧「保存」生效":L"";
     }
+    // Use the model painted by Painter as the cache key. Convert raw meter
+    // readings to stable values within their displayed bands.
+    Model presentation()const{
+        if(page==Page::Recording||page==Page::Hidden)return Model{.page=page,.note=note};
+        Model view=*this;
+        view.mouse=false;
+        view.level.fill(0);
+        if(page==Page::Levels){
+            switch(reading(selected)){
+                case Reading::Missing:view.level[selected]=-121;break;
+                case Reading::Silent:view.level[selected]=-120;break;
+                case Reading::Quiet:view.level[selected]=threshold[selected]-1;break;
+                case Reading::Audible:view.level[selected]=std::max(-119,threshold[selected]);break;
+                case Reading::Off:break;
+            }
+        }
+        return view;
+    }
+    bool sameVisual(const Model& other)const{return presentation()==other.presentation();}
 };
 struct Hit {
     Box area;
@@ -256,7 +261,7 @@ struct Painter {
     void rail(const Model& m){
         rect(0,44,126,footer-44,railBackground);
         rect(125,44,1,footer-44,line);
-        const bool category=m.page==Page::Levels||m.page==Page::Editor;
+        const bool category=m.categoryPage();
         for(int i=0;i<4;++i){
             const float y=56+i*38.f;
             const bool on=category&&m.selected==i,enabled=m.categories[i];
@@ -445,7 +450,7 @@ struct Painter {
         hits.push_back({{closeX,0,H_CTRL,closeY},Action::Move});
         hits.push_back({{closeX,closeY+H_CTRL,H_CTRL,top-closeY-H_CTRL},Action::Move});
         rail(m);
-        const bool category=m.page==Page::Levels||m.page==Page::Editor;
+        const bool category=m.categoryPage();
         if(category){
             text(left,52,150,H_NAV,labels[m.selected],white,T_TITLE,0,true);
             segments(346,54,278,Action::Mode,mode(m.style),{{L"原生字幕",0},{L"原生通知",1},{L"自定义",2}});
@@ -473,10 +478,7 @@ struct Painter {
             button(494,422,58,L"取消",Action::Cancel);
             button(560,422,64,L"保存",Action::Save,0,true);
         }
-        const auto hint=!m.note.empty()?m.note:m.page==Page::Editor&&m.style.custom?
-            (m.style.language!=caption::Chinese&&!m.hasOriginals?L"当前字幕库仅含中文":L"拖动字幕框移动，左右调宽，四角调字号"):
-            m.dirty?L"修改后点击右侧「保存」生效":m.page==Page::General?L"通用设置即时生效并自动保存":L"";
-        text(category?222.f:left,420,category?264.f:m.editing?344.f:workWidth,32,hint,muted,T_CAPTION);
+        text(category?222.f:left,420,category?264.f:m.editing?344.f:workWidth,32,m.footerHint(),muted,T_CAPTION);
         Gdiplus::Pen border{Color(0x29ffffff)};
         g.DrawRectangle(&border,.5f,.5f,panelWidth-1,h-1);
     }
@@ -519,9 +521,10 @@ struct Surface {
     }
     bool draw(const caption::CanvasApi& api,const Model& model,Pointer cursor,Frame& frame){
         int h=height(model.page);
-        if(!id||!model.sameVisual(cached)){
+        auto view=model.presentation();
+        if(!id||view!=cached){
             std::vector<uint8_t> pixels;
-            if(!raster(model,pixels))return false;
+            if(!raster(view,pixels))return false;
             if(id&&height(cached.page)!=h){api.destroy(api.ctx,id);id=0;}
             if(!id)id=api.create(api.ctx,textureWidth,textureHeight(h));
             if(!id)return false;
@@ -529,7 +532,7 @@ struct Surface {
                 api.destroy(api.ctx,id);id=0;
                 return false;
             }
-            cached=model;
+            cached=std::move(view);
         }
         float scale=std::min({std::clamp(frame.vh/1000.f,.85f,1.8f),frame.vw/(panelWidth+10.f),(frame.vh-10)/h});
         float w=panelWidth*scale,hh=h*scale;
