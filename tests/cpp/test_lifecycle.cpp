@@ -1,3 +1,5 @@
+#define LC_TEST
+#include "bridge.cpp"
 #include "lifecycle_gate.hpp"
 #include "cue.hpp"
 #include <cassert>
@@ -223,7 +225,150 @@ static void emptyTraceEvent(){
     std::puts("PASS empty trace event with and without an event tap");
 }
 
-int main(){
+static void runtimeIni(){
+    const auto root=lc::fs::temp_directory_path()/(L"lc-ini-"+std::to_wstring(GetCurrentProcessId()));
+    const auto folder=root/L"plugins/LeonidaCue";
+    lc::fs::create_directories(folder);
+    const auto path=folder/L"LeonidaCue.ini";
+    const std::string text=
+        "[leonidacue]\r\n;PerfSampling=0\r\n PanelHotkey = Ctrl+F11 \r\n"
+        "TestMode = 1\r\nPerfSampling = 1\r\n"
+        "[Other]\r\nTestMode=0\r\nPanelHotkey=F1\r\nPerfSampling=0\r\n";
+    lc::Runtime runtime;
+    runtime.root=root;
+    auto check=[&]{
+        runtime.configure();
+        assert(runtime.hotkey.key==VK_F11&&runtime.hotkey.mods==1&&!runtime.hotkey.invalid);
+        assert(runtime.testMode&&runtime.live.sampleStages);
+    };
+    for(const auto* bom:{"\xef\xbb\xbf",""}){
+        std::ofstream(path,std::ios::binary)<<bom<<text;
+        check();
+    }
+    {
+        std::ofstream file(path,std::ios::binary);
+        file<<"\xff\xfe";
+        for(const char ch:text){file.put(ch);file.put(0);}
+    }
+    check();
+    std::ofstream(path,std::ios::binary)<<"[LeonidaCue]\nTestMode=\"1\"\nPerfSampling=0x1 ; comment\n";
+    runtime.configure();
+    assert(runtime.testMode&&runtime.live.sampleStages);
+    std::ofstream(path,std::ios::binary)<<"\xef\xbb\xbf[LeonidaCue]\nTestMode=0\nPerfSampling=1\n";
+    runtime.configure();
+    assert(!runtime.testMode&&!runtime.live.sampleStages&&runtime.hotkey.key==VK_OEM_PLUS);
+    lc::fs::remove(path);
+    lc::fs::remove(folder);
+    lc::fs::remove(folder.parent_path());
+    lc::fs::remove(root);
+    std::puts("PASS shared runtime INI parsing for UTF-8 BOM, ANSI and UTF-16LE");
+}
+
+static void retryPosition(){
+    lc::P token{};
+    vise_host_api_v1 api{};
+    api.ctx=&token;
+    api.emit_event=[](void* context,vise_str_view_t event,vise_str_view_t data,uint32_t)->vise_status_t{
+        assert(std::string_view(event.data,event.len)=="leonida.caption.notification");
+        const std::string_view packet(data.data,data.len);
+        const auto start=packet.find(R"("token":)");
+        if(start!=packet.npos){
+            auto& token=*static_cast<lc::P*>(context);
+            assert(std::from_chars(packet.data()+start+8,packet.data()+packet.size(),token).ec==std::errc{});
+        }
+        return VISE_OK;
+    };
+    lc::Live live;
+    live.ui=std::make_unique<NativeDialogue>(&api);
+    live.ui->display.anchors[0].mode(1);
+    live.trace.now=1000;
+    assert(live.ui->previewNative(0,live.trace));
+    std::vector<lc::Live::Ticket*> options;
+    live.ui->tick(options,live.trace);
+    assert(token&&live.ui->presenting(token));
+    auto& source=live.states[0];
+    source.advanced=980;
+    auto& ticket=source.ticket;
+    ticket.line.token=token;
+    source.prev.id.length=1024;
+    ticket.line.end=500;
+    lc::Block<0x200> node{};
+    uint32_t playing=1;
+    std::memcpy(node.bytes.data()+0xc0,&playing,sizeof playing);
+    ticket.deadline=live.trace.now+501;
+    live.retry(0,node,options);
+    assert(options.empty()&&ticket.line.position==0);
+    ticket.deadline=live.trace.now+500;
+    live.retry(0,node,options);
+    assert(options.size()==1&&options.front()==&ticket&&ticket.line.position==0);
+    options.clear();
+    ticket.deadline=live.trace.now+499;
+    live.retry(0,node,options);
+    assert(options.size()==1&&ticket.line.position==1);
+    std::puts("PASS retry rejects impossible remaining time and accepts exact and adjacent boundaries");
+}
+
+static void dragText(){
+    lc::Runtime runtime;
+    runtime.configure();
+    runtime.panel=true;
+    runtime.appearanceOpen=true;
+    runtime.live.selected=0;
+    auto& anchor=runtime.live.ui->display.anchors[0];
+    anchor.mode(2);anchor.x=50;anchor.y=50;anchor.xFine=237;
+    runtime.beginEdit();
+    runtime.updatePreview();
+    menu::Frame frame;
+    frame.page=menu::Page::Editor;frame.selection=0;frame.modeIndex=2;
+    frame.vw=1000;frame.vh=1000;frame.captionHandles=true;
+    frame.styleTarget=runtime.layout.styleTarget;
+    frame.captions[0]={340,440,300,100};
+    runtime.pointer(frame,490,490,true);
+    runtime.pointer(frame,520,530,true);
+    runtime.pointer(frame,520,530,false);
+    assert(anchor.x==53&&anchor.y==54&&anchor.xFine==0);
+    runtime.finishEdit(true);
+    assert(anchor.x==50&&anchor.y==50&&anchor.xFine==237);
+    std::puts("PASS text drag clears fine X and cancellation restores the original anchor");
+}
+
+static void statusPayload(bool print){
+    struct Events {unsigned count{};std::string json;} events;
+    vise_host_api_v1 api{};
+    api.ctx=&events;
+    api.emit_event=[](void* context,vise_str_view_t event,vise_str_view_t data,uint32_t)->vise_status_t{
+        assert(std::string_view(event.data,event.len)=="leonida.bridge.status");
+        auto& events=*static_cast<Events*>(context);
+        ++events.count;
+        events.json.assign(data.data,data.len);
+        return VISE_OK;
+    };
+    lc::host=&api;
+    lc::Runtime runtime;
+    runtime.status(1000,"ready");
+    if(print)std::puts(events.json.c_str());
+    runtime.status(1250,"ready");
+    assert(events.count==1);
+    runtime.targetState="unsupported";
+    runtime.status(1500,"ready");
+    assert(events.count==2&&events.json.find(R"("target":"unsupported")")!=std::string::npos);
+    runtime.testMode=true;
+    runtime.rec=std::make_unique<lc::calibration::Recorder>();
+    runtime.rec->ready=true;runtime.rec->seconds=42;
+    runtime.status(1750,"ready");
+    assert(events.count==3);
+    if(print)std::puts(events.json.c_str());
+    lc::host=nullptr;
+    if(!print)std::puts("PASS bridge status deduplicates idle emissions and preserves state changes");
+}
+
+int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="--status-json"){statusPayload(true);return 0;}
+    _set_error_mode(_OUT_TO_STDERR);
+    runtimeIni();
+    retryPosition();
+    dragText();
+    statusPayload(false);
     contextCallbacks();
     reentrantDrain();
     decoupledCycles();

@@ -1,7 +1,7 @@
 #pragma once
 #include <intrin.h>
 #include "spatial.hpp"
-#include "observer.hpp"
+#include "live_hook.hpp"
 #include "lifecycle_gate.hpp"
 
 // The spatial mixer already selected the parameter block (possibly inherited)
@@ -31,9 +31,8 @@ inline std::array<Cell,2048> slots;
 inline DecoupledGate gate;
 inline std::atomic<P> image{};
 inline std::atomic<U> faults{};
-inline RetainedObserver observer;
 using Mixer=P(*)(P,P,P,P);
-inline std::atomic<Mixer> original{};
+inline live_hooks::Hook<Mixer> hook;
 constexpr U target=0x4dad4b0, caller=0x148193b;
 inline void watch(U j,P token){
     if(j>=slots.size())return;
@@ -113,7 +112,7 @@ __declspec(noinline) inline P observe(P mixer,P ctx,P work,P fourth){
         if(base&&P(_ReturnAddress())==base+caller&&image.load(std::memory_order_relaxed)==base)
             capture(base,ctx,work,lease);
     }
-    return original.load(std::memory_order_acquire)(mixer,ctx,work,fourth);
+    return hook.original.load(std::memory_order_acquire)(mixer,ctx,work,fourth);
 }
 // Uses the same pinned module and MinHook lifetime as the level observer.
 inline U start(P base){
@@ -129,23 +128,19 @@ inline U start(P base){
        !matches(0x1481920,{0x4d,0x8b,0x84,0x24,0,1,0,0,0x48,0x8b,0x0d,0x21,0xed,0x9c,8,
                             0x48,0x83,0xec,0x20,0x4c,0x89,0xf2,0xe8,0x75,0xbb,0x92,3}))return 2;
     void* fn=(void*)(base+target);
-    if(observer.address){
-        if(!observer.resume(fn))return 1;
+    if(hook.observer.address){
+        if(!hook.observer.resume(fn))return 1;
     }else{
-        void* trampoline{};
-        if(MH_CreateHook(fn,(void*)&observe,&trampoline)!=MH_OK)return 3;
-        original.store(reinterpret_cast<Mixer>(trampoline),std::memory_order_release);
-        observer.address=fn;
-        observer.stopped=true;
-        if(!observer.resume(fn))return 4;
+        if(!hook.create(fn,&observe))return 3;
+        if(!hook.observer.resume(fn))return 4;
     }
     image.store(base,std::memory_order_release);
-    if(!gate.restart(base)){image=0;observer.stop();return 1;}
+    if(!gate.restart(base)){image=0;hook.observer.stop();return 1;}
     return 0;
 }
 inline void stop(){
     gate.close();
-    observer.stop();
+    hook.observer.stop();
     gate.drain();
     image.store(0,std::memory_order_release);
 }

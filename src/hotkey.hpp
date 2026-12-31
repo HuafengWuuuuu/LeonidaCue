@@ -1,5 +1,8 @@
 #pragma once
+#include <windows.h>
+#include <cwchar>
 #include <filesystem>
+#include <iterator>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -74,7 +77,21 @@ struct PanelHotkey {
         }
         return bad;
     }
-    static PanelHotkey load(const std::filesystem::path& file){
+    static PanelHotkey load(const std::filesystem::path& file);
+    static unsigned modifiers(){
+        if((GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)return 8;
+        return (GetAsyncKeyState(VK_CONTROL)&0x8000?1u:0u)|
+               (GetAsyncKeyState(VK_MENU)&0x8000?2u:0u)|
+               (GetAsyncKeyState(VK_SHIFT)&0x8000?4u:0u);
+    }
+};
+// Runtime fields share the same decoding and section rules. GameDir is read
+// separately by the offline catalog tool.
+struct RuntimeIni {
+    PanelHotkey hotkey;
+    bool testMode{},perfSampling{};
+
+    static RuntimeIni load(const std::filesystem::path& file){
         // INI names are ASCII. Accept UTF-8 (including BOM), ANSI and UTF-16LE.
         std::ifstream in(file,std::ios::binary);
         if(!in)return {};
@@ -87,25 +104,50 @@ struct PanelHotkey {
             if(bytes.starts_with("\xef\xbb\xbf"))bytes.erase(0,3);
             text.assign(bytes.begin(),bytes.end());
         }
-        bool active=false;
+        RuntimeIni config;
+        bool active=false,hotkeyRead=false,testRead=false,perfRead=false;
         std::wstring_view rest=text;
         while(!rest.empty()){
-            auto e=rest.find(L'\n');
-            auto line=trim(rest.substr(0,e));
-            if(line.starts_with(L"["))active=!_wcsicmp(line.c_str(),L"[LeonidaCue]");
-            auto sep=line.find(L'=');
-            if(active&&sep!=line.npos&&!_wcsicmp(trim(line.substr(0,sep)).c_str(),L"PanelHotkey"))
-                return parse(line.substr(sep+1));
+            const auto e=rest.find(L'\n');
+            const auto line=PanelHotkey::trim(rest.substr(0,e));
+            if(line.starts_with(L"[")){
+                active=!_wcsicmp(line.c_str(),L"[LeonidaCue]");
+            }else if(active&&!line.empty()&&line.front()!=L';'&&line.front()!=L'#'){
+                const auto sep=line.find(L'=');
+                if(sep!=line.npos){
+                    const auto name=PanelHotkey::trim(line.substr(0,sep));
+                    auto value=PanelHotkey::trim(line.substr(sep+1));
+                    if(!hotkeyRead&&!_wcsicmp(name.c_str(),L"PanelHotkey")){
+                        config.hotkey=PanelHotkey::parse(value);
+                        hotkeyRead=true;
+                    }else if(!testRead&&!_wcsicmp(name.c_str(),L"TestMode")){
+                        config.testMode=unquote(value)==L"1";
+                        testRead=true;
+                    }else if(!perfRead&&!_wcsicmp(name.c_str(),L"PerfSampling")){
+                        // Keep the profile API's decimal/0x prefix and trailing-text behavior.
+                        const auto number=unquote(value);
+                        const auto digits=std::wstring_view(number).substr(
+                            !number.empty()&&(number[0]==L'+'||number[0]==L'-')?1:0);
+                        const int base=digits.starts_with(L"0x")?16:10;
+                        config.perfSampling=DWORD(std::wcstoll(number.c_str(),nullptr,base))==1;
+                        perfRead=true;
+                    }
+                }
+            }
             if(e==rest.npos)break;
             rest.remove_prefix(e+1);
         }
-        return {};
+        return config;
     }
-    static unsigned modifiers(){
-        if((GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)return 8;
-        return (GetAsyncKeyState(VK_CONTROL)&0x8000?1u:0u)|
-               (GetAsyncKeyState(VK_MENU)&0x8000?2u:0u)|
-               (GetAsyncKeyState(VK_SHIFT)&0x8000?4u:0u);
+private:
+    static std::wstring unquote(const std::wstring& value){
+        if(value.size()>=2&&(value.front()==L'"'||value.front()==L'\'')&&value.front()==value.back())
+            return value.substr(1,value.size()-2);
+        return value;
     }
 };
+
+inline PanelHotkey PanelHotkey::load(const std::filesystem::path& file){
+    return RuntimeIni::load(file).hotkey;
+}
 }

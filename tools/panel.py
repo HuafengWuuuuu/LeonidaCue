@@ -1,8 +1,7 @@
-"""Offline panel smoke test. Requires lupa in build/ui-test, never used by the game."""
+"""Offline panel smoke test. Uses test_lifecycle.exe and lupa from the offline build."""
 import lc_paths as lc
 import json
-from pathlib import Path
-import re
+import subprocess
 import sys
 
 sys.path.insert(0, str(lc.BUILD / 'ui-test'))
@@ -69,9 +68,16 @@ def test():
     assert(#receipts == 2 and receipts[2] == "2:2:0")
     ''')
     print("PASS notification fractional duration, independent cancellation and no restart")
-    bridge = (lc.PROJECT / 'src/bridge.cpp').read_text(encoding="utf-8-sig")
-    fmt = next(line for line in bridge.splitlines() if 'sprintf_s(buf,R"(' in line and '"threshold"' in line)
-    payload = json.loads(re.sub(r'%[0-9.l]*[udfxs]', '0', fmt.split('R"(')[1].split(')"')[0]))
+    result = subprocess.run(
+        [lc.BUILD / 'test_lifecycle.exe', '--status-json'],
+        check=True, capture_output=True, text=True,
+    )
+    payload, diagnostic = map(json.loads, result.stdout.splitlines())
+    core = {"version", "chinese", "panel", "panelUnavailable", "testMode",
+            "audio", "audioTime", "target", "catalog"}
+    assert set(payload) == core and payload["testMode"] == 0
+    assert set(diagnostic) == core | {"state", "threshold", "npcDb", "musicDb", "meter"}
+    assert vm.globals().show(vm.table_from(diagnostic)) == "Recording 42s"
     def show(**fields):
         return vm.globals().show(vm.table_from({**payload, "testMode":1, **fields}))
     assert show(panel=0) == ""
@@ -81,8 +87,7 @@ def test():
     assert show(panel=0,testMode=0,audio=2)==""
     for mode in (0, 1):
         # Opening or changing pages clears chinese until the next HUD draw.
-        assert show(panel=1,testMode=mode,hudReady=1,chinese=0,panelUnavailable=0)==""
-        assert show(panel=1,testMode=mode,hudReady=0,panelUnavailable=0)==""
+        assert show(panel=1,testMode=mode,chinese=0,panelUnavailable=0)==""
         warning=show(panel=1,testMode=mode,panelUnavailable=1,catalog=3)
         assert "HUD unavailable" in warning and "Subtitle status 3" in warning
         assert "font" not in warning.lower()
