@@ -2886,8 +2886,8 @@ int main(){
                 }else{
                     expect(NativePreview,0,142,240,156,28);
                     if(category==3){
-                        expect(SongTitle,0,232,284,72,28);expect(SongTitle,1,310,284,92,28);
-                        expect(SongTitle,2,408,284,92,28);
+                        expect(SongTitle,0,232,284,72,28);expect(SongTitle,1,310,284,76,28);
+                        expect(SongTitle,2,392,284,76,28);expect(SongTitle,3,474,284,88,28);
                         expect(MusicNotes,0,232,326,72,28);expect(MusicNotes,1,310,326,76,28);
                         expect(MusicNotes,2,392,326,76,28);expect(MusicNotes,3,474,326,88,28);
                     }
@@ -3546,7 +3546,7 @@ int main(){
             press(SongTitle,3);assert(title()==nextTitle&&r.layout.dirty(d)&&stored(L"MusicTitle")==1);
             press(Undo);assert(title()==1);
             press(Redo);assert(title()==nextTitle);
-            if(mode!=2){press(SongTitle,3);assert(title()==0);}
+            if(mode!=2)for(int next:{3,0}){press(SongTitle,3);assert(title()==next);}
             press(SongTitle,3);assert(title()==1);
         }
         press(MusicNotes,3);press(SongTitle,3);press(Layout);press(Scale,0,.75f);
@@ -3791,10 +3791,12 @@ int main(){
             press(Bilingual,caption::Original);
             press(Bilingual,caption::Chinese);
             assert(d.anchors[3].language==caption::Chinese);
-            for(int t:{2,0,1,2}){
+            for(int t:{2,0,1,2,3}){
                 press(SongTitle,t);
                 assert(r.panelModel("ready").showTitle==t);
             }
+            press(Undo);assert(r.panelModel("ready").showTitle==2);
+            press(Redo);assert(r.panelModel("ready").showTitle==3);
             for(int n:{3,0,2,1,3}){
                 press(MusicNotes,n);
                 assert(r.panelModel("ready").showNotes==n);
@@ -3804,11 +3806,11 @@ int main(){
             assert(d.showTitle==1&&d.showNotes==1&&r.layout.dirty(d));
         }
         press(Cancel);assert(d.showTitle==1&&d.showNotes==1&&d.anchors[3]==original[3]);
-        press(Layout);press(Mode,1);press(SongTitle,2);press(MusicNotes,3);press(Save);
-        loaded.configure(config);assert(loaded.showTitle==2&&loaded.showNotes==3);
+        press(Layout);press(Mode,1);press(SongTitle,3);press(MusicNotes,3);press(Save);
+        loaded.configure(config);assert(loaded.showTitle==3&&loaded.showNotes==3);
         d.showTitle=1;d.showNotes=1;
         d.anchors=original;d.preview(-1);assert(d.save());
-        std::cout<<"PASS native language controls, undo, redo, reset and persistence\n";
+        std::cout<<"PASS native language and four-state music title controls, undo, redo, reset and persistence\n";
     }
     press(Layout);press(Select,2);press(Mode,2);press(Align,2);press(Scale);press(Backdrop,0,.25f);
     auto& style=d.anchors[2];

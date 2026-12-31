@@ -95,7 +95,7 @@ protected:
             auto mode=GetPrivateProfileIntW(L"Display",key,1,file.c_str());
             return mode<=max?int(mode):1;
         };
-        showTitle=musicMode(L"MusicTitle",2);
+        showTitle=musicMode(L"MusicTitle",3);
         showNotes=musicMode(L"MusicNotes",3);
         smoothMotion=GetPrivateProfileIntW(L"Display",L"SmoothMotion",1,file.c_str())!=0;
         wchar_t sampling[3]{};

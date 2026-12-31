@@ -138,10 +138,11 @@ public:
         auto lines=kind==3?caption::lyricLines(sample.text,sample.original,anchor.language,notes.value_or(display.showNotes)):
                            caption::dialogueLines(sample,anchor.language,false);
         if(kind==3){
-            const int musicTitle=title.value_or(display.showTitle);
-            if(musicTitle){
-                auto& target=anchor.language==caption::Dual&&musicTitle==2?lines.second:lines.first;
-                target=caption::SongTitles::nativePrefix("歌曲名称")+target;
+            const int mask=CaptionDisplay::nativeSongTitleMask(anchor.language,title.value_or(display.showTitle));
+            if(mask){
+                const auto prefix=caption::SongTitles::nativePrefix("歌曲名称");
+                if((mask&1)&&!lines.first.empty())lines.first.insert(0,prefix);
+                if((mask&2)&&!lines.second.empty())lines.second.insert(0,prefix);
             }
         }
         sample.text=notification?formatNotification(lines):lines.joined("~n~");

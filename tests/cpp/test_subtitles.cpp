@@ -658,6 +658,18 @@ struct FakeUI {
         trace.now+=3000;ui.tick(empty,trace);assert(packets.empty());
         assert(ui.previewNative(0,trace));ui.tick(empty,trace);assert(packets.size()==1);
         trace.now+=3000;ui.tick(empty,trace);assert(packets.size()==2&&packets.back()=="{\"items\":[]}");
+        auto& music=ui.display.anchors[3];
+        music.language=caption::Dual;
+        fixture.use(fixture.manager);fixture.show({});fixture.next(126);
+        assert(ui.previewNative(3,trace,true,0,3));
+        const std::string prefix="~HC_0x20D8288E~歌曲名称:~s~ ";
+        assert(ui.native_.preview_->text==prefix+"字幕预览：沿着海岸一路向南。~n~"+
+                                         prefix+"Heading south along the coast.");
+        music.mode(1);
+        assert(ui.previewNative(3,trace,true,0,3));
+        ui.tick(empty,trace);
+        assert(packets.back().find("\"text\":\"歌曲名称: 字幕预览：沿着海岸一路向南。~n~"
+                                   "歌曲名称: Heading south along the coast.\"")!=std::string::npos);
         std::cout<<"PASS M4 preview pause, expiry, retry, identity reuse and manager change\n";
     }
 
@@ -1340,7 +1352,7 @@ struct FakeUI {
                 song.line.text="♪ 歌词 ♪";song.line.plain="歌词";
                 song.line.original="♪ current ♪";song.line.next="下一句";song.line.nextOriginal="♪ next ♪";
                 for(int mode:{0,1,2})for(int language:{caption::Chinese,caption::Original,caption::Dual})
-                for(int title:{0,1,2})for(int notes:{0,1,2,3}){
+                for(int title:{0,1,2,3})for(int notes:{0,1,2,3}){
                     NativeDialogue view(&api);view.native_.base_=P(mem);
                     view.display.titles=titled.display.titles;
                     auto& anchor=view.display.anchors[3];
@@ -1368,10 +1380,10 @@ struct FakeUI {
                         assert(row.next==expectedNext);
                     }else{
                         const std::string prefix=mode==0?"~HC_0x20D8288E~歌名:~s~ ":"歌名: ";
-                        if(title){
-                            if(language==caption::Dual&&title==2)second=prefix+second;
-                            else first=prefix+first;
-                        }
+                        if(language==caption::Dual){
+                            if(title&1)first=prefix+first;
+                            if(title&2)second=prefix+second;
+                        }else if(title)first=prefix+first;
                         const auto expected=first+(second.empty()?"":"~n~"+second);
                         if(mode==0)assert(view.native_.own_&&view.native_.own_->text==expected);
                         else{
@@ -1379,6 +1391,19 @@ struct FakeUI {
                             assert(packets.back().find("\"text\":\""+expected+"\"")!=std::string::npos);
                             assert(packets.back().find("~HC_0x")==std::string::npos);
                         }
+                    }
+                }
+                for(const std::string& original:{std::string{},song.line.text}){
+                    auto missing=song.line;
+                    missing.original=original;
+                    titled.display.anchors[3].language=caption::Dual;
+                    titled.display.showNotes=3;
+                    for(int title:{2,3}){
+                        titled.display.showTitle=title;
+                        bool applied=false;
+                        const auto lines=titled.display.songLines(missing,false,true,nullptr,&applied);
+                        const std::string prefix=title==3?"~HC_0x20D8288E~歌名:~s~ ":"";
+                        assert(lines.first==prefix+missing.text&&lines.second.empty()&&applied==(title==3));
                     }
                 }
                 for(int mode:{0,1,2}){
@@ -1408,8 +1433,26 @@ struct FakeUI {
                     assert(expected.size()==255&&packets.size()==1);
                     assert(packets.back().find("\"text\":\""+expected+"\"")!=std::string::npos);
                 }
+                {
+                    titled.display.anchors[3].language=caption::Dual;
+                    titled.display.showTitle=3;titled.display.showNotes=0;
+                    auto bounded=song.line;
+                    bounded.text="歌词";
+                    const std::string first="歌名: 歌词",second="歌名: ";
+                    bounded.original=std::string(255-first.size()-3-second.size(),'x');
+                    const auto check=[&]{return NativeDialogue::formatNotification(
+                        titled.display.songLines(bounded,false,true));};
+                    assert(check()==first+"~n~"+second+bounded.original);
+                    bounded.original+='x';
+                    assert(check()==first);
+                    const auto head=std::string(254-second.size(),'x');
+                    bounded.text=head+"长";
+                    assert(check()==second+head);
+                    bounded.text=head+"~n~尾";
+                    assert(check()==second+head);
+                }
                 packets.clear();
-                std::cout<<"PASS 108 music mode combinations, missing originals, title color and 255-byte notifications\n";
+                std::cout<<"PASS 144 music mode combinations, missing and duplicate originals, title color and 255-byte notifications\n";
             }
             NativeDialogue notices(&api);notices.native_.base_=P(mem);
             notices.display.anchors[2].notification=notices.display.anchors[3].notification=true;
