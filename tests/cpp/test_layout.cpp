@@ -3803,16 +3803,24 @@ int main(){
         press(SmoothMotion);assert(d.smoothMotion&&stored()==1);
 
         press(Select,3);press(Layout);press(Mode,2);press(WidthSlider,0,0.f);
-        press(General);press(SmoothMotion);
-        assert(!r.panelModel("ready").smoothMotion&&d.smoothMotion&&stored()==1);
+        press(General);
+        assert(!r.panelModel("ready").editing);
+        press(SmoothMotion);
+        assert(!r.panelModel("ready").smoothMotion&&!d.smoothMotion&&stored()==0);
         press(Speaker);
         loaded.configure(config);
-        assert(loaded.anchors[3].widthBP!=2000&&!loaded.showSpeaker&&stored()==1);
-        press(Speaker);press(Select,3);press(Undo);
-        assert(r.panelModel("ready").smoothMotion&&d.anchors[3].widthBP==2000);
-        press(Redo);press(Cancel);
-        assert(d.smoothMotion&&d.showSpeaker&&stored()==1);
-        std::cout<<"PASS general motion persistence and immediate saves preserve layout drafts\n";
+        assert(loaded.anchors[3].widthBP!=2000&&!loaded.showSpeaker&&!loaded.smoothMotion);
+        press(Speaker);press(Select,3);
+        assert(r.panelModel("ready").editing&&d.anchors[3].widthBP==2000);
+        press(Undo);
+        assert(!r.panelModel("ready").smoothMotion&&d.anchors[3].widthBP!=2000);
+        press(Redo);
+        assert(!r.panelModel("ready").smoothMotion&&d.anchors[3].widthBP==2000);
+        press(Cancel);
+        assert(!d.smoothMotion&&d.showSpeaker&&stored()==0&&d.anchors[3].widthBP!=2000);
+        press(General);press(SmoothMotion);
+        assert(d.smoothMotion&&stored()==1);
+        std::cout<<"PASS general motion saves immediately and survives layout undo, redo and cancel\n";
     }
     {
         const auto config=dir/L"Display.ini";
@@ -3852,19 +3860,25 @@ int main(){
         assert(d.supersample==4&&selected()==4&&stored()==4&&r.layout.message==3);
         CloseHandle(lockedConfig);
 
-        press(Select,3);press(Layout);press(General);press(Supersample,2);
-        assert(selected()==2&&d.supersample==4&&stored()==4&&r.layout.dirty(d));
-        press(Speaker);assert(stored()==4);press(Speaker);
-        press(Select,3);press(Undo);
-        assert(selected()==4&&!r.layout.dirty(d));
-        press(Redo);assert(selected()==2&&r.layout.dirty(d));
-        press(General);press(Supersample,1);press(Cancel);
-        assert(!r.layout.active&&selected()==4&&d.supersample==4&&stored()==4);
+        press(Select,3);press(Layout);press(Mode,2);press(WidthSlider,0,0.f);
+        press(General);press(Supersample,2);
+        assert(!r.panelModel("ready").editing&&selected()==2&&d.supersample==2&&stored()==2);
+        lockedConfig=lockFile(L"Display.ini");
+        press(Supersample,1);
+        assert(selected()==2&&d.supersample==2&&stored()==2&&r.layout.message==3);
+        CloseHandle(lockedConfig);
 
-        press(Select,3);press(Layout);press(General);press(Supersample,1);press(Save);
-        assert(!r.layout.active&&selected()==1&&d.supersample==1&&stored()==1);
-        press(Supersample,4);press(Select,3);
-        std::cout<<"PASS supersample INI defaults and validation, three hit targets, immediate rollback, and draft undo/redo/save/cancel\n";
+        press(Select,3);press(Undo);
+        assert(selected()==2&&d.anchors[3].widthBP!=2000);
+        press(Redo);
+        assert(selected()==2&&d.anchors[3].widthBP==2000);
+        press(General);press(Supersample,1);press(Select,3);press(Cancel);
+        assert(!r.layout.active&&selected()==1&&d.supersample==1&&stored()==1&&d.anchors[3].widthBP!=2000);
+
+        press(Layout);press(General);press(Supersample,2);press(Select,3);press(Save);
+        assert(!r.layout.active&&selected()==2&&d.supersample==2&&stored()==2);
+        press(General);press(Supersample,4);press(Select,3);
+        std::cout<<"PASS supersample INI defaults, three hit targets, immediate save and rollback, and layout isolation\n";
     }
     press(Layout);press(Select,1);press(Mode,1);
     assert(d.anchors[1].notification&&!d.anchors[1].custom);

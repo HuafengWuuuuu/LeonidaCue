@@ -1,0 +1,522 @@
+#pragma once
+#include "runtime_core.hpp"
+
+namespace lc {
+inline menu::Page Runtime::panelPage()const{
+ if(toolsOpen&&testMode)return menu::Page::Tools;
+ if(generalOpen)return menu::Page::General;
+ return appearanceOpen?menu::Page::Editor:menu::Page::Levels;
+}
+
+inline void Runtime::controls(bool local,bool down,unsigned modifiers){
+ unsigned presses=0;
+ bool received=false;
+ if(keyCount.load()){
+  std::lock_guard lock(keyMutex);
+  const auto now=GetTickCount64();
+  const unsigned count=keyCount.exchange(0);
+  for(unsigned i=0;local&&i<count;++i){
+   const auto& key=keys[i];
+   if(now-key.time>500)continue;
+   received=true;
+   if(toggle(key.down,true)&&key.chord==hotkey.mods)++presses;
+  }
+ }
+ // A queued transition can be newer than the physical sample. Do not
+ // synthesize a second edge from that sample. Poll when events are absent.
+ if(!received&&toggle(down,local)&&modifiers==hotkey.mods)++presses;
+ for(unsigned i=0;i<presses;++i)togglePanel();
+}
+
+inline void Runtime::togglePanel(){
+ if(panel){closePanel();return;}
+ mouse.focus={};
+ activity={};
+ panel=true;notify=0;
+ if(layout.suspended){
+  layout.active=true;layout.suspended=false;
+ }
+ updatePreview();
+}
+
+inline void Runtime::closePanel(){
+ panel=false;toolsOpen=false;generalOpen=false;notify=0;
+ mouse.release();
+ flushLevels();
+ if(layout.active)finishEdit();
+ if(!layout.suspended)appearanceOpen=false;
+}
+
+inline void Runtime::updatePreview(){
+ if(!live.ui)return;
+ auto& d=live.ui->display;
+ const auto& a=d.anchors[live.selected];
+ if(editingLayout())
+  layout.styleTarget=menu::availableStyle(layout.styleTarget,live.selected,a,layout.options.showTitle);
+ d.preview(panel&&panelPage()==menu::Page::Editor&&a.custom?int(live.selected):-1,
+           editingLayout()?std::optional{layout.options.supersample}:std::nullopt);
+}
+
+inline void Runtime::beginEdit(){
+ if(layout.active)return;
+ auto& d=live.ui->display;
+ layout={};layout.original=d.anchors;
+ layout.options={d.showNotes,d.showTitle,d.smoothMotion,d.supersample};layout.active=true;
+}
+
+inline void Runtime::finishEdit(bool discard){
+ if(!layout.active)return;
+ auto& d=live.ui->display;
+ layout.active=false;appearanceOpen=false;notify=0;
+ if(discard){
+  d.anchors=layout.original;layout.undo.clear();layout.redo.clear();
+  updatePreview();layout.message=2;return;
+ }
+ const int savedNotes=d.showNotes,savedTitle=d.showTitle;
+ const bool savedMotion=d.smoothMotion;
+ const int savedSupersample=d.supersample;
+ d.showNotes=layout.options.showNotes;d.showTitle=layout.options.showTitle;d.smoothMotion=layout.options.smoothMotion;
+ d.supersample=layout.options.supersample;
+ if(d.save()){
+  layout.undo.clear();layout.redo.clear();updatePreview();layout.message=1;return;
+ }
+ d.showNotes=savedNotes;d.showTitle=savedTitle;
+ d.smoothMotion=savedMotion;
+ d.supersample=savedSupersample;
+ // Retain the original file state and the in-memory draft for explicit reopen.
+ layout.message=3;layout.suspended=true;panel=false;appearanceOpen=true;mouse.release();
+ updatePreview();
+}
+
+inline bool Runtime::saveContent(){
+ const auto& d=live.ui->display;
+ if(!layout.active)return d.save();
+ auto committed=static_cast<const caption::DisplayConfig&>(d);
+ committed.anchors=layout.original;
+ return committed.save();
+}
+
+// A General-page edit writes the committed display config even with an
+// appearance draft parked in memory. Update both history stacks after saving
+// so restoring a layout can never bring back the previous General setting.
+template<class T>
+inline void Runtime::setGeneralOption(T caption::DisplayConfig::*field,T LayoutEditor::Options::*draft,T value){
+ auto& display=live.ui->display;
+ const auto previous=display.*field;
+ if(previous==value)return;
+ display.*field=value;
+ if(!saveContent()){
+  display.*field=previous;
+  layout.message=3;
+  return;
+ }
+ if(layout.active){
+  layout.options.*draft=value;
+  for(auto* history:{&layout.undo,&layout.redo})
+   for(auto& step:*history)if(step.options)(*step.options).*draft=value;
+ }
+ layout.message=0;
+ updatePreview();
+}
+
+inline caption::Anchor Runtime::resetAnchor()const{
+ const auto& d=live.ui->display;
+ auto a=caption::defaults[live.selected];
+ a.mode(menu::mode(d.anchors[live.selected]));
+ d.fonts.select(a.type,0);
+ return a;
+}
+
+inline void Runtime::flushLevels(){
+ if(!levelsBefore)return;
+ if(!live.saveLevels()){
+  for(unsigned i=0;i<live.thresholds.size();++i){
+   auto revision=live.thresholds[i].revision;
+   live.thresholds[i]=(*levelsBefore)[i];live.thresholds[i].revision=revision+1;
+  }
+  layout.message=4;live.trace.event("level_save_failed");
+ }else layout.message=0;
+ levelsBefore.reset();notify=0;
+}
+
+inline void Runtime::setLimit(int n,bool toggle,bool reset,bool dragging,bool toggleCategory){
+ if(live.selected>=live.thresholds.size())return;
+ if(!levelsBefore)levelsBefore=live.thresholds;
+ const bool enable=!std::all_of(live.thresholds.begin(),live.thresholds.end(),[](auto& s){return s.enabled;});
+ for(unsigned i=0;i<live.thresholds.size();++i){
+  auto& setting=live.thresholds[i];
+  if(toggle)setting.enabled=enable;
+  else if(i!=live.selected)continue;
+  else if(toggleCategory)setting.enabled=!setting.enabled;
+  else setting.db=reset?Live::defaults[i].db:std::clamp(n,-90,0);
+  ++setting.revision;
+  cue::Choice id;id.kind=i;
+  live.trace.event("level_setting",id,setting.enabled,U(-setting.db));
+ }
+ if(!dragging)flushLevels();
+ notify=0;
+}
+
+inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P tickNow){
+ using enum menu::Action;
+ auto& d=live.ui->display;
+ bool edge=button&&!mouse.pressed;
+ mouse.pressed=button;
+ if(!button){flushLevels();mouse.drag={};return;}
+ const auto page=panelPage();
+ if(!panel||!f.vw||!f.vh||f.page!=page||f.selection!=int(live.selected))return;
+ if(edge){
+  const auto& current=d.anchors[live.selected];
+  if(f.modeIndex!=menu::mode(current)||
+     (page==menu::Page::Editor&&current.custom&&f.styleTarget!=layout.styleTarget))return;
+  mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
+  auto i=mouse.drag.index;
+  auto action=mouse.drag.action;
+  if(action==None)return;
+  notify=0;
+  if(action==Select||action==Text||action==Corner)live.selected=i;
+  auto& a=d.anchors[live.selected];mouse.original=a;layout.changed=false;
+  switch(action){
+   case Close:closePanel();return;
+   case Move:mouse.drag.area=f.panel;break;
+   case Select:toolsOpen=false;generalOpen=false;break;
+   case Content:appearanceOpen=false;break;
+   case Layout:appearanceOpen=true;beginEdit();break;
+   case SelectStyle:{
+    const auto target=static_cast<menu::StyleTarget>(i);
+    if(menu::styleAvailable(target,live.selected,a,layout.options.showTitle))
+     layout.styleTarget=target;
+    break;
+   }
+   case Save:if(editingLayout())finishEdit();return;
+   case Cancel:if(editingLayout())finishEdit(true);return;
+   case Undo:case Redo:
+    if(editingLayout())layout.restore(action==Undo,d.anchors,live.selected);
+    break;
+   case NativePreview:
+    if((page==menu::Page::Levels||page==menu::Page::Editor)&&!a.custom){
+     live.trace.now=us()/1000;
+     const bool available=targetState=="ready"&&live.initialized&&!live.disabled&&
+                          !(tickNow?live.previewPaused(tickNow):live.previewPaused());
+     layout.message=live.ui->previewNative(live.selected,live.trace,available,
+                                          layout.active?layout.options.showNotes:d.showNotes,
+                                          layout.active?layout.options.showTitle:d.showTitle)?5:6;
+    }
+    return;
+   case FilterCategory:setLimit(0,false,false,false,true);break;
+   case Filter:setLimit(0,true);break;
+   case General:generalOpen=true;toolsOpen=false;break;
+   case Diagnostics:if(testMode){toolsOpen=true;generalOpen=false;}break;
+   case Record:recordClick=testMode;break;
+   case Capture:captureClick=testMode;break;
+   case Marker:if(testMode&&probe)probe->marker=i+1;break;
+   case Mode:case Align:case Bilingual:case Rolling:case Overhead:
+   case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
+   case FaceStep:case InkColor:case ApplyType:case Reset:case ResetStyle:{
+    if(action==Reset&&page==menu::Page::Levels){
+     setLimit(0,false,true);
+     break;
+    }
+    if(action==Mode&&menu::mode(a)==i)break;
+    if(action==Overhead&&a.overhead==i)break;
+    if(action==SmoothMotion){
+     setGeneralOption(&caption::DisplayConfig::smoothMotion,&LayoutEditor::Options::smoothMotion,!d.smoothMotion);
+     return;
+    }
+    if(action==Supersample){
+     setGeneralOption(&caption::DisplayConfig::supersample,&LayoutEditor::Options::supersample,
+                      caption::normalizeSupersample(i));
+     return;
+    }
+    beginEdit();
+    const auto previousOptions=layout.options;
+    switch(action){
+     case Mode:a.mode(i);break;
+     case Align:a.align=i;break;
+     case Bilingual:a.language=i;break;
+     case Rolling:a.rolling=!a.rolling;break;
+     case Overhead:a.overhead=i;break;
+     case MusicNotes:layout.options.showNotes=i;break;
+     case SongTitle:layout.options.showTitle=a.custom?!layout.options.showTitle:i;break;
+     case CenterX:a.x=50;a.xFine=0;a.align=1;break;
+     case AutoWidth:
+      if(a.widthBP)a.widthBP=0;
+      else a.widthBP=std::clamp(int(std::round(10000*std::max(48.f,f.captions[live.selected].w+6)/f.vw)),
+                                menu::minWidthBP,menu::maxWidthBP);
+      break;
+     case FaceStep:d.fonts.cycle(a.type,i);break;
+     case InkColor:{
+      auto style=menu::subStyle(a,layout.styleTarget);
+      style.ink=i;
+      menu::setSubStyle(a,layout.styleTarget,style);
+      break;
+     }
+     case ResetStyle:{
+      const auto& defaults=caption::defaults[live.selected];
+      switch(layout.styleTarget){
+       case menu::StyleTarget::Next:a.nextScale=defaults.nextScale;a.nextOpacity=defaults.nextOpacity;break;
+       case menu::StyleTarget::Overhead:a.overheadScale=defaults.overheadScale;break;
+       default:menu::setSubStyle(a,layout.styleTarget,menu::subStyle(defaults,layout.styleTarget));break;
+      }
+      break;
+     }
+     case ApplyType:layout.applyFont(d.anchors,live.selected,d.fonts);break;
+     case Reset:
+      a=resetAnchor();
+      if(a.custom)layout.options.smoothMotion=true;
+      if(live.selected==3){layout.options.showNotes=1;layout.options.showTitle=1;}
+      break;
+     default:break;
+    }
+    if(action!=ApplyType)layout.remember(live.selected,mouse.original,a,previousOptions);
+    break;
+   }
+   case Speaker:case Category:case Label:{
+    auto oldLabels=d.labels;auto oldCategories=d.categories;bool old=d.showSpeaker;
+    if(action==Category)d.categories[i]=!d.categories[i];
+    else if(action==Label&&i>=0&&i<3){
+     if(!d.showSpeaker){d.labels.fill(false);d.showSpeaker=true;}
+     d.labels[i]=!d.labels[i];
+    }else{
+     d.showSpeaker=!d.showSpeaker;
+     if(d.showSpeaker&&std::none_of(d.labels.begin(),d.labels.end(),[](bool on){return on;}))d.labels.fill(true);
+    }
+    if(!saveContent()){
+     d.labels=oldLabels;d.categories=oldCategories;d.showSpeaker=old;layout.message=3;
+    }else layout.message=0;
+    break;
+   }
+   default:break;
+  }
+  updatePreview();
+ }
+ auto area=mouse.drag.area;
+ if(!area.w)return;
+ float fraction=std::clamp((x-area.x)/area.w,0.f,1.f);
+ auto& a=d.anchors[live.selected];
+ float dx=x-mouse.start.x,dy=y-mouse.start.y;
+ if(mouse.drag.action==Move){
+  mouse.pos.dx=std::clamp((x-(mouse.start.x-mouse.drag.area.x))/f.vw,0.f,1-f.panel.w/f.vw);
+  mouse.pos.dy=std::clamp((y-(mouse.start.y-mouse.drag.area.y))/f.vh,0.f,1-f.panel.h/f.vh);
+ }else if(mouse.drag.action==Threshold){
+  int db=int(std::round(fraction*90))-90;
+  if(edge||live.thresholds[live.selected].db!=db)setLimit(db,false,false,true);
+ }else{
+  switch(mouse.drag.action){
+   case Text:case Corner:case Scale:case Backdrop:case Opacity:case NextScale:case NextOpacity:
+   case OverheadDistance:case OverheadScale:case WidthLeft:case WidthRight:case WidthSlider:
+   case Weight:case Outline:break;
+   default:return;
+  }
+  beginEdit();
+  auto before=a;
+  switch(mouse.drag.action){
+   case Text:
+    a.x=std::clamp(mouse.original.x+int(std::round(dx*100/f.vw)),1,99);
+    a.y=std::clamp(mouse.original.y+int(std::round(dy*100/f.vh)),1,99);
+    if(dx||dy)a.xFine=0;
+    break;
+   case Corner:{
+    float cx=area.x+area.w/2,cy=area.y+area.h/2;
+    float dist=std::max(1.f,std::hypot(mouse.start.x-cx,mouse.start.y-cy));
+    a.scale=std::clamp(int(std::round(mouse.original.scale*std::hypot(x-cx,y-cy)/dist)),50,200);
+    break;
+   }
+   case Scale:case Opacity:case Weight:case Outline:{
+    auto style=menu::subStyle(a,layout.styleTarget);
+    switch(mouse.drag.action){
+     case Scale:style.scale=50+int(std::round(fraction*150));break;
+     case Opacity:style.opacity=int(std::round(fraction*100));break;
+     case Weight:style.weight=400+100*int(std::round(fraction*4));break;
+     case Outline:style.outline=std::round(fraction*60.f)/10.f;break;
+     default:break;
+    }
+    menu::setSubStyle(a,layout.styleTarget,style);
+    break;
+   }
+   case Backdrop:a.backdrop=int(std::round(fraction*100));break;
+   case NextScale:a.nextScale=50+int(std::round(fraction*100));break;
+   case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
+   case OverheadDistance:
+    if(live.selected==1&&a.overhead)a.overheadDistance=5+int(std::round(fraction*35));
+    break;
+   case OverheadScale:
+    if(live.selected==1&&a.overhead)a.overheadScale=50+int(std::round(fraction*150));
+    break;
+   case WidthLeft:case WidthRight:{
+    if(!dx){a=mouse.original;break;}
+    float left=area.x,right=left+area.w;
+    if(mouse.drag.action==WidthLeft){
+     right=std::max(right,48.f);
+     left=std::clamp(left+dx,0.f,right-48);
+    }else{
+     left=std::min(left,f.vw-48);
+     right=std::clamp(right+dx,left+48,f.vw);
+    }
+    a.resize(left,right,f.vw);
+    break;
+   }
+   case WidthSlider:
+    a.widthBP=menu::minWidthBP+int(std::round(fraction*(menu::maxWidthBP-menu::minWidthBP)));
+    break;
+   default:return;
+  }
+  if(a!=before){layout.remember(live.selected,mouse.original,a);updatePreview();notify=0;}
+ }
+}
+
+inline void Runtime::handleMouse(bool local,bool esc,P tickNow){
+ bool escapeEdge=esc&&!mouse.escape;mouse.escape=esc;
+ if(!live.ui){mouse.release();return;}
+ auto& d=live.ui->display;
+ if(!panel||!local){
+  if(panel||mouse.owns()||layout.active||levelsBefore)closePanel();
+  return;
+ }
+ auto window=GetForegroundWindow();
+ RECT client{};DWORD owner{};GetWindowThreadProcessId(window,&owner);
+ bool valid=owner==GetCurrentProcessId()&&GetClientRect(window,&client)&&client.right&&client.bottom;
+ bool pinned=valid&&MenuInput::Focus::centerClip(window,client);
+ if(testMode&&valid)activity.flags|=PanelActivity::Valid|(pinned?PanelActivity::Locked:0);
+ if(!mouse.followHost(window,pinned)){
+  if(testMode)activity.flags|=PanelActivity::Yielded;
+  flushLevels();return;
+ }
+ if(escapeEdge){closePanel();return;}
+ if(!valid){mouse.release();return;}
+ // Read the deadline first. A successful draw publishes the new frame
+ // before clearing it, so a first paint between reads cannot cause release.
+ bool waiting=d.pendingPage();
+ if(!d.interactive()){
+  if(testMode)activity.flags|=PanelActivity::Waiting;
+  mouse.waitForPaint(window,waiting);
+  flushLevels();
+  if(editingLayout()&&!d.ready())finishEdit();
+  return;
+ }
+ bool retry=mouse.canRetry(GetTickCount64());
+ mouse.acquire(live.hostApi(),window,pinned);
+ if(!mouse.owns()){
+  if(testMode){
+   activity.flags|=PanelActivity::Busy;
+   if(retry&&mouse.state==MenuInput::State::Unavailable)
+    live.trace.event("panel_unavailable",{},mouse.failedRoute,pinned);
+  }
+  return;
+ }
+ POINT point{};
+ if(!GetCursorPos(&point)||!ScreenToClient(window,&point)){
+  if(testMode)activity.flags|=PanelActivity::ReadFailed;
+  mouse.release();return;
+ }
+ auto& pos=mouse.pos;
+ auto before=pos;
+ CURSORINFO info{sizeof info};
+ bool visible=GetCursorInfo(&info)&&(info.flags&CURSOR_SHOWING);
+ bool clicked=mouse.route.sample(window,pos,point,client.right,client.bottom,visible,pinned);
+ if(!mouse.route.usable(pinned)){
+  if(testMode){
+   mouse.route.report(live.trace);
+   live.trace.event("panel_unavailable",{},mouse.route.routeError,pinned);
+  }
+  mouse.unavailable(GetTickCount64());notify=0;return;
+ }
+ auto f=d.geometry(pos);
+ if(testMode)activity.sample(point,visible,before,pos,f,live.selected);
+ // The scoped route already pairs both button edges. Polling the same
+ // press before the queued message arrives can submit it twice.
+ bool down=clicked||(!mouse.route.scoped&&(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0);
+ if(mouse.resume(down))pointer(f,pos.x*f.vw,pos.y*f.vh,down,tickNow);
+ if(!panel)mouse.release();
+}
+
+inline menu::Model Runtime::panelModel(std::string_view state){
+ menu::Model m;
+ if(!panel&&!(testMode&&rec))return m;
+ m.selected=live.selected;m.testing=testMode;m.mouse=mouse.owns();m.hotkey=hotkey.label;
+ m.showSpeaker=live.ui->display.showSpeaker;
+ m.showTitle=editingLayout()?layout.options.showTitle:live.ui->display.showTitle;
+ m.showNotes=editingLayout()?layout.options.showNotes:live.ui->display.showNotes;
+ m.smoothMotion=editingLayout()?layout.options.smoothMotion:live.ui->display.smoothMotion;
+ m.supersample=editingLayout()?layout.options.supersample:live.ui->display.supersample;
+ m.categories=live.ui->display.categories;
+ for(unsigned i=0;i<3;++i)m.labels[i]=live.ui->display.speaker(i);
+ const auto& d=live.ui->display;
+ for(int i=0;i<4;++i){
+  m.filtered[i]=live.thresholds[i].enabled;
+  m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;
+ }
+ m.style=d.anchors[live.selected];
+ m.hasOriginals=bootstrap.status==0&&live.catalog.hasOriginals();
+ m.page=panelPage();
+ if(m.page==menu::Page::Editor&&m.style.custom){
+  m.styleTarget=menu::availableStyle(layout.styleTarget,m.selected,m.style,m.showTitle);
+  m.fontLabel=d.fonts.faces[m.style.type.slot].label;
+  if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
+ }
+ m.editing=editingLayout();
+ m.dirty=editingLayout()&&layout.dirty(d);
+ m.canUndo=editingLayout()&&!layout.undo.empty();m.canRedo=editingLayout()&&!layout.redo.empty();
+ m.canReset=m.page==menu::Page::Levels?m.threshold[live.selected]!=Live::defaults[live.selected].db:
+            m.page==menu::Page::Editor&&(m.style!=resetAnchor()||(live.selected==3&&(m.showNotes!=1||m.showTitle!=1))||
+                                         (m.style.custom&&!m.smoothMotion));
+ if(targetState=="unsupported")m.note=L"游戏版本不兼容，当前仅支持 1.0.2.1";
+ else if(targetState=="waiting")m.note=L"正在等待 VISE 提供游戏版本信息…";
+ else m.note=catalogMessage(bootstrap.status);
+ if(hotkey.invalid&&m.note.empty())m.note=L"PanelHotkey 无效，已使用默认键 =，请在安装器中重新设置";
+ if(m.note.empty()&&!editingLayout()&&m.filterCount()&&!level::running.load())
+  m.note=live.initialized?L"暂时无法读取音量，已跳过轻声过滤":L"正在准备轻声过滤";
+ if(!m.mouse&&m.note.empty())m.note=L"鼠标不可用，请关闭其他菜单或检查 VISE";
+ if(layout.message==1)m.note=L"已保存所有字幕布局";
+ if(layout.message==2)m.note=L"已取消布局修改";
+ if(layout.message==4)m.note=L"轻声过滤设置保存失败，请检查 Levels.ini 写入权限";
+ if(layout.message==3)m.note=L"保存失败，请检查 Display.ini 写入权限";
+ if(layout.message==5)m.note=L"已请求单次预览";
+ if(layout.message==6)m.note=L"当前无法预览，请稍后重试";
+ if(mouse.owns()&&mouse.blockFailed)m.note=L"游戏输入拦截失败，请先关闭面板";
+ if(mouse.state==MenuInput::State::Unavailable)m.note=L"鼠标连接中断，已恢复游戏操作，正在重试";
+ if(mouse.focus.yielded)m.note=L"已让出鼠标，恢复游戏捕获后可继续，按 "+hotkey.label+L" 关闭";
+ if(!testMode)return m;
+ auto s=session.get();auto p=probe.get();
+ m.recording=bool(rec);m.capturing=bool(s);
+ std::wstring audio;
+ if(rec){
+  if(rec->stopping)audio=L"录音正在保存…";
+  else if(!rec->ready)audio=L"录音准备中…";
+  else audio=std::format(L"录音 {} 秒　{:.1f} MiB　{} 查看{}",rec->seconds.load(),
+      rec->savedFrames.load()/262144.,hotkey.label,rec->signal.load()?L"":L"　等待声音");
+ }else if(audioError)audio=std::format(L"录音错误 {}，请重试",audioError);
+ else audio=audioSaved?L"录音已保存":L"仅录制本机游戏声音";
+ if(!panel){m.page=menu::Page::Recording;m.note=audio;return m;}
+ bool inputWarning=mouse.focus.yielded||mouse.state==MenuInput::State::Unavailable;
+ if(!toolsOpen){
+  if(inputWarning)return m;
+  if(rec||audioError)m.note=audio;
+  else if(s)m.note=L"正在采集诊断数据，可在测试工具中停止";
+  return m;
+ }
+ m.page=menu::Page::Tools;if(!inputWarning)m.note=audio;
+
+ auto label=state=="saving"?L"保存中":state=="capturing"?L"采集中":state=="saved"?L"已保存":
+     state=="unsupported"?L"版本不兼容":state=="starting"?L"准备中":state=="error"?L"异常":L"待机";
+ auto& text=m.diagnostics; text=std::format(L"数据采集　{}",label);
+ U lost=rec?rec->dropped.load():audioDrops;
+ if(lost)text+=std::format(L"\n录音时间事件丢失 {}",lost);
+ if(level::faults.load())text+=std::format(L"\n响度读数异常 {}",level::faults.load());
+ if(s&&p){
+  text+=std::format(L"\n节目 {}　过滤 {}　无读数 {}\n采集 {} 秒　{:.1f} MiB　漏采 {}",
+    live.programs,live.suppressed,live.unknown,s->duration.load()/1000,s->written.load()/1048576.,level::skipped.load());
+  auto v=std::bit_cast<float>(p->loudness);
+  text+=std::format(L"\n电台 {:08x}　曲目 {:08x}　通缉 {}\n车载音量 {}　上次标记 {}",
+    p->stationId,p->track,int(p->wanted),std::isfinite(v)?std::format(L"{:.4g}",v):L"暂无",lastMark);
+  text+=std::format(L"\n节点 {}　分层 {}　解码 {}　分类 {}\n{:.2f} ms　队列 {}/32　等级 {}\n丢弃 {}　读取错误 {}",
+    p->nodes,p->voices,p->decs,p->categories,wall/1000.,s->queue.pending(),p->level,s->lost.load()+s->shortRows.load(),errors);
+ }
+ if(U error=s?s->error.load():displayError)text+=std::format(L"\n诊断状态 {}",error);
+ return m;
+}
+
+inline bool Runtime::toggle(bool down,bool local){
+ bool edge=down&&!held&&local;held=down;return edge;
+}
+}

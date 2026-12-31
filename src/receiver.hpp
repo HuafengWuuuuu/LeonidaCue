@@ -1,5 +1,5 @@
 #pragma once
-#include "observer.hpp"
+#include "live_hook.hpp"
 #include "lifecycle_gate.hpp"
 
 // Observe the game's own world position result. Never invoke a getter from
@@ -72,8 +72,10 @@ inline Code lookup(const Key& key,P now,Sample& out){
     return Native;
 }
 using Getter=P(*)(P,P);
-inline std::atomic<Getter> original{};
-inline RetainedObserver observer;
+inline live_hooks::Hook<Getter> hook;
+#ifdef LC_TEST
+inline auto& original=hook.original; // Test fixture installs a synthetic getter.
+#endif
 inline bool identity(P object,P vt,Key& k) noexcept {
     __try {
         if(*(volatile P*)object!=vt)return false;
@@ -84,7 +86,7 @@ inline bool identity(P object,P vt,Key& k) noexcept {
 }
 inline P forward(P object,P output,DecoupledGate::Lease& lease){
     P result;
-    __try{result=original.load(std::memory_order_acquire)(object,output);}
+    __try{result=hook.original.load(std::memory_order_acquire)(object,output);}
     __finally{if(AbnormalTermination())lease.release();}
     return result;
 }
@@ -120,22 +122,18 @@ inline U start(P base){
     if(!ReadProcessMemory(GetCurrentProcess(),(void*)(base+table+0x40),&slot,sizeof slot,nullptr)||slot!=P(target)||
        !ReadProcessMemory(GetCurrentProcess(),target,actual,sizeof actual,nullptr)||
        std::memcmp(actual,expected,sizeof actual))return 2;
-    if(observer.address){
-        if(!observer.resume(target))return 1;
+    if(hook.observer.address){
+        if(!hook.observer.resume(target))return 1;
     }else{
-        void* trampoline{};
-        if(MH_CreateHook(target,(void*)&observe,&trampoline)!=MH_OK)return 3;
-        original.store(reinterpret_cast<Getter>(trampoline),std::memory_order_release);
-        observer.address=target;
-        observer.stopped=true;
-        if(!observer.resume(target))return 4;
+        if(!hook.create(target,&observe))return 3;
+        if(!hook.observer.resume(target))return 4;
     }
-    if(!gate.restart(base+table)){observer.stop();return 1;}
+    if(!gate.restart(base+table)){hook.observer.stop();return 1;}
     return 0;
 }
 inline void stop(){
     gate.close();
-    observer.stop();
+    hook.observer.stop();
     gate.drain();
 }
 } // namespace lc::receiver

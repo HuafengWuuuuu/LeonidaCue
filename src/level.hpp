@@ -1,5 +1,5 @@
 #pragma once
-#include "observer.hpp"
+#include "live_hook.hpp"
 #include "lifecycle_gate.hpp"
 #include "scanner.hpp"
 #include <bit>
@@ -359,8 +359,10 @@ inline std::atomic<U> faults{},skipped{};
 inline std::atomic<bool> running{};
 inline P image{}; // controller only; detours get the bound image from their lease
 using SendFn=void(*)(P,U,const float*,P,const float*,const float*);
-inline std::atomic<SendFn> original{};
-inline RetainedObserver observer;
+inline live_hooks::Hook<SendFn> hook;
+#ifdef LC_TEST
+inline auto& original=hook.original; // Test fixture installs a synthetic send.
+#endif
 inline void receiver(U index,P input,U n,const float* samples,P bus,const float* cur,const float* prev,
                      const DecoupledGate::Lease& lease){
     const P image=lease.payload();
@@ -576,7 +578,7 @@ inline void onSend(P input,U n,const float* samples,P bus,const float* current,c
         auto lease=gate.enter();
         if(lease&&running.load(std::memory_order_relaxed))meter(input,n,samples,bus,current,previous,lease);
     }
-    original.load(std::memory_order_acquire)(input,n,samples,bus,current,previous);
+    hook.original.load(std::memory_order_acquire)(input,n,samples,bus,current,previous);
 }
 inline bool signatures(P base){
     auto matches=[&](U offset,std::initializer_list<B> expected){
@@ -592,20 +594,18 @@ inline bool signatures(P base){
 inline U start(P base){
     if(!signatures(base))return 1;
     void* addr=(void*)(base+0x4dccc10);
-    if(observer.address){
-        if(image!=base||faults.load()||!observer.resume(addr))return 2;
+    if(hook.observer.address){
+        if(image!=base||faults.load()||!hook.observer.resume(addr))return 2;
     }else{
         HMODULE pinned{};
         if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
              reinterpret_cast<LPCWSTR>(&onSend),&pinned))return 3;
-        if(MH_Initialize()!=MH_OK)return 4;
-        void* trampoline{};
-        if(MH_CreateHook(addr,(void*)&onSend,&trampoline)!=MH_OK){MH_Uninitialize();return 5;}
-        original.store(reinterpret_cast<SendFn>(trampoline),std::memory_order_release);
+        live_hooks::MinHookStartup startup;
+        if(!startup.initialize())return 4;
+        if(!hook.create(addr,&onSend))return 5;
+        startup.retain();
         image=base;
-        observer.address=addr;
-        observer.stopped=true;
-        if(!observer.resume(addr))return 6;
+        if(!hook.observer.resume(addr))return 6;
     }
     if(!gate.restart(base,[]{
         // No observation can still hold the meter flags when a new
@@ -615,13 +615,13 @@ inline U start(P base){
         spatial.block.reset(0,0);
         for(auto& slot:spatial.done)slot.value={};
         running=true;
-    })){observer.stop();return 2;}
+    })){hook.observer.stop();return 2;}
     return 0;
 }
 inline void stop(){
     gate.close();
     running=false;
-    observer.stop();
+    hook.observer.stop();
     gate.drain();
 }
 struct Decision {
