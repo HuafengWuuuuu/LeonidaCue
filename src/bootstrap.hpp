@@ -1,9 +1,15 @@
 #pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "cue.hpp"
 #include <bcrypt.h>
 #include <atomic>
 #include <thread>
 #include <share.h>
-#include <array>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -15,7 +21,7 @@ namespace lc {
 // Mapping generation remains a developer-side build step and is never run
 // from the game process.
 struct CatalogSetup {
-    U status{1};
+    uint32_t status{1};
     static bool digest(std::ifstream& file,std::string& out,std::stop_token stop){
         if(!file)return false;
         BCRYPT_ALG_HANDLE algorithm{};BCRYPT_HASH_HANDLE hash{};
@@ -50,18 +56,18 @@ struct CatalogSetup {
         if(status==1)status=result.load(std::memory_order_acquire);
         return status==0;
     }
-    void start(const fs::path& root,cue::Catalog& target){
+    void start(const std::filesystem::path& root,cue::Catalog& target){
         if(worker.joinable()||status!=1)return;
         try{
             worker=std::jthread([this,root,&target](std::stop_token stop){
-                U code=10;
+                uint32_t code=10;
                 try{code=verify(root,target,stop);}catch(...){}
                 result.store(code,std::memory_order_release);
             });
         }catch(...){status=10;}
     }
 private:
-    static U verify(const fs::path& root,cue::Catalog& target,std::stop_token stop){
+    static uint32_t verify(const std::filesystem::path& root,cue::Catalog& target,std::stop_token stop){
         auto dir=root/L"plugins/LeonidaCue";
         auto catalog=dir/L"catalog.bin";
         auto stamp=dir/L"catalog.version";
@@ -72,7 +78,7 @@ private:
         std::ifstream version(stamp);
         std::string line;
         std::getline(version,line);
-        if(!binary||binary.gcount()!=sizeof magic||memcmp(magic,"LC080v1",8)!=0)return 3;
+        if(!binary||binary.gcount()!=sizeof magic||std::memcmp(magic,"LC080v1",8)!=0)return 3;
         binary.seekg(0);
         std::istringstream fields(line);
         std::string profile,pack,expected,actual;
@@ -81,7 +87,7 @@ private:
         if(stop.stop_requested()||!target.open(catalog))return 10;
         return 0;
     }
-    std::atomic<U> result{1};
+    std::atomic<uint32_t> result{1};
     // Destroyed first so cancellation and join precede result/target teardown.
     std::jthread worker;
 };

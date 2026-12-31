@@ -11,6 +11,10 @@ public:
     using Ticket = dialogue::Ticket;
     using SpeakerLabels = dialogue::SpeakerLabels;
 
+    static bool hasSelectedLanguage(const cue::Choice& line,int language){
+        return caption::hasSelectedLanguage(line,language)||!line.text.empty();
+    }
+
     bool storyObserved_{};
     CaptionDisplay display;
 
@@ -39,6 +43,11 @@ private:
     uint64_t previewToken=1ull<<52;
     uint64_t previewSent{};
     bool paused_{};
+
+    static void updateHeldPosition(Ticket& ticket,uint64_t now){
+        const auto remaining=ticket.deadline-now;
+        if(remaining<=ticket.line.end)ticket.line.position=ticket.line.end-uint32_t(remaining);
+    }
 
     static std::string plainNotification(std::string_view text){
         std::string body;
@@ -72,7 +81,8 @@ private:
         if(body.size()>limit){
             auto end=limit;
             // Never cut a UTF-8 code point or a game newline marker in half.
-            while((static_cast<unsigned char>(body[end])&0xc0)==0x80)--end;
+            while(end&&(static_cast<unsigned char>(body[end])&0xc0)==0x80)--end;
+            if(!end)return {};
             const auto marker=body.rfind(separator,end-1);
             if(marker!=std::string::npos&&marker+separator.size()>end)end=marker;
             body.resize(end);
@@ -258,7 +268,7 @@ public:
             }
             if(p.deadline<=events.now()){
                 for(auto q:options)if(q->line.token==p.line.token)q->done=true;
-            }else p.line.position=p.line.end-uint32_t(p.deadline-events.now());
+            }else updateHeldPosition(p,events.now());
         }
         std::erase_if(heldPed,[&](auto& p){return !display.enabled(1)||p.deadline<=events.now();});
         std::vector<Ticket*> render;
@@ -268,7 +278,7 @@ public:
         std::vector<HeadTicket> nextHeads;
         if(routing)for(auto& head:headTickets_){
             auto& t=head.ticket;
-            if(!caption::hasSelectedLanguage(t.line,display.anchors[1].language))continue;
+            if(!hasSelectedLanguage(t.line,display.anchors[1].language))continue;
             if(!display.enabled(1)||!routing->retainsHead(t.line.token)||t.deadline<=events.now())continue;
             if(native&&originals.contains(t.line.plain)){
                 events.emit("native_same_text",t.line);
@@ -277,7 +287,7 @@ public:
             }
             head.confirmed=confirmedHead(head);
             if(routing->holdsHead(t.line.token)&&head.confirmed){
-                t.line.position=t.line.end-uint32_t(t.deadline-events.now());
+                updateHeldPosition(t,events.now());
                 render.push_back(&t);
             }
             if(!routing->slot(t.line.token)&&head.confirmed)nextHeads.push_back(head);
@@ -303,7 +313,7 @@ public:
             const auto& c=p->line;
             if(c.kind>=display.anchors.size())continue;
             const auto& anchor=display.anchors[c.kind];
-            if(!caption::hasSelectedLanguage(c,anchor.language))continue;
+            if(!hasSelectedLanguage(c,anchor.language))continue;
             const auto* slot=routing&&c.kind==1?routing->slot(c.token):nullptr;
             if(c.kind==1&&!slot&&(overheadOnly||blocksBar(c.token)))continue;
             auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
@@ -354,6 +364,12 @@ public:
             auto line=c;
             labels.label(*p,line,events.now(),*end);
             p->applyRoute(line);
+            if(anchor.language==caption::Original){
+                // Catalogs omit same-text originals. Keep the fallback local to rendering.
+                if(line.original.empty())line.original=line.kind!=3&&line.text.starts_with("~HC_0x")?
+                    caption::bodyText(line):line.text;
+                if(line.kind==3&&line.nextOriginal.empty())line.nextOriginal=line.next;
+            }
             if(slot){
                 p->deadline=*end;
                 custom_.stageOverhead(overhead,line,*p,events,*slot);

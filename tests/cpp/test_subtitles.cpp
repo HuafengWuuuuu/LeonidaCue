@@ -378,8 +378,9 @@ struct FakeUI {
         auto radio=makeTicket(2,7,"天气");
         radio.line.original="Weather";
         radio.line.text="~HC_0x20D8288E~电台:~s~ 天气";
-        check({&radio,&ped,&police},"Dispatch~n~~HC_0x20D8288E~电台:~s~ Weather",caption::Original);
-        check({&ped},"",caption::Original);
+        check({&radio,&ped,&police},"Dispatch~n~路人~n~~HC_0x20D8288E~电台:~s~ Weather",caption::Original);
+        lyrics.line.original.clear();
+        check({&lyrics},"歌词",caption::Original);
 
         auto longLine=makeTicket(3,4,"长字幕");
         for(int i=0;i<329;++i)longLine.line.text+="长"; // 996 UTF-8 bytes
@@ -472,8 +473,94 @@ struct FakeUI {
         original.line.original="Dispatch";
         check({&original},R"({"token":8,"kind":0,"remainingMs":1000,"text":"调度中心: Dispatch"})");
         original.line.original.clear();
-        check({&original},"");
+        check({&original},R"({"token":8,"kind":0,"remainingMs":1000,"text":"调度中心: 调度"})");
         std::cout<<"PASS native bilingual notification groups, broadcast reuse, replacement, expiry and safe text\n";
+    }
+    static void outputBounds(){
+        NativeFixture fixture;
+        NativeDialogue ui(nullptr);
+        bindHud(ui,fixture);
+        cue::Trace trace;
+        trace.now=1000;
+        auto police=makeTicket(0,1,"dispatch");
+        std::vector<Ticket*> options{&police};
+        ui.tick(options,trace);
+        const std::string text=ui.native_.own_->text;
+        fixture.show({{123,&text}});
+        ++trace.now;
+        ui.tick(options,trace);
+        assert(ui.native_.confirmed(1));
+        fixture.show({});
+        const auto deadline=ui.native_.own_->end_us/1000;
+        auto publish=[&]{
+            dialogue::Events events(trace);
+            dialogue::NativeOutput::Snapshot state{};
+            assert(ui.native_.snapshot(state,events)&&!state.own_active_record&&!state.own_pending_record);
+            ui.native_.publish(state,{police.line},{},options,text.size(),0,false,events);
+        };
+        trace.now=deadline-1;
+        publish();
+        assert(ui.native_.confirmed(1));
+        trace.now=deadline;
+        publish();
+        assert(!ui.native_.hasOwner());
+
+        struct Capture final : cue::EventTap {
+            std::string payload;
+            std::vector<uint64_t> remaining;
+            void push(const char* event,const cue::Choice&,U,P value,P) override {
+                if(std::string_view(event)=="notice_submit")remaining.push_back(value);
+            }
+        } capture;
+        vise_host_api_v1 api{};
+        api.ctx=&capture;
+        api.emit_event=[](void* ctx,vise_str_view_t,vise_str_view_t payload,U){
+            static_cast<Capture*>(ctx)->payload.assign(payload.data,payload.len);
+            return VISE_OK;
+        };
+        dialogue::NotificationOutput output(&api);
+        trace.tap=&capture;
+        const auto now=trace.now;
+        output.syncNotifications({{police.line,1,now-1},{police.line,2,now},{police.line,3,now+1}},
+                                 {},{},dialogue::Events(trace),[](unsigned){return true;});
+        assert(capture.payload==
+               R"({"receipt":true,"items":[{"token":1,"kind":0,"remainingMs":0,"text":"dispatch"},)"
+               R"({"token":2,"kind":0,"remainingMs":0,"text":"dispatch"},)"
+               R"({"token":3,"kind":0,"remainingMs":1,"text":"dispatch"}]})");
+        assert((capture.remaining==std::vector<uint64_t>{0,0,1}));
+        std::cout<<"PASS expired native owner and saturated notification expiry\n";
+    }
+    static void dialogueBounds(){
+        assert(NativeDialogue::formatNotification({std::string(256,'\x80'),{}}).empty());
+        assert(NativeDialogue::formatNotification({std::string(255,'\x80')+"长",{}})==
+               std::string(255,'\x80'));
+        NativeFixture fixture;
+        NativeDialogue ui(nullptr);
+        bindHud(ui,fixture);
+        cue::Trace trace;
+        trace.now=1000;
+        auto ped=makeTicket(1,1,"short");
+        ped.line.end=100;
+        ped.line.position=20;
+        ped.deadline=trace.now+101;
+        ui.heldPed.push_back(ped);
+        std::vector<Ticket*> options;
+        ui.tick(options,trace);
+        assert(ui.heldPed.size()==1&&ui.heldPed.front().line.position==20);
+        assert(ui.native_.presenting(1));
+
+        NativeDialogue heads(nullptr);
+        bindHud(heads,fixture);
+        heads.display.anchors[1].language=caption::Original;
+        heads.headTickets_.push_back({ped,true});
+        overhead::Routing routing;
+        routing.slots[0]={1,1,trace.now,1,1,0.5f,0.5f,500,true};
+        routing.heldHeads.push_back(1);
+        heads.tick(options,trace,false,&routing);
+        assert(heads.headTickets_.size()==1&&heads.headTickets_.front().ticket.line.position==20);
+        assert(heads.headTickets_.front().ticket.line.original.empty());
+        assert(heads.display.pendingOverhead.size()==1&&heads.display.pendingOverhead.front().row.text=="short");
+        std::cout<<"PASS held bar and overhead timing and malformed UTF-8 truncation\n";
     }
     static void liveNativeBilingual(Frame police){
         police.ms=1000;police.sample=8000;police.total=8000;
@@ -993,7 +1080,17 @@ struct FakeUI {
         };
         ui.display.anchors[2].mode(2);
         ui.display.anchors[3].notification=true;
-        cue::Trace trace; // No trace file or event tap.
+        struct RemovalTrace final : cue::EventTap {
+            unsigned faults{};
+            void push(const char* event,const cue::Choice&,U id,P,P) override {
+                if(std::string_view(event)=="remove_fault"){
+                    assert(id==123);
+                    ++faults;
+                }
+            }
+        } removalTrace;
+        cue::Trace trace;
+        if(withLog)trace.tap=&removalTrace;
         dialogue::Events events(trace);
         NativeDialogue::Ticket police{},npc{},radio{},lyrics{};
         auto setup=[](NativeDialogue::Ticket& ticket,U kind,P token,const char* text){
@@ -1047,6 +1144,7 @@ struct FakeUI {
         scan(1160);assert(removes==4&&adds==3&&!ui.native_.ready(events));
         scan(1409);assert(removes==4&&adds==3&&!ui.native_.ready(events));
         assert(host.logs==(withLog?4u:0u));
+        assert(removalTrace.faults==(withLog?3u:0u));
 
         // The manager retires the original row. All four routes must admit fresh lines.
         put(manager+12,0u);put(manager+0x5c,0u);
@@ -1410,12 +1508,19 @@ struct FakeUI {
                     NativeDialogue view(&api);view.native_.base_=P(mem);
                     auto& anchor=view.display.anchors[3];
                     anchor.mode(mode);anchor.language=caption::Original;anchor.rolling=true;
+                    view.display.showNotes=0;
                     auto missing=song;
                     missing.line.original.clear();
+                    missing.line.nextOriginal.clear();
                     packets.clear();
                     std::vector<NativeDialogue::Ticket*> missingOptions{&missing};
                     view.tick(missingOptions,clock);
-                    assert(packets.empty()&&view.display.current.empty()&&!view.native_.own_);
+                    if(mode==0)assert(view.native_.own_&&view.native_.own_->text=="歌词");
+                    if(mode==1)assert(packets.size()==1&&packets.back().find("\"text\":\"歌词\"")!=std::string::npos);
+                    if(mode==2){
+                        assert(view.display.current.size()==1);
+                        assert(view.display.current.front().text=="歌词"&&view.display.current.front().next=="下一句");
+                    }
                 }
                 {
                     NativeDialogue view(&api);view.native_.base_=P(mem);
@@ -3196,6 +3301,8 @@ int main(int argc,char** argv){
         if(argc==2)return 0;
     }
     if(argc==1||(argc==2&&std::string_view(argv[1])=="m4a-repair")){
+        FakeUI::outputBounds();
+        FakeUI::dialogueBounds();
         FakeUI::nativeStoryEviction(false);
         FakeUI::nativeStoryEviction(true);
         FakeUI::retiringCapacity();

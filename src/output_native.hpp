@@ -381,17 +381,18 @@ private:
         } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
-    void remove_ours(const Snapshot& state, uint64_t nowMs) {
+    void remove_ours(const Snapshot& state, const Events& events) {
+        const auto nowMs=events.now();
         if (nowMs < retryAfterMs) return;
         const auto nowUs = int64_t(nowMs) * 1000;
         if (!own_ || state.manager != own_->manager || !state.remove_queue_has_room ||
             (own_->last_removal && nowUs - own_->last_removal < 60000)) return;
-        const auto record = state.own_active_record ? state.own_active_record : state.own_pending_record;
+        const auto ownedRecord = state.own_active_record ? state.own_active_record : state.own_pending_record;
         uintptr_t manager{};
         uint32_t nextId{};
         if (!read(base_ + manager_rva, manager) || manager != state.manager ||
             !read(base_ + next_id_rva, nextId) || nextId != state.next_id ||
-            record_text(record, own_->text, nullptr, own_->activeTextStorage) != TextCheck::match) return;
+            record_text(ownedRecord, own_->text, nullptr, own_->activeTextStorage) != TextCheck::match) return;
         if (game_remove(base_, state.manager, own_->id)) {
             own_->last_removal = nowUs;
             retryAfterMs = 0;
@@ -401,6 +402,7 @@ private:
         }
         else {
             retryAfterMs = nowMs + retryDelayMs;
+            record(events,"remove_fault");
             log("Leonida Cue: remove fault; retrying");
         }
     }
@@ -614,8 +616,7 @@ public:
                 }
                 o.retiring=true;
                 if(s.own_pending_record)return;
-                remove_ours(s,nowMs);
-                if(unavailable_){record(events,"remove_fault");return;}
+                remove_ours(s,events);
                 if(nowMs<retryAfterMs||!o.last_removal||nextLines.empty()||s.pending||
                    s.story_unknown||retiring_.size()>=max_retiring)return;
                 // Removal and replacement go to separate native queues in this
@@ -624,12 +625,6 @@ public:
                 record(events,"replaced");
             }else{
                 if(same&&!o.retiring){
-                    if(!o.missing_since_us)o.missing_since_us=uint64_t(now);
-                    // The native manager can expose a consistent snapshot in
-                    // which our record is absent for one tick while the queue
-                    // is being rebuilt. Keep the existing sentence through
-                    // that short gap instead of removing and re-adding it.
-                    if(o.seen&&uint64_t(now)-o.missing_since_us<150000)return;
                     if(native&&std::all_of(nextLines.begin(),nextLines.end(),[](auto& c){return c.kind>=2;})){
                         // If the game evicts a background row, do not fight it.
                         // Retry on the current position after the story ends.
