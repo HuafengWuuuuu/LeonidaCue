@@ -2,6 +2,7 @@
 #include "game_offsets.hpp"
 #include "live_pool.hpp"
 #include "cue.hpp"
+#include <algorithm>
 
 namespace lc::live_radio {
 using live_pool::read;
@@ -23,6 +24,7 @@ struct StationTable {
     std::array<Slot,205> slots{};
     P manager{};
     bool pendingStations{};
+    bool batchControlReads=true;
     struct Stats {
         U builds{},built{},slotsFilled{};
         U resolves{},cached{},first{};
@@ -32,6 +34,7 @@ struct StationTable {
         // Exact 0, 1–63, 64–511, 512–4095, 4096–65535, 65536+ bytes.
         std::array<P,6> idGaps{};
         P tableUs{},resolveUs{};
+        U batchCalls{},batchFallback{};
         bool operator==(const Stats&) const=default;
     } stats;
 
@@ -53,10 +56,59 @@ struct StationTable {
         trace.event("radio_table_first_id_reads",{},0,s.firstIdReads);
         trace.event("radio_table_active_id_reads",{},0,s.activeIdReads);
         for(U i=0;i<s.idGaps.size();++i)trace.event("radio_table_id_gap",{},i,s.idGaps[i]);
+        if(s.batchCalls||s.batchFallback)trace.event("radio_table_batch_reads",{},s.batchCalls,s.batchFallback);
     }
     // Invalidate even a failed snapshot every scan. No clocks cross a scan boundary.
     void stations(){
         pendingStations=true;manager=0;
+    }
+    template<bool Diagnose>
+    void readControls(const Block<0x800>& table,U count,std::array<H,256>& ids,auto reader){
+        struct Entry { P address; U index; };
+        std::array<Entry,256> entries;
+        U size{};
+        ids.fill(0xffff);
+        const auto single=[&](P address,U index){
+            H id{};
+            if(reader(address,&id,sizeof id))ids[index]=id;
+        };
+        for(U i=0;i<count;++i){
+            const P object=table.at<P>(8*i);
+            if(!object)continue;
+            entries[size++]={object+game_offsets::radio::station_control,i};
+        }
+        // Sort by page, retaining the original order within each page for fallback.
+        std::sort(entries.begin(),entries.begin()+size,[](const Entry& a,const Entry& b){
+            const P pageA=a.address>>12,pageB=b.address>>12;
+            return pageA==pageB?a.index<b.index:pageA<pageB;
+        });
+        B bytes[4096];
+        for(U first=0;first<size;){
+            const P page=entries[first].address>>12;
+            P low=entries[first].address,high{};
+            U end=first,withinPage{};
+            while(end<size&&(entries[end].address>>12)==page){
+                const P address=entries[end].address;
+                if(voice::samePage(address,sizeof(H))){
+                    low=std::min(low,address);
+                    high=std::max(high,address);
+                    ++withinPage;
+                }
+                ++end;
+            }
+            bool loaded=false;
+            if(withinPage>1){
+                if constexpr(Diagnose)++stats.batchCalls;
+                loaded=reader(low,bytes,high-low+sizeof(H));
+                if constexpr(Diagnose)stats.batchFallback+=!loaded;
+            }
+            for(U j=first;j<end;++j){
+                const auto [address,index]=entries[j];
+                if(loaded&&address<=high)std::memcpy(&ids[index],bytes+(address-low),sizeof(H));
+                else single(address,index);
+            }
+            first=end;
+        }
     }
     template<bool Diagnose=false>
     void ensureStations(P base,U& failures){
@@ -73,6 +125,8 @@ struct StationTable {
             return;
         }
         manager=mgr;
+        std::array<H,256> ids;
+        if(batchControlReads)readControls<Diagnose>(table,count,ids,live_pool::readBytes<Bucket::RadioTable>);
         P priorId{};
         for(U i=0;i<count;i++){
             P st=table.at<P>(8*i);H id{};
@@ -87,7 +141,10 @@ struct StationTable {
                     priorId=address;
                 }else priorId=0;
             }
-            if(!st||!read<Bucket::RadioTable>(st+game_offsets::radio::station_control,id)||id>=slots.size())continue;
+            if(!st)continue;
+            if(batchControlReads)id=ids[i];
+            else if(!read<Bucket::RadioTable>(st+game_offsets::radio::station_control,id))continue;
+            if(id>=slots.size())continue;
             auto& x=slots[id];
             if(x.object){x.duplicate=true;continue;}
             x.object=st;x.address=mgr+game_offsets::radio::station_table+8*i;
@@ -132,12 +189,23 @@ struct StationTable {
             if constexpr(Diagnose)native=&Stats::native3;
             if(t>=0&&t<d&&d<86400){r.ms=U(t*1000);r.duration=U(d*1000);}
         }
-        const auto recheckControl=[&]{
+        const auto recheckFields=[&]{
             if constexpr(Diagnose)++stats.activeIdReads;
-            return read<Bucket::RadioTable>(x.object+game_offsets::radio::station_control,id)&&id==ctrl;
+            const P address=x.object+game_offsets::radio::station_control;
+            constexpr size_t assetOffset=game_offsets::radio::station_asset-game_offsets::radio::station_control;
+            constexpr size_t span=assetOffset+sizeof(P);
+            if(batchControlReads&&voice::samePage(address,span)){
+                Block<span> fields;
+                if constexpr(Diagnose)++stats.batchCalls;
+                if(read<Bucket::RadioTable>(address,fields))
+                    return fields.at<H>(0)==ctrl&&fields.at<P>(assetOffset)==asset;
+                if constexpr(Diagnose)++stats.batchFallback;
+            }
+            return read<Bucket::RadioTable>(address,id)&&id==ctrl&&
+                   read<Bucket::RadioTable>(address+assetOffset,check)&&check==asset;
         };
         if(!read<Bucket::RadioTable>(base+game_offsets::radio::manager,check)||check!=manager||!read<Bucket::RadioTable>(x.address,check)||check!=x.object||
-           !recheckControl()||!read<Bucket::RadioTable>(x.object+game_offsets::radio::station_asset,check)||check!=asset||
+           !recheckFields()||
            !read<Bucket::RadioTable>(asset+game_offsets::radio::asset_id,currentStation)||currentStation!=station)
             return finish({},native,&Stats::invalid);
         r.object=x.object;r.asset=asset;
