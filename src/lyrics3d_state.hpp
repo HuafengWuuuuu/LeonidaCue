@@ -1,0 +1,267 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+#include <random>
+#include <span>
+
+namespace caption::lyrics3d {
+
+struct Config {
+    bool enabled = false;
+    bool carRadioOnly = true;
+    bool fallbackOutsideCar = true;
+    int initSpeedPct = 75;
+    float speedDecay = 0.8f;
+    float fadeInSec = 0.35f;
+    float fadeOutSec = 0.50f;
+    float baseDistanceM = 10.0f;
+    float speedExtraDistanceM = 18.0f;
+    float speedMaxRefMps = 55.0f;
+    float spreadDeg = 16.0f;
+    float heightRandomM = 0.8f;
+    float baseHeightOffsetM = 0.8f;
+    int distanceRandomPct = 15;
+    bool aboveGround = true;
+    bool customStyle = false;
+
+    void clamp() {
+        const Config defaults;
+        const auto bounded = [](float v, float lo, float hi, float fallback) {
+            return std::isnan(v) ? fallback : std::clamp(v, lo, hi);
+        };
+        initSpeedPct = std::clamp(initSpeedPct, 0, 100);
+        speedDecay = bounded(speedDecay, 0.1f, 3.0f, defaults.speedDecay);
+        fadeInSec = bounded(fadeInSec, 0.1f, 1.0f, defaults.fadeInSec);
+        fadeOutSec = bounded(fadeOutSec, 0.2f, 1.5f, defaults.fadeOutSec);
+        baseDistanceM = bounded(baseDistanceM, 4.0f, 25.0f, defaults.baseDistanceM);
+        speedExtraDistanceM = bounded(speedExtraDistanceM, 0.0f, 35.0f, defaults.speedExtraDistanceM);
+        speedMaxRefMps = bounded(speedMaxRefMps, 10.0f, 100.0f, defaults.speedMaxRefMps);
+        spreadDeg = bounded(spreadDeg, 0.0f, 45.0f, defaults.spreadDeg);
+        heightRandomM = bounded(heightRandomM, 0.0f, 3.0f, defaults.heightRandomM);
+        baseHeightOffsetM = bounded(baseHeightOffsetM, -1.0f, 3.0f, defaults.baseHeightOffsetM);
+        distanceRandomPct = std::clamp(distanceRandomPct, 0, 40);
+    }
+};
+
+struct Vec3 {
+    float x{}, y{}, z{};
+
+    constexpr Vec3 operator+(Vec3 rhs) const { return {x + rhs.x, y + rhs.y, z + rhs.z}; }
+    constexpr Vec3 operator-(Vec3 rhs) const { return {x - rhs.x, y - rhs.y, z - rhs.z}; }
+    constexpr Vec3 operator*(float scale) const { return {x * scale, y * scale, z * scale}; }
+    constexpr float dot(Vec3 rhs) const { return x * rhs.x + y * rhs.y + z * rhs.z; }
+    constexpr Vec3 cross(Vec3 rhs) const {
+        return {y * rhs.z - z * rhs.y, z * rhs.x - x * rhs.z, x * rhs.y - y * rhs.x};
+    }
+    constexpr bool operator==(const Vec3&) const = default;
+    float length() const { return std::hypot(x, y, z); }
+    bool valid() const { return std::isfinite(x) && std::isfinite(y) && std::isfinite(z); }
+    Vec3 normalized() const {
+        const float magnitude = length();
+        return magnitude > 0 && std::isfinite(magnitude)
+            ? Vec3{x / magnitude, y / magnitude, z / magnitude} : Vec3{};
+    }
+};
+
+struct CameraBasis {
+    Vec3 pos{};
+    Vec3 forward{0, 1, 0};
+    Vec3 right{1, 0, 0};
+    Vec3 up{0, 0, 1};
+    float fovDeg = 60.0f;
+};
+
+inline CameraBasis basisFromCamRotRad(Vec3 pos, Vec3 rotRad, float fovDeg) {
+    const float sinYaw = std::sin(rotRad.z);
+    const float cosYaw = std::cos(rotRad.z);
+    const float cosPitch = std::cos(rotRad.x);
+    const Vec3 forward{-sinYaw * cosPitch, cosYaw * cosPitch, std::sin(rotRad.x)};
+    const Vec3 horizontal = forward.cross({0, 0, 1});
+    const Vec3 right = horizontal.length() > 1e-6f
+        ? horizontal.normalized() : Vec3{cosYaw, sinYaw, 0};
+    return {pos, forward, right, right.cross(forward), fovDeg};
+}
+
+inline float smoothstep(float lo, float hi, float value) {
+    const float t = std::clamp((value - lo) / (hi - lo), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+struct LineInstance {
+    std::uint64_t token{};
+    Vec3 pos{}, vel{};
+    Vec3 planeRight{}, planeUp{}, planeNormal{};
+    float spawnDistance{};
+    float ageSec{};
+    float durationSec{};
+    bool fading{};
+    float fadeAgeSec{};
+
+    float alpha(const Config& cfg) const {
+        const float entrance = smoothstep(0, cfg.fadeInSec, ageSec);
+        return fading ? entrance * (1.0f - smoothstep(0, cfg.fadeOutSec, fadeAgeSec)) : entrance;
+    }
+};
+
+// In TL, TR, BR, BL order. Height is 8% of the spawn distance before user scaling.
+inline std::array<Vec3, 4> quadWorld(const LineInstance& line, float texW, float texH, float userScale) {
+    if (!(texW > 0 && texH > 0 && userScale > 0) ||
+        !std::isfinite(texW) || !std::isfinite(texH) || !std::isfinite(userScale)) {
+        return {line.pos, line.pos, line.pos, line.pos};
+    }
+    const float halfHeight = line.spawnDistance * 0.04f * userScale;
+    const Vec3 right = line.planeRight * (halfHeight * (texW / texH));
+    const Vec3 up = line.planeUp * halfHeight;
+    return {line.pos - right + up, line.pos + right + up,
+            line.pos + right - up, line.pos - right - up};
+}
+
+class State {
+public:
+    static constexpr std::size_t maxSlots = 3;
+    static constexpr float speedDeadzone = 0.14f;
+
+    explicit State(std::mt19937::result_type seed = std::mt19937::default_seed) : rng_(seed) {}
+
+    // The caller decides which lyrics to route here based on the config's mode flags.
+    std::span<const LineInstance> lines() const { return {slots_.data(), count_}; }
+    float smoothSpeed() const { return smoothSpeed_; }
+
+    float targetDistance(const Config& cfg) const {
+        return cfg.baseDistanceM + cfg.speedExtraDistanceM * smoothstep(0, cfg.speedMaxRefMps, smoothSpeed_);
+    }
+
+    void step(float dt, const CameraBasis&, float entitySpeedMps, Vec3, Config cfg) {
+        cfg.clamp();
+        dt = std::isnan(dt) ? 0.0f : std::clamp(dt, 0.0f, 0.1f);
+        const float speed = std::isfinite(entitySpeedMps) && entitySpeedMps >= speedDeadzone
+            ? entitySpeedMps : 0.0f;
+        // A 0.25 s time constant keeps the filter consistent across frame rates.
+        smoothSpeed_ += (speed - smoothSpeed_) * -std::expm1(-4.0f * dt);
+        const float decayFactor = std::exp(-cfg.speedDecay * dt);
+        const float displacement = -std::expm1(-cfg.speedDecay * dt) / cfg.speedDecay;
+
+        std::size_t survivors = 0;
+        for (std::size_t i = 0; i < count_; ++i) {
+            LineInstance& line = slots_[i];
+            line.pos = line.pos + line.vel * displacement;
+            line.vel = line.vel * decayFactor;
+            if (line.vel.length() < 0.02f) {
+                line.vel = {};
+            }
+
+            line.ageSec += dt;
+            if (line.fading) {
+                line.fadeAgeSec += dt;
+            } else if (line.durationSec > 0 && line.ageSec >= line.durationSec) {
+                line.fading = true;
+                line.fadeAgeSec = line.ageSec - line.durationSec;
+            }
+            if (!line.fading || line.fadeAgeSec < cfg.fadeOutSec) {
+                slots_[survivors++] = line;
+            }
+        }
+        count_ = survivors;
+    }
+
+    void finish(std::uint64_t token) {
+        for (std::size_t i = 0; i < count_; ++i) {
+            if (slots_[i].token == token) {
+                slots_[i].fading = true;
+            }
+        }
+    }
+
+    // Starts the outgoing line's fade. The returned reference is valid until the next mutation.
+    const LineInstance& spawn(std::uint64_t token, float durationSec, const CameraBasis& cam,
+                              Vec3 entityVelocity, Config cfg) {
+        cfg.clamp();
+        const float spread = cfg.spreadDeg * (std::numbers::pi_v<float> / 180.0f);
+        const float distanceVariation = static_cast<float>(cfg.distanceRandomPct) / 100.0f;
+        LineInstance line;
+        line.token = token;
+        line.durationSec = durationSec;
+        const float angle = sampleSigned() * spread;
+        const float height = sampleSigned() * cfg.heightRandomM;
+        line.spawnDistance = targetDistance(cfg) * (1.0f + sampleSigned() * distanceVariation);
+
+        const auto placement = [&](float offset, float elevation) {
+            const Vec3 ray = cam.forward * std::cos(offset) + cam.right * std::sin(offset);
+            Vec3 pos = cam.pos + ray * line.spawnDistance;
+            pos.z += cfg.baseHeightOffsetM + elevation;
+            if (cfg.aboveGround) {
+                pos.z = std::max(pos.z, cam.pos.z - 0.5f);
+            }
+            return pos;
+        };
+        line.pos = placement(angle, height);
+        if (count_ != 0) {
+            LineInstance& previous = slots_[count_ - 1];
+            constexpr float separation = 1.2f;
+            float bestDistance = (line.pos - previous.pos).length();
+            if (bestDistance < separation) {
+                const float angleNudge = separation / line.spawnDistance;
+                const std::array<Vec3, 4> alternatives{
+                    placement(std::clamp(angle - angleNudge, -spread, spread), height),
+                    placement(std::clamp(angle + angleNudge, -spread, spread), height),
+                    placement(angle, std::max(-cfg.heightRandomM, height - separation)),
+                    placement(angle, std::min(cfg.heightRandomM, height + separation))
+                };
+                for (Vec3 pos : alternatives) {
+                    const float distance = (pos - previous.pos).length();
+                    if (distance > bestDistance) {
+                        line.pos = pos;
+                        bestDistance = distance;
+                    }
+                }
+            }
+            previous.fading = true;
+        }
+
+        line.planeNormal = (cam.pos - line.pos).normalized();
+        if (line.planeNormal == Vec3{}) {
+            line.planeNormal = cam.forward * -1.0f;
+        }
+        const Vec3 horizontal = Vec3{0, 0, 1}.cross(line.planeNormal);
+        line.planeRight = horizontal.length() > 1e-6f ? horizontal.normalized()
+            : (cam.right - line.planeNormal * cam.right.dot(line.planeNormal)).normalized();
+        line.planeUp = line.planeNormal.cross(line.planeRight);
+        if (entityVelocity.valid() && entityVelocity.length() >= speedDeadzone) {
+            line.vel = entityVelocity * (static_cast<float>(cfg.initSpeedPct) / 100.0f);
+        }
+
+        if (count_ == maxSlots) {
+            std::size_t oldest = 0;
+            for (std::size_t i = 1; i < count_; ++i) {
+                if (slots_[i].fading && (!slots_[oldest].fading ||
+                    slots_[i].fadeAgeSec > slots_[oldest].fadeAgeSec)) {
+                    oldest = i;
+                }
+            }
+            for (std::size_t i = oldest + 1; i < count_; ++i) {
+                slots_[i - 1] = slots_[i];
+            }
+            --count_;
+        }
+        slots_[count_] = line;
+        return slots_[count_++];
+    }
+
+private:
+    float sampleSigned() {
+        // Convert the high 24 bits directly so a seed gives the same samples across libraries.
+        return static_cast<float>(rng_() >> 8) * (2.0f / 16777216.0f) - 1.0f;
+    }
+
+    std::mt19937 rng_;
+    std::array<LineInstance, maxSlots> slots_{};
+    std::size_t count_{};
+    float smoothSpeed_{};
+};
+
+} // namespace caption::lyrics3d
