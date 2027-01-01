@@ -28,7 +28,7 @@ void persistence(const std::filesystem::path& file){
     Ini source{file},loaded{file};
     auto& music=source.anchors[3];
     music.mode(1);
-    music.lyrics3d={true,false,false,137,1.9f,.67f,1.26f,24.f,31.f,63.4f,57.f,38.f,2.8f,-.7f,33,false,true,false};
+    music.lyrics3d={true,false,false,177,1.9f,.67f,1.26f,49.f,31.f,63.4f,57.f,58.f,9.8f,-3.7f,33,false,true,false};
     music.lyrics3dStyle={Typeface{},374,29,65,2,Dual,true,false};
     auto& style=music.lyrics3dStyle.type;
     fonts.select(style,2);
@@ -51,23 +51,23 @@ void persistence(const std::filesystem::path& file){
     fonts.select(defaultAnchor.lyrics3dStyle.type,0);
     assert(actual.custom&&actual.scale==144);
     assert(actual.lyrics3d==defaultAnchor.lyrics3d&&actual.lyrics3dStyle==defaultAnchor.lyrics3dStyle);
-    assert(actual.lyrics3d.baseHeightOffsetM==.6f&&actual.lyrics3d.yawTiltDeg==22.f);
+    assert(actual.lyrics3d.baseHeightOffsetM==1.f&&actual.lyrics3d.yawTiltDeg==30.f);
     const auto& defaultStyle=actual.lyrics3dStyle;
-    assert(defaultStyle.scale==100&&defaultStyle.opacity==95&&defaultStyle.backdrop==0);
-    assert(defaultStyle.type.weight==700&&defaultStyle.type.outline==1.f&&defaultStyle.type.ink==0);
-    assert(defaultStyle.align==VISE_TEXT_ALIGN_CENTER&&defaultStyle.language==Chinese&&
+    assert(defaultStyle.scale==100&&defaultStyle.opacity==70&&defaultStyle.backdrop==0);
+    assert(defaultStyle.type.slot==0&&defaultStyle.type.weight==800&&defaultStyle.type.outline==0.f&&defaultStyle.type.ink==0);
+    assert(defaultStyle.align==VISE_TEXT_ALIGN_CENTER&&defaultStyle.language==Dual&&
            !defaultStyle.showTitle&&!defaultStyle.showNotes);
 
     assert(DisplayConfig::writeConfig(file,
         L"[Lyrics3D]\r\nEnabled=7\r\nCarRadioOnly=-1\r\nFallbackOutsideCar=oops\r\n"
-        L"InitSpeedPct=160\r\nSpeedDecayTenths=0\r\nFadeInMs=999999999999999999999\r\n"
+        L"InitSpeedPct=181\r\nSpeedDecayTenths=0\r\nFadeInMs=999999999999999999999\r\n"
         L"FadeOutMs=-10\r\nBaseDistanceM=3\r\nSpeedExtraDistanceM=45\r\nSpeedMaxRefTenths=1\r\n"
-        L"SpreadDeg=70\r\nYawTiltDeg=60\r\nHeightRandomTenths=99\r\nBaseHeightOffsetTenths=-99\r\n"
+        L"SpreadDeg=70\r\nYawTiltDeg=61\r\nHeightRandomTenths=101\r\nBaseHeightOffsetTenths=-99\r\n"
         L"DistanceRandomPct=60\r\nAboveGround=-1\r\nCustomStyle=8\r\nFont=99\r\n"
         L"FollowPosition=99\r\nFollowView=-5\r\nLanguage=10\r\nAlign=-5\r\nShowTitle=2\r\nShowNotes=-1\r\n"
         L"Scale=999\r\nWeight=100\r\nOpacity=3\r\nBackdrop=101\r\nInk=19\r\nOutlineTenths=-1\r\n"));
     loaded.readConfig(fonts);
-    const lyrics3d::Config clamped{true,false,true,150,.1f,1.f,.2f,8.f,45.f,10.f,65.f,45.f,5.f,-2.f,40,false,true,false};
+    const lyrics3d::Config clamped{true,false,true,180,.1f,1.f,.2f,8.f,45.f,10.f,65.f,60.f,10.f,-4.f,40,false,true,false};
     assert(actual.lyrics3d==clamped);
     const auto& bounded=actual.lyrics3dStyle;
     assert(bounded.scale==400&&bounded.opacity==20&&bounded.backdrop==100);
@@ -121,7 +121,7 @@ void appearance(){
     style.lyrics3dStyle.type.outline=0.f;
     auto line=std::make_shared<const Line>(Line{.token=1,.text=L"MMMMM\nM",.music=true});
     const lyrics3d::ScreenQuad quad{{40,55},{420,45},{375,220},{65,195},true};
-    const Lyrics3DItem item{1,line,quad,.75f};
+    const Lyrics3DItem item{1,line,quad,.75f,1000};
     Canvas canvas;
     const auto api=canvas.api();
     Lyrics3DRenderer renderer;

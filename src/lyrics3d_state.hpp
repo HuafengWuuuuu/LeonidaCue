@@ -20,13 +20,13 @@ struct Config {
     float speedDecay = 0.3f;
     float fadeInSec = 0.35f;
     float fadeOutSec = 0.50f;
-    float baseDistanceM = 18.0f;
-    float speedExtraDistanceM = 26.0f;
+    float baseDistanceM = 20.0f;
+    float speedExtraDistanceM = 15.0f;
     float speedMaxRefMps = 55.0f;
-    float spreadDeg = 32.0f;
-    float yawTiltDeg = 22.0f;
-    float heightRandomM = 1.5f;
-    float baseHeightOffsetM = 0.6f;
+    float spreadDeg = 24.0f;
+    float yawTiltDeg = 30.0f;
+    float heightRandomM = 4.0f;
+    float baseHeightOffsetM = 1.0f;
     int distanceRandomPct = 15;
     bool aboveGround = true;
     bool followPosition = false;
@@ -37,17 +37,17 @@ struct Config {
         const auto bounded = [](float v, float lo, float hi, float fallback) {
             return std::isnan(v) ? fallback : std::clamp(v, lo, hi);
         };
-        initSpeedPct = std::clamp(initSpeedPct, 0, 150);
+        initSpeedPct = std::clamp(initSpeedPct, 0, 180);
         speedDecay = bounded(speedDecay, 0.1f, 3.0f, defaults.speedDecay);
         fadeInSec = bounded(fadeInSec, 0.1f, 1.0f, defaults.fadeInSec);
         fadeOutSec = bounded(fadeOutSec, 0.2f, 1.5f, defaults.fadeOutSec);
-        baseDistanceM = bounded(baseDistanceM, 8.0f, 40.0f, defaults.baseDistanceM);
+        baseDistanceM = bounded(baseDistanceM, 8.0f, 50.0f, defaults.baseDistanceM);
         speedExtraDistanceM = bounded(speedExtraDistanceM, 0.0f, 50.0f, defaults.speedExtraDistanceM);
         speedMaxRefMps = bounded(speedMaxRefMps, 10.0f, 100.0f, defaults.speedMaxRefMps);
         spreadDeg = bounded(spreadDeg, 0.0f, 65.0f, defaults.spreadDeg);
-        yawTiltDeg = bounded(yawTiltDeg, 0.0f, 45.0f, defaults.yawTiltDeg);
-        heightRandomM = bounded(heightRandomM, 0.0f, 5.0f, defaults.heightRandomM);
-        baseHeightOffsetM = bounded(baseHeightOffsetM, -2.0f, 6.0f, defaults.baseHeightOffsetM);
+        yawTiltDeg = bounded(yawTiltDeg, 0.0f, 60.0f, defaults.yawTiltDeg);
+        heightRandomM = bounded(heightRandomM, 0.0f, 10.0f, defaults.heightRandomM);
+        baseHeightOffsetM = bounded(baseHeightOffsetM, -4.0f, 10.0f, defaults.baseHeightOffsetM);
         distanceRandomPct = std::clamp(distanceRandomPct, 0, 40);
     }
 };
@@ -224,7 +224,15 @@ public:
         const float minAngle = 0.25f * spread;
         float angle = static_cast<float>(side) * std::lerp(minAngle, spread, std::abs(sample));
         lastSide_ = side;
-        const float height = sampleSigned() * cfg.heightRandomM;
+        const float heightSample = sampleSigned();
+        const int heightSide = cfg.heightRandomM == 0 ? 0 : lastHeightSide_ ? -lastHeightSide_
+                                                        : heightSample < 0 ? -1 : 1;
+        const float minHeight = lastHeightSide_ ? 0.25f * cfg.heightRandomM : 0.0f;
+        const float height = static_cast<float>(heightSide) *
+            std::lerp(minHeight, cfg.heightRandomM, std::abs(heightSample));
+        const float lowHeight = heightSide < 0 ? -cfg.heightRandomM : minHeight;
+        const float highHeight = heightSide < 0 ? -minHeight : cfg.heightRandomM;
+        lastHeightSide_ = heightSide;
         line.spawnDistance = targetDistance(cfg) * (1.0f + sampleSigned() * distanceVariation);
 
         const auto placement = [&](float offset, float elevation) {
@@ -232,7 +240,7 @@ public:
             Vec3 pos = cam.pos + ray * line.spawnDistance;
             pos.z += cfg.baseHeightOffsetM + elevation;
             if (cfg.aboveGround) {
-                pos.z = std::max(pos.z, cam.pos.z - 0.5f);
+                pos.z = std::max(pos.z, cam.pos.z - 2.0f);
             }
             return pos;
         };
@@ -248,8 +256,8 @@ public:
                 const std::array alternatives{
                     std::pair{std::clamp(angle - angleNudge, lo, hi), height},
                     std::pair{std::clamp(angle + angleNudge, lo, hi), height},
-                    std::pair{angle, std::max(-cfg.heightRandomM, height - separation)},
-                    std::pair{angle, std::min(cfg.heightRandomM, height + separation)}
+                    std::pair{angle, std::max(lowHeight, height - separation)},
+                    std::pair{angle, std::min(highHeight, height + separation)}
                 };
                 for (const auto& [offset, elevation] : alternatives) {
                     const Vec3 pos = placement(offset, elevation);
@@ -316,6 +324,7 @@ private:
     std::array<LineInstance, maxSlots> slots_{};
     std::size_t count_{};
     int lastSide_{};
+    int lastHeightSide_{};
     float smoothSpeed_{};
     CameraBasis camera_{};
     bool hasCamera_{};
