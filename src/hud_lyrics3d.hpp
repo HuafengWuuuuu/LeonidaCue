@@ -30,7 +30,7 @@ public:
     }
 
     Lyrics3DMetrics paint(const CanvasApi& api,std::span<const Lyrics3DItem> items,const Anchor& style,
-                          int vw,int vh,HudStats* stats=nullptr){
+                          int vw,int vh,uint64_t now,HudStats* stats=nullptr){
         Lyrics3DMetrics metrics{vw,vh};
         for(auto& slot:slots_){
             if(slot.token&&std::ranges::none_of(items,[&](const auto& item){return item.token==slot.token;}))
@@ -44,7 +44,8 @@ public:
             if(slot==slots_.end())break;
             slot->token=item.token;
             if(!prepare(*slot,item.line,style,stats))continue;
-            const bool drawn=item.quad.valid&&item.alpha>0.005f&&draw(api,*slot,item,vw,vh,stats);
+            slot->smooth(item.quad,now);
+            const bool drawn=slot->smoothedQuad.valid&&item.alpha>0.005f&&draw(api,*slot,item,vw,vh,stats);
             metrics.sources[count++]={slot->token,slot->image->w,slot->image->h,drawn};
         }
         return metrics;
@@ -61,10 +62,47 @@ private:
         lyrics3d::WarpCache warp;
         Texture texture;
         std::vector<uint8_t> pixels;
+        lyrics3d::ScreenQuad smoothedQuad{},lastQuad{};
+        uint64_t lastFrameMs{};
+
+        void smooth(const lyrics3d::ScreenQuad& quad,uint64_t now){
+            using lyrics3d::ScreenQuad;
+            constexpr std::array corners{&ScreenQuad::tl,&ScreenQuad::tr,&ScreenQuad::br,&ScreenQuad::bl};
+            float maxMotionSquared=0.f;
+            for(auto corner:corners){
+                const auto& next=quad.*corner;
+                if(!std::isfinite(next.x)||!std::isfinite(next.y)){
+                    smoothedQuad.valid=false;
+                    return;
+                }
+                const auto& last=lastQuad.*corner;
+                const float dx=next.x-last.x,dy=next.y-last.y;
+                maxMotionSquared=std::max(maxMotionSquared,dx*dx+dy*dy);
+            }
+            if(!quad.valid||!smoothedQuad.valid||now<lastFrameMs||now-lastFrameMs>250||
+               maxMotionSquared>160.f*160.f){
+                smoothedQuad=quad;
+            }else if(now>lastFrameMs){
+                // A shared response keeps the four corners moving together.
+                const float motion=std::sqrt(maxMotionSquared);
+                const float tau=std::lerp(.035f,.008f,lyrics3d::smoothstep(6.f,40.f,motion));
+                const float dt=float(now-lastFrameMs)*.001f;
+                const float weight=-std::expm1(-dt/tau);
+                for(auto corner:corners){
+                    auto& point=smoothedQuad.*corner;
+                    const auto& next=quad.*corner;
+                    point.x=std::lerp(point.x,next.x,weight);
+                    point.y=std::lerp(point.y,next.y,weight);
+                }
+            }
+            lastQuad=quad;
+            lastFrameMs=now;
+        }
 
         void retire(const CanvasApi& api){
             texture.clear(api);
             token=0;
+            smoothedQuad.valid=false;
             input.reset();
             styled={};
             image.reset();
@@ -100,7 +138,7 @@ private:
 
     bool prepare(Slot& slot,const std::shared_ptr<const Line>& input,const Anchor& a,HudStats* stats){
         // Keep a high-resolution source independent of camera motion and quad scale.
-        constexpr float size=54.f;
+        constexpr float size=96.f;
         constexpr int wrap=8192;
         const auto& style=a.lyrics3dStyle;
         const auto& selectedType=style.type;
@@ -141,7 +179,8 @@ private:
         const auto& image=*slot.image;
         const auto warped=[&]{
             HudStageTimer timer{stats?&stats->warpUs:nullptr};
-            return slot.warp.warp(image.data,image.w,image.h,slot.sourceVersion,item.quad,vw,vh,slot.pixels);
+            return slot.warp.warp(image.data,image.w,image.h,slot.sourceVersion,slot.smoothedQuad,
+                                  vw,vh,slot.pixels,1024);
         }();
         if(warped.empty)return false;
         if(!warped.reused||!slot.texture.id){

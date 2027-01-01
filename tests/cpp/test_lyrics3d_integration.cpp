@@ -250,21 +250,22 @@ void renderer(){
     Lyrics3DItem item{1,line,{},0.f};
     const std::span items{&item,size_t{1}};
     HudStats stats;
-    auto metrics=renderer.paint(api,items,style,800,600,&stats);
+    uint64_t now=1000;
+    auto metrics=renderer.paint(api,items,style,800,600,now+=4,&stats);
     assert(metrics.sources[0].token==1&&metrics.sources[0].width>0&&!metrics.sources[0].drawn);
     assert(canvas.creates==0&&stats.cacheMisses==1);
     item={1,line,front,.75f};
-    metrics=renderer.paint(api,items,style,800,600,&stats);
-    assert(metrics.sources[0].token==1&&metrics.sources[0].drawn&&metrics.sources[0].height>108);
+    metrics=renderer.paint(api,items,style,800,600,now+=4,&stats);
+    assert(metrics.sources[0].token==1&&metrics.sources[0].drawn&&metrics.sources[0].height>192);
     assert(canvas.creates==1&&canvas.updates==1&&canvas.draws==1&&canvas.alpha==.75f*(95*.01f));
     assert(stats.cacheMisses==1&&stats.warpUs>0&&stats.uploadUs>0);
     const auto first=canvas.pixels;
     const auto uploadUs=stats.uploadUs;
     item.quad.tl.x+=.1f;
-    renderer.paint(api,items,style,800,600,&stats);
+    renderer.paint(api,items,style,800,600,now+=4,&stats);
     assert(canvas.updates==1&&canvas.draws==2&&stats.cacheMisses==1&&stats.uploadUs==uploadUs);
     item.quad={front.tr,front.tl,front.bl,front.br,true};
-    renderer.paint(api,items,style,800,600,&stats);
+    renderer.paint(api,items,style,800,600,now+=4,&stats);
     assert(canvas.updates==2&&canvas.draws==3&&stats.cacheMisses==1&&canvas.pixels!=first);
     for(size_t y=0;y<canvas.height;++y)for(size_t x=0;x<canvas.width;++x){
         const auto original=(y*canvas.width+x)*4;
@@ -273,20 +274,54 @@ void renderer(){
     }
     style.lyrics3dStyle.type.weight=800;
     canvas.failUpload=true;
-    renderer.paint(api,items,style,800,600,&stats);
+    renderer.paint(api,items,style,800,600,now+=4,&stats);
     assert(stats.cacheMisses==2&&canvas.destroys==1&&canvas.draws==3);
     canvas.failUpload=false;
-    renderer.paint(api,items,style,800,600,&stats);
+    renderer.paint(api,items,style,800,600,now+=4,&stats);
     assert(canvas.creates==2&&canvas.updates==4&&canvas.draws==4&&stats.cacheMisses==2);
     std::array extra{item,item,item};
     extra[1].token=2;extra[2].token=3;
-    renderer.paint(api,extra,style,800,600);
+    renderer.paint(api,extra,style,800,600,now+=4);
     assert(canvas.creates==4&&canvas.destroys==1);
     item.quad.valid=false;
-    renderer.paint(api,items,style,800,600);
+    renderer.paint(api,items,style,800,600,now+=4);
     assert(canvas.destroys==3&&canvas.draws==7);
-    renderer.paint(api,{},style,800,600);
+    renderer.paint(api,{},style,800,600,now+=4);
     assert(canvas.destroys==4);
+}
+
+void rendererMotion(){
+    Canvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    Anchor style;
+    auto line=std::make_shared<const Line>(Line{.token=1,.text=L"Lyric",.music=true});
+    Lyrics3DItem item{1,line,{},1};
+    const auto paint=[&](float x,uint64_t now){
+        item.quad={{x,40},{x+80.5f,40},{x+80.5f,80},{x,80},true};
+        const auto result=renderer.paint(api,std::span{&item,1},style,640,460,now);
+        assert(result.sources[0].drawn);
+        return canvas.drawX;
+    };
+    assert(paint(40,1000)==40);
+    float low=40,high=40;
+    for(uint64_t frame=1;frame<=64;++frame){
+        const float x=paint(frame%2?42.f:38.f,1000+frame*4);
+        if(frame>32){
+            low=std::min(low,x);
+            high=std::max(high,x);
+        }
+    }
+    assert(high-low<.5f);
+    assert(paint(90,1272)>80.f);
+    assert(paint(270,1276)==270);
+    item.quad.valid=false;
+    assert(!renderer.paint(api,std::span{&item,1},style,640,460,1280).sources[0].drawn);
+    assert(paint(280,1284)==280);
+    renderer.clear(api);
+    item.token=2;
+    assert(paint(290,1288)==290);
+    renderer.clear(api);
 }
 
 void longLine(){
@@ -302,23 +337,23 @@ void longLine(){
     Bitmap bitmap;
     int width{},height{},singleWidth{},singleHeight{};
     std::vector<uint8_t> rgba;
-    assert(bitmap.renderDirect(L"路",54,8192,1,singleWidth,singleHeight,rgba,0,0xffffff,type));
-    assert(bitmap.renderDirect(text,54,8192,1,width,height,rgba,0,0xffffff,type));
-    assert(width>2200&&height==singleHeight&&!bitmap.tooWide);
+    assert(bitmap.renderDirect(L"路",96,8192,1,singleWidth,singleHeight,rgba,0,0xffffff,type));
+    assert(bitmap.renderDirect(text,96,8192,1,width,height,rgba,0,0xffffff,type));
+    assert(width>3900&&height==singleHeight&&!bitmap.tooWide);
 
     Canvas canvas;
     const auto api=canvas.api();
     Lyrics3DRenderer renderer;
     auto line=std::make_shared<const Line>(Line{.token=1,.text=text,.music=true});
     constexpr CameraBasis camera{.fovDeg=90};
-    LineInstance pose{.pos={0,10,0},.planeRight=camera.right,.planeUp=camera.up};
-    const auto quad=projectQuad({},camera,quadWorld(pose,float(width),float(height),1),800,400);
-    assert(quad.valid&&quad.tl.x<0&&quad.tr.x>800);
+    LineInstance pose{.pos={0,6,0},.planeRight=camera.right,.planeUp=camera.up};
+    const auto quad=projectQuad({},camera,quadWorld(pose,float(width),float(height),1),1200,600);
+    assert(quad.valid&&quad.tl.x<0&&quad.tr.x>1200);
     const std::array items{Lyrics3DItem{1,line,quad,1}};
-    const auto metrics=renderer.paint(api,items,style,800,400);
+    const auto metrics=renderer.paint(api,items,style,1200,600,1000);
     const auto& source=metrics.sources[0];
     assert(source.drawn&&source.width==width&&source.height==height);
-    assert(canvas.width==512&&canvas.draws==1&&canvas.drawX==0&&canvas.drawWidth==800);
+    assert(canvas.width==1024&&canvas.draws==1&&canvas.drawX==0&&canvas.drawWidth==1200);
     for(size_t i=3;i<canvas.pixels.size();i+=4){
         if(canvas.pixels[i]!=0){
             renderer.clear(api);
@@ -335,6 +370,7 @@ int main(){
     projection();
     routes();
     renderer();
+    rendererMotion();
     longLine();
     std::cout<<"lyrics3d integration passed\n";
 }

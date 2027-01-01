@@ -77,6 +77,7 @@ struct DisplayConfig {
         fixed(L"FadeInMs",cfg.fadeInSec,1000);fixed(L"FadeOutMs",cfg.fadeOutSec,1000);
         fixed(L"BaseDistanceM",cfg.baseDistanceM,1);fixed(L"SpeedExtraDistanceM",cfg.speedExtraDistanceM,1);
         fixed(L"SpeedMaxRefTenths",cfg.speedMaxRefMps,10);fixed(L"SpreadDeg",cfg.spreadDeg,1);
+        fixed(L"YawTiltDeg",cfg.yawTiltDeg,1);
         fixed(L"HeightRandomTenths",cfg.heightRandomM,10);fixed(L"BaseHeightOffsetTenths",cfg.baseHeightOffsetM,10);
         put(L"DistanceRandomPct",cfg.distanceRandomPct);put(L"AboveGround",cfg.aboveGround);
         put(L"FollowPosition",cfg.followPosition);put(L"FollowView",cfg.followView);
@@ -232,7 +233,7 @@ private:
         cfg.enabled=get(L"Enabled",cfg.enabled,0,1)!=0;
         cfg.carRadioOnly=get(L"CarRadioOnly",cfg.carRadioOnly,0,1)!=0;
         cfg.fallbackOutsideCar=get(L"FallbackOutsideCar",cfg.fallbackOutsideCar,0,1)!=0;
-        cfg.initSpeedPct=get(L"InitSpeedPct",cfg.initSpeedPct,0,100);
+        cfg.initSpeedPct=get(L"InitSpeedPct",cfg.initSpeedPct,0,150);
         cfg.speedDecay=fixed(L"SpeedDecayTenths",cfg.speedDecay,10);
         cfg.fadeInSec=fixed(L"FadeInMs",cfg.fadeInSec,1000);
         cfg.fadeOutSec=fixed(L"FadeOutMs",cfg.fadeOutSec,1000);
@@ -240,6 +241,7 @@ private:
         cfg.speedExtraDistanceM=fixed(L"SpeedExtraDistanceM",cfg.speedExtraDistanceM,1);
         cfg.speedMaxRefMps=fixed(L"SpeedMaxRefTenths",cfg.speedMaxRefMps,10);
         cfg.spreadDeg=fixed(L"SpreadDeg",cfg.spreadDeg,1);
+        cfg.yawTiltDeg=fixed(L"YawTiltDeg",cfg.yawTiltDeg,1);
         cfg.heightRandomM=fixed(L"HeightRandomTenths",cfg.heightRandomM,10);
         cfg.baseHeightOffsetM=fixed(L"BaseHeightOffsetTenths",cfg.baseHeightOffsetM,10);
         cfg.distanceRandomPct=get(L"DistanceRandomPct",cfg.distanceRandomPct,0,40);

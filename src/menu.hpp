@@ -21,7 +21,7 @@ enum class Page {Hidden,Levels,Editor,General,Tools,Recording,Lyrics3D};
 enum class Lyrics3DGroup {Trigger,Space,Content,Style};
 enum class Lyrics3DField {
     InitialSpeed,Decay,FadeIn,FadeOut,Distance,ExtraDistance,Spread,Height,HeightOffset,DistanceRandom,
-    Scale,Opacity,Outline,Weight,Backdrop
+    Scale,Opacity,Outline,Weight,Backdrop,YawTilt
 };
 struct Lyrics3DMetric {
     const wchar_t* label;
@@ -30,13 +30,13 @@ struct Lyrics3DMetric {
     float factor=1.f;
 };
 inline constexpr std::array lyrics3dMetrics{
-        Lyrics3DMetric{L"初速度比例",L"{:.0f}%",0,100},
+        Lyrics3DMetric{L"初速度比例",L"{:.0f}%",0,150},
         Lyrics3DMetric{L"速度衰减",L"{:.1f} /s",1,30,1,10.f},
         Lyrics3DMetric{L"渐入时长",L"{:.2f} s",10,100,1,100.f},
         Lyrics3DMetric{L"渐隐时长",L"{:.2f} s",20,150,1,100.f},
         Lyrics3DMetric{L"基础距离",L"{:.0f} m",8,40},
         Lyrics3DMetric{L"高速拉远",L"+{:.0f} m",0,50},
-        Lyrics3DMetric{L"左右随机角",L"±{:.0f}°",0,45},
+        Lyrics3DMetric{L"左右随机角",L"±{:.0f}°",0,65},
         Lyrics3DMetric{L"高度随机",L"±{:.1f} m",0,50,1,10.f},
         Lyrics3DMetric{L"基础高度偏移",L"{:+.1f} m",-20,60,1,10.f},
         Lyrics3DMetric{L"距离随机幅度",L"±{:.0f}%",0,40},
@@ -45,6 +45,7 @@ inline constexpr std::array lyrics3dMetrics{
         Lyrics3DMetric{L"描边粗细",L"{:.1f} px",0,60,1,10.f},
         Lyrics3DMetric{L"字重",L"{:.0f}",400,800,100},
         Lyrics3DMetric{L"底框不透明度",L"{:.0f}%",0,100},
+        Lyrics3DMetric{L"立体偏转角",L"{:.0f}°",0,45},
 };
 template<class Anchor,class F>
 void withLyrics3DValue(Anchor& a,Lyrics3DField field,F&& use){
@@ -67,6 +68,7 @@ void withLyrics3DValue(Anchor& a,Lyrics3DField field,F&& use){
         case Outline:use(style.type.outline);break;
         case Weight:use(style.type.weight);break;
         case Backdrop:use(style.backdrop);break;
+        case YawTilt:use(cfg.yawTiltDeg);break;
     }
 }
 inline void setLyrics3DValue(caption::Anchor& a,int index,float fraction){
@@ -531,13 +533,13 @@ struct Painter {
                 break;
             }
             case Lyrics3DGroup::Space:
-                text(left,174,workWidth,H_COMPACT,L"以当前屏幕中心为基准随机展开，同屏最多 3 句。",color,T_CAPTION);
+                text(left,174,306,H_COMPACT,L"以屏幕中心为基准左右交替，同屏最多 3 句。",color,T_CAPTION);
+                text(478,174,88,H_COMPACT,L"防沉地保护",color);
+                toggleAt(right-SWITCH_W,174,Action::Lyrics3DGround,cfg.aboveGround,enabled);
                 slider(left,208,Distance,enabled);slider(392,208,ExtraDistance,enabled);
                 slider(left,250,Spread,enabled);slider(392,250,Height,enabled);
                 slider(left,292,HeightOffset,enabled);slider(392,292,DistanceRandom,enabled);
-                divider(336);
-                text(left,348,156,H_COMPACT,L"防沉地保护",color);
-                toggleAt(right-SWITCH_W,348,Action::Lyrics3DGround,cfg.aboveGround,enabled);
+                slider(left,334,YawTilt,enabled);
                 break;
             case Lyrics3DGroup::Content:
                 text(left,174,68,H_CTRL,L"显示语言",color);
