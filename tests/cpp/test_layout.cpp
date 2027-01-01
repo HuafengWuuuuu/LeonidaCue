@@ -1139,6 +1139,8 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DEnabled)==1);
         click(Lyrics3DEnabled);
         assert(count(Lyrics3DSlider)==4&&count(Lyrics3DFallback)==1);
+        click(Lyrics3DSlider,int(Lyrics3DField::InitialSpeed),1.f);
+        assert(music.lyrics3d.initSpeedPct==150);
         click(Lyrics3DFollowView);
         assert(music.lyrics3d.followView&&!music.lyrics3d.followPosition&&count(Lyrics3DSlider)==4);
         click(Lyrics3DFollowPos);
@@ -1155,7 +1157,17 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(!music.lyrics3d.carRadioOnly);
 
         click(Action::Lyrics3DGroup,1);
-        assert(count(Lyrics3DSlider)==6&&count(Lyrics3DGround)==1);
+        assert(count(Lyrics3DSlider)==7&&count(Lyrics3DGround)==1);
+        click(Lyrics3DSlider,int(Lyrics3DField::Spread),1.f);
+        assert(music.lyrics3d.spreadDeg==65.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),0.f);
+        assert(music.lyrics3d.yawTiltDeg==0.f);
+        click(Undo);
+        assert(music.lyrics3d.yawTiltDeg==22.f);
+        click(Redo);
+        assert(music.lyrics3d.yawTiltDeg==0.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),1.f);
+        assert(music.lyrics3d.yawTiltDeg==45.f);
         click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),0.f);
         assert(music.lyrics3d.baseHeightOffsetM==-2.f);
         click(Lyrics3DGround);

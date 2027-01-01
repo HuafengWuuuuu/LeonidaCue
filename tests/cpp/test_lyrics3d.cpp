@@ -36,9 +36,9 @@ void configurationAndBasis() {
     Config cfg;
     assert(!cfg.enabled && cfg.carRadioOnly && cfg.fallbackOutsideCar && cfg.aboveGround);
     assert(!cfg.followPosition && !cfg.followView);
-    assert(cfg.initSpeedPct == 80 && cfg.speedDecay == .6f && cfg.fadeInSec == .35f && cfg.fadeOutSec == .5f);
+    assert(cfg.initSpeedPct == 120 && cfg.speedDecay == .3f && cfg.fadeInSec == .35f && cfg.fadeOutSec == .5f);
     assert(cfg.baseDistanceM == 18 && cfg.speedExtraDistanceM == 26 && cfg.speedMaxRefMps == 55);
-    assert(cfg.spreadDeg == 22 && cfg.heightRandomM == 1.5f && cfg.baseHeightOffsetM == .6f &&
+    assert(cfg.spreadDeg == 32 && cfg.yawTiltDeg == 22 && cfg.heightRandomM == 1.5f && cfg.baseHeightOffsetM == .6f &&
            cfg.distanceRandomPct == 15);
     cfg.initSpeedPct = -1;
     cfg.speedDecay = 4;
@@ -47,23 +47,28 @@ void configurationAndBasis() {
     cfg.baseDistanceM = std::numeric_limits<float>::quiet_NaN();
     cfg.speedExtraDistanceM = -1;
     cfg.speedMaxRefMps = 101;
-    cfg.spreadDeg = 50;
+    cfg.spreadDeg = 70;
+    cfg.yawTiltDeg = 50;
     cfg.heightRandomM = 6;
     cfg.baseHeightOffsetM = -5;
     cfg.distanceRandomPct = 60;
     cfg.clamp();
     assert(cfg.initSpeedPct == 0 && cfg.speedDecay == 3 && cfg.fadeInSec == 0.1f && cfg.fadeOutSec == 1.5f);
     assert(cfg.baseDistanceM == 18 && cfg.speedExtraDistanceM == 0 && cfg.speedMaxRefMps == 100);
-    assert(cfg.spreadDeg == 45 && cfg.heightRandomM == 5 && cfg.baseHeightOffsetM == -2 && cfg.distanceRandomPct == 40);
+    assert(cfg.spreadDeg == 65 && cfg.yawTiltDeg == 45 && cfg.heightRandomM == 5 &&
+           cfg.baseHeightOffsetM == -2 && cfg.distanceRandomPct == 40);
     cfg.speedDecay = -1;
+    cfg.yawTiltDeg = -1;
     cfg.baseDistanceM = 7;
     cfg.speedExtraDistanceM = 51;
     cfg.baseHeightOffsetM = 7;
     cfg.clamp();
-    assert(cfg.speedDecay == .1f && cfg.baseDistanceM == 8 && cfg.speedExtraDistanceM == 50 && cfg.baseHeightOffsetM == 6);
+    assert(cfg.yawTiltDeg == 0 && cfg.speedDecay == .1f && cfg.baseDistanceM == 8 &&
+           cfg.speedExtraDistanceM == 50 && cfg.baseHeightOffsetM == 6);
     cfg.baseDistanceM = 41;
+    cfg.initSpeedPct = 160;
     cfg.clamp();
-    assert(cfg.baseDistanceM == 40);
+    assert(cfg.baseDistanceM == 40 && cfg.initSpeedPct == 150);
 
     const auto turned = basisFromCamRotRad({1, 2, 3}, {pi / 6, 1, pi / 2}, 75);
     assert((turned.pos == Vec3{1, 2, 3}) && turned.fovDeg == 75);
@@ -105,7 +110,7 @@ void speedAndCoast() {
     State sixty, oneTwenty;
     const Vec3 vehicle{20, -10, 2};
     const auto start = sixty.spawn(1, 0, camera, vehicle, cfg);
-    assert(start.vel == vehicle * 0.8f);
+    assert(start.vel == vehicle * 1.2f);
     oneTwenty.spawn(1, 0, camera, vehicle, cfg);
     for (int i = 0; i < 60; ++i) {
         sixty.step(1.0f / 60, camera, 40, {0, 40, 0}, cfg);
@@ -117,8 +122,8 @@ void speedAndCoast() {
     assert((line.vel - start.vel * decay).length() < 3e-5f);
     assert((line.pos - (start.pos + start.vel * ((1 - decay) / cfg.speedDecay))).length() < 3e-5f);
     assert((line.pos - oneTwenty.lines().front().pos).length() < 3e-5f);
-    assert((line.vel - oneTwenty.lines().front().vel).length() < 3e-5f);
-    for (int i = 0; i < 120; ++i) {
+    assert((line.vel - oneTwenty.lines().front().vel).length() < start.vel.length() * 3e-6f);
+    for (int i = 0; i < 250; ++i) {
         sixty.step(0.1f, camera, 40, {0, 40, 0}, cfg);
     }
     assert(line.vel == Vec3{});
@@ -178,7 +183,7 @@ void lockedPoseAndQuads() {
     assert((tr - tl).dot(camera.right) > 0 && (bl - tl).dot(camera.up) < 0);
     assert((tl + br) * 0.5f == line.pos);
     assert(near((tr - tl).length() / (bl - tl).length(), 3));
-    assert(near((bl - tl).length(), 2.5f));
+    assert(near((bl - tl).length(), 0.703125f));
     const auto scaled = quadWorld(line, 300, 100, 2);
     assert(near((scaled[1] - scaled[0]).length(), (tr - tl).length() * 2));
     auto far = line;
@@ -206,7 +211,7 @@ void randomizedPlacement() {
     cfg.aboveGround = false;
     const auto cam = basisFromCamRotRad({10, 20, 30}, {0, 0, 1.3f}, 65);
     State state(417), replica(417);
-    float minAngle = 100, maxAngle = -100;
+    float previousAngle = 0;
     for (std::uint64_t i = 0; i < 100; ++i) {
         const auto& line = state.spawn(i, 0, cam, {}, cfg);
         assert(line.pos == replica.spawn(i, 0, cam, {}, cfg).pos);
@@ -216,10 +221,15 @@ void randomizedPlacement() {
         assert(std::abs(angle) <= cfg.spreadDeg + 1e-5f && std::abs(height) <= cfg.heightRandomM + 1e-5f);
         assert(line.spawnDistance >= 15.3f && line.spawnDistance <= 20.7f);
         assert(near(std::hypot(offset.x, offset.y), line.spawnDistance));
-        minAngle = std::min(minAngle, angle);
-        maxAngle = std::max(maxAngle, angle);
+        assert(std::abs(angle) >= cfg.spreadDeg * .25f - 1e-5f);
+        if (i) assert(angle * previousAngle < 0);
+        const float inward = line.planeNormal.dot(cam.right);
+        const float tilt = cfg.yawTiltDeg * pi / 180 * (.5f + .5f * std::abs(angle) / cfg.spreadDeg);
+        assert(inward * angle < 0 && near(std::abs(inward), std::sin(tilt)));
+        assert(near(line.planeNormal.length(), 1) && near(line.planeRight.length(), 1));
+        assert((line.planeUp == Vec3{0, 0, 1}) && near(line.planeRight.dot(line.planeNormal), 0));
+        previousAngle = angle;
     }
-    assert(minAngle < -10 && maxAngle > 10);
 
     const auto downward = basisFromCamRotRad({0, 0, 4}, {-pi / 2, 0, 0}, 60);
     State ground;
@@ -238,9 +248,15 @@ void randomizedPlacement() {
         fresh.step(0.1f, camera, 0, {}, cfg);
     }
     assert(fresh.lines().empty());
-    const Vec3 unadjusted = fresh.spawn(2, 0, camera, {}, cfg).pos;
-    const Vec3 adjusted = previous.spawn(2, 0, camera, {}, cfg).pos;
-    assert((unadjusted - initial).length() < 1.2f && (adjusted - initial).length() >= 1.2f);
+    cfg.heightRandomM = 2;
+    cfg.aboveGround = false;
+    const Vec3 afterFade = fresh.spawn(2, 0, camera, {}, cfg).pos;
+    assert(afterFade.x * initial.x < 0);
+    CameraBasis moved = camera;
+    moved.pos = initial - afterFade;
+    const auto adjusted = previous.spawn(2, 0, moved, {}, cfg);
+    assert((adjusted.pos.x - moved.pos.x) * initial.x < 0);
+    assert((adjusted.pos - initial).length() >= 1.2f - 1e-5f);
 }
 
 void fadeAndCapacity() {
@@ -349,7 +365,7 @@ void clippingAndSampling() {
     assert(!large.empty && large.drawX == 0 && large.drawY == 0 && large.drawW == 2500 && large.drawH == 1200);
     assert(large.texW == 1024 && large.texH == 492 && pixels.size() == 1024u * 492u * 4u);
     const auto limited = cache.warp(source, side, side, 1, huge, 2500, 1200, pixels);
-    assert(limited.texW == 512 && limited.texH == 246);
+    assert(limited.texW == 1024 && limited.texH == 492);
 
     const ScreenQuad square{{0, 0}, {4, 0}, {4, 4}, {0, 4}, true};
     const std::array<std::uint8_t, 8> alphaSource{255, 0, 0, 255, 0, 255, 0, 0};
@@ -395,9 +411,9 @@ void cacheInvalidation() {
     assert(!render(quad).reused);
     const auto original = pixels;
     auto moved = quad;
-    moved.tl.x += 0.3f;
+    moved.tl.x += 0.09f;
     assert(render(moved).reused && pixels == original);
-    moved.tl.y += 0.2f;
+    moved.tl.y += 0.05f;
     assert(!render(moved).reused);
     assert(render(moved).reused);
     assert(!render(moved, 2).reused);

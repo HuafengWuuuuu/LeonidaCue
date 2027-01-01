@@ -877,7 +877,7 @@ private:
             if(frame.vw!=vw||frame.vh!=vh)
                 for(auto& item:frame.items)item.quad.valid=false;
             if(!lyrics3dRenderer)lyrics3dRenderer=std::make_unique<caption::Lyrics3DRenderer>();
-            frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),frame.style,vw,vh,stats);
+            frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),frame.style,vw,vh,now,stats);
         }
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.

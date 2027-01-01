@@ -8,6 +8,7 @@
 #include <numbers>
 #include <random>
 #include <span>
+#include <utility>
 
 namespace caption::lyrics3d {
 
@@ -15,14 +16,15 @@ struct Config {
     bool enabled = false;
     bool carRadioOnly = true;
     bool fallbackOutsideCar = true;
-    int initSpeedPct = 80;
-    float speedDecay = 0.6f;
+    int initSpeedPct = 120;
+    float speedDecay = 0.3f;
     float fadeInSec = 0.35f;
     float fadeOutSec = 0.50f;
     float baseDistanceM = 18.0f;
     float speedExtraDistanceM = 26.0f;
     float speedMaxRefMps = 55.0f;
-    float spreadDeg = 22.0f;
+    float spreadDeg = 32.0f;
+    float yawTiltDeg = 22.0f;
     float heightRandomM = 1.5f;
     float baseHeightOffsetM = 0.6f;
     int distanceRandomPct = 15;
@@ -35,14 +37,15 @@ struct Config {
         const auto bounded = [](float v, float lo, float hi, float fallback) {
             return std::isnan(v) ? fallback : std::clamp(v, lo, hi);
         };
-        initSpeedPct = std::clamp(initSpeedPct, 0, 100);
+        initSpeedPct = std::clamp(initSpeedPct, 0, 150);
         speedDecay = bounded(speedDecay, 0.1f, 3.0f, defaults.speedDecay);
         fadeInSec = bounded(fadeInSec, 0.1f, 1.0f, defaults.fadeInSec);
         fadeOutSec = bounded(fadeOutSec, 0.2f, 1.5f, defaults.fadeOutSec);
         baseDistanceM = bounded(baseDistanceM, 8.0f, 40.0f, defaults.baseDistanceM);
         speedExtraDistanceM = bounded(speedExtraDistanceM, 0.0f, 50.0f, defaults.speedExtraDistanceM);
         speedMaxRefMps = bounded(speedMaxRefMps, 10.0f, 100.0f, defaults.speedMaxRefMps);
-        spreadDeg = bounded(spreadDeg, 0.0f, 45.0f, defaults.spreadDeg);
+        spreadDeg = bounded(spreadDeg, 0.0f, 65.0f, defaults.spreadDeg);
+        yawTiltDeg = bounded(yawTiltDeg, 0.0f, 45.0f, defaults.yawTiltDeg);
         heightRandomM = bounded(heightRandomM, 0.0f, 5.0f, defaults.heightRandomM);
         baseHeightOffsetM = bounded(baseHeightOffsetM, -2.0f, 6.0f, defaults.baseHeightOffsetM);
         distanceRandomPct = std::clamp(distanceRandomPct, 0, 40);
@@ -115,7 +118,7 @@ inline std::array<Vec3, 4> quadWorld(const LineInstance& line, float texW, float
         !std::isfinite(texW) || !std::isfinite(texH) || !std::isfinite(userScale)) {
         return {line.pos, line.pos, line.pos, line.pos};
     }
-    constexpr float metersPerPx = 0.025f;
+    constexpr float metersPerPx = 0.0125f * (54.0f / 96.0f);
     const float halfWidth = 0.5f * texW * metersPerPx * userScale;
     const float halfHeight = 0.5f * texH * metersPerPx * userScale;
     const Vec3 right = line.planeRight * halfWidth;
@@ -210,12 +213,17 @@ public:
     const LineInstance& spawn(std::uint64_t token, float durationSec, const CameraBasis& cam,
                               Vec3 entityVelocity, Config cfg, Vec3 facingForward = {}) {
         cfg.clamp();
-        const float spread = cfg.spreadDeg * (std::numbers::pi_v<float> / 180.0f);
+        constexpr float radiansPerDegree = std::numbers::pi_v<float> / 180.0f;
+        const float spread = cfg.spreadDeg * radiansPerDegree;
         const float distanceVariation = static_cast<float>(cfg.distanceRandomPct) / 100.0f;
         LineInstance line;
         line.token = token;
         line.durationSec = durationSec;
-        const float angle = sampleSigned() * spread;
+        const float sample = sampleSigned();
+        const int side = spread == 0 ? 0 : lastSide_ ? -lastSide_ : sample < 0 ? -1 : 1;
+        const float minAngle = 0.25f * spread;
+        float angle = static_cast<float>(side) * std::lerp(minAngle, spread, std::abs(sample));
+        lastSide_ = side;
         const float height = sampleSigned() * cfg.heightRandomM;
         line.spawnDistance = targetDistance(cfg) * (1.0f + sampleSigned() * distanceVariation);
 
@@ -235,16 +243,20 @@ public:
             float bestDistance = (line.pos - previous.pos).length();
             if (bestDistance < separation) {
                 const float angleNudge = separation / line.spawnDistance;
-                const std::array<Vec3, 4> alternatives{
-                    placement(std::clamp(angle - angleNudge, -spread, spread), height),
-                    placement(std::clamp(angle + angleNudge, -spread, spread), height),
-                    placement(angle, std::max(-cfg.heightRandomM, height - separation)),
-                    placement(angle, std::min(cfg.heightRandomM, height + separation))
+                const float lo = side < 0 ? -spread : minAngle;
+                const float hi = side < 0 ? -minAngle : spread;
+                const std::array alternatives{
+                    std::pair{std::clamp(angle - angleNudge, lo, hi), height},
+                    std::pair{std::clamp(angle + angleNudge, lo, hi), height},
+                    std::pair{angle, std::max(-cfg.heightRandomM, height - separation)},
+                    std::pair{angle, std::min(cfg.heightRandomM, height + separation)}
                 };
-                for (Vec3 pos : alternatives) {
+                for (const auto& [offset, elevation] : alternatives) {
+                    const Vec3 pos = placement(offset, elevation);
                     const float distance = (pos - previous.pos).length();
                     if (distance > bestDistance) {
                         line.pos = pos;
+                        angle = offset;
                         bestDistance = distance;
                     }
                 }
@@ -259,7 +271,15 @@ public:
             ? horizontal.normalized()
             : cameraHorizontal.length() > 1e-6f ? cameraHorizontal.normalized()
                                                : line.planeUp.cross(cam.right).normalized();
-        line.planeNormal = forward * -1.0f;
+        const Vec3 baseNormal = forward * -1.0f;
+        const Vec3 baseRight = line.planeUp.cross(baseNormal).normalized();
+        line.planeNormal = baseNormal;
+        if (angle != 0 && cfg.yawTiltDeg > 0) {
+            const float tilt = cfg.yawTiltDeg * radiansPerDegree *
+                (0.5f + 0.5f * std::abs(angle) / std::max(spread, 1e-3f));
+            const float inward = -std::copysign(std::sin(tilt), angle);
+            line.planeNormal = (baseNormal * std::cos(tilt) + baseRight * inward).normalized();
+        }
         line.planeRight = line.planeUp.cross(line.planeNormal).normalized();
         if (!count_) {
             camera_ = cam;
@@ -295,6 +315,7 @@ private:
     std::mt19937 rng_;
     std::array<LineInstance, maxSlots> slots_{};
     std::size_t count_{};
+    int lastSide_{};
     float smoothSpeed_{};
     CameraBasis camera_{};
     bool hasCamera_{};

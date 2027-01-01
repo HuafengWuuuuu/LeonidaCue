@@ -32,7 +32,7 @@ public:
     // Keep the output buffer with this cache and change sourceVersion when source pixels change.
     WarpOutput warp(std::span<const std::uint8_t> source, int srcW, int srcH,
                     std::uint64_t sourceVersion, const ScreenQuad& quad, int vw, int vh,
-                    std::vector<std::uint8_t>& pixels, int maxCanvasDim = 512) {
+                    std::vector<std::uint8_t>& pixels, int maxCanvasDim = 1024) {
         const auto empty = [&] {
             output_ = {};
             pixels.clear();
@@ -105,7 +105,7 @@ public:
         }
 
         maxCanvasDim = std::clamp(maxCanvasDim, 1, 1024);
-        constexpr double motionThreshold = 0.35f;
+        constexpr double motionThreshold = 0.10;
         if (!output_.empty && sourceVersion == version_ && srcW == srcW_ && srcH == srcH_ &&
             vw == viewW_ && vh == viewH_ && maxCanvasDim == limit_ &&
             buffer_ == &pixels && data_ == pixels.data() && pixels.size() == outputBytes(output_) &&
