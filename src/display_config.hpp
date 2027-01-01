@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cwchar>
 #include <filesystem>
@@ -61,6 +62,28 @@ struct DisplayConfig {
         text+=L"Supersample="+std::to_wstring(normalizeSupersample(supersample))+L"\r\n";
         text+=L"ShowSpeaker=";
         text+=showSpeaker?L"1\r\n":L"0\r\n";
+        text+=L"\r\n[Lyrics3D]\r\n";
+        const auto& music=anchors[3];
+        auto cfg=music.lyrics3d;
+        cfg.clamp();
+        const auto& style=music.lyrics3dStyle;
+        const auto put=[&](const wchar_t* key,int value){text+=std::wstring(key)+L"="+std::to_wstring(value)+L"\r\n";};
+        const auto fixed=[&](const wchar_t* key,float value,int factor){
+            put(key,int(std::lround(value*factor)));
+        };
+        put(L"Enabled",cfg.enabled);put(L"CarRadioOnly",cfg.carRadioOnly);
+        put(L"FallbackOutsideCar",cfg.fallbackOutsideCar);put(L"InitSpeedPct",cfg.initSpeedPct);
+        fixed(L"SpeedDecayTenths",cfg.speedDecay,10);
+        fixed(L"FadeInMs",cfg.fadeInSec,1000);fixed(L"FadeOutMs",cfg.fadeOutSec,1000);
+        fixed(L"BaseDistanceM",cfg.baseDistanceM,1);fixed(L"SpeedExtraDistanceM",cfg.speedExtraDistanceM,1);
+        fixed(L"SpeedMaxRefTenths",cfg.speedMaxRefMps,10);fixed(L"SpreadDeg",cfg.spreadDeg,1);
+        fixed(L"HeightRandomTenths",cfg.heightRandomM,10);fixed(L"BaseHeightOffsetTenths",cfg.baseHeightOffsetM,10);
+        put(L"DistanceRandomPct",cfg.distanceRandomPct);put(L"AboveGround",cfg.aboveGround);
+        put(L"CustomStyle",cfg.customStyle);put(L"Font",std::clamp(style.type.slot,0,8));
+        put(L"Scale",std::clamp(style.scale,50,200));put(L"Weight",weightStep(style.type.weight));
+        put(L"Opacity",std::clamp(style.opacity,20,100));put(L"Backdrop",std::clamp(style.backdrop,0,100));
+        put(L"Ink",std::clamp(style.type.ink,0,int(palette.size())-1));
+        fixed(L"OutlineTenths",std::isnan(style.type.outline)?2.f:std::clamp(style.type.outline,0.f,6.f),10);
         return writeConfig(path,text);
     }
     static bool writeConfig(const std::filesystem::path& path,const std::wstring& text){
@@ -174,15 +197,58 @@ protected:
             int outlineTenths=GetPrivateProfileIntW(L"Display",(name+L"OutlineTenths").c_str(),-1,file.c_str());
             if(outlineTenths>=0&&outlineTenths<=60)a.type.outline=outlineTenths/10.f;
             else {
-                int legacy=GetPrivateProfileIntW(L"Display",(name+L"Outline").c_str(),-1,file.c_str());
-                if(legacy>=0&&legacy<=3)a.type.outline=float(legacy);
-                else if(legacy>3&&legacy<=60)a.type.outline=legacy/10.f;
+                int legacyOutline=GetPrivateProfileIntW(L"Display",(name+L"Outline").c_str(),-1,file.c_str());
+                if(legacyOutline>=0&&legacyOutline<=3)a.type.outline=float(legacyOutline);
+                else if(legacyOutline>3&&legacyOutline<=60)a.type.outline=legacyOutline/10.f;
             }
         }
         showSpeaker=GetPrivateProfileIntW(L"Display",L"ShowSpeaker",1,file.c_str())!=0;
+        readLyrics3D(fonts);
     }
 
 private:
+    void readLyrics3D(const Fonts& fonts){
+        auto& music=anchors[3];
+        auto& cfg=music.lyrics3d;
+        auto& style=music.lyrics3dStyle;
+        cfg={};
+        style={};
+        const auto get=[&](const wchar_t* key,int fallback,int lo,int hi){
+            wchar_t value[64]{};
+            GetPrivateProfileStringW(L"Lyrics3D",key,L"",value,64,path.c_str());
+            wchar_t* end{};
+            const auto number=std::wcstoll(value,&end,10);
+            return end!=value&&!*end?int(std::clamp(number,static_cast<long long>(lo),
+                                                    static_cast<long long>(hi))):fallback;
+        };
+        const auto fixed=[&](const wchar_t* key,float fallback,int factor){
+            return get(key,int(std::lround(fallback*factor)),INT_MIN,INT_MAX)/float(factor);
+        };
+        cfg.enabled=get(L"Enabled",cfg.enabled,0,1)!=0;
+        cfg.carRadioOnly=get(L"CarRadioOnly",cfg.carRadioOnly,0,1)!=0;
+        cfg.fallbackOutsideCar=get(L"FallbackOutsideCar",cfg.fallbackOutsideCar,0,1)!=0;
+        cfg.initSpeedPct=get(L"InitSpeedPct",cfg.initSpeedPct,0,100);
+        cfg.speedDecay=fixed(L"SpeedDecayTenths",cfg.speedDecay,10);
+        cfg.fadeInSec=fixed(L"FadeInMs",cfg.fadeInSec,1000);
+        cfg.fadeOutSec=fixed(L"FadeOutMs",cfg.fadeOutSec,1000);
+        cfg.baseDistanceM=fixed(L"BaseDistanceM",cfg.baseDistanceM,1);
+        cfg.speedExtraDistanceM=fixed(L"SpeedExtraDistanceM",cfg.speedExtraDistanceM,1);
+        cfg.speedMaxRefMps=fixed(L"SpeedMaxRefTenths",cfg.speedMaxRefMps,10);
+        cfg.spreadDeg=fixed(L"SpreadDeg",cfg.spreadDeg,1);
+        cfg.heightRandomM=fixed(L"HeightRandomTenths",cfg.heightRandomM,10);
+        cfg.baseHeightOffsetM=fixed(L"BaseHeightOffsetTenths",cfg.baseHeightOffsetM,10);
+        cfg.distanceRandomPct=get(L"DistanceRandomPct",cfg.distanceRandomPct,0,40);
+        cfg.aboveGround=get(L"AboveGround",cfg.aboveGround,0,1)!=0;
+        cfg.customStyle=get(L"CustomStyle",cfg.customStyle,0,1)!=0;
+        cfg.clamp();
+        fonts.select(style.type,get(L"Font",style.type.slot,0,int(fonts.faces.size())-1));
+        style.scale=get(L"Scale",style.scale,50,200);
+        style.type.weight=weightStep(get(L"Weight",style.type.weight,400,800));
+        style.opacity=get(L"Opacity",style.opacity,20,100);
+        style.type.outline=get(L"OutlineTenths",20,0,60)/10.f;
+        style.backdrop=get(L"Backdrop",style.backdrop,0,100);
+        style.type.ink=get(L"Ink",style.type.ink,0,int(palette.size())-1);
+    }
     static constexpr const wchar_t* names[]={L"Police",L"NPC",L"Radio",L"Music"};
 };
 }

@@ -121,6 +121,11 @@ struct Anchor {
     SubStyle originalStyle{85,85,600,0,2.f};
     SubStyle titleStyle{84,100,600,7,2.f};
     lyrics3d::Config lyrics3d{};
+    struct Lyrics3DStyle {
+        TypefaceBinding type{Typeface{}};
+        int scale=100,opacity=95,backdrop=0;
+        bool operator==(const Lyrics3DStyle&)const=default;
+    } lyrics3dStyle{};
     bool overheadOnly()const{return overhead==2;}
     int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
     int manualWidth(float vw)const{

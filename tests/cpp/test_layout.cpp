@@ -607,15 +607,16 @@ static void testHudProfiling(const vise_host_api_v1& host,const caption::CanvasA
             assert(warm.cacheHits==1&&warm.cacheMisses==0&&warm.uploadUs);
             assert(!warm.layoutUs&&!warm.gdiUs&&!warm.downsampleUs&&!warm.outlineUs);
 
-            perf::Ring ring{};
-            ring.hz=10'000'000;
+            // Keep the profiling samples off the stack of the full layout suite.
+            auto ring=std::make_unique<perf::Ring>();
+            ring->hz=10'000'000;
             perf::Sample sample{};
             sample.hud=cold;
-            ring.push(sample);
+            ring->push(sample);
             sample.hud=warm;
-            ring.push(sample);
+            ring->push(sample);
             FILE* file{};
-            assert(!tmpfile_s(&file)&&file&&ring.write(file));
+            assert(!tmpfile_s(&file)&&file&&ring->write(file));
             rewind(file);
             char line[512];
             assert(fgets(line,sizeof line,file)&&std::string_view(line)==
@@ -1079,6 +1080,107 @@ static void testPanelGeometry(){
         }
     surface.clear({});
     std::cout<<"PASS 480 panel geometry combinations, exact control positions and zero hit overlap\n";
+}
+static void testLyrics3DPanel(const fs::path& root){
+    using namespace menu;
+    using enum Action;
+    const auto dir=root/L"plugins/LeonidaCue";
+    assert(fs::create_directories(dir));
+    layout_test::Panel runtime;
+    auto& display=runtime.configure(root);
+    auto& music=display.anchors[3];
+    runtime.selected=3;
+    runtime.togglePanel();
+    Surface surface;
+    std::vector<uint8_t> pixels;
+    const auto model=[&]{return runtime.panelModel("ready");};
+    const auto render=[&]{
+        const auto m=model();
+        assert(surface.raster(m,pixels));
+        menu::Frame frame{.vw=640,.vh=458,.panel={0,0,640,458},.page=m.page,.controls=surface.controls,
+                          .selection=m.selected,.modeIndex=mode(m.style),.styleTarget=m.styleTarget,
+                          .lyrics3dGroup=m.lyrics3dGroup,.lyrics3dEnabled=m.style.lyrics3d.enabled,
+                          .lyrics3dCustom=m.style.lyrics3d.customStyle,.lyrics3dCarOnly=m.style.lyrics3d.carRadioOnly};
+        for(size_t i=0;i<frame.controls.size();++i){
+            const auto& h=frame.controls[i];
+            const auto [x,y,w,height]=h.area;
+            assert(x>=0&&y>=0&&w>0&&height>0&&x+w<=640&&y+height<=458);
+            const auto hit=frame.hit(x+w/2,y+height/2,m.selected);
+            assert(hit.action==h.action&&hit.index==h.index);
+            for(size_t j=0;j<i;++j){
+                const auto b=frame.controls[j].area;
+                assert(x+w<=b.x||b.x+b.w<=x||y+height<=b.y||b.y+b.h<=y);
+            }
+        }
+        return frame;
+    };
+    const auto count=[&](Action action){
+        const auto frame=render();
+        return std::ranges::count(frame.controls,action,&Hit::action);
+    };
+    const auto click=[&](Action action,int index=0,float fraction=.5f){
+        const auto frame=render();
+        const auto hit=std::ranges::find_if(frame.controls,[&](const auto& h){return h.action==action&&h.index==index;});
+        assert(hit!=frame.controls.end());
+        const auto [x,y,w,h]=hit->area;
+        runtime.pointer(frame,x+w*fraction,y+h/2,true);
+        runtime.pointer(frame,x+w*fraction,y+h/2,false);
+    };
+    for(int regularMode:{0,1,2}){
+        music.mode(regularMode);
+        const auto original=music;
+        click(Lyrics3DTab);
+        assert(model().page==Page::Lyrics3D&&count(Mode)==3);
+        assert(count(Lyrics3DSlider)==0&&count(Lyrics3DEnabled)==1);
+        click(Lyrics3DEnabled);
+        assert(count(Lyrics3DSlider)==4&&count(Lyrics3DFallback)==1);
+        click(Lyrics3DRange,1);
+        assert(count(Lyrics3DFallback)==0&&!music.lyrics3d.carRadioOnly);
+        click(Undo);
+        assert(count(Lyrics3DFallback)==1&&music.lyrics3d.carRadioOnly);
+        click(Redo);
+        assert(!music.lyrics3d.carRadioOnly);
+
+        click(Action::Lyrics3DGroup,1);
+        assert(count(Lyrics3DSlider)==6&&count(Lyrics3DGround)==1);
+        click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),0.f);
+        assert(music.lyrics3d.baseHeightOffsetM==-1.f);
+        click(Lyrics3DGround);
+        assert(!music.lyrics3d.aboveGround);
+
+        click(Action::Lyrics3DGroup,2);
+        assert(count(Lyrics3DSlider)==0&&count(Lyrics3DInk)==0);
+        click(Lyrics3DCustom);
+        assert(count(Lyrics3DSlider)==5&&count(Lyrics3DInk)==8&&count(Lyrics3DFont)==2);
+        click(Lyrics3DSlider,int(Lyrics3DField::Scale),1.f);
+        click(Lyrics3DInk,7);
+        assert(music.lyrics3dStyle.scale==200&&music.lyrics3dStyle.type.ink==7);
+        click(Lyrics3DReset);
+        assert(music==original);
+        click(Undo);
+        assert(music.lyrics3dStyle.scale==200&&music.lyrics3dStyle.type.ink==7);
+        click(Reset);
+        assert(music==original);
+        click(Undo);
+        click(Select,1);
+        assert(model().page==Page::Levels&&count(Lyrics3DTab)==0);
+        click(Select,3);
+        assert(model().page==Page::Levels);
+        click(Lyrics3DTab);
+        if(regularMode!=2){
+            click(Cancel);
+            assert(music==original);
+        }else{
+            click(Save);
+            CaptionDisplay loaded;
+            loaded.configure(dir/L"Display.ini");
+            assert(loaded.anchors[3]==music&&music.lyrics3dStyle.scale==200);
+        }
+    }
+    surface.clear({});
+    runtime.togglePanel();
+    assert(fs::remove(dir/L"Display.ini")&&fs::remove(dir)&&fs::remove(dir.parent_path())&&fs::remove(root));
+    std::cout<<"PASS 3D lyrics navigation, hit geometry and draft transitions in all three regular modes\n";
 }
 static void testPanelTextureCache(){
     using namespace menu;
@@ -1655,6 +1757,7 @@ int main(){
     testPanelTextureCache();
     testMenuHitBoundaries();
     testPanelGeometry();
+    testLyrics3DPanel(root/L"lyrics3d-panel");
     testNativePreviews();
     {
         // An up event must follow the owner of its down event, including
@@ -2775,8 +2878,8 @@ int main(){
         assert(previous.starts_with("[Display]\r\nPolice=NativeNotification\r\n"));
         assert(previous.find("RadioWidthBP=6500\r\n")!=std::string::npos);
         assert(previous.find("MusicOutline=17\r\nMusicOutlineTenths=17\r\n")!=std::string::npos);
-        assert(previous.ends_with("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nSmoothMotion=1\r\n"
-                                  "Supersample=1\r\nShowSpeaker=1\r\n"));
+        assert(previous.find("FontSlots=custom9\r\nMusicTitle=0\r\nMusicNotes=1\r\nSmoothMotion=1\r\n"
+                             "Supersample=1\r\nShowSpeaker=1\r\n\r\n[Lyrics3D]\r\n")!=std::string::npos);
         assert(SetFileAttributesW(ini.c_str(),FILE_ATTRIBUTE_READONLY));
         saved.showTitle=true;saved.showNotes=false;
         auto noTemps=[&]{
@@ -2798,8 +2901,8 @@ int main(){
         assert(reopened.labels==saved.labels&&reopened.categories==saved.categories);
         const auto leftover=ini.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
         std::ofstream(leftover,std::ios::binary)<<"leftover";
-        assert(saved.save()&&bytes().ends_with("MusicTitle=1\r\nMusicNotes=0\r\nSmoothMotion=1\r\n"
-                                               "Supersample=1\r\nShowSpeaker=1\r\n"));
+        assert(saved.save()&&bytes().find("MusicTitle=1\r\nMusicNotes=0\r\nSmoothMotion=1\r\n"
+                                         "Supersample=1\r\nShowSpeaker=1\r\n\r\n[Lyrics3D]\r\n")!=std::string::npos);
         auto lockedTemp=CreateFileW(leftover.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
         assert(lockedTemp!=INVALID_HANDLE_VALUE);
         for(int i=0;i<16;++i){
