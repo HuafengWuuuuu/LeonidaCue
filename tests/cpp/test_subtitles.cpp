@@ -10,6 +10,19 @@ using namespace lc;
 namespace cue {
 struct CatalogTestAccess {
     static const void* base(const Catalog& catalog){return catalog.view;}
+    static size_t verifyProjections(const Catalog& catalog){
+        assert(catalog.projectionReady());
+        size_t count=0;
+        for(cue::U i=0;i<catalog.n;++i){
+            const auto& k=catalog.entries[i].key;
+            if(k.layout!=2&&k.layout!=37)continue;
+            assert(k.ordinal<=UINT16_MAX&&k.rate<=UINT16_MAX);
+            assert(catalog.mayMatchProjection(B(k.layout),H(k.ordinal),k.samples,H(k.rate),k.extent));
+            ++count;
+        }
+        assert(count*100<=catalog.projection.size()*65);
+        return count;
+    }
     static inline Catalog::MapView3 real{};
     static inline std::vector<uintptr_t> attempts;
     static inline size_t failures{};
@@ -3293,8 +3306,211 @@ static void checkDecoderReads(){
              <<", stem "<<scalarStem<<" -> "<<batchStem<<", live mutations and cross-page fallback\n";
 }
 
+static void checkProjectionFilter(){
+    namespace node=game_offsets::node;
+    namespace audio=game_offsets::audio;
+    namespace mixer=game_offsets::mixer;
+    constexpr auto meta=size_t(live_pool::Bucket::DecoderMeta);
+    constexpr U length=20000,stream=20;
+    constexpr H rate=48000;
+    const auto dir=fs::path("build")/("catalog-projection-"+std::to_string(GetCurrentProcessId()));
+    assert(fs::create_directory(dir));
+    const auto path=dir/"catalog.bin", replacement=dir/"replacement.bin";
+    alignas(4096) Block<0x200> nodes[4]{};
+    alignas(4096) Block<0x140> decoder{};
+    const P base=P(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
+    assert(base);
+    auto put=[](P address,auto value){memcpy(reinterpret_cast<void*>(address),&value,sizeof value);};
+    auto map=[&](P offset,size_t size){
+        assert(VirtualAlloc(reinterpret_cast<void*>(base+offset),size,MEM_COMMIT,PAGE_READWRITE));
+    };
+    constexpr U controls=mixer::control_region+mixer::controls+mixer::control_state;
+    Block<controls+4> mixerData{};
+    mixerData.bytes[controls+mixer::control_active]=1;
+    map(audio::node_pool,sizeof(Pool));
+    map(audio::active_nodes,audio::node_kinds_delta+2048);
+    map(audio::bank_table,sizeof(P));
+    map(mixer::global,sizeof(P));
+    put(base+audio::node_pool,Pool{P(nodes),4,sizeof nodes[0]});
+    put(base+mixer::global,P(&mixerData));
+    put(P(&decoder)+game_offsets::decoder::vptr,base+game_offsets::decoder::opus_vtable);
+    put(P(&decoder)+game_offsets::decoder::codec,11u);
+    put(P(&decoder)+game_offsets::decoder::opus_count,1u);
+    put(P(&decoder)+game_offsets::decoder::opus_capacity,4096u);
+    Ring ring{0,1024,1024,0};
+    put(P(&decoder)+game_offsets::decoder::opus_cursor,P(&ring));
+
+    alignas(4096) Block<32> clips[4]{};
+    Block<80> resources[4]{};
+    Block<16> headers[4]{};
+    alignas(4096) U words[6]{10,stream};
+    Block<game_offsets::bank::stride*4> banks{};
+    put(base+audio::bank_table,P(&banks));
+    for(U i=0;i<4;++i){
+        const bool stem=i==1||i==2;
+        const H channels=i==1?2:1;
+        const U samples=i==0?length+1:length;
+        const P n=P(&nodes[i]),clip=P(&clips[i]),resource=P(&resources[i]),header=P(&headers[i]);
+        put(n+node::vptr,base+node::source_vtable);
+        put(n+node::control,H(stem?0:0xffff));
+        put(n+node::channel,B(255));
+        put(n+node::decoder,P(&decoder));
+        put(n+node::clip,clip);
+        put(n+node::bank,H(i));put(n+node::ordinal,H(1));
+        put(n+node::channels,channels);put(n+node::rate,rate);
+        put(n+node::enabled,1u);put(n+node::decoder_flags,B(2));
+        put(n+node::length,samples);put(n+node::data_bytes,500u);
+        put(clip,samples);put(clip+8,rate);put(clip+28,B(11));put(clip+29,B(channels));
+        put(P(&banks)+i*game_offsets::bank::stride+game_offsets::bank::resource,resource);
+        put(resource+0x30,header);put(resource+0x40,P(words));
+        put(header,0x54414441u);put(header+6,B(stem?37:2));put(header+8,2u);put(header+12,64u);
+    }
+    cue::Key standaloneKey{.ordinal=1,.stream=stream,.samples=length,.rate=rate,.extent=500,.layout=2};
+    memcpy(standaloneKey.dir,&headers[3],16);
+    memcpy(standaloneKey.dir+16,words,24);
+    const cue::Key stemKey{.ordinal=1,.stream=stream,.samples=length,.rate=rate,.extent=2,.layout=37};
+    const cue::Key unknownKey{.layout=255};
+    auto writeCatalog=[](const fs::path& dest,std::vector<cue::Entry> entries){
+        std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){
+            return memcmp(&a.key,&b.key,sizeof(cue::Key))<0;
+        });
+        std::ofstream out(dest,std::ios::binary);
+        auto write=[&](const auto& value){out.write(reinterpret_cast<const char*>(&value),sizeof value);};
+        out.write("LC080v1",8);write(U(entries.size()));write(2u);
+        for(const auto& entry:entries)write(entry);
+        write(cue::Cue{0,500,0,8});write(cue::Cue{0,500,8,8});
+        out.write("solo\0\0S!" "stem\0\0L!",16);
+        assert(out);
+    };
+    writeCatalog(path,{{standaloneKey,0,1,1,0},{standaloneKey,0,1,1,0},{stemKey,1,1,1,0},
+                       {unknownKey,0,1,1,0}});
+    writeCatalog(replacement,{{unknownKey,0,1,1,0}});
+    {
+        cue::Catalog catalog;
+        std::stop_source stopped;
+        stopped.request_stop();
+        assert(catalog.open(path,stopped.get_token())&&catalog.lookup(stemKey));
+        assert(!catalog.projectionReady()&&catalog.mayMatchProjection(2,1,length+1,rate,500));
+        catalog.close();
+        assert(!catalog.loaded()&&!catalog.projectionReady());
+        assert(catalog.open(replacement)&&!catalog.projectionReady()&&catalog.lookup(unknownKey));
+        catalog.close();
+        assert(catalog.open(path)&&cue::CatalogTestAccess::verifyProjections(catalog)==3);
+        assert(catalog.mayMatchProjection(255,1,length,rate,500));
+        assert(catalog.mayMatchProjection(99,1,length,rate,500));
+        assert(!catalog.mayMatchProjection(2,1,length+1,rate,500));
+        assert(!catalog.mayMatchProjection(37,1,length,rate,1));
+        catalog.close();
+        writeCatalog(replacement,{});
+        assert(!catalog.open(replacement)&&!catalog.projectionReady());
+        assert(catalog.mayMatchProjection(2,1,length+1,rate,500));
+    }
+    cue::Catalog real;
+    assert(real.open("build/catalog.bin"));
+    std::cout<<"PASS catalog projection, 0 misses across "<<cue::CatalogTestAccess::verifyProjections(real)
+             <<" real catalog entries and 3 fixture entries\n";
+
+    struct Tap : cue::EventTap {
+        using Event=std::tuple<std::string,P,U,P,std::string,std::string>;
+        std::vector<Event> events;
+        void push(const char* event,const cue::Choice& line,U handle,P value,P)override{
+            events.emplace_back(event,line.token,handle,value,line.id,line.text);
+        }
+    };
+    struct Replay {
+        Tap tap;
+        std::vector<std::vector<cue::Choice>> choices;
+        P total{},miss{},filtered{};
+        U reads{};
+    };
+    auto scan=[&](Live& live,U j,U step,std::vector<Live::Ticket*>& options){
+        const U sample=480+step*480;
+        ring.read=step*960;
+        put(base+audio::active_nodes,B(1<<j));
+        put(P(&nodes[j])+node::sample,sample);
+        put(P(&nodes[j])+node::total_samples,P(sample));
+        live.trace.now=1000+step*20+j;
+        live_pool::ReadProfile stats;
+        live_pool::ReadScope scope(&stats);
+        options.clear();
+        assert(live.scan(options)&&!live.failures);
+        return stats;
+    };
+    auto run=[&](bool enabled){
+        Replay result;
+        Live live;
+        live.base=base;live.projectionFilterEnabled=enabled;live.trace.tap=&result.tap;
+        assert(live.catalog.open(path));
+        std::vector<Live::Ticket*> options;
+        for(U step=0;step<4;++step){
+            const U samples=step<2?length+1:length;
+            put(P(&nodes[0])+node::length,samples);put(P(&clips[0]),samples);
+            for(U j=0;j<4;++j){
+                const auto readsBefore=live.reads;
+                const auto stats=scan(live,j,step,options);
+                assert(stats.nodes.headers==1&&!stats.buckets[meta].failures);
+                const bool miss=j==0&&step<2;
+                assert(stats.nodes.filtered==P(enabled&&miss));
+                assert(live.reads-readsBefore==U(!(enabled&&miss)));
+                if(miss){
+                    result.miss+=stats.buckets[meta].calls;
+                    assert(options.empty()&&(live.states.find(j)==live.states.end())==enabled);
+                }
+                if(j==2){
+                    assert(stats.decoder[live_pool::ReadProfile::Stem].calls==1);
+                    assert(!stats.decoder[live_pool::ReadProfile::Standalone].calls);
+                    assert(!live.states.at(j).match&&options.empty());
+                }
+                result.total+=stats.buckets[meta].calls;
+                result.filtered+=stats.nodes.filtered;
+                auto& lines=result.choices.emplace_back();
+                for(auto* option:options)lines.push_back(option->line);
+            }
+        }
+        assert(result.choices[5].size()==1&&result.choices[5].front().id=="stem");
+        assert(result.choices[7].size()==1&&result.choices[7].front().id=="solo");
+        assert(result.choices[12].size()==1&&result.choices[12].front().id=="solo");
+        result.reads=live.reads;
+        return result;
+    };
+    const auto off=run(false),on=run(true);
+    assert(off.tap.events==on.tap.events&&off.choices.size()==on.choices.size());
+    for(size_t i=0;i<off.choices.size();++i){
+        assert(off.choices[i].size()==on.choices[i].size());
+        for(size_t j=0;j<off.choices[i].size();++j)
+            assert(policeChoice(off.choices[i][j])==policeChoice(on.choices[i][j]));
+    }
+    assert(!off.filtered&&on.filtered==2&&off.miss>0&&!on.miss);
+    assert(off.total-on.total==off.miss&&off.reads-on.reads==on.filtered);
+    std::cout<<"PASS projection replay "<<on.tap.events.size()<<" equal events, DecoderMeta RPM "
+             <<off.total<<" -> "<<on.total<<", misses "<<off.miss<<" -> "<<on.miss
+             <<", filtered "<<off.filtered<<" -> "<<on.filtered<<", reads "<<off.reads<<" -> "<<on.reads<<"\n";
+
+    put(P(&nodes[0])+node::length,length+1);put(P(&clips[0]),length+1);
+    for(U mode=0;mode<4;++mode){
+        Live live;
+        live.base=base;
+        assert(live.catalog.open(path));
+        auto& prior=live.states[0];
+        prior.resumePending=mode==1;prior.silentRun=mode==2;prior.overheadDetached=mode==3;
+        if(mode==3)put(P(&clips[0])+28,B(0)); // Trigger the original retry fallback.
+        std::vector<Live::Ticket*> options;
+        const auto stats=scan(live,0,0,options);
+        assert(!stats.nodes.filtered&&stats.buckets[meta].calls>0);
+        assert(stats.decoder[live_pool::ReadProfile::RetryFallback].calls==U(mode==3));
+        assert(live.reads==U(mode!=3)&&options.empty());
+    }
+    assert(VirtualFree(reinterpret_cast<void*>(base),0,MEM_RELEASE));
+    assert(fs::remove(path)&&fs::remove(replacement)&&fs::remove(dir));
+    std::cout<<"PASS projection preserves existing Source, resumePending, silentRun and retry\n";
+}
+
 int main(int argc,char** argv){
     _set_error_mode(_OUT_TO_STDERR);
+    if(argc==1||(argc==2&&std::string_view(argv[1])=="projection-filter")){
+        checkProjectionFilter();
+        if(argc==2)return 0;
+    }
     if(argc==1||(argc==2&&std::string_view(argv[1])=="catalog-mapping")){
         catalogMapping();
         if(argc==2)return 0;

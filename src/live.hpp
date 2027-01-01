@@ -19,6 +19,7 @@ public:
     const vise_host_api_v1* hostApi()const noexcept{return api_.get();}
     void clearHost()noexcept{api_.clear();}
     cue::Catalog catalog;
+    bool projectionFilterEnabled=true;
     BriefProbe brief;
     std::unique_ptr<NativeDialogue> ui;
     overhead::Tracker overheadTracker;
@@ -98,6 +99,7 @@ public:
             trace.event("node_batch_bytes",{},0,n.batchBytes);
             trace.event("node_fallback_reads",{},0,n.singleFallback);
             trace.event("node_unknown_vtable",{},U(n.headers),n.unknownVtable);
+            trace.event("scan_filtered",{},0,n.filtered);
         }
     } profile;
     struct ReadCost {

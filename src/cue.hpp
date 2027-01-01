@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cerrno>
 #include <memory>
+#include <stop_token>
 #include <thread>
 namespace cue {
 using U=uint32_t;
@@ -245,6 +246,53 @@ class Catalog {
     U n{},rows{};
     const unsigned char* offsets{};
     const char* originals{};
+    std::vector<P> projection;
+
+    static bool projected(U layout)noexcept{return layout==2||layout==37;}
+    static P mixProjection(P value)noexcept{
+        value=(value^(value>>30))*0xbf58476d1ce4e5b9ull;
+        value=(value^(value>>27))*0x94d049bb133111ebull;
+        return value^(value>>31);
+    }
+    static P fingerprint(U layout,U ordinal,U samples,U rate,U extent)noexcept{
+        const P format=(P(ordinal)<<32)|rate;
+        const P dimensions=(P(samples)<<32)|extent;
+        const P hash=mixProjection(dimensions+mixProjection(format+layout*0x9e3779b97f4a7c15ull));
+        return hash?hash:1;
+    }
+    static size_t projectionSlot(const std::vector<P>& table,P hash)noexcept{
+        const size_t mask=table.size()-1;
+        size_t slot=size_t(hash)&mask;
+        while(table[slot]&&table[slot]!=hash)slot=(slot+1)&mask;
+        return slot;
+    }
+    void buildProjection(std::stop_token stop)noexcept{
+        // Publish only after every supported row has been inserted. Equal
+        // fingerprints share a slot and always reach the full-key lookup.
+        P count=0;
+        for(U i=0;i<n;++i){
+            if(stop.stop_requested())return;
+            count+=projected(entries[i].key.layout);
+        }
+        if(!count)return;
+        P capacity=2;
+        while(count*100>capacity*65)capacity*=2;
+        try{
+            std::vector<P> table;
+            if(capacity>table.max_size())return;
+            table.resize(size_t(capacity));
+            for(U i=0;i<n;++i){
+                if(stop.stop_requested())return;
+                const auto& key=entries[i].key;
+                if(!projected(key.layout))continue;
+                const auto hash=fingerprint(key.layout,key.ordinal,key.samples,key.rate,key.extent);
+                table[projectionSlot(table,hash)]=hash;
+            }
+            if(!stop.stop_requested())projection.swap(table);
+        }catch(...){
+            // The mapped catalog remains usable if the optional index fails.
+        }
+    }
     // The UTF-8 pool is variable length, so its trailing integers can be unaligned.
     static U read32(const unsigned char* p){U v;memcpy(&v,p,sizeof v);return v;}
     bool bindOriginals(){
@@ -281,9 +329,21 @@ public:
     Catalog()=default;
     bool loaded()const{return pool!=nullptr;}
     Catalog(const Catalog&)=delete;
-    ~Catalog(){if(view)UnmapViewOfFile(view);}
+    ~Catalog(){close();}
     bool hasOriginals()const{return offsets!=nullptr;}
-    bool open(const std::filesystem::path& path){
+    bool projectionReady()const noexcept{return !projection.empty();}
+    bool mayMatchProjection(uint8_t layout,uint16_t ordinal,U samples,uint16_t rate,U extent)const noexcept{
+        if(!projectionReady()||!projected(layout))return true;
+        const auto hash=fingerprint(layout,ordinal,samples,rate,extent);
+        return projection[projectionSlot(projection,hash)]!=0;
+    }
+    void close()noexcept{
+        std::vector<P>{}.swap(projection);
+        if(view)UnmapViewOfFile(view);
+        view=nullptr;entries=nullptr;cues=nullptr;pool=nullptr;
+        offsets=nullptr;originals=nullptr;bytes=n=rows=0;
+    }
+    bool open(const std::filesystem::path& path,std::stop_token stop={}){
         if(view)return false;
         HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
         if(f==INVALID_HANDLE_VALUE)return false;
@@ -300,8 +360,9 @@ public:
         if(!n||!rows||offset>=P(size.QuadPart))return false;
         entries=(const Entry*)(data+16);cues=(const Cue*)(entries+n);
         pool=(const char*)data+offset;bytes=size.QuadPart-offset;
-        if(!bindOriginals()){pool=nullptr;return false;}
+        if(!bindOriginals()){close();return false;}
         view=mapped.release();
+        buildProjection(stop);
         return true;
     }
     const Entry* lookup(const Key& key)const{
