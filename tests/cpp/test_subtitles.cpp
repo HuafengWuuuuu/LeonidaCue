@@ -2443,7 +2443,6 @@ static void checkNodeReads(){
     live_pool::NodeWindow fallback;failBatch=true;calls=0;
     sample(fallback,0);assert(calls==2);
     live_pool::NodeWindow boundary;failBatch=false;types.bytes[1]=2;calls=0;
-    boundary.bridgeSamePageGaps=false;
     sample(boundary,0);assert(calls==1&&boundary.end==1);
     types.bytes[1]=0;bits.bytes[0]=1;
     live_pool::NodeWindow sparse;sample(sparse,0);assert(sparse.end==1);
@@ -2513,15 +2512,16 @@ static void checkStationBatches(){
     };
     const P same=object(0x100,26),cross=object(page+0xe00,27);
     const P duplicate=object(page+0x100,11);
+    // The first page spans exactly 2048 bytes; the second exceeds the limit.
     const std::array<P,7> first{
-        duplicate,object(0x900,13),cross,0,object(2*page+0x800,11),same,object(page+0x900,205)
+        duplicate,object(0x8fe,13),cross,0,object(2*page+0x800,11),same,object(page+0x900,205)
     };
     const P table=mgrPtr+station_table;
     put(mgrPtr,base+manager_vtable);
     put(mgrPtr+station_count,142u);
     for(size_t i=0;i<first.size();++i)put(table+8*i,first[i]);
     for(size_t i=0;i<135;++i){
-        const size_t offset=(3+i%2)*page+16*((i*29)%135);
+        const size_t offset=(3+i%2)*page+14*((i*29)%135);
         put(table+8*(first.size()+i),object(offset,0xffff));
     }
     Block<16> asset,alternate;
@@ -2563,12 +2563,13 @@ static void checkStationBatches(){
     }
     assert(on.slots[11].object==duplicate&&on.slots[11].address==table&&on.slots[11].duplicate);
     assert(on.stats.firstIdReads==141&&on.stats.activeIdReads==2&&on.stats.slotsFilled==4);
-    assert(!off.stats.batchCalls&&!off.stats.batchFallback&&on.stats.batchCalls==5&&!on.stats.batchFallback);
+    assert(!off.stats.batchCalls&&!off.stats.batchFallback&&on.stats.batchCalls==4&&!on.stats.batchFallback);
     off.stats.tableUs=off.stats.resolveUs=on.stats.tableUs=on.stats.resolveUs=0;
     on.stats.batchCalls=0;
     assert(off.stats==on.stats);
-    assert(calls[0]==159&&calls[1]==22);
-    std::cout<<"PASS RadioTable RPM off/on "<<calls[0]<<'/'<<calls[1]<<" with 141 control reads and two active slots\n";
+    assert(calls[0]==159&&calls[1]==24);
+    std::cout<<"PASS RadioTable RPM off/on "<<calls[0]<<'/'<<calls[1]
+             <<" with 2048-byte batch limit, equal slots and duplicate detection\n";
 
     for(auto* t:{&off,&on})for(P address:{same,cross}){
         const H ctrl=address==same?26:27;
@@ -2582,7 +2583,7 @@ static void checkStationBatches(){
             const auto r=t->resolveStation<true>(base,failures,ctrl,mutate);
             assert(!r.station&&t->slots[ctrl].queried&&!t->slots[ctrl].data.station);
             assert(t->stats.invalid==1&&t->stats.activeIdReads==1);
-            assert(t->stats.batchCalls==(t->batchControlReads?4u+(address==same):0u));
+            assert(t->stats.batchCalls==(t->batchControlReads?3u+(address==same):0u));
             put(address+station_asset,P(&asset));put(address+station_control,ctrl);
         }
         t->stations();t->ensureStations<true>(base,failures);
@@ -2608,18 +2609,27 @@ static void checkStationBatches(){
     std::vector<std::pair<P,size_t>> reads;
     std::array<H,256> ids;
     on.stats={};
-    on.readControls<true>(entries,U(addresses.size()),ids,[&](P address,void* out,size_t size){
+    const auto reader=[&](P address,void* out,size_t size){
         reads.emplace_back(address,size);
         // Windows protection is page-granular. Inject a partial same-page read
         // and one bad field, and use real RPM for the protected page boundary.
         if(size>sizeof(H)||address==bad){std::memset(out,0,size);return false;}
         return live_pool::readBytes<live_pool::Bucket::RadioTable>(address,out,size);
-    });
+    };
+    on.readControls<true>(entries,U(addresses.size()),ids,reader);
+    assert((reads==decltype(reads){{high,2},{bad,2},{straddling,2},{low,2}}));
+    assert(!on.stats.batchCalls&&!on.stats.batchFallback);
+    const auto narrowIds=ids;
+
+    on.maxBatchSpan=page;
+    reads.clear();
+    on.readControls<true>(entries,U(addresses.size()),ids,reader);
     assert((reads==decltype(reads){{low,page},{high,2},{bad,2},{straddling,2},{low,2}}));
+    assert(ids==narrowIds);
     assert((std::array<H,5>{ids[0],ids[1],ids[2],ids[3],ids[4]}==std::array<H,5>{13,0xffff,0xffff,0xffff,26}));
     assert(on.stats.batchCalls==1&&on.stats.batchFallback==1);
     assert(VirtualFree((void*)memory,0,MEM_RELEASE));
-    std::cout<<"PASS full-page batch limit, ordered partial-failure fallback and protected page boundary\n";
+    std::cout<<"PASS over-limit small reads, configurable span, ordered partial-failure fallback and protected page boundary\n";
 }
 static void checkStationStats(){
     using Stats=live_radio::StationTable::Stats;

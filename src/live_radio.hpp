@@ -25,6 +25,7 @@ struct StationTable {
     P manager{};
     bool pendingStations{};
     bool batchControlReads=true;
+    size_t maxBatchSpan=2048;
     struct Stats {
         U builds{},built{},slotsFilled{};
         U resolves{},cached{},first{};
@@ -97,7 +98,7 @@ struct StationTable {
                 ++end;
             }
             bool loaded=false;
-            if(withinPage>1){
+            if(withinPage>1&&high-low+sizeof(H)<=maxBatchSpan){
                 if constexpr(Diagnose)++stats.batchCalls;
                 loaded=reader(low,bytes,high-low+sizeof(H));
                 if constexpr(Diagnose)stats.batchFallback+=!loaded;

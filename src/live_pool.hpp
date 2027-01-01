@@ -112,7 +112,7 @@ inline bool read(P addr,auto& v){return readBytes<bucket>(addr,&v,sizeof(v));}
 struct NodeWindow {
     B bytes[4096];
     U first{},end{};
-    bool bridgeSamePageGaps=true;
+    bool bridgeSamePageGaps=false;
     bool get(const Pool& pool,const Block<256>& bits,const Block<2048>& types,
              U j,Block<game_offsets::node::snapshot_span>& node,auto reader){
         if(j<first||j>=end){
