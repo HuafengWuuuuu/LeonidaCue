@@ -84,7 +84,7 @@ private:
         std::string profile,pack,expected,actual;
         if(!(fields>>profile>>pack>>expected)||profile.rfind("1.0.2.1-",0)!=0||
            expected.size()!=64||!digest(binary,actual,stop)||_stricmp(expected.c_str(),actual.c_str())!=0)return 4;
-        if(stop.stop_requested()||!target.open(catalog))return 10;
+        if(stop.stop_requested()||!target.open(catalog,stop))return 10;
         return 0;
     }
     std::atomic<uint32_t> result{1};

@@ -344,7 +344,28 @@ inline bool Live::scan(std::vector<Ticket*>& options){
             }
             continue;
         }
-        U ctrl=n.at<H>(game_offsets::node::control);Frame f{};
+        U ctrl=n.at<H>(game_offsets::node::control);
+        if(projectionFilterEnabled&&catalog.projectionReady()&&states.find(j)==states.end()){
+            using namespace game_offsets::node;
+            const auto ord=n.at<H>(ordinal),channelsInNode=n.at<H>(channels),hz=n.at<H>(rate);
+            const auto lengthInNode=n.at<U>(length),bytes=n.at<U>(data_bytes);
+            // Both decoders build these key fields from this same snapshot.
+            const bool common=n.at<P>(clip)&&n.at<H>(bank)<32768&&lengthInNode&&
+                n.at<U>(sample)<lengthInNode;
+            const bool stemPossible=common&&ctrl<radio.slots.size()&&ord==1&&hz&&
+                channelsInNode>=1&&channelsInNode<=2&&
+                catalog.mayMatchProjection(37,ord,lengthInNode,hz,channelsInNode);
+            const bool standalonePossible=common&&channelsInNode==1&&ord<32768&&bytes&&
+                (hz==32000||hz==48000)&&n.at<U>(enabled)==1&&(n.at<B>(decoder_flags)&3)==2&&
+                n.at<U>(state)!=0xffffffff&&(n.at<B>(flags)&3)!=3&&
+                catalog.mayMatchProjection(2,ord,lengthInNode,hz,bytes);
+            if(!stemPossible&&!standalonePossible){
+                if(stats)++stats->filtered;
+                continue;
+            }
+            // Either projection only admits the node. Stem keeps priority.
+        }
+        Frame f{};
         auto fallback=[&]{
             live_pool::DecoderTimer timer(RetryFallback);
             retry(j,n,options);

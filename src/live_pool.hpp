@@ -21,7 +21,7 @@ struct ReadProfile {
     struct Nodes {
         std::array<P,8> runs{};
         std::array<P,3> batches{};
-        P batchBytes{},minSpan{},maxSpan{},singleFallback{},headers{},unknownVtable{};
+        P batchBytes{},minSpan{},maxSpan{},singleFallback{},headers{},unknownVtable{},filtered{};
         U minStride{},maxStride{};
     } nodes;
 };
