@@ -1,6 +1,5 @@
 #pragma once
 #include "live.hpp"
-#include <new>
 
 namespace lc {
 inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){
@@ -63,17 +62,6 @@ inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){
     }
     ProfileScope profiling(profilingEnabled?&profile:nullptr);
     if(sample&&profilingEnabled){
-        P setupUs{};
-        if(!vqObserver){
-            const P started=diagnosticUs();
-            vqObserver.reset(new(std::nothrow) vq_probe::Observer);
-            setupUs=diagnosticUs()-started;
-        }
-        if(vqObserver){
-            vqObserver->beginScan(now);
-            vqObserver->addElapsed(setupUs);
-            profile.reads.vqObserver=vqObserver.get();
-        }
         const ReadCost before(profile.reads);
         sample->rpmCalls=before.calls;
         sample->rpmUs=before.elapsedUs;
@@ -97,7 +85,6 @@ inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){
         }
         reportTick(began,now,diagnostics,profilingEnabled);
         if(sample&&profilingEnabled){
-            profile.reads.vqObserver=nullptr;
             const P end=perf::counter(),cpuEnd=cpu();
             sample->wallUs=perf::micros(end-sample->qpc,samples.hz);
             sample->cpuUs=cpuEnd>=sample->cpuUs?cpuEnd-sample->cpuUs:0;
@@ -189,8 +176,7 @@ inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){
 
 inline void Live::reportTick(P began,P now,bool diagnostics,bool profilingEnabled){
     if(profilingEnabled){
-        P elapsed=diagnosticUs()-began;
-        if(auto* observer=profile.reads.vqObserver)elapsed-=std::min(elapsed,observer->elapsed());
+        const P elapsed=diagnosticUs()-began;
         peak=std::max(peak,elapsed);cost+=elapsed;++scans;
     }
     if(now-summary>=5000){
@@ -208,10 +194,6 @@ inline void Live::reportTick(P began,P now,bool diagnostics,bool profilingEnable
                                   "overhead_refresh_rpm_us","overhead_refresh_non_rpm_us");
             probeProfile.report(trace,"overhead_probe_us","overhead_probe_rpm_calls",
                                 "overhead_probe_rpm_us","overhead_probe_non_rpm_us");
-            if(auto* observer=profile.reads.vqObserver){
-                observer->report(trace,vq_probe::Target::NodeWindow,U(Bucket::NodeWindow));
-                observer->report(trace,vq_probe::Target::RadioTable,U(Bucket::RadioTable));
-            }
             profile={};
             profileSummary=now;
         }else{
