@@ -19,6 +19,7 @@ inline P micros(P ticks,P hz){
 struct HudStats {
     P layoutUs{},gdiUs{},downsampleUs{},outlineUs{},uploadUs{};
     P cacheHits{},cacheMisses{};
+    P warpUs{};
     bool operator==(const HudStats&)const=default;
 };
 

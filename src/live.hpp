@@ -25,6 +25,14 @@ public:
     overhead::Tracker overheadTracker;
     bool overheadActive{};
     unsigned overheadMode{};
+    struct Lyrics3DLive {
+        caption::lyrics3d::State world;
+        std::array<std::shared_ptr<const caption::Line>,caption::lyrics3d::State::maxSlots> text;
+        P token{},refreshed{};
+        Handle player{};
+        bool nearReceiver{};
+    };
+    std::unique_ptr<Lyrics3DLive> lyrics3d;
     Meters meters{};
     PlaybackGate playback;
     P lastGameScan{},lastActiveScan{};
@@ -265,6 +273,10 @@ public:
     }
 
     void suspendSources(bool discard){
+        if(lyrics3d){
+            if(discard)clearLyrics3D();
+            else finishLyrics3D();
+        }
         if(!discard&&sourcesSuspended)return;
         sourcesSuspended=true;
         if(discard)lastGameScan=lastActiveScan=0;
@@ -358,6 +370,11 @@ public:
                         bool overheadEnabled=false);
     overhead::Routing routeOverhead(const std::vector<Ticket*>& options,const vise_host_api_v1& api,Handle player={});
     void refreshOverhead(P now,const vise_host_api_v1& api);
+    void finishLyrics3D();
+    void clearLyrics3D();
+    void refreshLyrics3D(P now);
+    void publishLyrics3D(P now,const vise_host_api_v1& api,const caption::lyrics3d::TelemetrySample& telemetry);
+    void tickDialogue(std::vector<Ticket*>& options,P now,const overhead::Routing* routing=nullptr);
     void tick(const fs::path& root,P image,P now,bool diagnostics=false);
     void reportTick(P began,P now,bool diagnostics,bool profilingEnabled);
 };
