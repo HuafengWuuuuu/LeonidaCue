@@ -28,8 +28,8 @@ void persistence(const std::filesystem::path& file){
     Ini source{file},loaded{file};
     auto& music=source.anchors[3];
     music.mode(1);
-    music.lyrics3d={true,false,false,37,1.9f,.67f,1.26f,24.f,31.f,63.4f,43.f,2.8f,-.7f,33,false,true};
-    music.lyrics3dStyle={Typeface{},174,29,65};
+    music.lyrics3d={true,false,false,37,1.9f,.67f,1.26f,24.f,31.f,63.4f,43.f,2.8f,-.7f,33,false,true,false};
+    music.lyrics3dStyle={Typeface{},374,29,65,2,Dual,true,false};
     auto& style=music.lyrics3dStyle.type;
     fonts.select(style,2);
     style.weight=700;style.ink=6;style.outline=3.7f;
@@ -39,6 +39,11 @@ void persistence(const std::filesystem::path& file){
     assert(actual.notification&&actual.lyrics3d==music.lyrics3d);
     assert(actual.lyrics3dStyle==music.lyrics3dStyle);
     assert(actual.lyrics3dStyle.type.sameRaster(style));
+    music.lyrics3d.followPosition=false;
+    music.lyrics3d.followView=true;
+    assert(source.save());
+    loaded.readConfig(fonts);
+    assert(actual.lyrics3d==music.lyrics3d);
 
     assert(DisplayConfig::writeConfig(file,L"[Display]\r\nMusic=Custom\r\nMusicScale=144\r\n"));
     loaded.readConfig(fonts);
@@ -46,6 +51,11 @@ void persistence(const std::filesystem::path& file){
     fonts.select(defaultAnchor.lyrics3dStyle.type,0);
     assert(actual.custom&&actual.scale==144);
     assert(actual.lyrics3d==defaultAnchor.lyrics3d&&actual.lyrics3dStyle==defaultAnchor.lyrics3dStyle);
+    const auto& defaultStyle=actual.lyrics3dStyle;
+    assert(defaultStyle.scale==150&&defaultStyle.opacity==95&&defaultStyle.backdrop==0);
+    assert(defaultStyle.type.weight==700&&defaultStyle.type.outline==1.f&&defaultStyle.type.ink==0);
+    assert(defaultStyle.align==VISE_TEXT_ALIGN_CENTER&&defaultStyle.language==Chinese&&
+           !defaultStyle.showTitle&&!defaultStyle.showNotes);
 
     assert(DisplayConfig::writeConfig(file,
         L"[Lyrics3D]\r\nEnabled=7\r\nCarRadioOnly=-1\r\nFallbackOutsideCar=oops\r\n"
@@ -53,13 +63,18 @@ void persistence(const std::filesystem::path& file){
         L"FadeOutMs=-10\r\nBaseDistanceM=3\r\nSpeedExtraDistanceM=45\r\nSpeedMaxRefTenths=1\r\n"
         L"SpreadDeg=50\r\nHeightRandomTenths=99\r\nBaseHeightOffsetTenths=-99\r\n"
         L"DistanceRandomPct=60\r\nAboveGround=-1\r\nCustomStyle=8\r\nFont=99\r\n"
+        L"FollowPosition=99\r\nFollowView=-5\r\nLanguage=10\r\nAlign=-5\r\nShowTitle=2\r\nShowNotes=-1\r\n"
         L"Scale=999\r\nWeight=100\r\nOpacity=3\r\nBackdrop=101\r\nInk=19\r\nOutlineTenths=-1\r\n"));
     loaded.readConfig(fonts);
-    const lyrics3d::Config clamped{true,false,true,100,.1f,1.f,.2f,4.f,35.f,10.f,45.f,3.f,-1.f,40,false,true};
+    const lyrics3d::Config clamped{true,false,true,100,.1f,1.f,.2f,8.f,45.f,10.f,45.f,5.f,-2.f,40,false,true,false};
     assert(actual.lyrics3d==clamped);
     const auto& bounded=actual.lyrics3dStyle;
-    assert(bounded.scale==200&&bounded.opacity==20&&bounded.backdrop==100);
+    assert(bounded.scale==400&&bounded.opacity==20&&bounded.backdrop==100);
+    assert(bounded.language==Dual&&bounded.align==0&&bounded.showTitle&&!bounded.showNotes);
     assert(bounded.type.slot==0&&bounded.type.weight==400&&bounded.type.ink==7&&bounded.type.outline==0.f);
+    assert(loaded.save());
+    wchar_t legacy[16]{};
+    assert(GetPrivateProfileStringW(L"Lyrics3D",L"CustomStyle",L"",legacy,16,file.c_str())==0);
 }
 
 struct Canvas {
@@ -96,12 +111,14 @@ struct Canvas {
 void appearance(){
     Anchor style;
     style.opacity=50;
+    style.align=0;
+    style.language=Dual;
     style.type.ink=6;
     style.lyrics3dStyle.opacity=40;
     style.lyrics3dStyle.type.ink=3;
     style.lyrics3dStyle.type.weight=800;
     style.lyrics3dStyle.type.outline=0.f;
-    auto line=std::make_shared<const Line>(Line{.token=1,.text=L"MMMMM",.music=true});
+    auto line=std::make_shared<const Line>(Line{.token=1,.text=L"MMMMM\nM",.music=true});
     const lyrics3d::ScreenQuad quad{{40,45},{420,74},{375,220},{65,195},true};
     const Lyrics3DItem item{1,line,quad,.75f};
     Canvas canvas;
@@ -112,13 +129,15 @@ void appearance(){
         assert(result.drawn);
         return result;
     };
-    paint();
-    const auto inherited=canvas.pixels;
-    assert(canvas.alpha==.75f*.5f&&canvas.hasColor(palette[6]));
-
-    style.lyrics3d.customStyle=true;
     const auto independent=paint();
-    assert(canvas.alpha==.75f*(40*.01f)&&canvas.hasColor(palette[3])&&canvas.pixels!=inherited);
+    const auto centered=canvas.pixels;
+    assert(canvas.alpha==.75f*(40*.01f)&&canvas.hasColor(palette[3])&&!canvas.hasColor(palette[6]));
+    style.align=2;style.type.ink=5;style.opacity=10;style.language=Original;
+    paint();
+    assert(canvas.pixels==centered&&canvas.alpha==.75f*(40*.01f));
+    style.lyrics3dStyle.align=2;
+    paint();
+    assert(canvas.pixels!=centered);
     style.lyrics3dStyle.backdrop=75;
     const auto framed=paint();
     assert(canvas.alpha==.75f&&canvas.hasColor(0x05080d));
@@ -128,9 +147,6 @@ void appearance(){
     style.lyrics3dStyle.opacity=80;
     paint();
     assert(canvas.pixels!=composite&&canvas.alpha==.75f);
-    style.lyrics3d.customStyle=false;
-    paint();
-    assert(canvas.pixels==inherited&&canvas.alpha==.75f*.5f);
     renderer.clear(api);
 }
 

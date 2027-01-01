@@ -175,7 +175,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      (page==menu::Page::Editor&&current.custom&&f.styleTarget!=layout.styleTarget))return;
   if(page==menu::Page::Lyrics3D&&
      (f.lyrics3dGroup!=*lyrics3dPage||f.lyrics3dEnabled!=current.lyrics3d.enabled||
-      f.lyrics3dCustom!=current.lyrics3d.customStyle||f.lyrics3dCarOnly!=current.lyrics3d.carRadioOnly))return;
+      f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dCarOnly!=current.lyrics3d.carRadioOnly||
+      f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView))return;
   mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
   auto i=mouse.drag.index;
   auto action=mouse.drag.action;
@@ -230,7 +231,9 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
    case FaceStep:case InkColor:case ApplyType:case Reset:case ResetStyle:
    case Lyrics3DEnabled:case Lyrics3DRange:case Lyrics3DFallback:case Lyrics3DGround:
-   case Lyrics3DCustom:case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:{
+   case Lyrics3DFollowPos:case Lyrics3DFollowView:
+   case Lyrics3DLanguage:case Lyrics3DAlign:case Lyrics3DShowTitle:case Lyrics3DShowNotes:
+   case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:{
     if(action==Reset&&page==menu::Page::Levels){
      setLimit(0,false,true);
      break;
@@ -282,8 +285,13 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DEnabled:a.lyrics3d.enabled=!a.lyrics3d.enabled;break;
      case Lyrics3DRange:a.lyrics3d.carRadioOnly=i==0;break;
      case Lyrics3DFallback:a.lyrics3d.fallbackOutsideCar=!a.lyrics3d.fallbackOutsideCar;break;
+     case Lyrics3DFollowPos:a.lyrics3d.followPosition=!a.lyrics3d.followPosition;break;
+     case Lyrics3DFollowView:a.lyrics3d.followView=!a.lyrics3d.followView;break;
      case Lyrics3DGround:a.lyrics3d.aboveGround=!a.lyrics3d.aboveGround;break;
-     case Lyrics3DCustom:a.lyrics3d.customStyle=!a.lyrics3d.customStyle;break;
+     case Lyrics3DLanguage:a.lyrics3dStyle.language=i;break;
+     case Lyrics3DAlign:a.lyrics3dStyle.align=i;break;
+     case Lyrics3DShowTitle:a.lyrics3dStyle.showTitle=!a.lyrics3dStyle.showTitle;break;
+     case Lyrics3DShowNotes:a.lyrics3dStyle.showNotes=!a.lyrics3dStyle.showNotes;break;
      case Lyrics3DFont:d.fonts.cycle(a.lyrics3dStyle.type,i);break;
      case Lyrics3DInk:a.lyrics3dStyle.type.ink=i;break;
      case Lyrics3DReset:{

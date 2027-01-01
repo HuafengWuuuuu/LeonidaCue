@@ -144,6 +144,10 @@ inline TextLines lyricLines(std::string_view chinese,std::string_view original,i
     if(language==Original)return {decorate(original.empty()?chinese:original,notes&2),{}};
     return {decorate(chinese,notes&1),language==Dual&&original!=chinese?decorate(original,notes&2):std::string{}};
 }
+inline bool hasLyrics3DLanguage(const cue::Choice& c,int language){
+    return (language!=Original&&!withoutMusicNotes(c.text).empty())||
+           (language!=Chinese&&!withoutMusicNotes(c.original).empty());
+}
 inline Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
     static const caption::Line samples[]{
         {0,L"调度中心: 附近有巡逻车吗？",5,0xffd16a},

@@ -22,7 +22,7 @@ inline bool operator==(const Config& lhs,const Config& rhs){
     const auto fields=[](const Config& c){
         return std::tie(c.enabled,c.carRadioOnly,c.fallbackOutsideCar,c.initSpeedPct,c.speedDecay,c.fadeInSec,
             c.fadeOutSec,c.baseDistanceM,c.speedExtraDistanceM,c.speedMaxRefMps,c.spreadDeg,c.heightRandomM,
-            c.baseHeightOffsetM,c.distanceRandomPct,c.aboveGround,c.customStyle);
+            c.baseHeightOffsetM,c.distanceRandomPct,c.aboveGround,c.followPosition,c.followView);
     };
     return fields(lhs)==fields(rhs);
 }
@@ -122,8 +122,10 @@ struct Anchor {
     SubStyle titleStyle{84,100,600,7,2.f};
     lyrics3d::Config lyrics3d{};
     struct Lyrics3DStyle {
-        TypefaceBinding type{Typeface{}};
-        int scale=100,opacity=95,backdrop=0;
+        TypefaceBinding type{Typeface{.slot=0,.weight=700,.ink=0,.outline=1.0f}};
+        int scale=150,opacity=95,backdrop=0;
+        int align=VISE_TEXT_ALIGN_CENTER,language=Chinese;
+        bool showTitle=false,showNotes=false;
         bool operator==(const Lyrics3DStyle&)const=default;
     } lyrics3dStyle{};
     bool overheadOnly()const{return overhead==2;}

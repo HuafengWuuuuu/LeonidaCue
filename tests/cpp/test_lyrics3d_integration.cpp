@@ -232,8 +232,8 @@ void renderer(){
     assert(canvas.creates==0&&stats.cacheMisses==1);
     item={1,line,front,.75f};
     metrics=renderer.paint(api,items,style,800,600,&stats);
-    assert(metrics.sources[0].token==1&&metrics.sources[0].drawn&&metrics.sources[0].height>27);
-    assert(canvas.creates==1&&canvas.updates==1&&canvas.draws==1&&canvas.alpha==.75f);
+    assert(metrics.sources[0].token==1&&metrics.sources[0].drawn&&metrics.sources[0].height>108);
+    assert(canvas.creates==1&&canvas.updates==1&&canvas.draws==1&&canvas.alpha==.75f*(95*.01f));
     assert(stats.cacheMisses==1&&stats.warpUs>0&&stats.uploadUs>0);
     const auto first=canvas.pixels;
     const auto uploadUs=stats.uploadUs;
@@ -248,7 +248,7 @@ void renderer(){
         const auto mirror=(y*canvas.width+canvas.width-x-1)*4;
         assert(std::equal(first.data()+original,first.data()+original+4,canvas.pixels.data()+mirror));
     }
-    style.type.weight=800;
+    style.lyrics3dStyle.type.weight=800;
     canvas.failUpload=true;
     renderer.paint(api,items,style,800,600,&stats);
     assert(stats.cacheMisses==2&&canvas.destroys==1&&canvas.draws==3);
