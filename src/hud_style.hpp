@@ -1,5 +1,6 @@
 #pragma once
 #include "dwrite_raster.hpp"
+#include "lyrics3d_state.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -13,7 +14,19 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
+
+namespace caption::lyrics3d {
+inline bool operator==(const Config& lhs,const Config& rhs){
+    const auto fields=[](const Config& c){
+        return std::tie(c.enabled,c.carRadioOnly,c.fallbackOutsideCar,c.initSpeedPct,c.speedDecay,c.fadeInSec,
+            c.fadeOutSec,c.baseDistanceM,c.speedExtraDistanceM,c.speedMaxRefMps,c.spreadDeg,c.heightRandomM,
+            c.baseHeightOffsetM,c.distanceRandomPct,c.aboveGround,c.customStyle);
+    };
+    return fields(lhs)==fields(rhs);
+}
+}
 
 namespace caption {
 inline constexpr int weightStep(int value){
@@ -107,6 +120,7 @@ struct Anchor {
     };
     SubStyle originalStyle{85,85,600,0,2.f};
     SubStyle titleStyle{84,100,600,7,2.f};
+    lyrics3d::Config lyrics3d{};
     bool overheadOnly()const{return overhead==2;}
     int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
     int manualWidth(float vw)const{

@@ -3,6 +3,7 @@
 #include "output_custom.hpp"
 #include "output_native.hpp"
 #include "output_notification.hpp"
+#include "lyrics3d_telemetry.hpp"
 
 // Script tick owns the game-facing state. Coordinate all channels only after
 // the shared timing and priority rules and the individual channel gates.
@@ -10,6 +11,12 @@ class NativeDialogue {
 public:
     using Ticket = dialogue::Ticket;
     using SpeakerLabels = dialogue::SpeakerLabels;
+    struct Lyrics3DSelection {
+        caption::lyrics3d::RouteDecision route;
+        const Ticket* candidate{};
+        uint64_t continuing{};
+        const Ticket* selected{};
+    };
 
     static bool hasSelectedLanguage(const cue::Choice& line,int language){
         return caption::hasSelectedLanguage(line,language)||!line.text.empty();
@@ -179,8 +186,10 @@ public:
     }
 
     void tick(std::vector<Ticket*>& options,cue::Trace& trace,bool lyricsResolved=false,
-              const lc::overhead::Routing* routing=nullptr){
+              const lc::overhead::Routing* routing=nullptr,Lyrics3DSelection* lyrics3d=nullptr){
         const dialogue::Events events(trace);
+        using enum caption::lyrics3d::RouteDecision;
+        const bool redirectMusic=lyrics3d&&lyrics3d->route!=FallbackRegular;
         const bool overheadOnly=display.anchors[1].overheadOnly();
         if(!display.overheadAvailable())routing=nullptr;
         const auto blocksBar=[&](uint64_t token){return routing&&routing->blocksBar(token);};
@@ -312,6 +321,8 @@ public:
         for(auto p:render){
             const auto& c=p->line;
             if(c.kind>=display.anchors.size())continue;
+            const bool floating=c.kind==3&&redirectMusic;
+            if(floating&&(lyrics3d->route!=Render3D||p!=lyrics3d->candidate))continue;
             const auto& anchor=display.anchors[c.kind];
             if(!hasSelectedLanguage(c,anchor.language))continue;
             const auto* slot=routing&&c.kind==1?routing->slot(c.token):nullptr;
@@ -325,13 +336,14 @@ public:
             if(slot&&keep&&native&&originals.contains(c.plain)){
                 events.emit("native_same_text",c);p->done=true;continue;
             }
-            bool custom=customKind(c.kind);
-            bool notification=display.notification(c.kind);
-            bool nativeChannel=!slot&&!custom&&!notification;
+            bool custom=!floating&&customKind(c.kind);
+            bool notification=!floating&&display.notification(c.kind);
+            bool nativeChannel=!floating&&!slot&&!custom&&!notification;
             auto admit=[&](Ticket& ticket){return dialogue::eligible(ticket,keep,display.enabled(c.kind),native,queuedOther,
-                nativeChannel,storyUnknown&&!native,
+                nativeChannel,!floating&&storyUnknown&&!native,
                 originals,nextLines,events,
                 [&]{
+                    if(floating)return lyrics3d->continuing==c.token;
                     if(slot)return head!=headTickets_.end()&&display.headVisible(c.token);
                     if(custom)return display.presentingBar(c.token);
                     if(notification)return notifications_.presenting(c.token);
@@ -351,6 +363,11 @@ public:
                 return allowed;
             }();
             if(!end)continue;
+            if(floating){
+                p->deadline=*end;
+                lyrics3d->selected=p;
+                continue;
+            }
             if(c.kind==1&&!keep&&!slot){
                 if(!admitting)admitting=p->party;
                 if(!routing&&*admitting!=p->party){titleSkip("title_skip_party");continue;}
@@ -441,7 +458,7 @@ public:
             }
         }
         notifications_.syncNotifications(std::move(noticeRows),options,originals,events,
-                                         [&](unsigned kind){return display.notification(kind);});
+                                         [&](unsigned kind){return !(kind==3&&redirectMusic)&&display.notification(kind);});
         // An older HUD snapshot can retain omitted rows through their deadline.
         // While heads occupy slots, retain only the bar rows admitted this tick.
         std::array<uint64_t,pedLimit> barTokens{};
@@ -452,7 +469,7 @@ public:
                 if(!notifications_.presenting(p.line.token))barTokens[count++]=p.line.token;
             retention.retainedBar=std::span(barTokens).first(count);
         }
-        custom_.publish(std::move(overlay),events.now(),originals,lyricsResolved,
+        custom_.publish(std::move(overlay),events.now(),originals,lyricsResolved||redirectMusic,
                         [&](uint64_t token){return notifications_.presenting(token);},std::move(overhead),
                         headCount?&retention:routing);
         headTickets_=std::move(nextHeads);

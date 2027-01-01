@@ -127,7 +127,8 @@ public:
     }
     bool presenting(uint64_t token)const{
         return std::any_of(current.begin(),current.end(),[&](auto& r){return r.token==token;})||
-            std::any_of(pendingOverhead.begin(),pendingOverhead.end(),[&](auto& r){return r.row.token==token;});
+            std::any_of(pendingOverhead.begin(),pendingOverhead.end(),[&](auto& r){return r.row.token==token;})||
+            (token&&pendingLyrics3D&&pendingLyrics3D->activeToken==token);
     }
     bool visible(uint64_t token)const{
         std::lock_guard guard(lock);
@@ -218,6 +219,29 @@ public:
         frame.downsampleUs+=preparation.downsampleUs;
         frame.outlineUs+=preparation.outlineUs;
         return frame;
+    }
+    struct Lyrics3DFrame {
+        std::array<caption::Lyrics3DItem,caption::lyrics3d::State::maxSlots> items{};
+        size_t count{};
+        int vw{},vh{};
+        uint64_t until{},activeToken{};
+        Anchor style;
+    };
+    void publishLyrics3D(Lyrics3DFrame frame){
+        std::lock_guard guard(lock);
+        frame.style.type.supersample=hudSupersample;
+        pendingLyrics3D=std::move(frame);
+        wakeHud();
+    }
+    void clearLyrics3D(){
+        std::lock_guard guard(lock);
+        pendingLyrics3D.reset();
+        lyrics3dMetrics={};
+        wakeHud();
+    }
+    caption::Lyrics3DMetrics lyrics3DFeedback()const{
+        std::lock_guard guard(lock);
+        return lyrics3dMetrics;
     }
     void updateOverheadPositions(std::span<const lc::overhead::SlotSnapshot> slots){
         std::lock_guard guard(lock);
@@ -345,6 +369,11 @@ public:
         }))return false;
         for(auto& layer:layers)layer.clear(canvas);
         lyrics.clear(canvas);
+        if(lyrics3dRenderer){
+            lyrics3dRenderer->clear(canvas);
+            lyrics3dRenderer.reset();
+        }
+        if(pendingLyrics3D)clearLyrics3D();
         panelLayer.clear(canvas);
         clearOverheadLayers();
         clearOverhead();
@@ -426,6 +455,8 @@ private:
     }
     // Shared with the HUD under lock. Script-side presenting() reads its own writes.
     std::vector<caption::OverheadRow> pendingOverhead;
+    std::optional<Lyrics3DFrame> pendingLyrics3D;
+    caption::Lyrics3DMetrics lyrics3dMetrics;
     mutable std::mutex lock;
     std::vector<uint64_t> painted;
     std::array<uint64_t,lc::overhead::slotLimit> paintedHeads{};
@@ -442,7 +473,8 @@ private:
     unsigned dropped{};
     std::vector<std::pair<uint64_t,unsigned>> seenRows;
     void updatePainted(std::vector<uint64_t> shown,const std::vector<const Row*>& rows,uint64_t now,bool preview,unsigned faults,
-                       std::span<const caption::OverheadRow> overheadRows={}){
+                       std::span<const caption::OverheadRow> overheadRows={},
+                       std::span<const caption::Lyrics3DMetrics::Source> lyrics3dSources={}){
         if(tracking){
             auto note=[&](const char* name,uint64_t token,unsigned kind){
                 if(changes.size()<256)changes.push_back({name,token,now,kind});
@@ -463,6 +495,11 @@ private:
             };
             for(const auto* row:rows)record(*row);
             for(const auto& entry:overheadRows)record(entry.row);
+            for(const auto& source:lyrics3dSources)if(source.drawn){
+                if(std::find(painted.begin(),painted.end(),source.token)==painted.end())
+                    note("hud_show",source.token,3);
+                seenRows.emplace_back(source.token,3);
+            }
         }
         painted=std::move(shown);
     }
@@ -651,6 +688,7 @@ private:
         return shown;
     }
     caption::LyricGroup lyrics;
+    std::unique_ptr<caption::Lyrics3DRenderer> lyrics3dRenderer;
 
     menu::Surface panelLayer;
     caption::DisplayPanel panel;
@@ -668,6 +706,7 @@ private:
         profiledHudStats.downsampleUs+=frame.downsampleUs;
         profiledHudStats.outlineUs+=frame.outlineUs;
         profiledHudStats.uploadUs+=frame.uploadUs;
+        profiledHudStats.warpUs+=frame.warpUs;
         profiledHudStats.cacheHits+=frame.cacheHits;
         profiledHudStats.cacheMisses+=frame.cacheMisses;
     }
@@ -723,6 +762,7 @@ private:
         if(hudParked())return;
         std::vector<const Row*> rows;
         std::vector<caption::OverheadRow> overheadRows;
+        std::optional<Lyrics3DFrame> lyrics3dFrame;
         caption::PreviewSnapshot preview{};
         bool panelOk=false,emptyFrame=false,smooth=false,resetFonts=false,trackMotion=false;
         uint64_t pendingOverheadRevision{},rasterGeneration{};
@@ -749,7 +789,8 @@ private:
             trackMotion=tracking;
             pendingOverheadRevision=overheadRevision;
             rasterGeneration=raster.generation();
-            emptyFrame=barRows.empty()&&overheadRows.empty()&&preview.edit.selected<0&&
+            if(pendingLyrics3D&&now<pendingLyrics3D->until)lyrics3dFrame=pendingLyrics3D;
+            emptyFrame=barRows.empty()&&overheadRows.empty()&&!lyrics3dFrame&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
             if(emptyFrame){
                 panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
@@ -789,6 +830,10 @@ private:
             }
             lyrics.clear(canvas);
         }
+        if((!lyrics3dFrame||focus>=0)&&lyrics3dRenderer){
+            lyrics3dRenderer->clear(canvas);
+            lyrics3dRenderer.reset();
+        }
         if(emptyFrame){
             misses.fill(0);
             for(auto& layer:layers)layer.forgetPresentation();
@@ -806,7 +851,16 @@ private:
         std::vector<caption::Line> lines[4];
         std::vector<caption::Timing> timing[4];
         std::vector<uint64_t> shown;
+        caption::Lyrics3DMetrics frameMetrics;
         unsigned faults=0;
+        if(lyrics3dFrame&&focus<0){
+            auto& frame=*lyrics3dFrame;
+            const int vw=int(draw.viewport_width),vh=int(draw.viewport_height);
+            if(frame.vw!=vw||frame.vh!=vh)
+                for(auto& item:frame.items)item.quad.valid=false;
+            if(!lyrics3dRenderer)lyrics3dRenderer=std::make_unique<caption::Lyrics3DRenderer>();
+            frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),frame.style,vw,vh,stats);
+        }
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
             for(int i=0;i<4;++i)
@@ -923,7 +977,15 @@ private:
         }
         paintedHeads=shownOverhead;
         for(auto token:shownOverhead)if(token)shown.push_back(token);
-        updatePainted(std::move(shown),rows,now,focus>=0,faults,overheadRows);
+        if(lyrics3dFrame&&pendingLyrics3D){
+            for(auto& source:frameMetrics.sources)
+                if(source.token&&std::ranges::none_of(pendingLyrics3D->items,[&](const auto& item){
+                    return item.token==source.token;
+                }))source={};
+            lyrics3dMetrics=frameMetrics;
+            for(const auto& source:frameMetrics.sources)if(source.drawn)shown.push_back(source.token);
+        }else frameMetrics={};
+        updatePainted(std::move(shown),rows,now,focus>=0,faults,overheadRows,frameMetrics.sources);
         panel.completeFrame(preview.generation,std::move(geometry),panelOk,model.page);
     }
 };
