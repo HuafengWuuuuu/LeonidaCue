@@ -129,6 +129,7 @@ public:
         }
     } refreshProfile,probeProfile;
     bool sampleStages{};
+    std::unique_ptr<vq_probe::Observer> vqObserver;
     perf::Ring samples;
     P hudWindowUs{};
     struct AuxiliaryScope {
