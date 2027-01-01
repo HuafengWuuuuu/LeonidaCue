@@ -1629,9 +1629,35 @@ static void testLazyDirectWrite(const fs::path& resources,const fs::path& root){
     assert(bitmap.renderDirect(L"海边公路 ♪",40,275,0,w,h,pixels,0,0xffffff,type));
     const auto* loaded=type.privateFonts();
     assert(GetModuleHandleW(L"dwrite.dll")&&loaded&&loaded->faces[0].collection);
+    assert(!loaded->faces[0].hasNativeBold);
     const auto factory=DWriteFonts::createFactory();
     assert(factory&&factory==DWriteFonts::createFactory());
     assert(std::ranges::any_of(pixels,[](uint8_t pixel){return pixel!=0;}));
+
+    const auto renderWeight=[&](int weight){
+        type.weight=weight;
+        assert(bitmap.renderDirect(L"Wide roads",40,300,0,w,h,pixels,0,0xffffff,type));
+        return pixels;
+    };
+    assert(renderWeight(700)!=renderWeight(800)); // Older installs retain synthetic weights.
+    assert(fs::copy_file(resources/L"NotoSansSC-Bold.otf",dir/L"NotoSansSC-Bold.otf"));
+    fonts.load(dir);
+    fonts.select(type,0);
+    loaded=type.privateFonts();
+    assert(loaded&&loaded->faces[0].hasNativeBold);
+    Microsoft::WRL::ComPtr<IDWriteFontFamily> family;
+    assert(SUCCEEDED(loaded->faces[0].collection->GetFontFamily(0,&family))&&family->GetFontCount()>=2);
+    Microsoft::WRL::ComPtr<IDWriteFont> bold;
+    assert(SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_BOLD,DWRITE_FONT_STRETCH_NORMAL,
+                                                DWRITE_FONT_STYLE_NORMAL,&bold)));
+    assert(bold->GetWeight()==DWRITE_FONT_WEIGHT_BOLD&&bold->GetSimulations()==DWRITE_FONT_SIMULATIONS_NONE);
+    const auto nativeBold=renderWeight(700);
+    assert(renderWeight(800)==nativeBold); // Both select the real face with no extra weight filter.
+    assert(renderWeight(400)!=nativeBold);
+    assert(renderWeight(700)==nativeBold); // Switching weights invalidates the cached format.
+    fonts.select(type,1);
+    assert(type.slot==1&&!type.privateFonts()->faces[1].hasNativeBold);
+    assert(renderWeight(700)!=renderWeight(800));
     std::cout<<"PASS private font slots, TTC selection, malformed font rejection and first-raster DirectWrite loading\n";
 }
 

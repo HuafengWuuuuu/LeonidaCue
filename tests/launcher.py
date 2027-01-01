@@ -41,7 +41,7 @@ def main() -> None:
         if (staged / "LeonidaCatalog.exe").exists():
             raise RuntimeError("发布暂存目录仍包含已移除的 LeonidaCatalog.exe")
         for name in ("catalog.bin", "catalog.version", "song-titles.tsv",
-                     "fonts/NotoSansSC-Regular.otf", "fonts/NotoSansSC-OFL.txt"):
+                     "fonts/NotoSansSC-Regular.otf", "fonts/NotoSansSC-Bold.otf", "fonts/NotoSansSC-OFL.txt"):
             if not (staged / name).is_file():
                 raise RuntimeError(f"发布暂存目录缺少 {name}")
         print("PASS clean staged release contents")

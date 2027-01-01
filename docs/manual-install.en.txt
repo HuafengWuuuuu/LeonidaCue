@@ -36,7 +36,8 @@ File name extensions to avoid saving .ini.txt files or naming a font Custom1.ttf
          catalog.version             Matching version and checksum
          song-titles.tsv             Song titles
          fonts\
-           NotoSansSC-Regular.otf    Default font
+           NotoSansSC-Regular.otf    Default font, regular face
+           NotoSansSC-Bold.otf       Default font, bold face
      scripts\
        diagnostic.luau               Interface and notification script
 

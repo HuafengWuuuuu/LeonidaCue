@@ -13,9 +13,11 @@
 #endif
 
 #include "../../src/hud_lyrics3d.hpp"
+#include "../../src/fonts.hpp"
 
 #include <cassert>
 #include <iostream>
+#include <limits>
 
 using namespace caption;
 using namespace caption::lyrics3d;
@@ -26,8 +28,8 @@ struct Host {
     lc::Handle player{101,102},vehicle{201,202};
     bool inVehicle=true,firstPerson=true,rendering=true;
     bool faded{},switching{},loading{},missingVehicle{},brokenCamera{};
-    bool badProjection{},nanProjection{},projectionUnavailable{};
-    unsigned calls{},projections{};
+    bool missingForward{},nanForward{};
+    unsigned calls{};
     vise_host_api_v1 api{};
 
     Host(){
@@ -71,6 +73,13 @@ struct Host {
             arguments({entity.a,entity.b});scalar(std::bit_cast<uint32_t>(entity==host.vehicle?24.5f:1.25f));break;
         case 0x27306B56B7FA2D4Eull:
             arguments({entity.a,entity.b,0xffffffffull});vector(1.5f,-2.f,3.f);break;
+        case 0xA44F6468DBED263Full:
+            arguments({entity.a,entity.b});
+            if(host.missingForward)return VISE_ERR_UNAVAILABLE;
+            if(host.nanForward)vector(0,std::numeric_limits<float>::quiet_NaN(),0);
+            else if(entity==host.vehicle)vector(0,3,4);
+            else vector(5,0,0);
+            break;
         case 0xF467A691A6ACDFDFull:
             arguments({});vector(1.f,2.f,3.f);break;
         case 0xA7D6A859FDAD2D4Aull:
@@ -89,20 +98,6 @@ struct Host {
             arguments({});scalar(host.switching);break;
         case 0x6F9A64F38E2B40A7ull:
             arguments({});scalar(host.loading);break;
-        case 0x3374F13934AF2850ull:{
-            assert(call->arg_count==4);
-            ++host.projections;
-            if(host.projectionUnavailable)return VISE_ERR_UNAVAILABLE;
-            const auto x=std::bit_cast<float>(uint32_t(call->args[0]));
-            assert(std::bit_cast<float>(uint32_t(call->args[0]>>32))==5.f);
-            const auto z=std::bit_cast<float>(uint32_t(call->args[1]));
-            assert(call->args[1]==std::bit_cast<uint32_t>(z));
-            *reinterpret_cast<float*>(call->args[2])=host.nanProjection?
-                std::numeric_limits<float>::quiet_NaN():x*.25f+.5f;
-            *reinterpret_cast<float*>(call->args[3])=.5f-z*.25f;
-            scalar(!host.badProjection);
-            break;
-        }
         default:assert(false);return VISE_ERR_UNAVAILABLE;
         }
         return VISE_OK;
@@ -115,14 +110,22 @@ void telemetry(){
     auto sample=sampleTelemetry(host.api,host.player);
     assert(sample.valid&&sample.gameplayVisible&&sample.firstPerson&&sample.inVehicle);
     assert(sample.speedMps==24.5f&&(sample.velocity==Vec3{1.5f,-2.f,3.f}));
+    assert((sample.entityForward==Vec3{0,.6f,.8f}));
     assert(sample.camera.fovDeg==75.f&&(sample.camera.pos==Vec3{1.f,2.f,3.f}));
     assert(std::abs(sample.camera.forward.x+1.f)<1e-5f);
     assert(std::abs(sample.camera.forward.dot(sample.camera.right))<1e-5f);
     host.missingVehicle=true;
-    assert(sampleTelemetry(host.api,host.player).speedMps==1.25f);
+    sample=sampleTelemetry(host.api,host.player);
+    assert(sample.speedMps==1.25f&&(sample.entityForward==Vec3{1,0,0}));
     host.inVehicle=host.firstPerson=false;
     sample=sampleTelemetry(host.api,host.player);
     assert(sample.valid&&!sample.inVehicle&&!sample.firstPerson&&sample.speedMps==1.25f);
+    for(auto flag:{&Host::missingForward,&Host::nanForward}){
+        host.*flag=true;
+        sample=sampleTelemetry(host.api,host.player);
+        assert(sample.valid&&sample.entityForward==Vec3{});
+        host.*flag=false;
+    }
     for(auto flag:{&Host::faded,&Host::switching,&Host::loading,&Host::rendering}){
         host.*flag=!(host.*flag);
         const auto before=host.calls;
@@ -136,23 +139,41 @@ void telemetry(){
 
 void projection(){
     Host host;
-    constexpr CameraBasis camera{};
-    std::array<Vec3,4> world{{{-1,5,1},{1,5,1},{1,5,-1},{-1,5,-1}}};
-    const auto quad=projectQuad(host.api,camera,world,800,400);
-    assert(quad.valid&&host.projections==4);
-    assert(quad.tl.x==200&&quad.tr.x==600&&quad.br.y==300&&quad.bl.y==300&&quad.tl.y==100);
-    world[2].y=-1;
-    assert(!projectQuad(host.api,camera,world,800,400).valid&&host.projections==4);
-    world[2].y=.35f;
-    assert(!projectQuad(host.api,camera,world,800,400).valid&&host.projections==4);
-    world[2].y=5;
-    host.badProjection=true;
-    assert(!projectQuad(host.api,camera,world,800,400).valid&&host.projections==5);
-    host.badProjection=false;
-    host.nanProjection=true;
-    assert(!projectQuad(host.api,camera,world,800,400).valid&&host.projections==6);
-    host.projectionUnavailable=true;
-    assert(!projectQuad(host.api,camera,world,800,400).valid&&host.projections==7);
+    constexpr CameraBasis camera{.fovDeg=90};
+    std::array<Vec3,4> edge{{{9,5,1},{11,5,1},{11,5,-1},{9,5,-1}}};
+    const auto quad=projectQuad(host.api,camera,edge,800,400);
+    assert(quad.valid&&host.calls==0);
+    assert(std::abs(quad.tl.x-760)<1e-4f&&std::abs(quad.tr.x-840)<1e-4f);
+    assert(std::abs(quad.tl.y-160)<1e-4f&&std::abs(quad.bl.y-240)<1e-4f);
+    WarpCache cache;
+    const std::vector<uint8_t> solid(8*8*4,255);
+    std::vector<uint8_t> pixels;
+    const auto clipped=cache.warp(solid,8,8,1,quad,800,400,pixels);
+    assert(!clipped.empty&&std::abs(clipped.drawX-760)<1e-4f);
+    assert(std::abs(clipped.drawX+clipped.drawW-800)<1e-4f&&clipped.texW<=41);
+    const auto alphaAt=[&](int x,int y){return pixels[(size_t(y)*clipped.texW+x)*4+3];};
+    assert(alphaAt(0,0)>0&&alphaAt(0,0)<255);
+    assert(alphaAt(0,clipped.texH/2)<255&&alphaAt(clipped.texW-1,clipped.texH/2)==255);
+    auto moved=quad;
+    moved.tl.x+=.1f;
+    assert(cache.warp(solid,8,8,1,moved,800,400,pixels).reused);
+    for(float depth:{-1.f,.35f,std::numeric_limits<float>::infinity(),
+                    std::numeric_limits<float>::quiet_NaN()}){
+        edge[2].y=depth;
+        assert(!projectQuad(host.api,camera,edge,800,400).valid);
+    }
+    assert(host.calls==0);
+
+    const Config cfg{.baseDistanceM=10,.spreadDeg=0,.heightRandomM=0,.baseHeightOffsetM=0,
+                     .distanceRandomPct=0};
+    State state;
+    auto line=state.spawn(1,0,camera,{},cfg);
+    const auto nearQuad=projectQuad(host.api,camera,quadWorld(line,300,100,1),800,400);
+    line.pos.y=line.spawnDistance=20;
+    const auto farQuad=projectQuad(host.api,camera,quadWorld(line,300,100,1),800,400);
+    assert(nearQuad.valid&&farQuad.valid);
+    assert(std::abs((nearQuad.tr.x-nearQuad.tl.x)-2*(farQuad.tr.x-farQuad.tl.x))<1e-4f);
+    assert(std::abs((nearQuad.bl.y-nearQuad.tl.y)-2*(farQuad.bl.y-farQuad.tl.y))<1e-4f);
 }
 
 void routes(){
@@ -175,7 +196,7 @@ void routes(){
 struct Canvas {
     unsigned creates{},updates{},draws{},destroys{};
     uint32_t width{},height{};
-    float alpha{};
+    float alpha{},drawX{},drawWidth{};
     std::vector<uint8_t> pixels;
     std::array<bool,8> allocated{};
     bool failUpload{};
@@ -199,11 +220,13 @@ struct Canvas {
             canvas.pixels.assign(pixels,pixels+count);
             return int(!canvas.failUpload);
         };
-        out.draw=[](void* ctx,uint32_t id,float,float,float w,float h,float,float,float,float alpha){
+        out.draw=[](void* ctx,uint32_t id,float x,float,float w,float h,float,float,float,float alpha){
             auto& canvas=*static_cast<Canvas*>(ctx);
-            assert(canvas.allocated[id]&&w==float(canvas.width)&&h==float(canvas.height));
+            assert(canvas.allocated[id]&&w>0&&h>0);
             ++canvas.draws;
             canvas.alpha=alpha;
+            canvas.drawX=x;
+            canvas.drawWidth=w;
             return 1;
         };
         out.destroy=[](void* ctx,uint32_t id){
@@ -266,6 +289,45 @@ void renderer(){
     assert(canvas.destroys==4);
 }
 
+void longLine(){
+    Fonts fonts;
+    const auto resources=std::filesystem::path(__FILE__).parent_path().parent_path().parent_path()/
+        L"third_party/fonts";
+    fonts.load(resources);
+    Anchor style;
+    auto& type=style.lyrics3dStyle.type;
+    fonts.select(type,0);
+    assert(type.privateFonts()&&type.privateFonts()->faces[0].hasNativeBold);
+    const std::wstring text(42,L'路');
+    Bitmap bitmap;
+    int width{},height{},singleWidth{},singleHeight{};
+    std::vector<uint8_t> rgba;
+    assert(bitmap.renderDirect(L"路",54,8192,1,singleWidth,singleHeight,rgba,0,0xffffff,type));
+    assert(bitmap.renderDirect(text,54,8192,1,width,height,rgba,0,0xffffff,type));
+    assert(width>2200&&height==singleHeight&&!bitmap.tooWide);
+
+    Canvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    auto line=std::make_shared<const Line>(Line{.token=1,.text=text,.music=true});
+    constexpr CameraBasis camera{.fovDeg=90};
+    LineInstance pose{.pos={0,10,0},.planeRight=camera.right,.planeUp=camera.up};
+    const auto quad=projectQuad({},camera,quadWorld(pose,float(width),float(height),1),800,400);
+    assert(quad.valid&&quad.tl.x<0&&quad.tr.x>800);
+    const std::array items{Lyrics3DItem{1,line,quad,1}};
+    const auto metrics=renderer.paint(api,items,style,800,400);
+    const auto& source=metrics.sources[0];
+    assert(source.drawn&&source.width==width&&source.height==height);
+    assert(canvas.width==512&&canvas.draws==1&&canvas.drawX==0&&canvas.drawWidth==800);
+    for(size_t i=3;i<canvas.pixels.size();i+=4){
+        if(canvas.pixels[i]!=0){
+            renderer.clear(api);
+            return;
+        }
+    }
+    assert(false);
+}
+
 }
 
 int main(){
@@ -273,5 +335,6 @@ int main(){
     projection();
     routes();
     renderer();
+    longLine();
     std::cout<<"lyrics3d integration passed\n";
 }

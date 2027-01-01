@@ -17,6 +17,10 @@ struct Fonts {
     Fonts& operator=(const Fonts&)=delete;
     void clear(){
         resources.reset();
+        if(!bundledBold.empty()){
+            RemoveFontResourceExW(bundledBold.c_str(),FR_PRIVATE|FR_NOT_ENUM,nullptr);
+            bundledBold.clear();
+        }
         for(auto& f:faces)if(!f.file.empty()){
             RemoveFontResourceExW(f.file.c_str(),FR_PRIVATE|FR_NOT_ENUM,nullptr);
             f={};
@@ -37,6 +41,12 @@ struct Fonts {
                 faces[i]=std::move(face);
         };
         install(0,directory/L"NotoSansSC-Regular.otf",L"Noto Sans SC");
+        if(!faces[0].file.empty()){
+            auto bold=directory/bundledBoldFilename;
+            if(std::filesystem::is_regular_file(bold,ec)&&
+               AddFontResourceExW(bold.c_str(),FR_PRIVATE|FR_NOT_ENUM,nullptr))
+                bundledBold=std::move(bold);
+        }
         for(int i=1;i<int(faces.size());++i)
             install(i,directory/(L"Custom"+std::to_wstring(i)+L".ttf"),L"");
         TypefaceResources::Files files;
@@ -167,6 +177,7 @@ private:
         return family;
     }
 
+    std::filesystem::path bundledBold;
     std::shared_ptr<const TypefaceResources> resources;
 };
 }

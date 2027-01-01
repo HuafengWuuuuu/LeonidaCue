@@ -29,7 +29,8 @@ VISE 1.1.0 或更新版本。CoinTosser、LarpSandwich Native、Coroq / Kelvaroq
          catalog.version             对应的版本与校验信息
          song-titles.tsv             歌名表
          fonts\
-           NotoSansSC-Regular.otf    默认字体
+           NotoSansSC-Regular.otf    默认字体常规体
+           NotoSansSC-Bold.otf       默认字体粗体
      scripts\
        diagnostic.luau              界面和通知脚本
 

@@ -18,7 +18,7 @@ Leonida Cue Native 的源代码由本项目贡献者以仓库根目录的 [MIT L
 - 用途：自定义字幕的默认中文无衬线字体。
 - 来源：[Google Fonts / Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC)，随包文件来自 [Noto CJK Sans2.004](https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004)。
 - 许可：SIL Open Font License 1.1，完整文本见 [`third_party/fonts/NotoSansSC-OFL.txt`](third_party/fonts/NotoSansSC-OFL.txt)。
-- 发布包包含 `NotoSansSC-Regular.otf`，仅放在 Mod 私有目录中，不安装到 Windows 系统字体目录。
+- 发布包在 Mod 私有目录中提供 `NotoSansSC-Regular.otf` 和 `NotoSansSC-Bold.otf`。
 
 ## 构建或运行时依赖
 

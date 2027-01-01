@@ -5,7 +5,6 @@
 #include "lyrics3d_warp.hpp"
 #include <bit>
 #include <initializer_list>
-#include <limits>
 
 namespace caption::lyrics3d {
 
@@ -14,6 +13,7 @@ inline constexpr uint64_t inVehicle=0xE2DA35F466854298ull;
 inline constexpr uint64_t vehicle=0xE5D157829F6B52FEull;
 inline constexpr uint64_t speed=0x5ACC207E04945AEFull;
 inline constexpr uint64_t velocity=0x27306B56B7FA2D4Eull;
+inline constexpr uint64_t entityForward=0xA44F6468DBED263Full;
 inline constexpr uint64_t cameraPos=0xF467A691A6ACDFDFull;
 inline constexpr uint64_t cameraRot=0xA7D6A859FDAD2D4Aull;
 inline constexpr uint64_t cameraFov=0x311391AF095691A5ull;
@@ -22,7 +22,6 @@ inline constexpr uint64_t gameplayCamera=0xB7CB1BED799F158Eull;
 inline constexpr uint64_t fadedOut=0x20D007B80AB8D37Full;
 inline constexpr uint64_t switching=0xAD6886E212DF34E0ull;
 inline constexpr uint64_t loading=0x6F9A64F38E2B40A7ull;
-inline constexpr uint64_t project=0x3374F13934AF2850ull;
 
 inline bool invoke(const vise_host_api_v1& api,uint64_t hash,std::initializer_list<uint64_t> args,
                    vise_native_ctx_v1& ctx,uint32_t count=1){
@@ -39,7 +38,7 @@ inline Vec3 vector(const vise_native_ctx_v1& ctx){
 struct TelemetrySample {
     bool valid{},gameplayVisible{},inVehicle{},firstPerson{};
     float speedMps{};
-    Vec3 velocity{};
+    Vec3 velocity{},entityForward{};
     CameraBasis camera{};
 };
 
@@ -66,6 +65,8 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     sample.speedMps=std::bit_cast<float>(uint32_t(ctx.returns[0]));
     if(!native::invoke(api,native::velocity,{entity.a,entity.b,uint64_t(uint32_t(-1))},ctx,2))return sample;
     sample.velocity=native::vector(ctx);
+    if(native::invoke(api,native::entityForward,{entity.a,entity.b},ctx,2))
+        sample.entityForward=native::vector(ctx).normalized();
     if(!native::invoke(api,native::cameraPos,{},ctx,2))return sample;
     const auto pos=native::vector(ctx);
     if(!native::invoke(api,native::cameraRot,{2},ctx,2))return sample;
@@ -79,21 +80,21 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     return sample;
 }
 
-inline ScreenQuad projectQuad(const vise_host_api_v1& api,const CameraBasis& cam,
+inline ScreenQuad projectQuad(const vise_host_api_v1&,const CameraBasis& cam,
                               const std::array<Vec3,4>& worldQuad,float vw,float vh){
     if(!(vw>0&&vh>0)||!std::isfinite(vw)||!std::isfinite(vh))return {};
-    for(auto corner:worldQuad)
-        if(!corner.valid()||!((corner-cam.pos).dot(cam.forward)>0.35f))return {};
+    if(!(cam.fovDeg>0&&cam.fovDeg<180))return {};
+    const float tanHalfV=std::tan(cam.fovDeg*0.5f*(std::numbers::pi_v<float>/180.0f));
+    const float tanHalfH=tanHalfV*(vw/vh);
     std::array<Point2,4> points{};
     for(size_t i=0;i<worldQuad.size();++i){
-        const auto p=worldQuad[i];
-        const uint64_t xy=uint64_t(std::bit_cast<uint32_t>(p.x))|(uint64_t(std::bit_cast<uint32_t>(p.y))<<32);
-        float sx=std::numeric_limits<float>::quiet_NaN(),sy=sx;
-        vise_native_ctx_v1 ctx{};
-        if(!native::invoke(api,native::project,{xy,std::bit_cast<uint32_t>(p.z),uintptr_t(&sx),uintptr_t(&sy)},ctx)||
-           ctx.returns[0]!=1)return {};
-        points[i]={sx*vw,sy*vh};
-        if(!std::isfinite(points[i].x)||!std::isfinite(points[i].y))return {};
+        const Vec3 rel=worldQuad[i]-cam.pos;
+        const float z=rel.dot(cam.forward);
+        if(z<=0.35f||!std::isfinite(z))return {};
+        const float sx=(0.5f+0.5f*(rel.dot(cam.right)/(z*tanHalfH)))*vw;
+        const float sy=(0.5f-0.5f*(rel.dot(cam.up)/(z*tanHalfV)))*vh;
+        if(!std::isfinite(sx)||!std::isfinite(sy))return {};
+        points[i]={sx,sy};
     }
     return {points[0],points[1],points[2],points[3],true};
 }
