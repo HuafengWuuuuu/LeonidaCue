@@ -65,85 +65,147 @@ static void checkNodeWindow(){
     using namespace lc::live_pool;
     alignas(4096) Block<8192> memory;
     constexpr P sourceTable=0x12345678;
-    voice::Pool pool{P(&memory),5,0x200};
+    constexpr size_t nodeSize=0x200;
+    const P base=P(memory.bytes.data());
+    voice::Pool pool{base,8,nodeSize};
     Block<256> active;
     Block<2048> types;
-    active.bytes[0]=0x15; // Active slots 0, 2 and 4.
+    for(size_t i=0;i<memory.bytes.size();++i)memory.bytes[i]=B((i%251)+i/nodeSize);
     for(U i=0;i<pool.count;++i){
-        auto* p=memory.bytes.data()+i*pool.stride;
-        std::memcpy(p,&sourceTable,sizeof sourceTable);
-        p[0x117]=B(i+1);
-        p[0x1ff]=99;
+        std::memcpy(memory.bytes.data()+i*nodeSize,&sourceTable,sizeof sourceTable);
     }
     std::vector<std::pair<P,size_t>> reads;
     bool partial=false;
     auto reader=[&](P address,void* out,size_t size){
         reads.emplace_back(address,size);
-        if(partial&&size>0x200){
+        assert(size==nodeSize||samePage(address,size));
+        if(partial&&size>nodeSize){
             std::memset(out,0xff,0x118);
             return false;
         }
-        return readBytes(address,out,size);
+        return readBytes<Bucket::NodeWindow>(address,out,size);
     };
     auto sample=[&](NodeWindow& window,U index){
-        Block<0x200> node;
+        Block<nodeSize> node;
         assert(window.get(pool,active,types,index,node,reader));
+        const auto offset=pool.base-base+P(index)*pool.stride;
+        assert(std::memcmp(node.bytes.data(),memory.bytes.data()+offset,nodeSize)==0);
         return node;
     };
-    NodeWindow sparse;
-    assert(sample(sparse,0).bytes[0x117]==1);
-    assert(sample(sparse,2).bytes[0x117]==3);
-    assert(sample(sparse,4).bytes[0x117]==5);
-    const std::vector<std::pair<P,size_t>> sparseReads{
-        {pool.base,0x200},{pool.base+0x400,0x200},{pool.base+0x800,0x200},
+    auto rpmStats=[](const ReadProfile& profile)->const ReadProfile::Totals&{
+        return profile.buckets[static_cast<size_t>(Bucket::NodeWindow)];
     };
-    assert(reads==sparseReads);
-
-    active.bytes[0]|=2;
-    NodeWindow fallback;
-    ReadProfile profile;
-    ReadScope measured(&profile);
-    partial=true;reads.clear();
-    const auto full=sample(fallback,0);
-    assert(full.at<P>(0)==sourceTable&&full.bytes[0x1ff]==99);
-    assert(reads.size()==2&&reads[0].second==0x600&&reads[1].second==0x200);
-    partial=false;reads.clear();
-
-    // Mixed vtables share the full window. A foreign slot type ends it.
-    std::memset(memory.bytes.data(),0,sizeof(P));
-    NodeWindow mixed;
-    assert(!sample(mixed,0).at<P>(0));
-    assert(sample(mixed,1).at<P>(0)==sourceTable);
-    assert(sample(mixed,2).bytes[0x1ff]==99);
-    assert(reads.size()==1&&reads[0].second==0x600);
-    types.bytes[1]=2;reads.clear();
-    NodeWindow foreign;
-    assert(sample(foreign,0).bytes[0x1ff]==99&&foreign.end==1);
-    assert(reads.size()==1&&reads[0].second==0x200);
-    {
-        NodeRuns runs(&profile.nodes,0x200);
-        for(U i=0;i<8;++i)runs.add(i,P(&memory)+P(i)*0x200);
-        runs.add(8,P(&memory)+4096);
-        runs.add(10,P(&memory)+4096+0x400);
-        runs.add(11,P(&memory)+4096+0x600);
+    for(U width=5;width<=8;++width){
+        active.bytes[0]=B((1u<<width)-1);
+        for(bool bridge:{false,true}){
+            NodeWindow wide;
+            wide.bridgeSamePageGaps=bridge;
+            ReadProfile profile;
+            ReadScope measured(&profile);
+            reads.clear();
+            for(U i=0;i<width;++i)sample(wide,i);
+            assert((reads==decltype(reads){{base,width*nodeSize}}));
+            assert(rpmStats(profile).calls==1&&rpmStats(profile).bytes==width*nodeSize);
+            const auto& stats=profile.nodes;
+            for(U bin=0;bin<stats.wideBatches.size();++bin)assert(stats.wideBatches[bin]==(bin==width-5));
+            assert((stats.batches==std::array<P,3>{0,0,1}));
+            assert(!stats.bridgedGaps&&!stats.singleFallback);
+        }
     }
-    const auto& stats=profile.nodes;
+
+    constexpr std::array<U,4> slots{0,2,5,7};
+    active.bytes[0]=0xad; // Slot 3 is active but has a foreign type.
+    types.bytes[3]=2;
+    auto sparse=[&](bool bridge){
+        NodeWindow window;
+        window.bridgeSamePageGaps=bridge;
+        ReadProfile profile;
+        ReadScope measured(&profile);
+        reads.clear();
+        std::array<Block<nodeSize>,slots.size()> result;
+        for(size_t i=0;i<slots.size();++i)result[i]=sample(window,slots[i]);
+        if(bridge){
+            assert((reads==decltype(reads){{base,4096}}));
+            assert(profile.nodes.wideBatches[3]==1&&profile.nodes.bridgedGaps==4);
+        }else{
+            assert((reads==decltype(reads){{base,nodeSize},{base+0x400,nodeSize},
+                                           {base+0xa00,nodeSize},{base+0xe00,nodeSize}}));
+            assert(!profile.nodes.batchBytes&&!profile.nodes.bridgedGaps);
+        }
+        assert(rpmStats(profile).calls==(bridge?1:slots.size()));
+        assert(!profile.nodes.singleFallback);
+        return result;
+    };
+    assert(sparse(false)==sparse(true));
+
+    // Unknown vtables use the same full-block schedule without a secondary read.
+    std::memset(memory.bytes.data(),0,sizeof(P));
+    std::memset(memory.bytes.data()+5*nodeSize,0,sizeof(P));
+    const auto mixed=sparse(true);
+    assert(mixed==sparse(false));
+    assert(!mixed[0].at<P>(0)&&mixed[1].at<P>(0)==sourceTable&&
+           !mixed[2].at<P>(0)&&mixed[3].at<P>(0)==sourceTable);
+
+    active.bytes[0]=0x0d;
+    {
+        NodeWindow fallback;
+        ReadProfile profile;
+        ReadScope measured(&profile);
+        partial=true;reads.clear();
+        sample(fallback,0);
+        assert(fallback.first==1&&fallback.end==1);
+        assert((reads==decltype(reads){{base,0x600},{base,nodeSize}}));
+        sample(fallback,2);
+        assert(reads.back()==std::make_pair(base+0x400,nodeSize)&&reads.size()==3);
+        assert(profile.nodes.batches[1]==1&&profile.nodes.bridgedGaps==1);
+        assert(profile.nodes.batchBytes==0x600&&profile.nodes.minSpan==0x600&&profile.nodes.maxSpan==0x600);
+        assert(profile.nodes.singleFallback==1&&rpmStats(profile).calls==2);
+        partial=false;
+    }
+
+    ReadProfile::Nodes stats;
+    {
+        NodeRuns runs(&stats,0x200);
+        for(U i=0;i<8;++i)runs.add(i,base+P(i)*0x200);
+        runs.add(8,base+4096);
+        runs.add(10,base+4096+0x400);
+        runs.add(11,base+4096+0x600);
+    }
     assert(stats.runs[7]==1&&stats.runs[0]==1&&stats.runs[1]==1);
     assert(stats.minStride==0x200&&stats.maxStride==0x200);
-    assert(stats.batches[1]==2&&stats.batchBytes==0xc00&&stats.minSpan==0x600&&stats.maxSpan==0x600);
-    assert(stats.singleFallback==1);
 
-    reads.clear();pool.base=P(&memory)+0xe80;pool.count=1;
+    active.bytes[0]=0x0f;types.bytes[3]=0;
+    pool={base+0xc00,4,nodeSize};
     NodeWindow edge;
+    reads.clear();
+    for(U i=0;i<pool.count;++i)sample(edge,i);
+    assert((reads==decltype(reads){{base+0xc00,0x400},{base+0x1000,0x400}}));
+
+    pool.base=base+0xc80;
+    NodeWindow unaligned;
+    reads.clear();
+    for(U i=0;i<pool.count;++i)sample(unaligned,i);
+    assert((reads==decltype(reads){{base+0xc80,nodeSize},{base+0xe80,nodeSize},{base+0x1080,0x400}}));
+
+    reads.clear();
+    NodeWindow rejected;
     auto pageReader=[&](P address,void*,size_t size){
         reads.emplace_back(address,size);
         assert(!samePage(address,size));
         return false;
     };
-    Block<0x200> node;
-    assert(!edge.get(pool,active,types,0,node,pageReader));
-    assert(reads.size()==1&&reads[0].second==0x200);
-    std::cout<<"PASS full node reads, adjacent mixed vtables, sparse gaps, partial fallback and page edge\n";
+    Block<nodeSize> node;
+    assert(!rejected.get(pool,active,types,1,node,pageReader));
+    assert((reads==decltype(reads){{base+0xe80,nodeSize}}));
+
+    pool.base=(std::numeric_limits<P>::max)()-0xff;
+    NodeWindow overflow;
+    reads.clear();
+    assert(!overflow.get(pool,active,types,0,node,reader));
+    assert(!overflow.get(pool,active,types,1,node,reader));
+    assert(reads.empty());
+    std::cout<<"PASS NodeWindow RPM: dense 5-8 slots 1 each, sparse bridge off/on 4/1; "
+                "byte parity, mixed vtables, partial fallback, page boundary and overflow\n";
 }
 
 int main(){

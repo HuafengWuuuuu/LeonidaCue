@@ -2443,6 +2443,7 @@ static void checkNodeReads(){
     live_pool::NodeWindow fallback;failBatch=true;calls=0;
     sample(fallback,0);assert(calls==2);
     live_pool::NodeWindow boundary;failBatch=false;types.bytes[1]=2;calls=0;
+    boundary.bridgeSamePageGaps=false;
     sample(boundary,0);assert(calls==1&&boundary.end==1);
     types.bytes[1]=0;bits.bytes[0]=1;
     live_pool::NodeWindow sparse;sample(sparse,0);assert(sparse.end==1);

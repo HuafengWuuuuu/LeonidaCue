@@ -94,6 +94,8 @@ public:
             const auto& n=reads.nodes;
             for(U i=0;i<n.runs.size();++i)trace.event("node_page_run",{},i+1,n.runs[i]);
             for(U i=0;i<n.batches.size();++i)trace.event("node_batch_slots",{},i+2,n.batches[i]);
+            for(U i=0;i<n.wideBatches.size();++i)trace.event("node_wide_batch_slots",{},i+5,n.wideBatches[i]);
+            trace.event("node_bridged_gaps",{},0,n.bridgedGaps);
             trace.event("node_stride_range",{},n.minStride,n.maxStride);
             trace.event("node_batch_span_range",{},U(n.minSpan),n.maxSpan);
             trace.event("node_batch_bytes",{},0,n.batchBytes);
