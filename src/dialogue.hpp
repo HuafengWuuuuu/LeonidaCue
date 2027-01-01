@@ -486,7 +486,7 @@ public:
         std::erase_if(nextLines,[&](auto& c){return customKind(c.kind);});
         std::erase_if(nextLines,[&](auto& c){return display.notification(c.kind)||notifications_.presenting(c.token);});
         std::erase_if(nextPed,[](const auto& p){return p.barLane!=dialogue::BarLane::native;});
-        const bool holdingNativePed=!redirectMusic&&native_.holdingPedestrian(heldPed,nextPed);
+        const bool holdingNativePed=native_.holdingPedestrian(heldPed,nextPed);
         native_.publish(s,std::move(nextLines),std::move(nextPed),options,bytes,duration,holdingNativePed,events);
     }
 };
