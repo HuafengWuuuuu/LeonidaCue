@@ -297,18 +297,24 @@ void clippingAndSampling() {
     assert((pixelAt(pixels, clipped, 0, 1) == Color{255, 0, 0, 56}));
 
     const float nan = std::numeric_limits<float>::quiet_NaN();
-    const std::array<ScreenQuad, 7> invalid{{
+    const std::array<ScreenQuad, 9> invalid{{
         {},
         {{nan, 0}, {4, 0}, {4, 4}, {0, 4}, true},
         {{1, 1}, {2, 2}, {3, 3}, {4, 4}, true},
+        {{0, 5}, {4, 5}, {8, 5}, {12, 5}, true},
+        {{5, 0}, {5, 4}, {5, 8}, {5, 12}, true},
         {{0, 0}, {2, 0}, {2, 1}, {0, 1}, true},
         {{0, 0}, {4, 0}, {4, 4}, {4, 4}, true},
         {{0, 0}, {4, 4}, {4, 0}, {0, 4}, true},
         {{-6, 0}, {-4, 0}, {-4, 4}, {-6, 4}, true}
     }};
     for (const auto& quad : invalid) {
-        assert(cache.warp(source, side, side, 1, quad, 6, 6, pixels).empty && pixels.empty());
+        assert(cache.warp(source, side, side, 1, quad, 16, 16, pixels).empty && pixels.empty());
     }
+    // The whole quad has sufficient area, but the three corners near the origin
+    // make the projective solve singular to within its normalized tolerance.
+    const ScreenQuad nearSingular{{1000, 1000}, {0, 1}, {0, 0}, {1e-14f, 0}, true};
+    assert(cache.warp(source, side, side, 1, nearSingular, 16, 16, pixels).empty && pixels.empty());
     assert(cache.warp(alphaSource, 2, 2, 2, square, 6, 6, pixels).empty);
 }
 

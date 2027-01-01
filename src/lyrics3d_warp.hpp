@@ -63,6 +63,11 @@ public:
             maxMotionSquared = std::max(maxMotionSquared, dx * dx + dy * dy);
         }
 
+        const double boxW = maxX - minX, boxH = maxY - minY;
+        if (!(boxW > 0 && boxH > 0)) {
+            return empty();
+        }
+
         const double clipX = std::max(0.0, minX), clipY = std::max(0.0, minY);
         const double clipW = std::min(static_cast<double>(vw), maxX) - clipX;
         const double clipH = std::min(static_cast<double>(vh), maxY) - clipY;
@@ -70,7 +75,6 @@ public:
             return empty();
         }
 
-        const double boxW = maxX - minX, boxH = maxY - minY;
         std::array<XY, 4> p{};
         for (std::size_t i = 0; i < p.size(); ++i) {
             p[i] = {(corners[i].x - minX) / boxW, (corners[i].y - minY) / boxH};
@@ -88,6 +92,18 @@ public:
             return empty();
         }
 
+        const XY side1 = p[1] - p[2], side2 = p[3] - p[2];
+        const XY diagonal = (p[2] - p[1]) - (p[3] - p[0]);
+        const double divisor = cross(side1, side2);
+        if (!(std::abs(divisor) > 1e-12)) {
+            return empty();
+        }
+        const double g = cross(diagonal, side2) / divisor;
+        const double h = cross(side1, diagonal) / divisor;
+        if (!std::isfinite(g) || !std::isfinite(h)) {
+            return empty();
+        }
+
         maxCanvasDim = std::clamp(maxCanvasDim, 1, 1024);
         constexpr double motionThreshold = 0.35f;
         if (!output_.empty && sourceVersion == version_ && srcW == srcW_ && srcH == srcH_ &&
@@ -101,11 +117,6 @@ public:
 
         // Map the unit texture square to the normalized quad, then use its adjugate
         // for the inverse. The homogeneous divide cancels the common determinant.
-        const XY side1 = p[1] - p[2], side2 = p[3] - p[2];
-        const XY diagonal = (p[2] - p[1]) - (p[3] - p[0]);
-        const double divisor = cross(side1, side2);
-        const double g = cross(diagonal, side2) / divisor;
-        const double h = cross(side1, diagonal) / divisor;
         const XY a = p[1] * (1 + g) - p[0], b = p[3] * (1 + h) - p[0], c = p[0];
         const std::array<XY, 3> coefficients{{
             {b.y - c.y * h, c.x * h - b.x},
