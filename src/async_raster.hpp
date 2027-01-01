@@ -30,10 +30,8 @@ public:
     ~RasterWorker(){stop();}
 
     bool start(){
-        std::lock_guard guard(lifecycle);
-        if(stopped)return false;
-        if(!thread.joinable())thread=std::thread([this]{run();});
-        return true;
+        std::lock_guard guard(mutex);
+        return !stopped&&startLocked();
     }
     void stop(){
         std::lock_guard guard(lifecycle);
@@ -107,6 +105,13 @@ private:
     size_t readyBytes{};
     HudStats stages{};
 
+    bool startLocked(){
+        if(thread.joinable())return true;
+        try{thread=std::thread([this]{run();});}
+        catch(...){return false;}
+        return true;
+    }
+
     template<class Match>
     Prepared acquire(Match match,const Line& line,float px,int limit,int align,
                      const TypefaceBinding& type,unsigned revision,uint64_t generation){
@@ -121,6 +126,10 @@ private:
             if(request.generation==generation&&match(request.key))return {};
         if(queue.size()<entryLimit){
             queue.push_back({{line,px,limit,align,type,revision},generation});
+            if(!startLocked()){
+                queue.pop_back();
+                return {};
+            }
             wake.notify_one();
         }
         return {};

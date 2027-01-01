@@ -22,7 +22,7 @@ namespace lc {
 enum class PluginState {Idle,Starting,Running,Stopping,Retained};
 struct PluginLifecycle {
  std::mutex mutex;
- PluginState state=PluginState::Idle;
+ std::atomic<PluginState> state{PluginState::Idle};
  // Identity checked by shutdown under mutex. The runtime borrows the table.
  const vise_host_api_v1* identity{};
  std::atomic_bool startupCancelled{};
@@ -39,6 +39,8 @@ const vise_host_api_v1* liveHost() noexcept{
  return plugin.runtime?plugin.runtime->live.hostApi():host;
 }
 static void VISE_CALL sample(void* user,double) noexcept try{
+ // Some hosts call back during registration, before startup has committed.
+ if(plugin.state!=PluginState::Running)return;
  auto lease=Runtime::Callbacks::enter(user,Runtime::Tick);
  if(!lease||lease->ticking.test_and_set(std::memory_order_acquire))return;
  struct TickExit {
@@ -83,7 +85,6 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info) try{
        reinterpret_cast<LPCWSTR>(&sample),&pinned)){
    plugin.runtime=new Runtime(api,plugin.startupCancelled);plugin.runtime->root=fs::path(name).parent_path();plugin.runtime->configure();
    *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv(bridgeVersion),sv("Leonida")};
-   if(!plugin.startupCancelled)plugin.runtime->bootstrap.start(plugin.runtime->root,plugin.runtime->live.catalog);
    if(!plugin.startupCancelled)plugin.runtime->callbackDisplay->connect(api);
    if(!plugin.startupCancelled&&plugin.runtime->tickRegistration.attach(*plugin.runtime,[&](void* user,vise_handle_t* handle){
     if(plugin.startupCancelled)return false;

@@ -234,7 +234,12 @@ struct Bitmap {
     } dib;
     bool tooWide{};
     Bitmap()=default;
-    explicit Bitmap(IDWriteFactory3* factory):dwriteFactory(factory),directEnabled(factory!=nullptr){}
+    explicit Bitmap(IDWriteFactory3* factory):directEnabled(factory!=nullptr){
+        if(factory){
+            factory->AddRef();
+            dwriteFactory=DWriteFonts::Factory(factory,[](IDWriteFactory3* value){value->Release();});
+        }
+    }
     int actualSupersample()const{return realizedSamples;}
     Bitmap(const Bitmap&)=delete;
     Bitmap& operator=(const Bitmap&)=delete;
@@ -253,7 +258,7 @@ struct Bitmap {
     }
 private:
     friend struct BitmapTest;
-    Microsoft::WRL::ComPtr<IDWriteFactory3> dwriteFactory;
+    DWriteFonts::Factory dwriteFactory;
     bool directEnabled=true;
     DWriteRaster direct;
     RasterPixels pixels;
@@ -322,14 +327,14 @@ public:
                       HudStats* stats=nullptr){
         tooWide=false;
         realizedSamples=0;
-        if(!directEnabled||type.privateFontUnavailable()||limit<=0||text.empty())return false;
+        if(!directEnabled||limit<=0||text.empty()||type.privateFontUnavailable())return false;
         if(!dwriteFactory)dwriteFactory=DWriteFonts::createFactory();
         if(!dwriteFactory)return false;
         prefix=rasterPrefix(text,prefix);
         const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
         const int pad=padding(radius);
         HudStageTimer stage{stats?&stats->layoutUs:nullptr};
-        if(!direct.layout(*dwriteFactory.Get(),text,px,limit,align,prefix,type.family.data(),type.slot,
+        if(!direct.layout(*dwriteFactory,text,px,limit,align,prefix,type.family.data(),type.slot,
                           type.privateFonts(),pad,w,h,tooWide))return false;
         int ss=normalizeSupersample(type.supersample);
         while(ss>1&&size_t(w)*h*ss*ss>maxDibBytes/sizeof(uint32_t))ss/=2;
@@ -339,7 +344,7 @@ public:
             return false;
         }
         if(stats)stage.next(&stats->gdiUs);
-        if(!direct.draw(*dwriteFactory.Get(),w,h,ss))return false;
+        if(!direct.draw(*dwriteFactory,w,h,ss))return false;
         if(stats)stage.next(&stats->downsampleUs);
         realizedSamples=ss;
         pixels.compose(direct.pixels(),direct.stride(),ss,w,h,radius,pad,prefix,rgb,type,rgba,stage,stats);
