@@ -37,8 +37,8 @@ void configurationAndBasis() {
     assert(!cfg.enabled && cfg.carRadioOnly && cfg.fallbackOutsideCar && cfg.aboveGround);
     assert(!cfg.followPosition && !cfg.followView);
     assert(cfg.initSpeedPct == 120 && cfg.speedDecay == .3f && cfg.fadeInSec == .35f && cfg.fadeOutSec == .5f);
-    assert(cfg.baseDistanceM == 18 && cfg.speedExtraDistanceM == 26 && cfg.speedMaxRefMps == 55);
-    assert(cfg.spreadDeg == 32 && cfg.yawTiltDeg == 22 && cfg.heightRandomM == 1.5f && cfg.baseHeightOffsetM == .6f &&
+    assert(cfg.baseDistanceM == 20 && cfg.speedExtraDistanceM == 15 && cfg.speedMaxRefMps == 55);
+    assert(cfg.spreadDeg == 24 && cfg.yawTiltDeg == 30 && cfg.heightRandomM == 4 && cfg.baseHeightOffsetM == 1 &&
            cfg.distanceRandomPct == 15);
     cfg.initSpeedPct = -1;
     cfg.speedDecay = 4;
@@ -48,27 +48,28 @@ void configurationAndBasis() {
     cfg.speedExtraDistanceM = -1;
     cfg.speedMaxRefMps = 101;
     cfg.spreadDeg = 70;
-    cfg.yawTiltDeg = 50;
-    cfg.heightRandomM = 6;
+    cfg.yawTiltDeg = 61;
+    cfg.heightRandomM = 11;
     cfg.baseHeightOffsetM = -5;
     cfg.distanceRandomPct = 60;
     cfg.clamp();
     assert(cfg.initSpeedPct == 0 && cfg.speedDecay == 3 && cfg.fadeInSec == 0.1f && cfg.fadeOutSec == 1.5f);
-    assert(cfg.baseDistanceM == 18 && cfg.speedExtraDistanceM == 0 && cfg.speedMaxRefMps == 100);
-    assert(cfg.spreadDeg == 65 && cfg.yawTiltDeg == 45 && cfg.heightRandomM == 5 &&
-           cfg.baseHeightOffsetM == -2 && cfg.distanceRandomPct == 40);
+    assert(cfg.baseDistanceM == 20 && cfg.speedExtraDistanceM == 0 && cfg.speedMaxRefMps == 100);
+    assert(cfg.spreadDeg == 65 && cfg.yawTiltDeg == 60 && cfg.heightRandomM == 10 &&
+           cfg.baseHeightOffsetM == -4 && cfg.distanceRandomPct == 40);
     cfg.speedDecay = -1;
     cfg.yawTiltDeg = -1;
     cfg.baseDistanceM = 7;
     cfg.speedExtraDistanceM = 51;
-    cfg.baseHeightOffsetM = 7;
+    cfg.baseHeightOffsetM = 11;
+    cfg.heightRandomM = -1;
     cfg.clamp();
     assert(cfg.yawTiltDeg == 0 && cfg.speedDecay == .1f && cfg.baseDistanceM == 8 &&
-           cfg.speedExtraDistanceM == 50 && cfg.baseHeightOffsetM == 6);
-    cfg.baseDistanceM = 41;
-    cfg.initSpeedPct = 160;
+           cfg.speedExtraDistanceM == 50 && cfg.baseHeightOffsetM == 10 && cfg.heightRandomM == 0);
+    cfg.baseDistanceM = 51;
+    cfg.initSpeedPct = 181;
     cfg.clamp();
-    assert(cfg.baseDistanceM == 40 && cfg.initSpeedPct == 150);
+    assert(cfg.baseDistanceM == 50 && cfg.initSpeedPct == 180);
 
     const auto turned = basisFromCamRotRad({1, 2, 3}, {pi / 6, 1, pi / 2}, 75);
     assert((turned.pos == Vec3{1, 2, 3}) && turned.fovDeg == 75);
@@ -211,7 +212,7 @@ void randomizedPlacement() {
     cfg.aboveGround = false;
     const auto cam = basisFromCamRotRad({10, 20, 30}, {0, 0, 1.3f}, 65);
     State state(417), replica(417);
-    float previousAngle = 0;
+    float previousAngle = 0, previousHeight = 0;
     for (std::uint64_t i = 0; i < 100; ++i) {
         const auto& line = state.spawn(i, 0, cam, {}, cfg);
         assert(line.pos == replica.spawn(i, 0, cam, {}, cfg).pos);
@@ -219,27 +220,47 @@ void randomizedPlacement() {
         const float angle = std::atan2(offset.dot(cam.right), offset.dot(cam.forward)) * 180.0f / pi;
         const float height = offset.z - cfg.baseHeightOffsetM;
         assert(std::abs(angle) <= cfg.spreadDeg + 1e-5f && std::abs(height) <= cfg.heightRandomM + 1e-5f);
-        assert(line.spawnDistance >= 15.3f && line.spawnDistance <= 20.7f);
+        assert(line.spawnDistance >= 17.f && line.spawnDistance <= 23.f);
         assert(near(std::hypot(offset.x, offset.y), line.spawnDistance));
         assert(std::abs(angle) >= cfg.spreadDeg * .25f - 1e-5f);
-        if (i) assert(angle * previousAngle < 0);
+        if (i) {
+            assert(angle * previousAngle < 0);
+            assert(height * previousHeight < 0 && std::abs(height) >= cfg.heightRandomM * .25f - 1e-5f);
+        }
         const float inward = line.planeNormal.dot(cam.right);
         const float tilt = cfg.yawTiltDeg * pi / 180 * (.5f + .5f * std::abs(angle) / cfg.spreadDeg);
         assert(inward * angle < 0 && near(std::abs(inward), std::sin(tilt)));
         assert(near(line.planeNormal.length(), 1) && near(line.planeRight.length(), 1));
         assert((line.planeUp == Vec3{0, 0, 1}) && near(line.planeRight.dot(line.planeNormal), 0));
         previousAngle = angle;
+        previousHeight = height;
     }
 
     const auto downward = basisFromCamRotRad({0, 0, 4}, {-pi / 2, 0, 0}, 60);
     State ground;
     cfg = centered();
-    assert(ground.spawn(1, 0, downward, {}, cfg).pos.z == downward.pos.z - 0.5f);
+    assert(ground.spawn(1, 0, downward, {}, cfg).pos.z == downward.pos.z - 2.0f);
     assert(ground.lines().front().planeRight.valid() && near(ground.lines().front().planeRight.length(), 1));
     cfg.aboveGround = false;
-    assert(ground.spawn(2, 0, downward, {}, cfg).pos.z < downward.pos.z - 0.5f);
+    assert(ground.spawn(2, 0, downward, {}, cfg).pos.z < downward.pos.z - 2.0f);
+
+    cfg = centered();
+    cfg.heightRandomM = 4.f;
+    cfg.baseHeightOffsetM = 1.f;
+    State staggered(417);
+    float previousZ = staggered.spawn(1, 0, camera, {}, cfg).pos.z;
+    bool reachedLowerHalf = false;
+    for (std::uint64_t token = 2; token <= 20; ++token) {
+        const float z = staggered.spawn(token, 0, camera, {}, cfg).pos.z;
+        assert(z >= -2.f);
+        assert((z - 1.f) * (previousZ - 1.f) < 0);
+        reachedLowerHalf |= z < -.5f;
+        previousZ = z;
+    }
+    assert(reachedLowerHalf);
 
     State previous(13), fresh(13);
+    cfg = centered();
     cfg.spreadDeg = 16;
     const Vec3 initial = previous.spawn(1, 0, camera, {}, cfg).pos;
     fresh.spawn(1, 0, camera, {}, cfg);

@@ -123,9 +123,9 @@ struct Anchor {
     SubStyle titleStyle{84,100,600,7,2.f};
     lyrics3d::Config lyrics3d{};
     struct Lyrics3DStyle {
-        TypefaceBinding type{Typeface{.slot=0,.weight=700,.ink=0,.outline=1.0f}};
-        int scale=100,opacity=95,backdrop=0;
-        int align=VISE_TEXT_ALIGN_CENTER,language=Chinese;
+        TypefaceBinding type{Typeface{.slot=0,.weight=800,.ink=0,.outline=0.0f}};
+        int scale=100,opacity=70,backdrop=0;
+        int align=VISE_TEXT_ALIGN_CENTER,language=Dual;
         bool showTitle=false,showNotes=false;
         bool operator==(const Lyrics3DStyle&)const=default;
     } lyrics3dStyle{};

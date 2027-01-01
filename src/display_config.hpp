@@ -233,7 +233,7 @@ private:
         cfg.enabled=get(L"Enabled",cfg.enabled,0,1)!=0;
         cfg.carRadioOnly=get(L"CarRadioOnly",cfg.carRadioOnly,0,1)!=0;
         cfg.fallbackOutsideCar=get(L"FallbackOutsideCar",cfg.fallbackOutsideCar,0,1)!=0;
-        cfg.initSpeedPct=get(L"InitSpeedPct",cfg.initSpeedPct,0,150);
+        cfg.initSpeedPct=get(L"InitSpeedPct",cfg.initSpeedPct,0,180);
         cfg.speedDecay=fixed(L"SpeedDecayTenths",cfg.speedDecay,10);
         cfg.fadeInSec=fixed(L"FadeInMs",cfg.fadeInSec,1000);
         cfg.fadeOutSec=fixed(L"FadeOutMs",cfg.fadeOutSec,1000);

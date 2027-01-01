@@ -38,7 +38,7 @@ inline void Live::publishLyrics3D(P now,const vise_host_api_v1& api,
         auto text=std::ranges::find_if(active.text,[&](const auto& entry){return entry&&entry->token==line.token;});
         if(text==active.text.end())continue;
         auto& item=frame.items[frame.count++];
-        item={line.token,*text,{},line.alpha(cfg)};
+        item={line.token,*text,{},line.alpha(cfg),now};
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
         if(item.alpha>0.005f&&source!=metrics.sources.end()){
             const auto world=quadWorld(line,float(source->width),float(source->height),style.lyrics3dStyle.scale*.01f);

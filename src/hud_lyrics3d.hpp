@@ -11,6 +11,7 @@ struct Lyrics3DItem {
     std::shared_ptr<const Line> line;
     lyrics3d::ScreenQuad quad{};
     float alpha{};
+    uint64_t observedMs{};
 };
 
 struct Lyrics3DMetrics {
@@ -44,7 +45,7 @@ public:
             if(slot==slots_.end())break;
             slot->token=item.token;
             if(!prepare(*slot,item.line,style,stats))continue;
-            slot->smooth(item.quad,now);
+            slot->smooth(item,now);
             const bool drawn=slot->smoothedQuad.valid&&item.alpha>0.005f&&draw(api,*slot,item,vw,vh,stats);
             metrics.sources[count++]={slot->token,slot->image->w,slot->image->h,drawn};
         }
@@ -62,40 +63,66 @@ private:
         lyrics3d::WarpCache warp;
         Texture texture;
         std::vector<uint8_t> pixels;
-        lyrics3d::ScreenQuad smoothedQuad{},lastQuad{};
-        uint64_t lastFrameMs{};
+        lyrics3d::ScreenQuad smoothedQuad{},sampleQuad{};
+        std::array<lyrics3d::Point2,4> velQuad{};
+        uint64_t sampleMs{},lastFrameMs{};
+        float avgSampleDt{.016f};
 
-        void smooth(const lyrics3d::ScreenQuad& quad,uint64_t now){
+        void smooth(const Lyrics3DItem& item,uint64_t now){
             using lyrics3d::ScreenQuad;
             constexpr std::array corners{&ScreenQuad::tl,&ScreenQuad::tr,&ScreenQuad::br,&ScreenQuad::bl};
-            float maxMotionSquared=0.f;
-            for(auto corner:corners){
-                const auto& next=quad.*corner;
-                if(!std::isfinite(next.x)||!std::isfinite(next.y)){
-                    smoothedQuad.valid=false;
-                    return;
-                }
-                const auto& last=lastQuad.*corner;
-                const float dx=next.x-last.x,dy=next.y-last.y;
-                maxMotionSquared=std::max(maxMotionSquared,dx*dx+dy*dy);
+            const auto& quad=item.quad;
+            if(!quad.valid){
+                smoothedQuad.valid=false;
+                return;
             }
-            if(!quad.valid||!smoothedQuad.valid||now<lastFrameMs||now-lastFrameMs>250||
-               maxMotionSquared>160.f*160.f){
-                smoothedQuad=quad;
-            }else if(now>lastFrameMs){
-                // A shared response keeps the four corners moving together.
-                const float motion=std::sqrt(maxMotionSquared);
-                const float tau=std::lerp(.035f,.008f,lyrics3d::smoothstep(6.f,40.f,motion));
-                const float dt=float(now-lastFrameMs)*.001f;
-                const float weight=-std::expm1(-dt/tau);
+            const auto observed=item.observedMs;
+            bool snap=!smoothedQuad.valid||!sampleMs||observed<sampleMs||
+                now<lastFrameMs||now-lastFrameMs>250;
+            if(snap||observed>sampleMs){
+                float maxMotionSquared=0.f;
                 for(auto corner:corners){
-                    auto& point=smoothedQuad.*corner;
                     const auto& next=quad.*corner;
-                    point.x=std::lerp(point.x,next.x,weight);
-                    point.y=std::lerp(point.y,next.y,weight);
+                    if(!std::isfinite(next.x)||!std::isfinite(next.y)){
+                        smoothedQuad.valid=false;
+                        return;
+                    }
+                    const auto& last=sampleQuad.*corner;
+                    const float dx=next.x-last.x,dy=next.y-last.y;
+                    maxMotionSquared=std::max(maxMotionSquared,dx*dx+dy*dy);
+                }
+                snap=snap||observed-sampleMs>250||maxMotionSquared>160.f*160.f;
+                if(snap){
+                    smoothedQuad=quad;
+                    velQuad={};
+                    avgSampleDt=.016f;
+                }else{
+                    const float sampleDt=std::clamp(float(observed-sampleMs)*.001f,.002f,.1f);
+                    avgSampleDt=std::lerp(avgSampleDt,sampleDt,.2f);
+                    for(size_t i=0;i<corners.size();++i){
+                        const auto& next=quad.*corners[i];
+                        const auto& last=sampleQuad.*corners[i];
+                        auto& vel=velQuad[i];
+                        vel.x=std::lerp(vel.x,(next.x-last.x)/sampleDt,.45f);
+                        vel.y=std::lerp(vel.y,(next.y-last.y)/sampleDt,.45f);
+                    }
+                }
+                sampleQuad=quad;
+                sampleMs=observed;
+            }
+            if(!snap&&now>lastFrameMs){
+                // Run between script samples too, with bounded lookahead when updates stall.
+                const float age=float(now>=sampleMs?now-sampleMs:0)*.001f;
+                const float extrapDt=std::min(age,std::min(.05f,avgSampleDt*1.5f));
+                const float renderDt=float(now-lastFrameMs)*.001f;
+                const float weight=-std::expm1(-renderDt/.016f);
+                for(size_t i=0;i<corners.size();++i){
+                    auto& point=smoothedQuad.*corners[i];
+                    const auto& sample=sampleQuad.*corners[i];
+                    point.x=std::lerp(point.x,sample.x+velQuad[i].x*extrapDt,weight);
+                    point.y=std::lerp(point.y,sample.y+velQuad[i].y*extrapDt,weight);
                 }
             }
-            lastQuad=quad;
             lastFrameMs=now;
         }
 

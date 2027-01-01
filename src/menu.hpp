@@ -30,22 +30,22 @@ struct Lyrics3DMetric {
     float factor=1.f;
 };
 inline constexpr std::array lyrics3dMetrics{
-        Lyrics3DMetric{L"初速度比例",L"{:.0f}%",0,150},
+        Lyrics3DMetric{L"初速度比例",L"{:.0f}%",0,180},
         Lyrics3DMetric{L"速度衰减",L"{:.1f} /s",1,30,1,10.f},
         Lyrics3DMetric{L"渐入时长",L"{:.2f} s",10,100,1,100.f},
         Lyrics3DMetric{L"渐隐时长",L"{:.2f} s",20,150,1,100.f},
-        Lyrics3DMetric{L"基础距离",L"{:.0f} m",8,40},
+        Lyrics3DMetric{L"基础距离",L"{:.0f} m",8,50},
         Lyrics3DMetric{L"高速拉远",L"+{:.0f} m",0,50},
         Lyrics3DMetric{L"左右随机角",L"±{:.0f}°",0,65},
-        Lyrics3DMetric{L"高度随机",L"±{:.1f} m",0,50,1,10.f},
-        Lyrics3DMetric{L"基础高度偏移",L"{:+.1f} m",-20,60,1,10.f},
+        Lyrics3DMetric{L"高度随机",L"±{:.1f} m",0,100,1,10.f},
+        Lyrics3DMetric{L"基础高度偏移",L"{:+.1f} m",-40,100,1,10.f},
         Lyrics3DMetric{L"距离随机幅度",L"±{:.0f}%",0,40},
         Lyrics3DMetric{L"字号倍率",L"{:.0f}%",50,400},
         Lyrics3DMetric{L"不透明度",L"{:.0f}%",20,100},
         Lyrics3DMetric{L"描边粗细",L"{:.1f} px",0,60,1,10.f},
         Lyrics3DMetric{L"字重",L"{:.0f}",400,800,100},
         Lyrics3DMetric{L"底框不透明度",L"{:.0f}%",0,100},
-        Lyrics3DMetric{L"立体偏转角",L"{:.0f}°",0,45},
+        Lyrics3DMetric{L"立体偏转角",L"{:.0f}°",0,60},
 };
 template<class Anchor,class F>
 void withLyrics3DValue(Anchor& a,Lyrics3DField field,F&& use){

@@ -1140,7 +1140,7 @@ static void testLyrics3DPanel(const fs::path& root){
         click(Lyrics3DEnabled);
         assert(count(Lyrics3DSlider)==4&&count(Lyrics3DFallback)==1);
         click(Lyrics3DSlider,int(Lyrics3DField::InitialSpeed),1.f);
-        assert(music.lyrics3d.initSpeedPct==150);
+        assert(music.lyrics3d.initSpeedPct==180);
         click(Lyrics3DFollowView);
         assert(music.lyrics3d.followView&&!music.lyrics3d.followPosition&&count(Lyrics3DSlider)==4);
         click(Lyrics3DFollowPos);
@@ -1158,18 +1158,26 @@ static void testLyrics3DPanel(const fs::path& root){
 
         click(Action::Lyrics3DGroup,1);
         assert(count(Lyrics3DSlider)==7&&count(Lyrics3DGround)==1);
+        click(Lyrics3DSlider,int(Lyrics3DField::Distance),0.f);
+        assert(music.lyrics3d.baseDistanceM==8.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::Distance),1.f);
+        assert(music.lyrics3d.baseDistanceM==50.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::Height),1.f);
+        assert(music.lyrics3d.heightRandomM==10.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Spread),1.f);
         assert(music.lyrics3d.spreadDeg==65.f);
         click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),0.f);
         assert(music.lyrics3d.yawTiltDeg==0.f);
         click(Undo);
-        assert(music.lyrics3d.yawTiltDeg==22.f);
+        assert(music.lyrics3d.yawTiltDeg==30.f);
         click(Redo);
         assert(music.lyrics3d.yawTiltDeg==0.f);
         click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),1.f);
-        assert(music.lyrics3d.yawTiltDeg==45.f);
+        assert(music.lyrics3d.yawTiltDeg==60.f);
         click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),0.f);
-        assert(music.lyrics3d.baseHeightOffsetM==-2.f);
+        assert(music.lyrics3d.baseHeightOffsetM==-4.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),1.f);
+        assert(music.lyrics3d.baseHeightOffsetM==10.f);
         click(Lyrics3DGround);
         assert(!music.lyrics3d.aboveGround);
 
@@ -1177,13 +1185,14 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DInk)==0);
         assert(count(Lyrics3DLanguage)==3&&count(Lyrics3DAlign)==3);
         const auto beforeContent=render();
-        click(Lyrics3DLanguage,caption::Dual);
+        click(Lyrics3DLanguage,caption::Chinese);
         const auto staleNotes=std::ranges::find(beforeContent.controls,Lyrics3DShowNotes,&Hit::action);
         assert(staleNotes!=beforeContent.controls.end());
         const auto [nx,ny,nw,nh]=staleNotes->area;
         runtime.pointer(beforeContent,nx+nw/2,ny+nh/2,true);
         runtime.pointer(beforeContent,nx+nw/2,ny+nh/2,false);
         assert(!music.lyrics3dStyle.showNotes);
+        click(Lyrics3DLanguage,caption::Dual);
         click(Lyrics3DAlign,2);
         click(Lyrics3DShowTitle);
         click(Lyrics3DShowNotes);
@@ -1248,8 +1257,9 @@ static void testLyrics3DContent(){
     const auto regular=display.formatCurrent(lyric,1234);
     assert(regular.text=="测试歌名\n♪ 测试歌词 ♪\n♪ Original line ♪"&&!regular.next.empty());
     const auto floating=display.formatLyrics3D(lyric,1234);
-    assert(floating.text=="测试歌词"&&floating.until==1234&&floating.token==1&&floating.track==1);
-    assert(!floating.prefix&&!floating.originalAt&&floating.next.empty()&&music.lyrics3dStyle.align==1);
+    assert(floating.text=="测试歌词\nOriginal line"&&floating.until==1234&&floating.token==1&&floating.track==1);
+    assert(!floating.prefix&&floating.originalAt==std::string_view("测试歌词\n").size()&&
+           floating.next.empty()&&music.lyrics3dStyle.align==1);
     auto& style=music.lyrics3dStyle;
     style.language=caption::Original;
     style.showTitle=true;
