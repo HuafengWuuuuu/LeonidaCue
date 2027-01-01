@@ -1,0 +1,147 @@
+#include "../../src/display_config.hpp"
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4244)
+#endif
+#include "../../src/hud_layer.hpp"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+#include "../../src/hud_lyrics3d.hpp"
+#include <cassert>
+#include <iostream>
+
+using namespace caption;
+
+namespace {
+
+struct Ini : DisplayConfig {
+    explicit Ini(const std::filesystem::path& file){path=file;}
+    using DisplayConfig::readConfig;
+};
+
+void persistence(const std::filesystem::path& file){
+    Fonts fonts;
+    fonts.faces[2]={L"Arial",L"Fixture",{}};
+    Ini source{file},loaded{file};
+    auto& music=source.anchors[3];
+    music.mode(1);
+    music.lyrics3d={true,false,false,37,1.9f,.67f,1.26f,24.f,31.f,63.4f,43.f,2.8f,-.7f,33,false,true};
+    music.lyrics3dStyle={Typeface{},174,29,65};
+    auto& style=music.lyrics3dStyle.type;
+    fonts.select(style,2);
+    style.weight=700;style.ink=6;style.outline=3.7f;
+    assert(source.save());
+    loaded.readConfig(fonts);
+    auto& actual=loaded.anchors[3];
+    assert(actual.notification&&actual.lyrics3d==music.lyrics3d);
+    assert(actual.lyrics3dStyle==music.lyrics3dStyle);
+    assert(actual.lyrics3dStyle.type.sameRaster(style));
+
+    assert(DisplayConfig::writeConfig(file,L"[Display]\r\nMusic=Custom\r\nMusicScale=144\r\n"));
+    loaded.readConfig(fonts);
+    Anchor defaultAnchor;
+    fonts.select(defaultAnchor.lyrics3dStyle.type,0);
+    assert(actual.custom&&actual.scale==144);
+    assert(actual.lyrics3d==defaultAnchor.lyrics3d&&actual.lyrics3dStyle==defaultAnchor.lyrics3dStyle);
+
+    assert(DisplayConfig::writeConfig(file,
+        L"[Lyrics3D]\r\nEnabled=7\r\nCarRadioOnly=-1\r\nFallbackOutsideCar=oops\r\n"
+        L"InitSpeedPct=150\r\nSpeedDecayTenths=0\r\nFadeInMs=999999999999999999999\r\n"
+        L"FadeOutMs=-10\r\nBaseDistanceM=3\r\nSpeedExtraDistanceM=45\r\nSpeedMaxRefTenths=1\r\n"
+        L"SpreadDeg=50\r\nHeightRandomTenths=99\r\nBaseHeightOffsetTenths=-99\r\n"
+        L"DistanceRandomPct=60\r\nAboveGround=-1\r\nCustomStyle=8\r\nFont=99\r\n"
+        L"Scale=999\r\nWeight=100\r\nOpacity=3\r\nBackdrop=101\r\nInk=19\r\nOutlineTenths=-1\r\n"));
+    loaded.readConfig(fonts);
+    const lyrics3d::Config clamped{true,false,true,100,.1f,1.f,.2f,4.f,35.f,10.f,45.f,3.f,-1.f,40,false,true};
+    assert(actual.lyrics3d==clamped);
+    const auto& bounded=actual.lyrics3dStyle;
+    assert(bounded.scale==200&&bounded.opacity==20&&bounded.backdrop==100);
+    assert(bounded.type.slot==0&&bounded.type.weight==400&&bounded.type.ink==7&&bounded.type.outline==0.f);
+}
+
+struct Canvas {
+    std::vector<uint8_t> pixels;
+    size_t width{};
+    float alpha{};
+    CanvasApi api(){
+        CanvasApi result{};
+        result.ctx=this;
+        result.create=[](void* ctx,uint32_t w,uint32_t){
+            static_cast<Canvas*>(ctx)->width=w;
+            return 1u;
+        };
+        result.update=[](void* ctx,uint32_t,const uint8_t* data,size_t bytes,uint32_t){
+            static_cast<Canvas*>(ctx)->pixels.assign(data,data+bytes);
+            return 1;
+        };
+        result.draw=[](void* ctx,uint32_t,float,float,float,float,float,float,float,float alpha){
+            static_cast<Canvas*>(ctx)->alpha=alpha;
+            return 1;
+        };
+        result.destroy=[](void*,uint32_t){};
+        return result;
+    }
+    bool hasColor(uint32_t color)const{
+        for(size_t i=0;i<pixels.size();i+=4){
+            const auto rgb=uint32_t(pixels[i])<<16|uint32_t(pixels[i+1])<<8|pixels[i+2];
+            if(pixels[i+3]&&rgb==color)return true;
+        }
+        return false;
+    }
+};
+
+void appearance(){
+    Anchor style;
+    style.opacity=50;
+    style.type.ink=6;
+    style.lyrics3dStyle.opacity=40;
+    style.lyrics3dStyle.type.ink=3;
+    style.lyrics3dStyle.type.weight=800;
+    style.lyrics3dStyle.type.outline=0.f;
+    auto line=std::make_shared<const Line>(Line{.token=1,.text=L"MMMMM",.music=true});
+    const lyrics3d::ScreenQuad quad{{40,45},{420,74},{375,220},{65,195},true};
+    const Lyrics3DItem item{1,line,quad,.75f};
+    Canvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    const auto paint=[&]{
+        const auto result=renderer.paint(api,std::span{&item,1},style,640,460).sources[0];
+        assert(result.drawn);
+        return result;
+    };
+    paint();
+    const auto inherited=canvas.pixels;
+    assert(canvas.alpha==.75f*.5f&&canvas.hasColor(palette[6]));
+
+    style.lyrics3d.customStyle=true;
+    const auto independent=paint();
+    assert(canvas.alpha==.75f*(40*.01f)&&canvas.hasColor(palette[3])&&canvas.pixels!=inherited);
+    style.lyrics3dStyle.backdrop=75;
+    const auto framed=paint();
+    assert(canvas.alpha==.75f&&canvas.hasColor(0x05080d));
+    assert(framed.width==independent.width+6&&framed.height==independent.height+6);
+    assert(canvas.pixels[3]==0); // The first warped pixel is outside the projected panel.
+    const auto composite=canvas.pixels;
+    style.lyrics3dStyle.opacity=80;
+    paint();
+    assert(canvas.pixels!=composite&&canvas.alpha==.75f);
+    style.lyrics3d.customStyle=false;
+    paint();
+    assert(canvas.pixels==inherited&&canvas.alpha==.75f*.5f);
+    renderer.clear(api);
+}
+
+}
+
+int main(){
+    _set_error_mode(_OUT_TO_STDERR);
+    const auto file=std::filesystem::temp_directory_path()/
+        (L"lc-lyrics3d-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L".ini");
+    persistence(file);
+    assert(std::filesystem::remove(file));
+    appearance();
+    std::cout<<"lyrics3d persistence and independent appearance passed\n";
+}

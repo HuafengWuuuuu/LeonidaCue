@@ -97,6 +97,7 @@ struct Runtime {
  LayoutEditor layout;
  // Page selection survives temporary input release while waiting for the HUD.
  bool toolsOpen{},generalOpen{},appearanceOpen{};
+ std::optional<menu::Lyrics3DGroup> lyrics3dPage;
  menu::Page panelPage()const;
  bool editingLayout()const{return layout.active&&!generalOpen;}
  template<class T>

@@ -41,7 +41,8 @@ inline void Live::publishLyrics3D(P now,const vise_host_api_v1& api,
         item={line.token,*text,{},line.alpha(cfg)};
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
         if(item.alpha>0.005f&&source!=metrics.sources.end()){
-            const auto world=quadWorld(line,float(source->width),float(source->height),style.scale*.01f);
+            const int scale=cfg.customStyle?style.lyrics3dStyle.scale:style.scale;
+            const auto world=quadWorld(line,float(source->width),float(source->height),scale*.01f);
             item.quad=projectQuad(api,telemetry.camera,world,float(frame.vw),float(frame.vh));
         }
     }
