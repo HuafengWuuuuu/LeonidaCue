@@ -2496,6 +2496,130 @@ static void checkStations(){
     subtitles_test::setHost(nullptr);
     std::cout<<"PASS simultaneous independent station clocks, no car calls, zero activity, ambiguity and reuse\n";
 }
+static void checkStationBatches(){
+    using live_radio::StationTable;
+    using namespace game_offsets::radio;
+    constexpr size_t page=4096;
+    alignas(page) Block<5*page> objects;
+    Block<0x850> mgr;
+    const P mgrPtr=P(&mgr);
+    const P base=P(&mgrPtr)-manager;
+    const auto put=[](P address,auto value){std::memcpy((void*)address,&value,sizeof value);};
+    const auto object=[&](size_t offset,H id){
+        const P address=P(objects.bytes.data()+offset);
+        put(address+station_control,id);
+        return address;
+    };
+    const P same=object(0x100,26),cross=object(page+0xe00,27);
+    const P duplicate=object(page+0x100,11);
+    const std::array<P,7> first{
+        duplicate,object(0x900,13),cross,0,object(2*page+0x800,11),same,object(page+0x900,205)
+    };
+    const P table=mgrPtr+station_table;
+    put(mgrPtr,base+manager_vtable);
+    put(mgrPtr+station_count,142u);
+    for(size_t i=0;i<first.size();++i)put(table+8*i,first[i]);
+    for(size_t i=0;i<135;++i){
+        const size_t offset=(3+i%2)*page+16*((i*29)%135);
+        put(table+8*(first.size()+i),object(offset,0xffff));
+    }
+    Block<16> asset,alternate;
+    put(P(&asset)+asset_id,1u);put(P(&alternate)+asset_id,1u);
+    for(P address:{same,cross}){
+        put(address+station_gain,1.f);
+        put(address+station_asset,P(&asset));
+    }
+    const auto radioFields=[](const live_radio::Radio& r){
+        return std::tie(r.station,r.track,r.control,r.ms,r.duration,r.trackKnown,r.object,r.asset);
+    };
+    const auto bucket=static_cast<size_t>(live_pool::Bucket::RadioTable);
+    StationTable off,on;
+    off.batchControlReads=false;
+    std::array<P,2> calls{};
+    U failures{};
+    const auto noTrack=[](P,std::initializer_list<P>){return NA;};
+    for(auto* t:{&off,&on}){
+        live_pool::ReadProfile profile;
+        {
+            live_pool::ReadScope scope(&profile);
+            t->stations();
+            for(U ctrl:{26u,27u}){
+                const auto r=t->resolveStation<true>(base,failures,ctrl,noTrack);
+                assert(r.station==1&&r.control==ctrl&&!r.trackKnown&&r.asset==P(&asset));
+            }
+            assert(t->resolveStation<true>(base,failures,26,noTrack).station==1);
+            assert(!t->resolveStation<true>(base,failures,11,noTrack).station);
+            assert(!t->resolveStation<true>(base,failures,205,noTrack).station);
+        }
+        assert(!failures&&!profile.buckets[bucket].failures);
+        calls[t->batchControlReads]=profile.buckets[bucket].calls;
+    }
+    assert(off.manager==on.manager&&off.pendingStations==on.pendingStations);
+    for(size_t id=0;id<off.slots.size();++id){
+        const auto& a=off.slots[id];const auto& b=on.slots[id];
+        assert(std::tie(a.object,a.address,a.duplicate,a.queried)==std::tie(b.object,b.address,b.duplicate,b.queried));
+        assert(radioFields(a.data)==radioFields(b.data));
+    }
+    assert(on.slots[11].object==duplicate&&on.slots[11].address==table&&on.slots[11].duplicate);
+    assert(on.stats.firstIdReads==141&&on.stats.activeIdReads==2&&on.stats.slotsFilled==4);
+    assert(!off.stats.batchCalls&&!off.stats.batchFallback&&on.stats.batchCalls==5&&!on.stats.batchFallback);
+    off.stats.tableUs=off.stats.resolveUs=on.stats.tableUs=on.stats.resolveUs=0;
+    on.stats.batchCalls=0;
+    assert(off.stats==on.stats);
+    assert(calls[0]==159&&calls[1]==22);
+    std::cout<<"PASS RadioTable RPM off/on "<<calls[0]<<'/'<<calls[1]<<" with 141 control reads and two active slots\n";
+
+    for(auto* t:{&off,&on})for(P address:{same,cross}){
+        const H ctrl=address==same?26:27;
+        for(bool changeAsset:{false,true}){
+            t->stations();t->stats={};
+            const auto mutate=[&](P,std::initializer_list<P>){
+                if(changeAsset)put(address+station_asset,P(&alternate));
+                else put(address+station_control,H(11));
+                return NA;
+            };
+            const auto r=t->resolveStation<true>(base,failures,ctrl,mutate);
+            assert(!r.station&&t->slots[ctrl].queried&&!t->slots[ctrl].data.station);
+            assert(t->stats.invalid==1&&t->stats.activeIdReads==1);
+            assert(t->stats.batchCalls==(t->batchControlReads?4u+(address==same):0u));
+            put(address+station_asset,P(&asset));put(address+station_control,ctrl);
+        }
+        t->stations();t->ensureStations<true>(base,failures);
+        put(address+station_control,H(11));
+        assert(!t->resolveStation<true>(base,failures,ctrl,noTrack).station);
+        t->stations();t->ensureStations<true>(base,failures);
+        assert(t->slots[11].duplicate&&!t->slots[ctrl].object);
+        put(address+station_control,ctrl);
+    }
+    assert(!failures);
+    std::cout<<"PASS station control/asset mutations, same-address ID changes and cross-page revalidation\n";
+
+    const P memory=P(VirtualAlloc(nullptr,2*page,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    assert(memory);
+    DWORD previous{};
+    assert(VirtualProtect((void*)(memory+page),page,PAGE_NOACCESS,&previous));
+    const P high=memory+page-2,low=memory,bad=memory+32,straddling=memory+page-1;
+    put(high,H(13));put(low,H(26));
+    Block<0x800> entries;
+    const std::array<P,5> addresses{high,bad,0,straddling,low};
+    for(size_t i=0;i<addresses.size();++i)
+        if(addresses[i])put(P(entries.bytes.data()+8*i),addresses[i]-station_control);
+    std::vector<std::pair<P,size_t>> reads;
+    std::array<H,256> ids;
+    on.stats={};
+    on.readControls<true>(entries,U(addresses.size()),ids,[&](P address,void* out,size_t size){
+        reads.emplace_back(address,size);
+        // Windows protection is page-granular. Inject a partial same-page read
+        // and one bad field, and use real RPM for the protected page boundary.
+        if(size>sizeof(H)||address==bad){std::memset(out,0,size);return false;}
+        return live_pool::readBytes<live_pool::Bucket::RadioTable>(address,out,size);
+    });
+    assert((reads==decltype(reads){{low,page},{high,2},{bad,2},{straddling,2},{low,2}}));
+    assert((std::array<H,5>{ids[0],ids[1],ids[2],ids[3],ids[4]}==std::array<H,5>{13,0xffff,0xffff,0xffff,26}));
+    assert(on.stats.batchCalls==1&&on.stats.batchFallback==1);
+    assert(VirtualFree((void*)memory,0,MEM_RELEASE));
+    std::cout<<"PASS full-page batch limit, ordered partial-failure fallback and protected page boundary\n";
+}
 static void checkStationStats(){
     using Stats=live_radio::StationTable::Stats;
     using Event=std::tuple<std::string,U,P>;
@@ -2518,7 +2642,8 @@ static void checkStationStats(){
         Tap tap;
         P mgrPtr{};
         Block<0x850> mgr{};
-        Block<0x640> a{},b{};
+        alignas(4096) std::array<Block<0x640>,2> stations{};
+        auto& [a,b]=stations;
         Block<16> assetA{},assetB{};
         Live live;
         live.base=P(&mgrPtr)-0xab5cdf8;
@@ -2596,8 +2721,9 @@ static void checkStationStats(){
             {"radio_table_first_id_reads",0,8},{"radio_table_active_id_reads",0,2}
         };
         for(U i=0;i<s.idGaps.size();++i)rows.emplace_back("radio_table_id_gap",i,s.idGaps[i]);
+        if(mode)rows.emplace_back("radio_table_batch_reads",6,0);
         if(mode){
-            assert(s==(Stats{5,4,7,13,4,5,10,2,1,1,2,1,1,2,8,2,s.idGaps,s.tableUs,s.resolveUs}));
+            assert(s==(Stats{5,4,7,13,4,5,10,2,1,1,2,1,1,2,8,2,s.idGaps,s.tableUs,s.resolveUs,6,0}));
             P gaps{};
             for(P n:s.idGaps)gaps+=n;
             assert(gaps==4);
@@ -3621,7 +3747,7 @@ int main(int argc,char** argv){
     if(argc>2&&std::string_view(argv[1])=="world"){worldReplay(live,argv[2]);return 0;}
     if(argc>2&&std::string_view(argv[1])=="radio"){radioReplay(live,argv[2]);return 0;}
     if(argc>1){replay(live,argc>2?argv[2]:"build/replay.txt");return 0;}
-    checkDecoderReads();checkNodeReads();checkStations();checkStationStats();checkReadAndTickProfile();checkSampleRing();checkLiveHost();
+    checkDecoderReads();checkNodeReads();checkStations();checkStationBatches();checkStationStats();checkReadAndTickProfile();checkSampleRing();checkLiveHost();
     outputReturn(live,true);outputReturn(live,false);
     auto npc=frame("41444154010002ff6c06000060810100506107e07e76f9ffd04603800e0000366081010000140055",957,318735329,493671,48000,86016);
     auto police=frame("41444154010002ffa8070000b01301004b6f0080cf10fd9fb023012003000036b013010000010055",307,83184639,29641,32000,2048);
