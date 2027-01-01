@@ -400,7 +400,6 @@ private:
             if(status==caption::CanvasApi::Status::Missing)connection=Connection::Missing;
             if(status!=caption::CanvasApi::Status::Available)return false;
         }
-        if(asyncHud()&&!raster.start())return false;
         return hud.attach(*this,[&](void* user,vise_handle_t* handle){
             beat=0;
             canvas=api;

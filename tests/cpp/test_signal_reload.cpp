@@ -27,12 +27,13 @@ struct FakeUI {
     static int raster(int step){
         auto& display=reload_test::live().ui->display;
         if(step==2)return !caption::RasterWorkerTest::running(display.raster);
-        assert(caption::RasterWorkerTest::running(display.raster));
         constexpr uint64_t token=101;
         if(step==0){
+            assert(!caption::RasterWorkerTest::running(display.raster));
             const auto now=display.clockMs();
             display.anchors[2].mode(2);
             display.publish({{token,now+10000,2,"Shadow reload caption"}},now);
+            assert(!caption::RasterWorkerTest::running(display.raster));
         }
         return display.visible(token);
     }
@@ -124,6 +125,14 @@ extern "C" __declspec(dllexport) void probe(int step,int mode){
         auto start=GetTickCount64();
         while(!reload_test::ready()&&reload_test::status()==1&&GetTickCount64()-start<180000)Sleep(10);
         assert(reload_test::ready());
+    }else if(step==3){
+        // The host has removed the stamp: an early worker would reject it
+        // without reading or mapping the catalog.
+        const auto until=GetTickCount64()+200;
+        do{
+            assert(!reload_test::ready()&&reload_test::status()==1);
+            Sleep(1);
+        }while(GetTickCount64()<until);
     }else FakeUI::check(mode!=0);
 }
 #else
@@ -131,6 +140,7 @@ extern "C" __declspec(dllexport) void probe(int step,int mode){
 #include <vise.h>
 #include <cassert>
 #include <cstdio>
+#include <filesystem>
 #include <string_view>
 #include <thread>
 
@@ -138,6 +148,13 @@ int wmain(int argc,wchar_t** argv){
     _set_error_mode(_OUT_TO_STDERR);
     assert(argc==4);
     const int mode=_wtoi(argv[1]);
+    namespace fs=std::filesystem;
+    const auto font=fs::path(__FILE__).parent_path().parent_path().parent_path()/
+        L"third_party/fonts/NotoSansSC-Regular.otf";
+    const auto localFonts=fs::path(L"plugins/LeonidaCue/fonts");
+    fs::create_directories(localFonts);
+    assert(CopyFileW(font.c_str(),(localFonts/font.filename()).c_str(),FALSE));
+    assert(!GetModuleHandleW(L"dwrite.dll"));
     // A separate fixture image provides only the input capture setters used by
     // the plugin. Its startup entry point is never invoked.
     assert(CopyFileW(argv[2],L"vise_core.dll",TRUE));
@@ -211,10 +228,20 @@ int wmain(int argc,wchar_t** argv){
     };
     auto run=[&](Copy& copy){
         queried=false;notices=clears=0;
+        const auto dwrite=GetModuleHandleW(L"dwrite.dll");
         vise_plugin_info_v1 info{};
+        constexpr auto stamp=L"plugins/LeonidaCue/catalog.version";
+        constexpr auto parked=L"plugins/LeonidaCue/catalog.version.before-tick";
         copy.probe(0,mode);
+        assert(MoveFileW(stamp,parked));
         assert(copy.init(&api,&info)==VISE_OK&&tick);
+        assert(hud&&copy.rasterProbe(2));
+        copy.probe(3,mode);
+        assert(GetModuleHandleW(L"dwrite.dll")==dwrite);
+        assert(MoveFileW(parked,stamp));
+        tick(tickUser,.016);assert(queried);
         copy.probe(1,mode);
+        queried=false;
         tick(tickUser,.016);assert(queried);
         copy.probe(2,mode);assert(notices==2&&clears==2);
         assert(hud&&!copy.rasterProbe(0));
@@ -258,6 +285,6 @@ int wmain(int argc,wchar_t** argv){
     CloseHandle(entered);CloseHandle(finish);
     FreeLibrary(core);
     assert(DeleteFileW(L"vise_core.dll"));
-    printf("PASS TestMode=%d cold, same-image, shadow reload, async HUD raster, NPC notifications and signal recovery, timeout and deferred shutdown\n",mode);
+    printf("PASS TestMode=%d first-tick catalog, lazy HUD raster, cold/same-image/shadow reload, NPC notifications, signal recovery and deferred shutdown\n",mode);
 }
 #endif

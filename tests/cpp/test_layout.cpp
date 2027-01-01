@@ -162,9 +162,9 @@ static void testPendingRaster(const caption::CanvasApi& api){
     std::cout<<"PASS pending layer and rolling lyric rasters draw the committed texture until replacement\n";
 }
 static void forceGdi(caption::TypefaceBinding& type){
-    auto unavailable=std::make_shared<caption::TypefaceResources>(*type.resources);
-    unavailable->directUnavailable[0]=true;
-    type.resources=std::move(unavailable);
+    caption::TypefaceResources::Files files;
+    files[0]=L"*.otf";
+    type.resources=std::make_shared<caption::TypefaceResources>(std::move(files));
 }
 
 static void testIndependentStyles(const caption::CanvasApi& api,const caption::Fonts& fonts){
@@ -317,7 +317,7 @@ static void testRasterRetry(){
     std::atomic_bool idle{};
     RasterWorker worker(idle);
     RasterWorkerTest::before(worker,+[]{return ++attempts!=1;});
-    assert(worker.start());
+    assert(RasterWorkerTest::joined(worker));
     const Line line{1,L"Retry the same raster"};
     RasterWorker::Frame frame(worker,worker.generation(),0);
     auto waitFor=[&](auto done){
@@ -338,7 +338,9 @@ static void testRasterRetry(){
     assert(attempts==2&&RasterWorkerTest::cached(worker,line.text));
     worker.invalidate();
     assert(!RasterWorkerTest::cached(worker,line.text)&&!get());
-    std::cout<<"PASS transient raster failure retries the same key and invalidation expires ready images\n";
+    worker.stop();
+    assert(RasterWorkerTest::joined(worker)&&!get()&&!worker.start());
+    std::cout<<"PASS first raster starts the worker, transient failure retries, invalidation expires images, and stop joins\n";
 }
 
 static void testAsyncRaster(const vise_host_api_v1& host,const caption::CanvasApi& api){
@@ -368,6 +370,7 @@ static void testAsyncRaster(const vise_host_api_v1& host,const caption::CanvasAp
         auto& worker=FakeUI::worker(display);
         RasterWorkerTest::before(worker,hook);
         assert(display.connect(&host,api,true)&&display.connect(&host,api,true));
+        assert(RasterWorkerTest::joined(worker));
         const auto now=CaptionDisplay::clockMs(),end=now+30000;
         const caption::CaptionRow first{1,end,0,"Continuing caption"};
         const caption::CaptionRow previous{2,end,2,"Obsolete caption"};
@@ -1396,6 +1399,56 @@ static void testOutlineEquivalence(){
     std::cout<<"PASS outline matches the original loop byte for byte across 32 sparse and saturated masks\n";
 }
 
+static void testLazyDirectWrite(const fs::path& resources,const fs::path& root){
+    using namespace caption;
+    assert(!GetModuleHandleW(L"dwrite.dll"));
+    const auto dir=root/L"lazy-fonts";
+    assert(fs::create_directory(dir));
+    assert(fs::copy_file(resources/L"NotoSansSC-Regular.otf",dir/L"NotoSansSC-Regular.otf"));
+    wchar_t windows[MAX_PATH]{};
+    assert(GetWindowsDirectoryW(windows,MAX_PATH));
+    const auto systemFonts=fs::path(windows)/L"Fonts";
+    assert(fs::copy_file(systemFonts/L"arial.ttf",dir/L"Custom1.ttf"));
+    assert(fs::copy_file(systemFonts/L"arial.ttf",dir/L"Custom8.ttf"));
+    const auto collection=systemFonts/L"msyh.ttc";
+    // The installer stores both TTF and TTC under the same numbered filename.
+    const bool hasCollection=fs::is_regular_file(collection)&&fs::file_size(collection)<=24*1024*1024;
+    if(hasCollection)assert(fs::copy_file(collection,dir/L"Custom3.ttf"));
+    const unsigned char corrupt[]{0,1,0,0,0xff,0xff,0,0,0,0,0,0};
+    std::ofstream(dir/L"Custom2.ttf",std::ios::binary)
+        .write(reinterpret_cast<const char*>(corrupt),sizeof corrupt);
+    Fonts fonts;
+    fonts.load(dir);
+    TypefaceBinding type{Typeface{}};
+    fonts.select(type,1);
+    assert(type.slot==1&&std::wstring_view(type.family.data())==L"Arial");
+    fonts.select(type,2);
+    assert(type.slot==0&&fonts.faces[2].file.empty());
+    if(hasCollection){
+        fonts.select(type,3);
+        assert(type.slot==3&&type.family[0]);
+    }
+    fonts.select(type,0);
+    fonts.cycle(type,-1);
+    assert(type.slot==8&&std::wstring_view(type.family.data())==L"Arial");
+    fonts.cycle(type,1);
+    assert(type.slot==0);
+    fonts.select(type,0);
+    assert(!fonts.faces[0].file.empty()&&type.resources&&!GetModuleHandleW(L"dwrite.dll"));
+    Bitmap bitmap;
+    std::vector<uint8_t> pixels;
+    int w{},h{};
+    assert(!bitmap.renderDirect(L"",40,275,0,w,h,pixels,0,0xffffff,type));
+    assert(!GetModuleHandleW(L"dwrite.dll"));
+    assert(bitmap.renderDirect(L"海边公路 ♪",40,275,0,w,h,pixels,0,0xffffff,type));
+    const auto* loaded=type.privateFonts();
+    assert(GetModuleHandleW(L"dwrite.dll")&&loaded&&loaded->faces[0].collection);
+    const auto factory=DWriteFonts::createFactory();
+    assert(factory&&factory==DWriteFonts::createFactory());
+    assert(std::ranges::any_of(pixels,[](uint8_t pixel){return pixel!=0;}));
+    std::cout<<"PASS private font slots, TTC selection, malformed font rejection and first-raster DirectWrite loading\n";
+}
+
 static void testDirectWrite(const caption::Fonts& fonts,const fs::path& fixtures){
     using namespace caption;
     TypefaceBinding type{Typeface{}};
@@ -1587,6 +1640,14 @@ static void testPreviewCommands(){
 int main(){
     _set_error_mode(_OUT_TO_STDERR);
     using namespace caption;
+    auto resources=fs::path(__FILE__).parent_path().parent_path().parent_path()/L"third_party/fonts";
+    wchar_t configured[4096]{};
+    auto size=GetEnvironmentVariableW(L"LEONIDA_TEST_FONTS",configured,4096);
+    if(size&&size<4096)resources=configured;
+    auto root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
+    auto dir=root/L"plugins/LeonidaCue";
+    assert(fs::create_directories(dir));
+    testLazyDirectWrite(resources,root);
     testPreviewCommands();
     testRasterResources();
     testSupersamplePixels();
@@ -2611,13 +2672,6 @@ int main(){
         }
     }
     layout_test::Panel r;
-    auto root=fs::temp_directory_path()/(L"lc-layout-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(us()));
-    auto dir=root/L"plugins/LeonidaCue";
-    assert(fs::create_directories(dir));
-    auto resources=fs::path(__FILE__).parent_path().parent_path().parent_path()/L"third_party/fonts";
-    wchar_t configured[4096]{};
-    auto size=GetEnvironmentVariableW(L"LEONIDA_TEST_FONTS",configured,4096);
-    if(size&&size<4096)resources=configured;
     fs::create_directories(dir/L"fonts");
     const wchar_t* fontFiles[]={L"NotoSansSC-Regular.otf",
         L"Custom1.ttf",L"Custom2.ttf",L"Custom3.ttf",L"Custom4.ttf",
@@ -3068,6 +3122,8 @@ int main(){
         compact.clear(api);
         std::cout<<"PASS equal lyric width fitting, stable narrow fallback, invalidation and device retry\n";
     }
+    // Resume the simulated host heartbeat after the standalone lyric tests.
+    drawFrame();
     auto togglePanel=[&](){r.controls(true,true);r.controls(true,false);};
     r.selected=0;
     togglePanel();
@@ -4785,6 +4841,7 @@ int main(){
     std::cout<<"PASS foreground, clip, raw packet and low hook substitutes reached\n";
     d.fonts.clear();reload.fonts.clear();
     for(auto name:fontFiles)fs::remove(dir/L"fonts"/name);
+    assert(fs::remove_all(root/L"lazy-fonts")>0);
     fs::remove(dir/L"song-titles.tsv");fs::remove(dir/L"fonts");fs::remove(dir/L"Levels.ini");fs::remove(dir/L"Display.ini");fs::remove(dir);fs::remove(dir.parent_path());fs::remove(root);
     std::cout<<"PASS in-game HUD, mouse drag, resize, sliders, controls, Chinese alpha, reuse, save/cancel and fallback\n";
 }

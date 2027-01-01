@@ -1,4 +1,5 @@
 #pragma once
+#include "dwrite_raster.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -29,10 +31,34 @@ struct Typeface {
     bool operator==(const Typeface&)const=default;
 };
 
-class DWriteFonts;
-struct TypefaceResources {
-    std::shared_ptr<const DWriteFonts> direct;
-    std::array<bool,9> directUnavailable{};
+class TypefaceResources {
+public:
+    using Files=std::array<std::filesystem::path,9>;
+    explicit TypefaceResources(Files files):files(std::move(files)){}
+
+    const DWriteFonts* privateFonts()const{
+        loadDirect();
+        return direct.get();
+    }
+    bool privateFontUnavailable(int slot)const{
+        loadDirect();
+        return directUnavailable[0]||
+            (slot>=0&&slot<int(directUnavailable.size())&&directUnavailable[slot]);
+    }
+
+private:
+    const Files files;
+    mutable std::once_flag directOnce;
+    mutable std::shared_ptr<const DWriteFonts> direct;
+    mutable std::array<bool,9> directUnavailable{};
+
+    void loadDirect()const{
+        std::call_once(directOnce,[this]{
+            direct=DWriteFonts::load(files);
+            for(size_t i=0;i<files.size();++i)
+                directUnavailable[i]=!files[i].empty()&&(!direct||!direct->faces[i].collection);
+        });
+    }
 };
 
 // Keep field access and `type = {}` working while CaptionDisplay still
@@ -49,11 +75,9 @@ struct TypefaceBinding : Typeface {
     bool sameRaster(const TypefaceBinding& other)const{
         return *this==other&&resources==other.resources;
     }
-    const DWriteFonts* privateFonts()const{return resources?resources->direct.get():nullptr;}
+    const DWriteFonts* privateFonts()const{return resources?resources->privateFonts():nullptr;}
     bool privateFontUnavailable()const{
-        if(!resources)return false;
-        const auto& missing=resources->directUnavailable;
-        return missing[0]||(slot>=0&&slot<int(missing.size())&&missing[slot]);
+        return resources&&resources->privateFontUnavailable(slot);
     }
 };
 inline constexpr std::array<uint32_t,8> palette{

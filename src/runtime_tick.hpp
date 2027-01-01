@@ -20,6 +20,7 @@ inline bool Runtime::supported(vise_target_image_info_v1 t){
 }
 
 inline void Runtime::tick(){
+ if(isStopping())return;
  auto now=us()/1000;
  bool down=(GetAsyncKeyState(hotkey.key)&0x8000)!=0;
  auto foreground=GetForegroundWindow();
@@ -31,6 +32,8 @@ inline void Runtime::tick(){
  const auto* api=live.hostApi();
  bool available=api->target_image(api->ctx,&image)==VISE_OK;
  if(isStopping())return;
+ // The catalog worker starts once, after a live script tick reaches the host.
+ bootstrap.start(root,live.catalog);
  bool valid=available&&supported(image)&&(!live.initialized||live.base==image.base_address);
  const auto previousTarget=targetState;
  targetState=valid?"ready":available?"unsupported":"waiting";

@@ -9,7 +9,9 @@ int wmain(int argc,wchar_t** argv){
     assert(argc==2||argc==3);
     const bool timeout=argc==3&&std::wstring_view(argv[2])==L"timeout";
     _set_error_mode(_OUT_TO_STDERR);
+    assert(!GetModuleHandleW(L"dwrite.dll"));
     auto dll=LoadLibraryW(argv[1]);assert(dll);
+    assert(!GetModuleHandleW(L"dwrite.dll"));
     auto init=(vise_plugin_entry_fn)GetProcAddress(dll,"vise_plugin_init");
     auto shutdown=(vise_plugin_shutdown_fn)GetProcAddress(dll,"vise_plugin_shutdown");
     assert(init && shutdown);
@@ -27,9 +29,9 @@ int wmain(int argc,wchar_t** argv){
         assert(user);tick=fn;tickUser=user;*token={42,1};
         if(stopWhileRegistering){
             stop(api);
-            tick(tickUser,0.016);
-            assert(!queries);
         }
+        tick(tickUser,0.016);
+        assert(!queries);
         return VISE_OK;
     };
     host.register_key=[](void*,vise_key_fn,void*,vise_handle_t* token){
@@ -68,6 +70,7 @@ int wmain(int argc,wchar_t** argv){
     assert(!queries&&!keyRegistrations);
     stopWhileRegistering=false;
     assert(init(&host,&info)==VISE_OK && tick);
+    assert(!GetModuleHandleW(L"dwrite.dll"));
     assert(info.abi_major==1&&info.abi_minor==5);
     assert(keyRegistrations==1&&init(&host,&info)==VISE_ERR_UNAVAILABLE);
     shutdown(&full);

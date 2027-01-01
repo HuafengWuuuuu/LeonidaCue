@@ -12,9 +12,9 @@
 #include <utility>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
-#pragma comment(lib,"dwrite.lib")
 
 namespace caption {
 inline constexpr size_t rasterByteLimit=16*1024*1024;
@@ -27,13 +27,36 @@ inline size_t rasterPrefix(const std::wstring& text,size_t prefix){
 }
 
 class DWriteFonts {
-    using Factory=Microsoft::WRL::ComPtr<IDWriteFactory3>;
     template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
 public:
+    using Factory=std::shared_ptr<IDWriteFactory3>;
+
+private:
+    Factory factory;
+
+public:
     static Factory createFactory(){
-        Factory factory;
-        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory3),
-                            reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
+        using CreateFactory=decltype(&DWriteCreateFactory);
+        static const auto create=[]{
+            auto module=LoadLibraryW(L"dwrite.dll");
+            if(!module)return CreateFactory{};
+            auto proc=reinterpret_cast<CreateFactory>(GetProcAddress(module,"DWriteCreateFactory"));
+            // Keep the DLL loaded while factories, layouts and font collections can outlive a runtime.
+            if(!proc)FreeLibrary(module);
+            return proc;
+        }();
+        if(!create)return {};
+        // Share an isolated factory while fonts or bitmaps use it. The cache
+        // never owns a COM reference that could be released at DLL teardown.
+        static std::mutex lock;
+        static std::weak_ptr<IDWriteFactory3> cached;
+        std::lock_guard guard(lock);
+        if(auto factory=cached.lock())return factory;
+        ComPtr<IDWriteFactory3> native;
+        if(FAILED(create(DWRITE_FACTORY_TYPE_ISOLATED,__uuidof(IDWriteFactory3),
+                         reinterpret_cast<IUnknown**>(native.GetAddressOf())))||!native)return {};
+        Factory factory(native.Detach(),[](IDWriteFactory3* value){value->Release();});
+        cached=factory;
         return factory;
     }
 
@@ -48,10 +71,11 @@ public:
         auto dwrite=createFactory();
         if(!dwrite)return {};
         auto fonts=std::make_shared<DWriteFonts>();
+        fonts->factory=dwrite;
         for(size_t i=0;i<files.size();++i)
-            if(!files[i].empty())fonts->faces[i]=loadFace(*dwrite.Get(),files[i]);
+            if(!files[i].empty())fonts->faces[i]=loadFace(*dwrite,files[i]);
         auto& bundled=fonts->faces.front();
-        fonts->fallback=makeFallback(*dwrite.Get(),bundled);
+        fonts->fallback=makeFallback(*dwrite,bundled);
         if(!fonts->fallback)return {};
         return fonts;
     }
