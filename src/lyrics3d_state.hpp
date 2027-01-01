@@ -48,7 +48,7 @@ struct Config {
         yawTiltDeg = bounded(yawTiltDeg, 0.0f, 60.0f, defaults.yawTiltDeg);
         heightRandomM = bounded(heightRandomM, 0.0f, 10.0f, defaults.heightRandomM);
         baseHeightOffsetM = bounded(baseHeightOffsetM, -4.0f, 10.0f, defaults.baseHeightOffsetM);
-        distanceRandomPct = std::clamp(distanceRandomPct, 0, 40);
+        distanceRandomPct = std::clamp(distanceRandomPct, 0, 60);
     }
 };
 

@@ -45,7 +45,7 @@ public:
             if(slot==slots_.end())break;
             slot->token=item.token;
             if(!prepare(*slot,item.line,style,stats))continue;
-            slot->smooth(item,now);
+            slot->smooth(item,vh,vw,now);
             const bool drawn=slot->smoothedQuad.valid&&item.alpha>0.005f&&draw(api,*slot,item,vw,vh,stats);
             metrics.sources[count++]={slot->token,slot->image->w,slot->image->h,drawn};
         }
@@ -63,12 +63,12 @@ private:
         lyrics3d::WarpCache warp;
         Texture texture;
         std::vector<uint8_t> pixels;
-        lyrics3d::ScreenQuad smoothedQuad{},sampleQuad{};
-        std::array<lyrics3d::Point2,4> velQuad{};
+        lyrics3d::ScreenQuad rawSample{},anchorQuad{},smoothedQuad{};
+        std::array<lyrics3d::Point2,4> targetVel{},velQuad{};
         uint64_t sampleMs{},lastFrameMs{};
         float avgSampleDt{.016f};
 
-        void smooth(const Lyrics3DItem& item,uint64_t now){
+        void smooth(const Lyrics3DItem& item,int vh,int vw,uint64_t now){
             using lyrics3d::ScreenQuad;
             constexpr std::array corners{&ScreenQuad::tl,&ScreenQuad::tr,&ScreenQuad::br,&ScreenQuad::bl};
             const auto& quad=item.quad;
@@ -87,40 +87,69 @@ private:
                         smoothedQuad.valid=false;
                         return;
                     }
-                    const auto& last=sampleQuad.*corner;
+                    const auto& last=rawSample.*corner;
                     const float dx=next.x-last.x,dy=next.y-last.y;
                     maxMotionSquared=std::max(maxMotionSquared,dx*dx+dy*dy);
                 }
                 snap=snap||observed-sampleMs>250||maxMotionSquared>160.f*160.f;
                 if(snap){
-                    smoothedQuad=quad;
-                    velQuad={};
+                    smoothedQuad=anchorQuad=quad;
+                    velQuad=targetVel={};
                     avgSampleDt=.016f;
                 }else{
                     const float sampleDt=std::clamp(float(observed-sampleMs)*.001f,.002f,.1f);
                     avgSampleDt=std::lerp(avgSampleDt,sampleDt,.2f);
+                    const float dead=std::max(1.2f,2.f*(float(vh)/1440.f));
+                    const float cap=std::hypot(float(vw),float(vh))*1.5f;
+                    const float va=-std::expm1(-sampleDt/.055f);
                     for(size_t i=0;i<corners.size();++i){
                         const auto& next=quad.*corners[i];
-                        const auto& last=sampleQuad.*corners[i];
-                        auto& vel=velQuad[i];
-                        vel.x=std::lerp(vel.x,(next.x-last.x)/sampleDt,.45f);
-                        vel.y=std::lerp(vel.y,(next.y-last.y)/sampleDt,.45f);
+                        auto& anchor=anchorQuad.*corners[i];
+                        const float ex=next.x-anchor.x,ey=next.y-anchor.y,ed=std::hypot(ex,ey);
+                        const float pull=ed>dead?(ed-dead)/ed:0.f;
+                        const lyrics3d::Point2 nextAnchor{anchor.x+ex*pull,anchor.y+ey*pull};
+                        float rvx=(nextAnchor.x-anchor.x)/sampleDt,rvy=(nextAnchor.y-anchor.y)/sampleDt;
+                        const float speed=std::hypot(rvx,rvy);
+                        if(speed>cap){
+                            rvx*=cap/speed;
+                            rvy*=cap/speed;
+                        }
+                        auto& target=targetVel[i];
+                        if(speed<15.f||rvx*target.x+rvy*target.y<0.f){
+                            target.x*=.25f;
+                            target.y*=.25f;
+                        }
+                        target.x+=(rvx-target.x)*va;
+                        target.y+=(rvy-target.y)*va;
+                        anchor=nextAnchor;
                     }
                 }
-                sampleQuad=quad;
+                rawSample=quad;
                 sampleMs=observed;
             }
             if(!snap&&now>lastFrameMs){
-                // Run between script samples too, with bounded lookahead when updates stall.
-                const float age=float(now>=sampleMs?now-sampleMs:0)*.001f;
-                const float extrapDt=std::min(age,std::min(.05f,avgSampleDt*1.5f));
-                const float renderDt=float(now-lastFrameMs)*.001f;
-                const float weight=-std::expm1(-renderDt/.016f);
+                // All corners use the same spring frequency to preserve the projected shape.
+                float sp=0.f;
+                for(const auto& target:targetVel)sp=std::max(sp,std::hypot(target.x,target.y));
+                const float w=std::min(14.f+.045f*sp,42.f);
+                const float maxLead=std::min({.024f,avgSampleDt*.45f,.9f/w});
+                const float age=now>sampleMs?std::min(float(now-sampleMs)*.001f,maxLead):0.f;
+                const float lead=age*std::clamp((sp-30.f)/100.f,0.f,1.f);
+                const float renderDt=std::min(float(now-lastFrameMs)*.001f,.08f);
+                const float e=std::exp(-w*renderDt);
+                const auto integrate=[&](float anchor,float target,float& pos,float& vel){
+                    const float goal=anchor+target*lead;
+                    const float d=pos-goal,t=(vel+w*d)*renderDt;
+                    const float next=goal+(d+t)*e;
+                    vel=(vel-w*t)*e;
+                    pos=std::clamp(next,std::min(pos,goal),std::max(pos,goal));
+                    if(pos!=next)vel=0.f;
+                };
                 for(size_t i=0;i<corners.size();++i){
                     auto& point=smoothedQuad.*corners[i];
-                    const auto& sample=sampleQuad.*corners[i];
-                    point.x=std::lerp(point.x,sample.x+velQuad[i].x*extrapDt,weight);
-                    point.y=std::lerp(point.y,sample.y+velQuad[i].y*extrapDt,weight);
+                    const auto& anchor=anchorQuad.*corners[i];
+                    integrate(anchor.x,targetVel[i].x,point.x,velQuad[i].x);
+                    integrate(anchor.y,targetVel[i].y,point.y,velQuad[i].y);
                 }
             }
             lastFrameMs=now;
@@ -129,7 +158,10 @@ private:
         void retire(const CanvasApi& api){
             texture.clear(api);
             token=0;
-            smoothedQuad.valid=false;
+            rawSample=anchorQuad=smoothedQuad={};
+            targetVel=velQuad={};
+            sampleMs=lastFrameMs=0;
+            avgSampleDt=.016f;
             input.reset();
             styled={};
             image.reset();
@@ -210,17 +242,21 @@ private:
                                   vw,vh,slot.pixels,1024);
         }();
         if(warped.empty)return false;
+        const auto bucket=[&](int extent,int capacity,int step){
+            if(!slot.texture.id||extent>capacity||(capacity>2*step&&extent<=capacity-2*step))
+                return (extent+step-1)/step*step;
+            return capacity;
+        };
+        const int cw=bucket(warped.texW,slot.texture.capacityW,128);
+        const int ch=bucket(warped.texH,slot.texture.capacityH,64);
         if(!warped.reused||!slot.texture.id){
             HudStageTimer timer{stats?&stats->uploadUs:nullptr};
-            // Both buffers are tightly packed. Restore the warp buffer's
-            // identity before the next call so a cache hit can reuse it.
-            packing_.padded.swap(slot.pixels);
-            const bool uploaded=slot.texture.upload(api,packing_,warped.texW,warped.texH);
-            packing_.padded.swap(slot.pixels);
-            if(!uploaded)return false;
+            packing_.prepare(cw,ch);
+            packing_.copy(slot.pixels.data(),0,0,warped.texW,warped.texH);
+            if(!slot.texture.upload(api,packing_,cw,ch))return false;
         }
         const float alpha=item.alpha*(slot.backdrop?1.f:slot.styled.mainAlpha());
-        if(slot.texture.draw(api,warped.texW,warped.drawX,warped.drawY,alpha,
+        if(slot.texture.draw(api,cw,warped.drawX,warped.drawY,alpha,
                              warped.drawW/float(warped.texW),warped.drawH/float(warped.texH)))return true;
         slot.texture.clear(api);
         return false;

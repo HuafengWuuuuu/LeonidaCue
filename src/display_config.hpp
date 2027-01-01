@@ -244,7 +244,7 @@ private:
         cfg.yawTiltDeg=fixed(L"YawTiltDeg",cfg.yawTiltDeg,1);
         cfg.heightRandomM=fixed(L"HeightRandomTenths",cfg.heightRandomM,10);
         cfg.baseHeightOffsetM=fixed(L"BaseHeightOffsetTenths",cfg.baseHeightOffsetM,10);
-        cfg.distanceRandomPct=get(L"DistanceRandomPct",cfg.distanceRandomPct,0,40);
+        cfg.distanceRandomPct=get(L"DistanceRandomPct",cfg.distanceRandomPct,0,60);
         cfg.aboveGround=get(L"AboveGround",cfg.aboveGround,0,1)!=0;
         cfg.followPosition=get(L"FollowPosition",cfg.followPosition,0,1)!=0;
         cfg.followView=get(L"FollowView",cfg.followView,0,1)!=0;

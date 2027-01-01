@@ -1162,6 +1162,11 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3d.baseDistanceM==8.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Distance),1.f);
         assert(music.lyrics3d.baseDistanceM==50.f);
+        assert(music.lyrics3d.distanceRandomPct==15);
+        click(Lyrics3DSlider,int(Lyrics3DField::DistanceRandom),0.f);
+        assert(music.lyrics3d.distanceRandomPct==0);
+        click(Lyrics3DSlider,int(Lyrics3DField::DistanceRandom),1.f);
+        assert(music.lyrics3d.distanceRandomPct==60);
         click(Lyrics3DSlider,int(Lyrics3DField::Height),1.f);
         assert(music.lyrics3d.heightRandomM==10.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Spread),1.f);
