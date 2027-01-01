@@ -15,19 +15,20 @@ struct Config {
     bool enabled = false;
     bool carRadioOnly = true;
     bool fallbackOutsideCar = true;
-    int initSpeedPct = 75;
-    float speedDecay = 0.8f;
+    int initSpeedPct = 80;
+    float speedDecay = 0.6f;
     float fadeInSec = 0.35f;
     float fadeOutSec = 0.50f;
-    float baseDistanceM = 10.0f;
-    float speedExtraDistanceM = 18.0f;
+    float baseDistanceM = 18.0f;
+    float speedExtraDistanceM = 26.0f;
     float speedMaxRefMps = 55.0f;
-    float spreadDeg = 16.0f;
-    float heightRandomM = 0.8f;
-    float baseHeightOffsetM = 0.8f;
+    float spreadDeg = 22.0f;
+    float heightRandomM = 1.5f;
+    float baseHeightOffsetM = 1.6f;
     int distanceRandomPct = 15;
     bool aboveGround = true;
-    bool customStyle = false;
+    bool followPosition = false;
+    bool followView = false;
 
     void clamp() {
         const Config defaults;
@@ -38,12 +39,12 @@ struct Config {
         speedDecay = bounded(speedDecay, 0.1f, 3.0f, defaults.speedDecay);
         fadeInSec = bounded(fadeInSec, 0.1f, 1.0f, defaults.fadeInSec);
         fadeOutSec = bounded(fadeOutSec, 0.2f, 1.5f, defaults.fadeOutSec);
-        baseDistanceM = bounded(baseDistanceM, 4.0f, 25.0f, defaults.baseDistanceM);
-        speedExtraDistanceM = bounded(speedExtraDistanceM, 0.0f, 35.0f, defaults.speedExtraDistanceM);
+        baseDistanceM = bounded(baseDistanceM, 8.0f, 40.0f, defaults.baseDistanceM);
+        speedExtraDistanceM = bounded(speedExtraDistanceM, 0.0f, 50.0f, defaults.speedExtraDistanceM);
         speedMaxRefMps = bounded(speedMaxRefMps, 10.0f, 100.0f, defaults.speedMaxRefMps);
         spreadDeg = bounded(spreadDeg, 0.0f, 45.0f, defaults.spreadDeg);
-        heightRandomM = bounded(heightRandomM, 0.0f, 3.0f, defaults.heightRandomM);
-        baseHeightOffsetM = bounded(baseHeightOffsetM, -1.0f, 3.0f, defaults.baseHeightOffsetM);
+        heightRandomM = bounded(heightRandomM, 0.0f, 5.0f, defaults.heightRandomM);
+        baseHeightOffsetM = bounded(baseHeightOffsetM, -2.0f, 6.0f, defaults.baseHeightOffsetM);
         distanceRandomPct = std::clamp(distanceRandomPct, 0, 40);
     }
 };
@@ -108,13 +109,13 @@ struct LineInstance {
     }
 };
 
-// In TL, TR, BR, BL order. Height is 8% of the spawn distance before user scaling.
+// In TL, TR, BR, BL order. Height is 16% of the spawn distance before user scaling.
 inline std::array<Vec3, 4> quadWorld(const LineInstance& line, float texW, float texH, float userScale) {
     if (!(texW > 0 && texH > 0 && userScale > 0) ||
         !std::isfinite(texW) || !std::isfinite(texH) || !std::isfinite(userScale)) {
         return {line.pos, line.pos, line.pos, line.pos};
     }
-    const float halfHeight = line.spawnDistance * 0.04f * userScale;
+    const float halfHeight = line.spawnDistance * 0.08f * userScale;
     const Vec3 right = line.planeRight * (halfHeight * (texW / texH));
     const Vec3 up = line.planeUp * halfHeight;
     return {line.pos - right + up, line.pos + right + up,
@@ -136,23 +137,43 @@ public:
         return cfg.baseDistanceM + cfg.speedExtraDistanceM * smoothstep(0, cfg.speedMaxRefMps, smoothSpeed_);
     }
 
-    void step(float dt, const CameraBasis&, float entitySpeedMps, Vec3, Config cfg) {
+    void step(float dt, const CameraBasis& cam, float entitySpeedMps, Vec3, Config cfg) {
         cfg.clamp();
         dt = std::isnan(dt) ? 0.0f : std::clamp(dt, 0.0f, 0.1f);
         const float speed = std::isfinite(entitySpeedMps) && entitySpeedMps >= speedDeadzone
             ? entitySpeedMps : 0.0f;
         // A 0.25 s time constant keeps the filter consistent across frame rates.
         smoothSpeed_ += (speed - smoothSpeed_) * -std::expm1(-4.0f * dt);
+        Vec3 translation;
+        if (cfg.followPosition && hasCamera_ && cam.pos.valid()) {
+            const Vec3 delta = cam.pos - camera_.pos;
+            if (delta.length() <= 50.0f) translation = delta;
+        }
+        const auto rotateWithView = [&](Vec3 vector) {
+            return cam.right * vector.dot(camera_.right) + cam.up * vector.dot(camera_.up)
+                 + cam.forward * vector.dot(camera_.forward);
+        };
+        const bool rotates = cfg.followView && hasCamera_ && cam.pos.valid() &&
+            (cam.forward != camera_.forward || cam.right != camera_.right || cam.up != camera_.up);
         const float decayFactor = std::exp(-cfg.speedDecay * dt);
         const float displacement = -std::expm1(-cfg.speedDecay * dt) / cfg.speedDecay;
 
         std::size_t survivors = 0;
         for (std::size_t i = 0; i < count_; ++i) {
             LineInstance& line = slots_[i];
-            line.pos = line.pos + line.vel * displacement;
-            line.vel = line.vel * decayFactor;
-            if (line.vel.length() < 0.02f) {
+            if (cfg.followPosition) {
+                line.pos = line.pos + translation;
                 line.vel = {};
+            } else {
+                line.pos = line.pos + line.vel * displacement;
+                line.vel = line.vel * decayFactor;
+                if (line.vel.length() < 0.02f) line.vel = {};
+            }
+            if (rotates) {
+                line.pos = cam.pos + rotateWithView(line.pos - cam.pos);
+                line.planeNormal = rotateWithView(line.planeNormal);
+                line.planeRight = rotateWithView(line.planeRight);
+                line.planeUp = rotateWithView(line.planeUp);
             }
 
             line.ageSec += dt;
@@ -167,6 +188,8 @@ public:
             }
         }
         count_ = survivors;
+        camera_ = cam;
+        hasCamera_ = cam.pos.valid();
     }
 
     void finish(std::uint64_t token) {
@@ -231,7 +254,11 @@ public:
         line.planeRight = horizontal.length() > 1e-6f ? horizontal.normalized()
             : (cam.right - line.planeNormal * cam.right.dot(line.planeNormal)).normalized();
         line.planeUp = line.planeNormal.cross(line.planeRight);
-        if (entityVelocity.valid() && entityVelocity.length() >= speedDeadzone) {
+        if (!count_) {
+            camera_ = cam;
+            hasCamera_ = cam.pos.valid();
+        }
+        if (!cfg.followPosition && entityVelocity.valid() && entityVelocity.length() >= speedDeadzone) {
             line.vel = entityVelocity * (static_cast<float>(cfg.initSpeedPct) / 100.0f);
         }
 
@@ -262,6 +289,8 @@ private:
     std::array<LineInstance, maxSlots> slots_{};
     std::size_t count_{};
     float smoothSpeed_{};
+    CameraBasis camera_{};
+    bool hasCamera_{};
 };
 
 } // namespace caption::lyrics3d

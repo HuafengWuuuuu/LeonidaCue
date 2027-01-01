@@ -31,23 +31,28 @@ public:
     }
     caption::TextLines songLines(const cue::Choice& c,bool custom,bool nativeColor,
                                  size_t* prefix=nullptr,bool* titleApplied=nullptr)const{
-        const int language=anchors[3].language;
-        auto lines=caption::lyricLines(c.text,c.original,language,showNotes);
+        auto lines=caption::lyricLines(c.text,c.original,anchors[3].language,showNotes);
+        const int mask=custom||lines.second.empty()?int(showTitle!=0):
+            nativeSongTitleMask(anchors[3].language,showTitle);
+        return addSongTitle(c.track,std::move(lines),enabled(3)?mask:0,custom,nativeColor,prefix,titleApplied);
+    }
+private:
+    caption::TextLines addSongTitle(uint32_t track,caption::TextLines lines,int mask,bool custom,bool nativeColor,
+                                    size_t* prefix=nullptr,bool* titleApplied=nullptr)const{
         if(titleApplied)*titleApplied=false;
-        if(!showTitle||!enabled(3))return lines;
         const auto addTitle=[&](std::string& target){
             if(target.empty())return;
-            auto titled=titles.withTitle(c.track,target,custom,nativeColor);
+            auto titled=titles.withTitle(track,target,custom,nativeColor);
             if(titled.size()==target.size())return;
             if(prefix&&custom)*prefix=titled.size()-target.size()-1;
             if(titleApplied)*titleApplied=true;
             target=std::move(titled);
         };
-        const int mask=custom||lines.second.empty()?1:nativeSongTitleMask(language,showTitle);
         if(mask&1)addTitle(lines.first);
         if(mask&2)addTitle(lines.second);
         return lines;
     }
+public:
     std::string songText(const cue::Choice& c)const{
         // The admitted cue already identifies the track, including across a receiver gap.
         if(c.kind!=3||!enabled(3))return c.text;
@@ -72,6 +77,19 @@ public:
             row.next=next.joined("\n");
             if(!next.second.empty())row.nextOriginalAt=next.first.size()+1;
         }
+        return row;
+    }
+    Row formatLyrics3D(const cue::Choice& line,uint64_t deadline)const{
+        const auto& style=anchors[3].lyrics3dStyle;
+        // Original-only floating lyrics require an original, even when the
+        // regular lyric channel would substitute the Chinese line.
+        const std::string_view chinese=style.language==caption::Original?std::string_view{}:line.text;
+        auto body=caption::lyricLines(chinese,line.original,style.language,style.showNotes?3:0);
+        if(body.first.empty())body.first=std::exchange(body.second,{});
+        body=addSongTitle(line.track,std::move(body),style.showTitle?1:0,true,false);
+        auto row=caption::formatText(line,deadline,0,body.joined("\n"));
+        if(!body.second.empty())row.originalAt=body.first.size()+1;
+        row.track=line.track;row.station=line.station;row.cue=line.cue;
         return row;
     }
     Row formatOverhead(const cue::Choice& c,uint64_t until,

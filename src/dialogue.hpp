@@ -324,12 +324,14 @@ public:
             const bool floating=c.kind==3&&redirectMusic;
             if(floating&&(lyrics3d->route!=Render3D||p!=lyrics3d->candidate))continue;
             const auto& anchor=display.anchors[c.kind];
-            if(!hasSelectedLanguage(c,anchor.language))continue;
+            if(floating?!caption::hasLyrics3DLanguage(c,anchor.lyrics3dStyle.language):
+                        !hasSelectedLanguage(c,anchor.language))continue;
             const auto* slot=routing&&c.kind==1?routing->slot(c.token):nullptr;
             if(c.kind==1&&!slot&&(overheadOnly||blocksBar(c.token)))continue;
             auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
             if(c.kind==3)
-                events.emit("title_stage",c,uint32_t(display.titleCount()),display.showTitle?1:0);
+                events.emit("title_stage",c,uint32_t(display.titleCount()),
+                            floating?anchor.lyrics3dStyle.showTitle:display.showTitle!=0);
             const auto head=slot?std::find_if(headTickets_.begin(),headTickets_.end(),
                 [&](const auto& prior){return prior.ticket.line.token==c.token;}):headTickets_.end();
             bool keep=holding(c.token)||(head!=headTickets_.end()&&confirmedHead(*head));

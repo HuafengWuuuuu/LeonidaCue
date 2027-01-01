@@ -34,7 +34,12 @@ Config centered() {
 
 void configurationAndBasis() {
     Config cfg;
-    assert(!cfg.enabled && cfg.carRadioOnly && cfg.fallbackOutsideCar && cfg.aboveGround && !cfg.customStyle);
+    assert(!cfg.enabled && cfg.carRadioOnly && cfg.fallbackOutsideCar && cfg.aboveGround);
+    assert(!cfg.followPosition && !cfg.followView);
+    assert(cfg.initSpeedPct == 80 && cfg.speedDecay == .6f && cfg.fadeInSec == .35f && cfg.fadeOutSec == .5f);
+    assert(cfg.baseDistanceM == 18 && cfg.speedExtraDistanceM == 26 && cfg.speedMaxRefMps == 55);
+    assert(cfg.spreadDeg == 22 && cfg.heightRandomM == 1.5f && cfg.baseHeightOffsetM == 1.6f &&
+           cfg.distanceRandomPct == 15);
     cfg.initSpeedPct = -1;
     cfg.speedDecay = 4;
     cfg.fadeInSec = -1;
@@ -43,13 +48,22 @@ void configurationAndBasis() {
     cfg.speedExtraDistanceM = -1;
     cfg.speedMaxRefMps = 101;
     cfg.spreadDeg = 50;
-    cfg.heightRandomM = 4;
+    cfg.heightRandomM = 6;
     cfg.baseHeightOffsetM = -5;
     cfg.distanceRandomPct = 60;
     cfg.clamp();
     assert(cfg.initSpeedPct == 0 && cfg.speedDecay == 3 && cfg.fadeInSec == 0.1f && cfg.fadeOutSec == 1.5f);
-    assert(cfg.baseDistanceM == 10 && cfg.speedExtraDistanceM == 0 && cfg.speedMaxRefMps == 100);
-    assert(cfg.spreadDeg == 45 && cfg.heightRandomM == 3 && cfg.baseHeightOffsetM == -1 && cfg.distanceRandomPct == 40);
+    assert(cfg.baseDistanceM == 18 && cfg.speedExtraDistanceM == 0 && cfg.speedMaxRefMps == 100);
+    assert(cfg.spreadDeg == 45 && cfg.heightRandomM == 5 && cfg.baseHeightOffsetM == -2 && cfg.distanceRandomPct == 40);
+    cfg.speedDecay = -1;
+    cfg.baseDistanceM = 7;
+    cfg.speedExtraDistanceM = 51;
+    cfg.baseHeightOffsetM = 7;
+    cfg.clamp();
+    assert(cfg.speedDecay == .1f && cfg.baseDistanceM == 8 && cfg.speedExtraDistanceM == 50 && cfg.baseHeightOffsetM == 6);
+    cfg.baseDistanceM = 41;
+    cfg.clamp();
+    assert(cfg.baseDistanceM == 40);
 
     const auto turned = basisFromCamRotRad({1, 2, 3}, {pi / 6, 1, pi / 2}, 75);
     assert((turned.pos == Vec3{1, 2, 3}) && turned.fovDeg == 75);
@@ -91,7 +105,7 @@ void speedAndCoast() {
     State sixty, oneTwenty;
     const Vec3 vehicle{20, -10, 2};
     const auto start = sixty.spawn(1, 0, camera, vehicle, cfg);
-    assert(start.vel == vehicle * 0.75f);
+    assert(start.vel == vehicle * 0.8f);
     oneTwenty.spawn(1, 0, camera, vehicle, cfg);
     for (int i = 0; i < 60; ++i) {
         sixty.step(1.0f / 60, camera, 40, {0, 40, 0}, cfg);
@@ -104,13 +118,49 @@ void speedAndCoast() {
     assert((line.pos - (start.pos + start.vel * ((1 - decay) / cfg.speedDecay))).length() < 3e-5f);
     assert((line.pos - oneTwenty.lines().front().pos).length() < 3e-5f);
     assert((line.vel - oneTwenty.lines().front().vel).length() < 3e-5f);
-    for (int i = 0; i < 100; ++i) {
+    for (int i = 0; i < 120; ++i) {
         sixty.step(0.1f, camera, 40, {0, 40, 0}, cfg);
     }
     assert(line.vel == Vec3{});
     const Vec3 stopped = line.pos;
     sixty.step(0.1f, camera, 40, {0, 40, 0}, cfg);
     assert(line.pos == stopped);
+}
+
+void followModes() {
+    constexpr float dt = 0.1f;
+    const auto turned = basisFromCamRotRad({3, 6, 2}, {0, 0, pi/2}, 60);
+    const auto quarterTurn = [](Vec3 v){return Vec3{-v.y,v.x,v.z};};
+    for (bool followPosition : {false,true}) for (bool followView : {false,true}) {
+        Config cfg = centered();
+        cfg.followPosition = followPosition;
+        cfg.followView = followView;
+        State state;
+        const auto start = state.spawn(1, 0, camera, {0, 5, 0}, cfg);
+        state.finish(1);
+        state.step(dt, turned, 60, {2, 60, 1}, cfg);
+        const auto line = state.lines().front();
+        const auto shift = followPosition ? turned.pos :
+            start.vel * ((1-std::exp(-cfg.speedDecay*dt))/cfg.speedDecay);
+        const auto expected = followView ? turned.pos + quarterTurn(start.pos + shift - turned.pos) : start.pos + shift;
+        assert((line.pos - expected).length() < 1e-5f && line.fading);
+        assert((line.planeNormal - (followView?quarterTurn(start.planeNormal):start.planeNormal)).length() < 1e-5f);
+        assert((line.planeRight - (followView?quarterTurn(start.planeRight):start.planeRight)).length() < 1e-5f);
+        assert((line.planeUp - (followView?quarterTurn(start.planeUp):start.planeUp)).length() < 1e-5f);
+        if (followPosition) {
+            assert(line.vel == Vec3{});
+            auto moved = turned;
+            moved.pos = moved.pos + Vec3{6, 0, 0};
+            state.step(dt, moved, 80, {80, 0, 0}, cfg);
+            assert((state.lines().front().pos - moved.pos - (line.pos - turned.pos)).length() < 1e-5f);
+            moved.pos = moved.pos + Vec3{51, 0, 0};
+            const auto beforeTeleport = state.lines().front().pos;
+            state.step(dt, moved, 0, {}, cfg);
+            assert(state.lines().front().pos == beforeTeleport);
+        } else {
+            assert((line.vel - start.vel * std::exp(-cfg.speedDecay*dt)).length() < 1e-5f);
+        }
+    }
 }
 
 void lockedPoseAndQuads() {
@@ -127,6 +177,7 @@ void lockedPoseAndQuads() {
     assert((tr - tl).dot(camera.right) > 0 && (bl - tl).dot(camera.up) < 0);
     assert((tl + br) * 0.5f == line.pos);
     assert(near((tr - tl).length() / (bl - tl).length(), 3));
+    assert(near((bl - tl).length(), line.spawnDistance * .16f));
     const auto scaled = quadWorld(line, 300, 100, 2);
     assert(near((scaled[1] - scaled[0]).length(), (tr - tl).length() * 2));
     auto far = line;
@@ -149,7 +200,7 @@ void randomizedPlacement() {
         const float angle = std::atan2(offset.dot(cam.right), offset.dot(cam.forward)) * 180.0f / pi;
         const float height = offset.z - cfg.baseHeightOffsetM;
         assert(std::abs(angle) <= cfg.spreadDeg + 1e-5f && std::abs(height) <= cfg.heightRandomM + 1e-5f);
-        assert(line.spawnDistance >= 8.5f && line.spawnDistance <= 11.5f);
+        assert(line.spawnDistance >= 15.3f && line.spawnDistance <= 20.7f);
         assert(near(std::hypot(offset.x, offset.y), line.spawnDistance));
         minAngle = std::min(minAngle, angle);
         maxAngle = std::max(maxAngle, angle);
@@ -349,6 +400,7 @@ void cacheInvalidation() {
 int main() {
     configurationAndBasis();
     speedAndCoast();
+    followModes();
     lockedPoseAndQuads();
     randomizedPlacement();
     fadeAndCapacity();

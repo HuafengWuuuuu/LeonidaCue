@@ -57,7 +57,6 @@ private:
         Line styled;
         TypefaceBinding type{Typeface{}};
         int align{},language{},backdrop{};
-        bool customStyle{};
         std::shared_ptr<Layer::Image> image;
         lyrics3d::WarpCache warp;
         Texture texture;
@@ -100,38 +99,31 @@ private:
     }
 
     bool prepare(Slot& slot,const std::shared_ptr<const Line>& input,const Anchor& a,HudStats* stats){
-        // Match the 1080p reference lyric size. World scale and perspective
-        // change the quad, so camera motion never changes the glyph raster.
-        constexpr float size=27.f;
-        constexpr int wrap=864;
-        const bool custom=a.lyrics3d.customStyle;
+        // Keep a high-resolution source independent of camera motion and quad scale.
+        constexpr float size=54.f;
+        constexpr int wrap=960;
         const auto& style=a.lyrics3dStyle;
-        const auto& selectedType=custom?style.type:a.type;
+        const auto& selectedType=style.type;
         std::optional<TypefaceBinding> sampledType;
         if(selectedType.supersample!=a.type.supersample){
             sampledType=selectedType;
             sampledType->supersample=a.type.supersample;
         }
         const auto& type=sampledType?*sampledType:selectedType;
-        const int opacity=custom?style.opacity:a.opacity,backdrop=custom?style.backdrop:a.backdrop;
-        const bool sameSourceStyle=slot.image&&slot.align==a.align&&slot.type.sameRaster(type)&&
+        const int opacity=style.opacity,backdrop=style.backdrop;
+        const bool sameSourceStyle=slot.image&&slot.align==style.align&&slot.type.sameRaster(type)&&
             slot.backdrop==backdrop&&(!backdrop||slot.styled.opacity==opacity);
-        if(sameSourceStyle&&slot.input==input&&slot.language==a.language&&slot.styled.opacity==opacity&&
-           slot.customStyle==custom&&(custom||
-           ((!slot.styled.mainStyle||*slot.styled.mainStyle==a.originalStyle)&&
-            (!slot.styled.originalStyle||*slot.styled.originalStyle==a.originalStyle)&&
-            (!slot.styled.titleStyle||*slot.styled.titleStyle==a.titleStyle))))return !slot.image->data.empty();
+        if(sameSourceStyle&&slot.input==input&&slot.language==style.language&&slot.styled.opacity==opacity)
+            return !slot.image->data.empty();
         Line line=*input;
         line.opacity=opacity;
-        if(custom){
-            line.prefix=0;
-            line.mainStyle.reset();
-            line.originalStyle.reset();
-            line.titleStyle.reset();
-        }else line.applyStyles(a);
+        line.prefix=0;
+        line.mainStyle.reset();
+        line.originalStyle.reset();
+        line.titleStyle.reset();
         if(!sameSourceStyle||!slot.styled.samePixels(line)){
             if(stats)++stats->cacheMisses;
-            slot.image=Layer::rasterize(bitmap_,line,size,wrap,a.align,type,stats).image;
+            slot.image=Layer::rasterize(bitmap_,line,size,wrap,style.align,type,stats).image;
             if(backdrop&&slot.image&&!slot.image->data.empty())
                 compositeBackdrop(*slot.image,backdrop,line.mainAlpha());
             ++slot.sourceVersion;
@@ -139,10 +131,9 @@ private:
         slot.input=input;
         slot.styled=std::move(line);
         slot.type=type;
-        slot.align=a.align;
-        slot.language=a.language;
+        slot.align=style.align;
+        slot.language=style.language;
         slot.backdrop=backdrop;
-        slot.customStyle=custom;
         return slot.image&&!slot.image->data.empty();
     }
 

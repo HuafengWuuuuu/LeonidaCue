@@ -79,11 +79,16 @@ struct DisplayConfig {
         fixed(L"SpeedMaxRefTenths",cfg.speedMaxRefMps,10);fixed(L"SpreadDeg",cfg.spreadDeg,1);
         fixed(L"HeightRandomTenths",cfg.heightRandomM,10);fixed(L"BaseHeightOffsetTenths",cfg.baseHeightOffsetM,10);
         put(L"DistanceRandomPct",cfg.distanceRandomPct);put(L"AboveGround",cfg.aboveGround);
-        put(L"CustomStyle",cfg.customStyle);put(L"Font",std::clamp(style.type.slot,0,8));
-        put(L"Scale",std::clamp(style.scale,50,200));put(L"Weight",weightStep(style.type.weight));
+        put(L"FollowPosition",cfg.followPosition);put(L"FollowView",cfg.followView);
+        put(L"Language",std::clamp(style.language,int(Chinese),int(Dual)));
+        put(L"Align",std::clamp(style.align,0,2));
+        put(L"ShowTitle",style.showTitle);put(L"ShowNotes",style.showNotes);
+        put(L"Font",std::clamp(style.type.slot,0,8));
+        put(L"Scale",std::clamp(style.scale,50,400));put(L"Weight",weightStep(style.type.weight));
         put(L"Opacity",std::clamp(style.opacity,20,100));put(L"Backdrop",std::clamp(style.backdrop,0,100));
         put(L"Ink",std::clamp(style.type.ink,0,int(palette.size())-1));
-        fixed(L"OutlineTenths",std::isnan(style.type.outline)?2.f:std::clamp(style.type.outline,0.f,6.f),10);
+        fixed(L"OutlineTenths",std::isnan(style.type.outline)?Anchor::Lyrics3DStyle{}.type.outline:
+              std::clamp(style.type.outline,0.f,6.f),10);
         return writeConfig(path,text);
     }
     static bool writeConfig(const std::filesystem::path& path,const std::wstring& text){
@@ -239,13 +244,18 @@ private:
         cfg.baseHeightOffsetM=fixed(L"BaseHeightOffsetTenths",cfg.baseHeightOffsetM,10);
         cfg.distanceRandomPct=get(L"DistanceRandomPct",cfg.distanceRandomPct,0,40);
         cfg.aboveGround=get(L"AboveGround",cfg.aboveGround,0,1)!=0;
-        cfg.customStyle=get(L"CustomStyle",cfg.customStyle,0,1)!=0;
+        cfg.followPosition=get(L"FollowPosition",cfg.followPosition,0,1)!=0;
+        cfg.followView=get(L"FollowView",cfg.followView,0,1)!=0;
         cfg.clamp();
+        style.language=get(L"Language",style.language,Chinese,Dual);
+        style.align=get(L"Align",style.align,0,2);
+        style.showTitle=get(L"ShowTitle",style.showTitle,0,1)!=0;
+        style.showNotes=get(L"ShowNotes",style.showNotes,0,1)!=0;
         fonts.select(style.type,get(L"Font",style.type.slot,0,int(fonts.faces.size())-1));
-        style.scale=get(L"Scale",style.scale,50,200);
+        style.scale=get(L"Scale",style.scale,50,400);
         style.type.weight=weightStep(get(L"Weight",style.type.weight,400,800));
         style.opacity=get(L"Opacity",style.opacity,20,100);
-        style.type.outline=get(L"OutlineTenths",20,0,60)/10.f;
+        style.type.outline=get(L"OutlineTenths",int(style.type.outline*10),0,60)/10.f;
         style.backdrop=get(L"Backdrop",style.backdrop,0,100);
         style.type.ink=get(L"Ink",style.type.ink,0,int(palette.size())-1);
     }

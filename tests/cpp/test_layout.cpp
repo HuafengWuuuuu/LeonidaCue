@@ -1100,11 +1100,15 @@ static void testLyrics3DPanel(const fs::path& root){
         menu::Frame frame{.vw=640,.vh=458,.panel={0,0,640,458},.page=m.page,.controls=surface.controls,
                           .selection=m.selected,.modeIndex=mode(m.style),.styleTarget=m.styleTarget,
                           .lyrics3dGroup=m.lyrics3dGroup,.lyrics3dEnabled=m.style.lyrics3d.enabled,
-                          .lyrics3dCustom=m.style.lyrics3d.customStyle,.lyrics3dCarOnly=m.style.lyrics3d.carRadioOnly};
+                          .lyrics3dCarOnly=m.style.lyrics3d.carRadioOnly,
+                          .lyrics3dFollowPos=m.style.lyrics3d.followPosition,.lyrics3dFollowView=m.style.lyrics3d.followView,
+                          .lyrics3dStyle=m.style.lyrics3dStyle};
         for(size_t i=0;i<frame.controls.size();++i){
             const auto& h=frame.controls[i];
             const auto [x,y,w,height]=h.area;
             assert(x>=0&&y>=0&&w>0&&height>0&&x+w<=640&&y+height<=458);
+            if(h.action>=Lyrics3DGroup&&h.action<=Lyrics3DSlider)
+                assert(x>=142&&y>=128&&x+w<=624&&y+height<=405);
             const auto hit=frame.hit(x+w/2,y+height/2,m.selected);
             assert(hit.action==h.action&&hit.index==h.index);
             for(size_t j=0;j<i;++j){
@@ -1131,9 +1135,18 @@ static void testLyrics3DPanel(const fs::path& root){
         const auto original=music;
         click(Lyrics3DTab);
         assert(model().page==Page::Lyrics3D&&count(Mode)==3);
+        assert(count(Lyrics3DGroup)==4);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DEnabled)==1);
         click(Lyrics3DEnabled);
         assert(count(Lyrics3DSlider)==4&&count(Lyrics3DFallback)==1);
+        click(Lyrics3DFollowView);
+        assert(music.lyrics3d.followView&&!music.lyrics3d.followPosition&&count(Lyrics3DSlider)==4);
+        click(Lyrics3DFollowPos);
+        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==2);
+        click(Undo);
+        assert(!music.lyrics3d.followPosition&&music.lyrics3d.followView&&count(Lyrics3DSlider)==4);
+        click(Redo);
+        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==2);
         click(Lyrics3DRange,1);
         assert(count(Lyrics3DFallback)==0&&!music.lyrics3d.carRadioOnly);
         click(Undo);
@@ -1144,21 +1157,46 @@ static void testLyrics3DPanel(const fs::path& root){
         click(Action::Lyrics3DGroup,1);
         assert(count(Lyrics3DSlider)==6&&count(Lyrics3DGround)==1);
         click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),0.f);
-        assert(music.lyrics3d.baseHeightOffsetM==-1.f);
+        assert(music.lyrics3d.baseHeightOffsetM==-2.f);
         click(Lyrics3DGround);
         assert(!music.lyrics3d.aboveGround);
 
         click(Action::Lyrics3DGroup,2);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DInk)==0);
-        click(Lyrics3DCustom);
-        assert(count(Lyrics3DSlider)==5&&count(Lyrics3DInk)==8&&count(Lyrics3DFont)==2);
-        click(Lyrics3DSlider,int(Lyrics3DField::Scale),1.f);
-        click(Lyrics3DInk,7);
-        assert(music.lyrics3dStyle.scale==200&&music.lyrics3dStyle.type.ink==7);
+        assert(count(Lyrics3DLanguage)==3&&count(Lyrics3DAlign)==3);
+        const auto beforeContent=render();
+        click(Lyrics3DLanguage,caption::Dual);
+        const auto staleNotes=std::ranges::find(beforeContent.controls,Lyrics3DShowNotes,&Hit::action);
+        assert(staleNotes!=beforeContent.controls.end());
+        const auto [nx,ny,nw,nh]=staleNotes->area;
+        runtime.pointer(beforeContent,nx+nw/2,ny+nh/2,true);
+        runtime.pointer(beforeContent,nx+nw/2,ny+nh/2,false);
+        assert(!music.lyrics3dStyle.showNotes);
+        click(Lyrics3DAlign,2);
+        click(Lyrics3DShowTitle);
+        click(Lyrics3DShowNotes);
+        assert(music.lyrics3dStyle.language==caption::Dual&&music.lyrics3dStyle.align==2);
+        assert(music.lyrics3dStyle.showTitle&&music.lyrics3dStyle.showNotes);
+        click(Undo);
+        assert(music.lyrics3dStyle.showTitle&&!music.lyrics3dStyle.showNotes);
+        click(Redo);
+        assert(music.lyrics3dStyle.showNotes);
         click(Lyrics3DReset);
         assert(music==original);
         click(Undo);
-        assert(music.lyrics3dStyle.scale==200&&music.lyrics3dStyle.type.ink==7);
+        assert(music.lyrics3dStyle.showTitle&&music.lyrics3dStyle.showNotes);
+
+        click(Action::Lyrics3DGroup,3);
+        assert(count(Lyrics3DSlider)==5&&count(Lyrics3DInk)==8&&count(Lyrics3DFont)==2);
+        click(Lyrics3DSlider,int(Lyrics3DField::Scale),0.f);
+        assert(music.lyrics3dStyle.scale==50);
+        click(Lyrics3DSlider,int(Lyrics3DField::Scale),1.f);
+        click(Lyrics3DInk,7);
+        assert(music.lyrics3dStyle.scale==400&&music.lyrics3dStyle.type.ink==7);
+        click(Lyrics3DReset);
+        assert(music==original);
+        click(Undo);
+        assert(music.lyrics3dStyle.scale==400&&music.lyrics3dStyle.type.ink==7);
         click(Reset);
         assert(music==original);
         click(Undo);
@@ -1174,13 +1212,59 @@ static void testLyrics3DPanel(const fs::path& root){
             click(Save);
             CaptionDisplay loaded;
             loaded.configure(dir/L"Display.ini");
-            assert(loaded.anchors[3]==music&&music.lyrics3dStyle.scale==200);
+            assert(loaded.anchors[3]==music&&music.lyrics3dStyle.scale==400);
         }
     }
     surface.clear({});
     runtime.togglePanel();
     assert(fs::remove(dir/L"Display.ini")&&fs::remove(dir)&&fs::remove(dir.parent_path())&&fs::remove(root));
     std::cout<<"PASS 3D lyrics navigation, hit geometry and draft transitions in all three regular modes\n";
+}
+static void testLyrics3DContent(){
+    NativeDialogue dialogue(nullptr);
+    auto& display=dialogue.display;
+    auto& music=display.anchors[3];
+    display.titles.names.emplace(1,L"测试歌名");
+    display.showTitle=1;
+    display.showNotes=3;
+    music.align=0;
+    music.language=caption::Dual;
+    music.rolling=true;
+    cue::Choice lyric;
+    lyric.kind=3;lyric.token=1;lyric.track=1;lyric.end=2000;
+    lyric.text="♪ 测试歌词 ♪";lyric.original="Original line";lyric.next="下一行";
+    const auto regular=display.formatCurrent(lyric,1234);
+    assert(regular.text=="测试歌名\n♪ 测试歌词 ♪\n♪ Original line ♪"&&!regular.next.empty());
+    const auto floating=display.formatLyrics3D(lyric,1234);
+    assert(floating.text=="测试歌词"&&floating.until==1234&&floating.token==1&&floating.track==1);
+    assert(!floating.prefix&&!floating.originalAt&&floating.next.empty()&&music.lyrics3dStyle.align==1);
+    auto& style=music.lyrics3dStyle;
+    style.language=caption::Original;
+    style.showTitle=true;
+    style.showNotes=true;
+    assert(display.formatLyrics3D(lyric,1234).text=="测试歌名\n♪ Original line ♪");
+    assert(display.formatCurrent(lyric,1234)==regular);
+
+    using enum caption::lyrics3d::RouteDecision;
+    cue::Trace trace;
+    trace.now=100;
+    NativeDialogue::Ticket ticket{.line=lyric};
+    std::vector options{&ticket};
+    const auto selected=[&]{
+        NativeDialogue::Lyrics3DSelection selection{Render3D,&ticket};
+        dialogue.tick(options,trace,true,nullptr,&selection);
+        return selection.selected;
+    };
+    assert(selected()==&ticket);
+    ticket.line.original.clear();
+    assert(!selected()&&display.formatLyrics3D(ticket.line,1234).text.empty());
+    style.language=caption::Chinese;
+    music.language=caption::Original;
+    assert(selected()==&ticket);
+    style.language=caption::Dual;
+    ticket.line.text.clear();
+    ticket.line.original=lyric.original;
+    assert(selected()==&ticket&&display.formatLyrics3D(ticket.line,1234).text=="测试歌名\n♪ Original line ♪");
 }
 static void testPanelTextureCache(){
     using namespace menu;
@@ -1758,6 +1842,7 @@ int main(){
     testMenuHitBoundaries();
     testPanelGeometry();
     testLyrics3DPanel(root/L"lyrics3d-panel");
+    testLyrics3DContent();
     testNativePreviews();
     {
         // An up event must follow the owner of its down event, including

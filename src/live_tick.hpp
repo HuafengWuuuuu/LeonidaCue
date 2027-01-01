@@ -41,8 +41,7 @@ inline void Live::publishLyrics3D(P now,const vise_host_api_v1& api,
         item={line.token,*text,{},line.alpha(cfg)};
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
         if(item.alpha>0.005f&&source!=metrics.sources.end()){
-            const int scale=cfg.customStyle?style.lyrics3dStyle.scale:style.scale;
-            const auto world=quadWorld(line,float(source->width),float(source->height),scale*.01f);
+            const auto world=quadWorld(line,float(source->width),float(source->height),style.lyrics3dStyle.scale*.01f);
             item.quad=projectQuad(api,telemetry.camera,world,float(frame.vw),float(frame.vh));
         }
     }
@@ -136,9 +135,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     if(selected&&token==active.token&&std::ranges::any_of(active.world.lines(),[&](const auto& line){
         return line.token==token;
     })){
-        auto row=ui->display.formatCurrent(selected->line,selected->deadline);
-        row.next.clear();
-        row.nextOriginalAt=0;
+        auto row=ui->display.formatLyrics3D(selected->line,selected->deadline);
         if(auto line=caption::toLine(row)){
             auto text=std::ranges::find_if(active.text,[&](const auto& entry){return entry&&entry->token==token;});
             if(text==active.text.end())text=std::ranges::find_if(active.text,[](const auto& entry){return !entry;});
@@ -293,7 +290,9 @@ inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){
     const auto& npcStyle=ui->display.anchors[1];
     std::erase_if(options,[&](const auto* ticket){
         const auto& line=ticket->line;
-        return !NativeDialogue::hasSelectedLanguage(line,ui->display.anchors[line.kind].language);
+        const auto& anchor=ui->display.anchors[line.kind];
+        if(line.kind==3&&anchor.lyrics3d.enabled)return false; // Defer until the output route is known.
+        return !NativeDialogue::hasSelectedLanguage(line,anchor.language);
     });
     const bool overheadEnabled=subject.a&&npcStyle.overhead&&hostApi()&&ui->display.overheadAvailable();
     applyLevels(options,subject,overheadEnabled);
