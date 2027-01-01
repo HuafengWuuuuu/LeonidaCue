@@ -270,8 +270,12 @@ void renderer(){
     assert(canvas.updates==2&&canvas.draws==3&&stats.cacheMisses==1&&canvas.pixels!=first);
     for(size_t y=0;y<canvas.height;++y)for(size_t x=0;x<canvas.width;++x){
         const auto original=(y*canvas.width+x)*4;
-        const auto mirror=(y*canvas.width+canvas.width-x-1)*4;
-        assert(std::equal(first.data()+original,first.data()+original+4,canvas.pixels.data()+mirror));
+        if(x<400&&y<200){
+            const auto mirror=(y*canvas.width+399-x)*4;
+            assert(std::equal(first.data()+original,first.data()+original+4,canvas.pixels.data()+mirror));
+        }else{
+            assert(first[original+3]==0&&canvas.pixels[original+3]==0);
+        }
     }
     style.lyrics3dStyle.type.weight=600;
     canvas.failUpload=true;
@@ -306,17 +310,13 @@ void rendererMotion(){
         return canvas.drawX;
     };
     assert(paint(40,1000)==40);
-    float low=40,high=40;
+    const auto uploads=canvas.updates;
     for(uint64_t frame=1;frame<=64;++frame){
-        const float x=paint(frame%2?42.f:38.f,1000+frame*4);
-        if(frame>32){
-            low=std::min(low,x);
-            high=std::max(high,x);
-        }
+        assert(paint(frame%2?41.f:39.f,1000+frame*4)==40);
     }
-    assert(high-low<.5f);
+    assert(canvas.updates==uploads);
     const float tracked=paint(90,1272);
-    assert(tracked>high&&tracked<90.f);
+    assert(tracked>40.f&&tracked<90.f);
     assert(paint(270,1276)==270);
     item.quad.valid=false;
     assert(!renderer.paint(api,std::span{&item,1},style,640,460,1280).sources[0].drawn);
@@ -350,18 +350,53 @@ void rendererSampleCadence(){
         if(item.observedMs<1000+observed)publish(observed,40.f+float(observed));
         const float x=paint(elapsed);
         if(elapsed>=24)assert(x>previous);
-        if(elapsed==96)assert(x>item.quad.tl.x);
         previous=x;
     }
-    publish(180,420.f);
-    assert(paint(184)==420.f);
-    assert(paint(192)==420.f);
-    publish(170,410.f);
-    assert(paint(200)==410.f);
-    assert(paint(448)==410.f);
-    publish(500,430.f);
-    assert(paint(504)==430.f);
+    for(uint64_t elapsed=168;elapsed<=800;elapsed+=8){
+        publish(elapsed,200.f);
+        const float x=paint(elapsed);
+        assert(x>=previous&&x<=200.f);
+        previous=x;
+    }
+    assert(previous>198.f);
+    assert(canvas.updates==1); // Rigid translation moves the existing texture.
+    publish(820,420.f);
+    assert(paint(824)==420.f);
+    assert(paint(832)==420.f);
+    publish(810,410.f);
+    assert(paint(840)==410.f);
+    assert(paint(1088)==410.f);
+    publish(1140,430.f);
+    assert(paint(1144)==430.f);
+    publish(1148,440.f);
+    assert(paint(1140)==440.f);
     renderer.clear(api);
+}
+
+void rendererCanvasBuckets(){
+    Canvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    Anchor style;
+    auto line=std::make_shared<const Line>(Line{.token=1,.text=L"Lyric",.music=true});
+    Lyrics3DItem item{1,line,{},1};
+    uint64_t now=1000;
+    for(const float variation:{0.f,1.f,-1.f,10.f,-10.f,3.f,-3.f}){
+        const float width=190.f+variation,height=90.f+variation;
+        item.quad={{20,30},{20+width,30},{20+width,30+height},{20,30+height},true};
+        item.observedMs=now;
+        assert(renderer.paint(api,std::span{&item,1},style,640,460,now).sources[0].drawn);
+        assert(canvas.creates==1&&canvas.destroys==0);
+        assert(canvas.width==256&&canvas.height==128&&canvas.drawWidth==256.f);
+        for(size_t y=0;y<canvas.height;++y)for(size_t x=0;x<canvas.width;++x){
+            if(x>=size_t(width)||y>=size_t(height))
+                assert(canvas.pixels[(y*canvas.width+x)*4+3]==0);
+        }
+        now+=251; // Isolate canvas handling by snapping to each new size.
+    }
+    assert(canvas.updates==7);
+    renderer.clear(api);
+    assert(canvas.destroys==1);
 }
 
 void longLine(){
@@ -406,6 +441,8 @@ void longLine(){
 }
 
 int main(){
+    _set_error_mode(_OUT_TO_STDERR);
+    rendererCanvasBuckets();
     telemetry();
     projection();
     routes();

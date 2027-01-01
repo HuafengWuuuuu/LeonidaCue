@@ -12,7 +12,7 @@ inline void Live::clearLyrics3D(){
     ui->display.clearLyrics3D();
 }
 
-inline void Live::publishLyrics3D(P now,const vise_host_api_v1& api,
+inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
                                  const caption::lyrics3d::TelemetrySample& telemetry){
     using namespace caption::lyrics3d;
     auto& active=*lyrics3d;
@@ -31,14 +31,14 @@ inline void Live::publishLyrics3D(P now,const vise_host_api_v1& api,
     CaptionDisplay::Lyrics3DFrame frame;
     frame.vw=metrics.vw;
     frame.vh=metrics.vh;
-    frame.until=now+250;
+    frame.until=observed+250;
     frame.activeToken=active.token;
     frame.style=style;
     for(const auto& line:lines){
         auto text=std::ranges::find_if(active.text,[&](const auto& entry){return entry&&entry->token==line.token;});
         if(text==active.text.end())continue;
         auto& item=frame.items[frame.count++];
-        item={line.token,*text,{},line.alpha(cfg),now};
+        item={line.token,*text,{},line.alpha(cfg),observed};
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
         if(item.alpha>0.005f&&source!=metrics.sources.end()){
             const auto world=quadWorld(line,float(source->width),float(source->height),style.lyrics3dStyle.scale*.01f);
@@ -58,16 +58,17 @@ inline void Live::refreshLyrics3D(P now){
         clearLyrics3D();
         return;
     }
-    if(lyrics3d->world.lines().empty()||now<lyrics3d->refreshed+4)return;
+    if(lyrics3d->world.lines().empty()||now<=lyrics3d->refreshed)return;
     const auto telemetry=sampleTelemetry(*api,player);
+    const P observed=us()/1000;
     if(!telemetry.valid||decideRoute(cfg,telemetry.inVehicle,lyrics3d->nearReceiver,telemetry.gameplayVisible)
                             !=RouteDecision::Render3D){
         clearLyrics3D();
         return;
     }
-    const auto dt=float(now-std::exchange(lyrics3d->refreshed,now))*.001f;
+    const auto dt=float(observed-std::exchange(lyrics3d->refreshed,observed))*.001f;
     lyrics3d->world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg);
-    publishLyrics3D(now,*api,telemetry);
+    publishLyrics3D(observed,*api,telemetry);
 }
 
 inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhead::Routing* routing){
@@ -99,6 +100,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     const auto* api=hostApi();
     const auto player=playback.player();
     const auto telemetry=api?sampleTelemetry(*api,player):TelemetrySample{};
+    const P observed=us()/1000;
     NativeDialogue::Lyrics3DSelection selection{
         decideRoute(cfg,telemetry.inVehicle,nearReceiver,telemetry.valid&&telemetry.gameplayVisible),
         candidate,lyrics3d?lyrics3d->token:0
@@ -114,10 +116,10 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     if(!lyrics3d){
         lyrics3d=std::make_unique<Lyrics3DLive>();
         lyrics3d->player=player;
-        lyrics3d->refreshed=now>=20?now-20:0;
+        lyrics3d->refreshed=observed>=20?observed-20:0;
     }
     auto& active=*lyrics3d;
-    const auto dt=float(now-std::exchange(active.refreshed,now))*.001f;
+    const auto dt=float(observed-std::exchange(active.refreshed,observed))*.001f;
     active.world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg);
     const auto token=selected?selected->line.token:0;
     if(token!=active.token)finishLyrics3D();
@@ -144,7 +146,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         }
     }
     active.nearReceiver=nearReceiver;
-    publishLyrics3D(now,*api,telemetry);
+    publishLyrics3D(observed,*api,telemetry);
 }
 
 inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){

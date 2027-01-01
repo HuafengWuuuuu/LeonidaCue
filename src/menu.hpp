@@ -39,7 +39,7 @@ inline constexpr std::array lyrics3dMetrics{
         Lyrics3DMetric{L"左右随机角",L"±{:.0f}°",0,65},
         Lyrics3DMetric{L"高度随机",L"±{:.1f} m",0,100,1,10.f},
         Lyrics3DMetric{L"基础高度偏移",L"{:+.1f} m",-40,100,1,10.f},
-        Lyrics3DMetric{L"距离随机幅度",L"±{:.0f}%",0,40},
+        Lyrics3DMetric{L"距离随机幅度",L"±{:.0f}%",0,60},
         Lyrics3DMetric{L"字号倍率",L"{:.0f}%",50,400},
         Lyrics3DMetric{L"不透明度",L"{:.0f}%",20,100},
         Lyrics3DMetric{L"描边粗细",L"{:.1f} px",0,60,1,10.f},

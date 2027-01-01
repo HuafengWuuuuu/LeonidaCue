@@ -49,7 +49,8 @@ public:
         const std::array<Point2, 4> corners{quad.tl, quad.tr, quad.br, quad.bl};
         double minX = corners[0].x, maxX = minX;
         double minY = corners[0].y, maxY = minY;
-        double maxMotionSquared = 0;
+        double maxMotionSquared = 0, maxShapeMotionSquared = 0;
+        const double shiftX = minX - corners_[0].x, shiftY = minY - corners_[0].y;
         for (std::size_t i = 0; i < corners.size(); ++i) {
             const double x = corners[i].x, y = corners[i].y;
             if (!std::isfinite(x) || !std::isfinite(y)) {
@@ -61,6 +62,8 @@ public:
             maxY = std::max(maxY, y);
             const double dx = x - corners_[i].x, dy = y - corners_[i].y;
             maxMotionSquared = std::max(maxMotionSquared, dx * dx + dy * dy);
+            const double sx = dx - shiftX, sy = dy - shiftY;
+            maxShapeMotionSquared = std::max(maxShapeMotionSquared, sx * sx + sy * sy);
         }
 
         const double boxW = maxX - minX, boxH = maxY - minY;
@@ -105,14 +108,21 @@ public:
         }
 
         maxCanvasDim = std::clamp(maxCanvasDim, 1, 1024);
-        constexpr double motionThreshold = 0.10;
+        const bool inside = minX >= 0 && maxX <= vw && minY >= 0 && maxY <= vh;
         if (!output_.empty && sourceVersion == version_ && srcW == srcW_ && srcH == srcH_ &&
             vw == viewW_ && vh == viewH_ && maxCanvasDim == limit_ &&
-            buffer_ == &pixels && data_ == pixels.data() && pixels.size() == outputBytes(output_) &&
-            maxMotionSquared < motionThreshold * motionThreshold) {
-            WarpOutput reused = output_;
-            reused.reused = true;
-            return reused;
+            buffer_ == &pixels && data_ == pixels.data() && pixels.size() == outputBytes(output_)) {
+            if (inside && inside_ && maxShapeMotionSquared < 0.25 * 0.25) {
+                // Keep the rasterized corners as the shape reference across translations.
+                output_.drawX = static_cast<float>(clipX);
+                output_.drawY = static_cast<float>(clipY);
+                output_.reused = true;
+                return output_;
+            }
+            if (!inside && !inside_ && maxMotionSquared < 0.10 * 0.10) {
+                output_.reused = true;
+                return output_;
+            }
         }
 
         // Map the unit texture square to the normalized quad, then use its adjugate
@@ -155,6 +165,7 @@ public:
             }
         }
         corners_ = corners;
+        inside_ = inside;
         version_ = sourceVersion;
         srcW_ = srcW;
         srcH_ = srcH;
@@ -213,6 +224,7 @@ private:
 
     WarpOutput output_{};
     std::array<Point2, 4> corners_{};
+    bool inside_{};
     std::uint64_t version_{};
     int srcW_{}, srcH_{}, viewW_{}, viewH_{}, limit_{};
     const std::vector<std::uint8_t>* buffer_{};

@@ -51,12 +51,12 @@ void configurationAndBasis() {
     cfg.yawTiltDeg = 61;
     cfg.heightRandomM = 11;
     cfg.baseHeightOffsetM = -5;
-    cfg.distanceRandomPct = 60;
+    cfg.distanceRandomPct = 61;
     cfg.clamp();
     assert(cfg.initSpeedPct == 0 && cfg.speedDecay == 3 && cfg.fadeInSec == 0.1f && cfg.fadeOutSec == 1.5f);
     assert(cfg.baseDistanceM == 20 && cfg.speedExtraDistanceM == 0 && cfg.speedMaxRefMps == 100);
     assert(cfg.spreadDeg == 65 && cfg.yawTiltDeg == 60 && cfg.heightRandomM == 10 &&
-           cfg.baseHeightOffsetM == -4 && cfg.distanceRandomPct == 40);
+           cfg.baseHeightOffsetM == -4 && cfg.distanceRandomPct == 60);
     cfg.speedDecay = -1;
     cfg.yawTiltDeg = -1;
     cfg.baseDistanceM = 7;
@@ -434,7 +434,7 @@ void cacheInvalidation() {
     auto moved = quad;
     moved.tl.x += 0.09f;
     assert(render(moved).reused && pixels == original);
-    moved.tl.y += 0.05f;
+    moved.tl.y += 0.25f;
     assert(!render(moved).reused);
     assert(render(moved).reused);
     assert(!render(moved, 2).reused);
@@ -446,9 +446,46 @@ void cacheInvalidation() {
     assert(!render(moved, 2, 20, 16, 4, side).reused);
 }
 
+void translationReuse() {
+    const auto source = markers();
+    std::vector<std::uint8_t> pixels;
+    WarpCache cache;
+    const ScreenQuad quad{{10, 12}, {34, 10}, {32, 30}, {12, 28}, true};
+    const auto render = [&](const ScreenQuad& target) {
+        return cache.warp(source, side, side, 1, target, 100, 100, pixels);
+    };
+    const auto first = render(quad);
+    const auto original = pixels;
+    for (float dx : {12.5f, -5.25f, 0.f}) {
+        auto moved = quad;
+        for (auto* corner : {&moved.tl, &moved.tr, &moved.br, &moved.bl}) {
+            corner->x += dx;
+            corner->y += 8.25f;
+        }
+        const auto translated = render(moved);
+        assert(translated.reused && translated.drawX == first.drawX + dx &&
+               translated.drawY == first.drawY + 8.25f);
+        assert(translated.texW == first.texW && translated.texH == first.texH && pixels == original);
+    }
+    auto deformed = quad;
+    deformed.tr.x += .125f;
+    assert(render(deformed).reused);
+    deformed.tr.x += .125f;
+    assert(!render(deformed).reused); // The last rasterized shape stays the reference.
+
+    ScreenQuad crossing = quad;
+    crossing.tl.x = 0.03125f;
+    assert(!render(crossing).reused);
+    crossing.tl.x = -0.03125f;
+    assert(!render(crossing).reused);
+    crossing.tl.x = 0.03125f;
+    assert(!render(crossing).reused);
+}
+
 } // namespace
 
 int main() {
+    translationReuse();
     configurationAndBasis();
     speedAndCoast();
     followModes();
