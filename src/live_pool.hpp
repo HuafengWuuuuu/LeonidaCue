@@ -1,6 +1,7 @@
 #pragma once
 #include "game_offsets.hpp"
 #include "capture_io.hpp"
+#include "vq_probe.hpp"
 #include <bit>
 #include <limits>
 
@@ -27,6 +28,7 @@ struct ReadProfile {
         P batchBytes{},minSpan{},maxSpan{},singleFallback{},headers{},unknownVtable{},filtered{};
         U minStride{},maxStride{};
     } nodes;
+    vq_probe::Observer* vqObserver{};
 };
 inline thread_local ReadProfile* activeProfile{};
 struct ReadScope {
@@ -72,6 +74,15 @@ inline bool rpm(P addr,void* out,size_t size){
         ++totals.logicalReads;
         totals.logicalFailed+=!ok;
         totals.requestedBytes+=size;
+        if constexpr(bucket==Bucket::NodeWindow||bucket==Bucket::RadioTable){
+            if(auto* observer=profile->vqObserver){
+                constexpr auto target=bucket==Bucket::NodeWindow?vq_probe::Target::NodeWindow
+                                                                 :vq_probe::Target::RadioTable;
+                const P probeBegan=profileUs();
+                observer->observe(target,addr,size,ok);
+                observer->addElapsed(profileUs()-probeBegan);
+            }
+        }
         return ok;
     }
     return ReadProcessMemory(GetCurrentProcess(),(void*)addr,out,size,&n)&&n==size;
