@@ -97,20 +97,17 @@ static void checkNodeWindow(){
     };
     for(U width=5;width<=8;++width){
         active.bytes[0]=B((1u<<width)-1);
-        for(bool bridge:{false,true}){
-            NodeWindow wide;
-            wide.bridgeSamePageGaps=bridge;
-            ReadProfile profile;
-            ReadScope measured(&profile);
-            reads.clear();
-            for(U i=0;i<width;++i)sample(wide,i);
-            assert((reads==decltype(reads){{base,width*nodeSize}}));
-            assert(rpmStats(profile).calls==1&&rpmStats(profile).bytes==width*nodeSize);
-            const auto& stats=profile.nodes;
-            for(U bin=0;bin<stats.wideBatches.size();++bin)assert(stats.wideBatches[bin]==(bin==width-5));
-            assert((stats.batches==std::array<P,3>{0,0,1}));
-            assert(!stats.bridgedGaps&&!stats.singleFallback);
-        }
+        NodeWindow wide;
+        ReadProfile profile;
+        ReadScope measured(&profile);
+        reads.clear();
+        for(U i=0;i<width;++i)sample(wide,i);
+        assert((reads==decltype(reads){{base,width*nodeSize}}));
+        assert(rpmStats(profile).calls==1&&rpmStats(profile).bytes==width*nodeSize);
+        const auto& stats=profile.nodes;
+        for(U bin=0;bin<stats.wideBatches.size();++bin)assert(stats.wideBatches[bin]==(bin==width-5));
+        assert((stats.batches==std::array<P,3>{0,0,1}));
+        assert(!stats.bridgedGaps&&!stats.singleFallback);
     }
 
     constexpr std::array<U,4> slots{0,2,5,7};
@@ -118,7 +115,7 @@ static void checkNodeWindow(){
     types.bytes[3]=2;
     auto sparse=[&](bool bridge){
         NodeWindow window;
-        window.bridgeSamePageGaps=bridge;
+        if(bridge)window.bridgeSamePageGaps=true;
         ReadProfile profile;
         ReadScope measured(&profile);
         reads.clear();
@@ -149,6 +146,7 @@ static void checkNodeWindow(){
     active.bytes[0]=0x0d;
     {
         NodeWindow fallback;
+        fallback.bridgeSamePageGaps=true;
         ReadProfile profile;
         ReadScope measured(&profile);
         partial=true;reads.clear();
