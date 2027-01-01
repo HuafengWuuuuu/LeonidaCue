@@ -32,3 +32,4 @@ payload	plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt	third_party/fonts/NotoSansSC
 manual	手动安装说明.txt	docs/manual-install.txt
 manual	manual-install.en.txt	docs/manual-install.en.txt
 manual	plugins/LeonidaCue/THIRD_PARTY_NOTICES.en.md	THIRD_PARTY_NOTICES.en.md
+payload	plugins/LeonidaCue/fonts/NotoSansSC-Bold.otf	third_party/fonts/NotoSansSC-Bold.otf

@@ -126,7 +126,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     })){
         const auto& cue=selected->line;
         const float remaining=cue.end>cue.position&&selected->deadline>now?float(selected->deadline-now)*.001f:0.f;
-        active.world.spawn(token,remaining,telemetry.camera,telemetry.velocity,cfg);
+        active.world.spawn(token,remaining,telemetry.camera,telemetry.velocity,cfg,telemetry.entityForward);
         active.token=token;
     }
     for(auto& text:active.text)if(text&&std::ranges::none_of(active.world.lines(),[&](const auto& line){

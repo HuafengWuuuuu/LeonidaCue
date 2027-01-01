@@ -334,8 +334,11 @@ public:
         const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
         const int pad=padding(radius);
         HudStageTimer stage{stats?&stats->layoutUs:nullptr};
+        const auto* privateFonts=type.privateFonts();
+        const bool nativeBold=type.slot==0&&type.weight>=700&&privateFonts&&privateFonts->faces[0].hasNativeBold;
+        const auto weight=nativeBold?DWRITE_FONT_WEIGHT_BOLD:DWRITE_FONT_WEIGHT_NORMAL;
         if(!direct.layout(*dwriteFactory,text,px,limit,align,prefix,type.family.data(),type.slot,
-                          type.privateFonts(),pad,w,h,tooWide))return false;
+                          privateFonts,weight,pad,w,h,tooWide))return false;
         int ss=normalizeSupersample(type.supersample);
         while(ss>1&&size_t(w)*h*ss*ss>maxDibBytes/sizeof(uint32_t))ss/=2;
         if(h>1024||size_t(w)*h*ss*ss>maxDibBytes/sizeof(uint32_t)){
@@ -347,7 +350,9 @@ public:
         if(!direct.draw(*dwriteFactory,w,h,ss))return false;
         if(stats)stage.next(&stats->downsampleUs);
         realizedSamples=ss;
-        pixels.compose(direct.pixels(),direct.stride(),ss,w,h,radius,pad,prefix,rgb,type,rgba,stage,stats);
+        Typeface rasterType=type;
+        if(nativeBold)rasterType.weight=400; // The selected face already supplies the weight.
+        pixels.compose(direct.pixels(),direct.stride(),ss,w,h,radius,pad,prefix,rgb,rasterType,rgba,stage,stats);
         return true;
     }
     bool renderGdi(const std::wstring& text,float px,int limit,int align,int& w,int& h,std::vector<uint8_t>& rgba,

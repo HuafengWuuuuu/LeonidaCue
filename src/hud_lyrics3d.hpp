@@ -101,7 +101,7 @@ private:
     bool prepare(Slot& slot,const std::shared_ptr<const Line>& input,const Anchor& a,HudStats* stats){
         // Keep a high-resolution source independent of camera motion and quad scale.
         constexpr float size=54.f;
-        constexpr int wrap=960;
+        constexpr int wrap=8192;
         const auto& style=a.lyrics3dStyle;
         const auto& selectedType=style.type;
         std::optional<TypefaceBinding> sampledType;

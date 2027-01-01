@@ -18,6 +18,7 @@
 
 namespace caption {
 inline constexpr size_t rasterByteLimit=16*1024*1024;
+inline constexpr wchar_t bundledBoldFilename[]=L"NotoSansSC-Bold.otf";
 
 inline size_t rasterPrefix(const std::wstring& text,size_t prefix){
     prefix=std::min(prefix,text.size());
@@ -63,6 +64,7 @@ public:
     struct Face {
         ComPtr<IDWriteFontCollection1> collection;
         std::wstring family;
+        bool hasNativeBold{};
     };
     std::array<Face,9> faces;
     ComPtr<IDWriteFontFallback> fallback;
@@ -73,7 +75,7 @@ public:
         auto fonts=std::make_shared<DWriteFonts>();
         fonts->factory=dwrite;
         for(size_t i=0;i<files.size();++i)
-            if(!files[i].empty())fonts->faces[i]=loadFace(*dwrite,files[i]);
+            if(!files[i].empty())fonts->faces[i]=loadFace(*dwrite,files[i],i==0);
         auto& bundled=fonts->faces.front();
         fonts->fallback=makeFallback(*dwrite,bundled);
         if(!fonts->fallback)return {};
@@ -85,7 +87,7 @@ public:
     }
 
 private:
-    static Face loadFace(IDWriteFactory3& dwrite,const std::filesystem::path& path){
+    static Face loadFace(IDWriteFactory3& dwrite,const std::filesystem::path& path,bool bundled){
         ComPtr<IDWriteFontFile> file;
         std::error_code error;
         const auto absolute=std::filesystem::absolute(path,error);
@@ -102,12 +104,17 @@ private:
         // Preserve slot identity even when two imported files share a family name.
         if(FAILED(dwrite.CreateFontFaceReference(file.Get(),0,DWRITE_FONT_SIMULATIONS_NONE,&reference))||
            FAILED(dwrite.CreateFontSetBuilder(&builder))||
-           FAILED(builder->AddFontFaceReference(reference.Get()))||
-           FAILED(builder->CreateFontSet(&set))||
+           FAILED(builder->AddFontFaceReference(reference.Get())))return {};
+        const bool addedBold=bundled&&addBundledBold(dwrite,*builder.Get(),absolute.parent_path());
+        if(FAILED(builder->CreateFontSet(&set))||
            FAILED(dwrite.CreateFontCollectionFromFontSet(set.Get(),&face.collection)))return {};
         ComPtr<IDWriteFontFamily> family;
         ComPtr<IDWriteLocalizedStrings> names;
         if(FAILED(face.collection->GetFontFamily(0,&family))||FAILED(family->GetFamilyNames(&names)))return {};
+        ComPtr<IDWriteFont> bold;
+        face.hasNativeBold=addedBold&&SUCCEEDED(family->GetFirstMatchingFont(
+            DWRITE_FONT_WEIGHT_BOLD,DWRITE_FONT_STRETCH_NORMAL,DWRITE_FONT_STYLE_NORMAL,&bold))&&
+            bold->GetWeight()==DWRITE_FONT_WEIGHT_BOLD&&bold->GetSimulations()==DWRITE_FONT_SIMULATIONS_NONE;
         UINT32 index{};
         BOOL found{};
         UINT32 length{};
@@ -118,6 +125,18 @@ private:
         if(FAILED(names->GetString(index,face.family.data(),length+1)))return {};
         face.family.resize(length);
         return face;
+    }
+
+    static bool addBundledBold(IDWriteFactory3& dwrite,IDWriteFontSetBuilder& builder,
+                               const std::filesystem::path& directory){
+        const auto path=directory/bundledBoldFilename;
+        std::error_code error;
+        if(!std::filesystem::is_regular_file(path,error))return false;
+        ComPtr<IDWriteFontSetBuilder1> extended;
+        ComPtr<IDWriteFontFile> file;
+        return SUCCEEDED(builder.QueryInterface(IID_PPV_ARGS(&extended)))&&
+               SUCCEEDED(dwrite.CreateFontFileReference(path.c_str(),nullptr,&file))&&
+               SUCCEEDED(extended->AddFontFile(file.Get()));
     }
 
     static ComPtr<IDWriteFontFallback> makeFallback(IDWriteFactory3& dwrite,const Face& bundled){
@@ -140,7 +159,7 @@ class DWriteRaster final : private IDWriteTextRenderer {
     template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
 public:
     bool layout(IDWriteFactory3& factory,const std::wstring& text,float px,int limit,int align,size_t prefix,
-                const wchar_t* family,int slot,const DWriteFonts* fonts,int pad,
+                const wchar_t* family,int slot,const DWriteFonts* fonts,DWRITE_FONT_WEIGHT weight,int pad,
                 int& w,int& h,bool& tooWide){
         if(text.size()>UINT32_MAX)return false;
         IDWriteFontCollection* collection=nullptr;
@@ -152,12 +171,12 @@ public:
             }
         }
         if(!*family)family=L"Microsoft YaHei UI";
-        if(!format||collection!=formatCollection.Get()||px!=formatSize||formatFamily!=family){
+        if(!format||collection!=formatCollection.Get()||px!=formatSize||formatFamily!=family||formatWeight!=weight){
             ComPtr<IDWriteTextFormat> nextFormat;
-            if(FAILED(factory.CreateTextFormat(family,collection,DWRITE_FONT_WEIGHT_NORMAL,
+            if(FAILED(factory.CreateTextFormat(family,collection,weight,
                        DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,px,L"zh-CN",&nextFormat)))return false;
             format=std::move(nextFormat);
-            formatCollection=collection;formatSize=px;formatFamily=family;
+            formatCollection=collection;formatSize=px;formatFamily=family;formatWeight=weight;
         }
         ComPtr<IDWriteTextLayout> next;
         if(FAILED(factory.CreateTextLayout(text.data(),UINT32(text.size()),format.Get(),
@@ -237,6 +256,7 @@ private:
     ComPtr<IDWriteTextFormat> format;
     ComPtr<IDWriteFontCollection> formatCollection;
     float formatSize{};
+    DWRITE_FONT_WEIGHT formatWeight=DWRITE_FONT_WEIGHT_NORMAL;
     std::wstring formatFamily;
     ComPtr<IDWriteTextLayout> layout_;
     ComPtr<IDWriteFontFallback> systemFallback;

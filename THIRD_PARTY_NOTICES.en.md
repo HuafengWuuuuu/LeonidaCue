@@ -16,9 +16,9 @@ Contributors release the Leonida Cue Native source code under the [MIT License](
 ### Google Noto Sans SC
 
 - Default Chinese sans-serif font for custom subtitles.
-- From [Google Fonts / Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC). The bundled file comes from [Noto CJK Sans2.004](https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004).
+- From [Google Fonts / Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC). The bundled fonts come from [Noto CJK Sans2.004](https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004).
 - SIL Open Font License 1.1. See [`third_party/fonts/NotoSansSC-OFL.txt`](third_party/fonts/NotoSansSC-OFL.txt) for the full text.
-- Releases include `NotoSansSC-Regular.otf` only in the mod's private directory. It is never installed in the Windows system fonts directory.
+- Releases include `NotoSansSC-Regular.otf` and `NotoSansSC-Bold.otf` in the mod's private directory.
 
 ## Build or runtime dependencies
 

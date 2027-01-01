@@ -51,6 +51,7 @@ void persistence(const std::filesystem::path& file){
     fonts.select(defaultAnchor.lyrics3dStyle.type,0);
     assert(actual.custom&&actual.scale==144);
     assert(actual.lyrics3d==defaultAnchor.lyrics3d&&actual.lyrics3dStyle==defaultAnchor.lyrics3dStyle);
+    assert(actual.lyrics3d.baseHeightOffsetM==.6f);
     const auto& defaultStyle=actual.lyrics3dStyle;
     assert(defaultStyle.scale==150&&defaultStyle.opacity==95&&defaultStyle.backdrop==0);
     assert(defaultStyle.type.weight==700&&defaultStyle.type.outline==1.f&&defaultStyle.type.ink==0);

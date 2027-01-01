@@ -38,7 +38,7 @@ void configurationAndBasis() {
     assert(!cfg.followPosition && !cfg.followView);
     assert(cfg.initSpeedPct == 80 && cfg.speedDecay == .6f && cfg.fadeInSec == .35f && cfg.fadeOutSec == .5f);
     assert(cfg.baseDistanceM == 18 && cfg.speedExtraDistanceM == 26 && cfg.speedMaxRefMps == 55);
-    assert(cfg.spreadDeg == 22 && cfg.heightRandomM == 1.5f && cfg.baseHeightOffsetM == 1.6f &&
+    assert(cfg.spreadDeg == 22 && cfg.heightRandomM == 1.5f && cfg.baseHeightOffsetM == .6f &&
            cfg.distanceRandomPct == 15);
     cfg.initSpeedPct = -1;
     cfg.speedDecay = 4;
@@ -164,7 +164,8 @@ void followModes() {
 }
 
 void lockedPoseAndQuads() {
-    const Config cfg = centered();
+    Config cfg = centered();
+    cfg.baseDistanceM = 10;
     State state;
     const auto start = state.spawn(1, 0, camera, {}, cfg);
     const auto turned = basisFromCamRotRad({3, 22, 1}, {-0.5f, 0, pi}, 55);
@@ -177,14 +178,27 @@ void lockedPoseAndQuads() {
     assert((tr - tl).dot(camera.right) > 0 && (bl - tl).dot(camera.up) < 0);
     assert((tl + br) * 0.5f == line.pos);
     assert(near((tr - tl).length() / (bl - tl).length(), 3));
-    assert(near((bl - tl).length(), line.spawnDistance * .16f));
+    assert(near((bl - tl).length(), 2.5f));
     const auto scaled = quadWorld(line, 300, 100, 2);
     assert(near((scaled[1] - scaled[0]).length(), (tr - tl).length() * 2));
     auto far = line;
-    far.spawnDistance *= 2;
+    far.spawnDistance = 20;
+    far.pos.y += 10;
     const auto farther = quadWorld(far, 300, 100, 1);
-    assert(farther == scaled);
+    assert(near((farther[1] - farther[0]).length(), (tr - tl).length()));
+    assert(near((farther[3] - farther[0]).length(), (bl - tl).length()));
     assert(quadWorld(line, 300, 0, 1)[0] == line.pos);
+
+    const auto pitched = basisFromCamRotRad({}, {.5f, 0, 0}, 60);
+    auto facing = state.spawn(2, 0, pitched, {}, cfg, {3, 4, 8});
+    assert((facing.planeNormal - Vec3{-.6f, -.8f, 0}).length() < 1e-6f);
+    assert((facing.planeRight - Vec3{.8f, -.6f, 0}).length() < 1e-6f);
+    assert((facing.planeUp == Vec3{0, 0, 1}));
+    const auto fallback = state.spawn(3, 0, pitched, {}, cfg, {0, 0, 1});
+    assert(fallback.planeNormal == start.planeNormal && fallback.planeUp == start.planeUp);
+    cfg.followView = true;
+    state.step(0.1f, pitched, 0, {}, cfg);
+    assert(state.lines().back().planeUp == start.planeUp);
 }
 
 void randomizedPlacement() {

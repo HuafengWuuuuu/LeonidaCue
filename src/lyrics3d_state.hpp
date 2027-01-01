@@ -24,7 +24,7 @@ struct Config {
     float speedMaxRefMps = 55.0f;
     float spreadDeg = 22.0f;
     float heightRandomM = 1.5f;
-    float baseHeightOffsetM = 1.6f;
+    float baseHeightOffsetM = 0.6f;
     int distanceRandomPct = 15;
     bool aboveGround = true;
     bool followPosition = false;
@@ -109,14 +109,16 @@ struct LineInstance {
     }
 };
 
-// In TL, TR, BR, BL order. Height is 16% of the spawn distance before user scaling.
+// In TL, TR, BR, BL order. Source pixels have a fixed world-space size.
 inline std::array<Vec3, 4> quadWorld(const LineInstance& line, float texW, float texH, float userScale) {
     if (!(texW > 0 && texH > 0 && userScale > 0) ||
         !std::isfinite(texW) || !std::isfinite(texH) || !std::isfinite(userScale)) {
         return {line.pos, line.pos, line.pos, line.pos};
     }
-    const float halfHeight = line.spawnDistance * 0.08f * userScale;
-    const Vec3 right = line.planeRight * (halfHeight * (texW / texH));
+    constexpr float metersPerPx = 0.025f;
+    const float halfWidth = 0.5f * texW * metersPerPx * userScale;
+    const float halfHeight = 0.5f * texH * metersPerPx * userScale;
+    const Vec3 right = line.planeRight * halfWidth;
     const Vec3 up = line.planeUp * halfHeight;
     return {line.pos - right + up, line.pos + right + up,
             line.pos + right - up, line.pos - right - up};
@@ -155,6 +157,11 @@ public:
         };
         const bool rotates = cfg.followView && hasCamera_ && cam.pos.valid() &&
             (cam.forward != camera_.forward || cam.right != camera_.right || cam.up != camera_.up);
+        const auto rotateWithYaw = [&](Vec3 vector) {
+            constexpr Vec3 worldUp{0, 0, 1};
+            return cam.right * vector.dot(camera_.right)
+                 + worldUp.cross(cam.right) * vector.dot(worldUp.cross(camera_.right));
+        };
         const float decayFactor = std::exp(-cfg.speedDecay * dt);
         const float displacement = -std::expm1(-cfg.speedDecay * dt) / cfg.speedDecay;
 
@@ -171,9 +178,8 @@ public:
             }
             if (rotates) {
                 line.pos = cam.pos + rotateWithView(line.pos - cam.pos);
-                line.planeNormal = rotateWithView(line.planeNormal);
-                line.planeRight = rotateWithView(line.planeRight);
-                line.planeUp = rotateWithView(line.planeUp);
+                line.planeNormal = rotateWithYaw(line.planeNormal);
+                line.planeRight = rotateWithYaw(line.planeRight);
             }
 
             line.ageSec += dt;
@@ -202,7 +208,7 @@ public:
 
     // Starts the outgoing line's fade. The returned reference is valid until the next mutation.
     const LineInstance& spawn(std::uint64_t token, float durationSec, const CameraBasis& cam,
-                              Vec3 entityVelocity, Config cfg) {
+                              Vec3 entityVelocity, Config cfg, Vec3 facingForward = {}) {
         cfg.clamp();
         const float spread = cfg.spreadDeg * (std::numbers::pi_v<float> / 180.0f);
         const float distanceVariation = static_cast<float>(cfg.distanceRandomPct) / 100.0f;
@@ -246,14 +252,15 @@ public:
             previous.fading = true;
         }
 
-        line.planeNormal = (cam.pos - line.pos).normalized();
-        if (line.planeNormal == Vec3{}) {
-            line.planeNormal = cam.forward * -1.0f;
-        }
-        const Vec3 horizontal = Vec3{0, 0, 1}.cross(line.planeNormal);
-        line.planeRight = horizontal.length() > 1e-6f ? horizontal.normalized()
-            : (cam.right - line.planeNormal * cam.right.dot(line.planeNormal)).normalized();
-        line.planeUp = line.planeNormal.cross(line.planeRight);
+        line.planeUp = {0, 0, 1};
+        const Vec3 horizontal{facingForward.x, facingForward.y, 0};
+        const Vec3 cameraHorizontal{cam.forward.x, cam.forward.y, 0};
+        const Vec3 forward = facingForward.valid() && horizontal.length() > 1e-6f
+            ? horizontal.normalized()
+            : cameraHorizontal.length() > 1e-6f ? cameraHorizontal.normalized()
+                                               : line.planeUp.cross(cam.right).normalized();
+        line.planeNormal = forward * -1.0f;
+        line.planeRight = line.planeUp.cross(line.planeNormal).normalized();
         if (!count_) {
             camera_ = cam;
             hasCamera_ = cam.pos.valid();

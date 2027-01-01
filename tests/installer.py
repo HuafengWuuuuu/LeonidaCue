@@ -310,6 +310,7 @@ static class FontPreviewProbe {
                     f"/resource:{repo / 'installer/files.txt'},install-manifest",
                     f"/resource:{repo / 'runtime/diagnostic.luau'},file1",
                     f"/resource:{repo / 'third_party/fonts/NotoSansSC-Regular.otf'},file9",
+                    f"/resource:{repo / 'third_party/fonts/NotoSansSC-Bold.otf'},file11",
                     f"/out:{probe}", str(source), str(repo / "src/catalog/TextFile.cs"),
                     *map(str, sorted((repo / "installer").glob("*.cs")))],
                    check=True, cwd=root)
