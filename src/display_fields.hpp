@@ -88,6 +88,8 @@ void motion(const Visit& field) {
     field({L"Enabled"}, &Config::enabled);
     field({L"CarRadioOnly"}, &Config::carRadioOnly);
     field(vehicleOnly, &Config::vehicleOnly);
+    field({L"CinematicMode", 0, 2}, &Config::cinematicMode);
+    field({L"CinematicCutFade"}, &Config::cinematicCutFade);
     field({L"FallbackOutsideCar"}, &Config::fallbackOutsideCar);
     field({L"InitSpeedPct", 0, 180}, &Config::initSpeedPct);
     field({L"SpeedDecayTenths", 1, 30, 10}, &Config::speedDecay);

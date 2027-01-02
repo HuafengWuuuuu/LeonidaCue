@@ -791,9 +791,80 @@ void translationReuse() {
     assert(!render(crossing).reused);
 }
 
+void cameraCuts() {
+    using enum CameraSource;
+    const CameraBasis original{};
+    CameraCutTracker cuts;
+    assert(cuts.observe(None, original) == 0);
+    assert(cuts.observe(Gameplay, original) == 1);
+    assert(cuts.observe(Gameplay, {.pos = {4, 0, 0}, .fovDeg = 70}) == 1);
+    const CameraBasis jump{.pos = {8.01f, 0, 0}, .fovDeg = 70};
+    assert(cuts.observe(Gameplay, jump) == 2);
+    auto turn = basisFromCamRotRad(jump.pos, {0, 0, .5f}, 70);
+    assert(cuts.observe(Gameplay, turn) == 3);
+    turn = basisFromCamRotRad(jump.pos, {0, .5f, .5f}, 70);
+    assert(cuts.observe(Gameplay, turn) == 4);
+    turn.fovDeg = 81;
+    assert(cuts.observe(Gameplay, turn) == 5);
+    assert(cuts.observe(CinematicFinal, turn) == 6);
+    assert(cuts.observe(CinematicFinal, turn) == 6);
+    assert(cuts.observe(None, {}) == 7);
+    assert(cuts.observe(Gameplay, original) == 8);
+
+    Config cfg{.spreadDeg = 0, .heightRandomM = 0, .baseHeightOffsetM = 0,
+               .distanceRandomPct = 0, .followPosition = true, .followView = true};
+    State state;
+    state.step(.10f, original, 0, {}, cfg, std::nullopt, 1);
+    const auto line = state.spawn(1, 3, original, {}, cfg);
+    state.step(.10f, turn, 0, {}, cfg, std::nullopt, 2);
+    const auto& current = state.lines().front();
+    assert(state.cameraEpoch() == 2 && current.pos == line.pos && current.planeNormal == line.planeNormal);
+    assert(current.ageSec == .10f && current.durationSec == 3.f && !current.fading);
+    assert(state.smoothSpeed() == 0);
+
+    cfg.followPosition = false;
+    for (bool fade : {false, true}) {
+        cfg.cinematicCutFade = fade;
+        State world;
+        world.step(.10f, original, 0, {}, cfg, std::nullopt, 1);
+        const auto outgoing = world.spawn(1, 3, original, {3, 0, 0}, cfg);
+        const auto active = world.spawn(2, 3, original, {}, cfg);
+        world.step(.10f, turn, 0, {}, cfg, std::nullopt, 2);
+        assert(world.lines()[0].fading && world.lines()[0].fadeAgeSec == .10f);
+        assert(world.lines()[0].detached && (world.lines()[0].pos == outgoing.pos) == fade);
+        assert((world.lines()[0].vel == Vec3{}) == fade);
+        assert(world.lines()[1].pos == active.pos && !world.lines()[1].fading);
+        for(int frame = 0; frame < 5; ++frame)
+            world.step(.10f, turn, 0, {}, cfg, std::nullopt, 2);
+        assert(world.lines().size() == 1 && world.lines()[0].token == 2);
+    }
+}
+
+void cinematicPlacement() {
+    const CinematicAnchor anchor{{70, 80, 20}, {0, 1, 0}};
+    const CameraBasis cam{.pos = {67, 63, 22}};
+    const Config cfg{.spreadDeg = 24, .maxPitchDeg = 0, .maxYawFollowDeg = 0,
+                     .rollRandomDeg = 20, .heightRandomM = 0, .baseHeightOffsetM = 0,
+                     .distanceRandomPct = 0, .followView = true, .facingMode = FacingEntity,
+                     .backsideMode = BacksideHide};
+    State world;
+    const auto line = world.spawn(1, 3, cam, {}, cfg, anchor.forward, anchor.pos, anchor, 1);
+    assert(std::abs((line.pos - anchor.pos).length() - 5) < 1e-4f);
+    assert(line.yawTilt != 0 && line.roll != 0);
+    assert(!line.backSide && line.planeNormal.dot((cam.pos - line.pos).normalized()) > .85f);
+    const CameraBasis reverse{.pos = {72, 96, 25}};
+    world.step(.10f, reverse, 0, {}, cfg, anchor.pos, 2, anchor);
+    const auto& current = world.lines().front();
+    assert(current.pos == line.pos && current.yawTilt == line.yawTilt && current.roll == line.roll);
+    assert(!current.backSide && current.planeNormal.dot((reverse.pos - current.pos).normalized()) > .85f);
+    assert(current.ageSec == .10f && !current.fading);
+}
+
 void run() {
     translationReuse();
     configurationAndBasis();
+    cameraCuts();
+    cinematicPlacement();
     speedAndCoast();
     followModes();
     lockedPoseAndQuads();

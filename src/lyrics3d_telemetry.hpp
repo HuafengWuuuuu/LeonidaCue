@@ -24,6 +24,12 @@ inline constexpr uint64_t gameplayCamera=0xB7CB1BED799F158Eull;
 inline constexpr uint64_t fadedOut=0x20D007B80AB8D37Full;
 inline constexpr uint64_t switching=0xAD6886E212DF34E0ull;
 inline constexpr uint64_t loading=0x6F9A64F38E2B40A7ull;
+inline constexpr uint64_t cutscenePlaying=0x5729033625EDA6F2ull;
+inline constexpr uint64_t cinematicRendering=0xCE552407408387F8ull;
+inline constexpr uint64_t cinematicIdleRendering=0x7A1B32DF74B52D9Aull;
+inline constexpr uint64_t finalCameraPos=0x13D4BE90ACAD1FDAull;
+inline constexpr uint64_t finalCameraRot=0x7A22D9359FD97A42ull;
+inline constexpr uint64_t finalCameraFov=0xE1AF7095FB508868ull;
 
 inline bool invoke(const vise_host_api_v1& api,uint64_t hash,std::initializer_list<uint64_t> args,
                    vise_native_ctx_v1& ctx,uint32_t count=1){
@@ -41,7 +47,8 @@ inline Vec3 vector(const vise_native_ctx_v1& ctx){
 enum class TelemetryNative : uint8_t {
     gameplayCamera, fadedOut, switching, loading, inVehicle, firstPerson,
     localPlayerRadioOn, vehicle, speed, velocity, entityForward,
-    cameraPos, cameraRot, cameraFov, entityCoords
+    cameraPos, cameraRot, cameraFov, entityCoords,
+    cutscenePlaying, cinematicRendering, cinematicIdleRendering, finalCameraPos, finalCameraRot, finalCameraFov
 };
 
 struct TelemetryNativeResults {
@@ -55,16 +62,27 @@ struct TelemetryNativeResults {
 
 struct TelemetrySample {
     bool valid{},gameplayVisible{},inVehicle{},firstPerson{};
-    bool localPlayerRadioOn{};
+    bool fadedOut{},switching{},loading{},cutscenePlaying{},cinematicVisible{};
+    bool localPlayerRadioOn{},hasEntityPos{};
     float speedMps{};
     Vec3 velocity{},entityForward{},entityPos{};
+    CameraSource cameraSource=CameraSource::None;
     CameraBasis camera{};
 
+    bool protectedView() const { return fadedOut||switching||loading||cutscenePlaying; }
     bool personalRadioActive() const { return inVehicle||localPlayerRadioOn; }
+    std::optional<Vec3> entityPosition() const {
+        return hasEntityPos?std::optional{entityPos}:std::nullopt;
+    }
+    std::optional<CinematicAnchor> cinematicAnchor() const {
+        return cameraSource==CameraSource::CinematicFinal?
+            std::optional{CinematicAnchor{entityPos,entityForward}}:std::nullopt;
+    }
 };
 
 struct TelemetryNeeds {
     bool portableRadio=true,entityForward=true,entityPosition=true,requireVehicleState=false;
+    CinematicMode cinematicMode=CinematicContinue3D;
 };
 
 inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle player,TelemetryNeeds needs={},
@@ -86,17 +104,42 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
         value=decoded;
         return true;
     };
-    bool rendering{},faded{},playerSwitching{},isLoading{};
-    if(!boolean(gameplayCamera,native::gameplayCamera,{},rendering)||
-       !boolean(fadedOut,native::fadedOut,{},faded)||
-       !boolean(switching,native::switching,{},playerSwitching)||
-       !boolean(loading,native::loading,{},isLoading))return sample;
-    sample.gameplayVisible=rendering&&!faded&&!playerSwitching&&!isLoading;
-    if(!sample.gameplayVisible){sample.valid=true;return sample;}
+    bool rendering{},cinematic{},idleCinematic{};
+    const bool hasGameplay=boolean(gameplayCamera,native::gameplayCamera,{},rendering);
+    const bool hasFade=boolean(fadedOut,native::fadedOut,{},sample.fadedOut);
+    const bool hasSwitch=boolean(switching,native::switching,{},sample.switching);
+    const bool hasLoading=boolean(loading,native::loading,{},sample.loading);
+    if(!hasFade||!hasSwitch||!hasLoading)return sample;
+    if(sample.protectedView()){sample.valid=true;return sample;}
+    const bool hasCutscene=boolean(cutscenePlaying,native::cutscenePlaying,{},sample.cutscenePlaying);
+    if(sample.cutscenePlaying){sample.valid=true;return sample;}
+
+    sample.gameplayVisible=hasGameplay&&rendering;
+    const bool hasCinematic=boolean(cinematicRendering,native::cinematicRendering,{},cinematic);
+    const bool hasIdle=boolean(cinematicIdleRendering,native::cinematicIdleRendering,{},idleCinematic);
+    sample.cinematicVisible=hasCutscene&&hasCinematic&&hasIdle&&(cinematic||idleCinematic);
+    if(sample.cinematicVisible&&needs.cinematicMode!=CinematicContinue3D){
+        sample.valid=true;
+        return sample;
+    }
+    const auto readCamera=[&](bool final){
+        Vec3 pos,rot;
+        if(!vector(final?finalCameraPos:cameraPos,final?native::finalCameraPos:native::cameraPos,{},pos)||
+           !vector(final?finalCameraRot:cameraRot,final?native::finalCameraRot:native::cameraRot,{2},rot))
+            return false;
+        const bool hasFov=native::invoke(api,final?native::finalCameraFov:native::cameraFov,{},ctx);
+        const auto fov=std::bit_cast<float>(uint32_t(ctx.returns[0]));
+        if(!record(final?finalCameraFov:cameraFov,hasFov&&std::isfinite(fov)&&fov>0&&fov<180))return false;
+        sample.camera=basisFromCamRotRad(pos,rot,fov);
+        return true;
+    };
+    // A failed final-camera read never publishes a partial basis.
+    if(sample.cinematicVisible&&!readCamera(true))sample.cinematicVisible=false;
+    if(!sample.cinematicVisible&&!sample.gameplayVisible){sample.valid=hasGameplay;return sample;}
     if(!boolean(inVehicle,native::inVehicle,{player.a,player.b,0,0,0},sample.inVehicle)&&
        (needs.portableRadio||needs.requireVehicleState))
         return sample;
-    boolean(firstPerson,native::firstPerson,{1,1,1},sample.firstPerson);
+    if(!sample.cinematicVisible)boolean(firstPerson,native::firstPerson,{1,1,1},sample.firstPerson);
     if(needs.portableRadio&&!sample.inVehicle)
         boolean(localPlayerRadioOn,native::localPlayerRadioOn,{},sample.localPlayerRadioOn);
     auto entity=player;
@@ -106,18 +149,19 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     const auto speedMps=std::bit_cast<float>(uint32_t(ctx.returns[0]));
     if(record(speed,hasSpeed&&std::isfinite(speedMps)))sample.speedMps=speedMps;
     vector(velocity,native::velocity,{entity.a,entity.b,uint64_t(uint32_t(-1))},sample.velocity);
-    if(needs.entityForward&&vector(entityForward,native::entityForward,{entity.a,entity.b},sample.entityForward))
+    if((needs.entityForward||sample.cinematicVisible)&&vector(entityForward,native::entityForward,{entity.a,entity.b},sample.entityForward))
         sample.entityForward=sample.entityForward.normalized();
-    Vec3 pos,rot;
-    if(!vector(cameraPos,native::cameraPos,{},pos)||!vector(cameraRot,native::cameraRot,{2},rot))return sample;
-    const bool hasFov=native::invoke(api,native::cameraFov,{},ctx);
-    const auto fov=std::bit_cast<float>(uint32_t(ctx.returns[0]));
-    if(!record(cameraFov,hasFov&&std::isfinite(fov)&&fov>0&&fov<180))return sample;
-    sample.camera=basisFromCamRotRad(pos,rot,fov);
-    sample.entityPos=pos;
-    Vec3 coords;
-    if(needs.entityPosition&&vector(entityCoords,native::entityCoords,{entity.a,entity.b,1},coords)&&coords!=Vec3{})
-        sample.entityPos=coords;
+    if(needs.entityPosition||sample.cinematicVisible){
+        sample.hasEntityPos=vector(entityCoords,native::entityCoords,{entity.a,entity.b,1},sample.entityPos)
+            &&sample.entityPos!=Vec3{};
+    }
+    if(sample.cinematicVisible){
+        if(!sample.hasEntityPos||sample.entityForward==Vec3{})return sample;
+        sample.cameraSource=CameraSource::CinematicFinal;
+    }else{
+        if(!readCamera(false))return sample;
+        sample.cameraSource=CameraSource::Gameplay;
+    }
     sample.valid=true;
     return sample;
 }
@@ -138,20 +182,28 @@ inline ScreenQuad projectQuad(const vise_host_api_v1&,const CameraBasis& cam,
         if(!std::isfinite(sx)||!std::isfinite(sy))return {};
         points[i]={sx,sy};
     }
+    const auto all=[&](auto outside){return std::ranges::all_of(points,outside);};
+    if(all([](Point2 p){return p.x<0;})||all([vw](Point2 p){return p.x>vw;})||
+       all([](Point2 p){return p.y<0;})||all([vh](Point2 p){return p.y>vh;}))return {};
     return {points[0],points[1],points[2],points[3],true};
 }
 
 enum class RouteDecision { FallbackRegular, Render3D, Suppress };
 
-inline RouteDecision decideRoute(const Config& cfg,bool personalRadioActive,bool nearReceiver,
-                                 bool gameplayVisible,bool inVehicle){
+inline RouteDecision decideRoute(const Config& cfg,bool nearReceiver,
+                                 const TelemetrySample& sample){
+    if(sample.protectedView())return RouteDecision::Suppress;
     if(!cfg.enabled)return RouteDecision::FallbackRegular;
-    if(!gameplayVisible)return RouteDecision::Suppress;
+    if(sample.cinematicVisible){
+        if(cfg.cinematicMode==CinematicHide)return RouteDecision::Suppress;
+        if(cfg.cinematicMode==CinematicFallback2D)return RouteDecision::FallbackRegular;
+    }
+    if(!sample.valid||sample.cameraSource==CameraSource::None)return RouteDecision::Suppress;
     if(cfg.vehicleOnly){
-        if(inVehicle&&(!cfg.carRadioOnly||nearReceiver))return RouteDecision::Render3D;
+        if(sample.inVehicle&&(!cfg.carRadioOnly||nearReceiver))return RouteDecision::Render3D;
         return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
     }
-    if(!cfg.carRadioOnly||(personalRadioActive&&nearReceiver))return RouteDecision::Render3D;
+    if(!cfg.carRadioOnly||(sample.personalRadioActive()&&nearReceiver))return RouteDecision::Render3D;
     return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
 }
 
