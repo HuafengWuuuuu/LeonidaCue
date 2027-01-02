@@ -89,7 +89,7 @@ internal static class PanelHotkey {
         return value;
     }
     internal static string Read(Runner runner){
-        string path=runner.At(Setup.Files[4]);
+        string path=runner.InstalledFile(4);
         Setup.Safe(path);
         byte[] unused;
         return !File.Exists(path)?Default:ReadOrEdit(File.ReadAllBytes(path),null,out unused);

@@ -17,11 +17,26 @@
 #include <vector>
 #pragma comment(lib,"bcrypt.lib")
 namespace lc {
+inline std::filesystem::path packageDataDirectory(const std::filesystem::path& module){
+    const auto plugins=module.parent_path();
+    const auto package=plugins.parent_path();
+    std::error_code error;
+    if(_wcsicmp(module.filename().c_str(),L"LeonidaAudioBridge.asi")==0&&
+       _wcsicmp(plugins.filename().c_str(),L"plugins")==0&&
+       std::filesystem::is_regular_file(package/L"vise.mod.json",error))
+        return package/L"LeonidaCue";
+    return {};
+}
+
 // Runtime accepts only the release-provided, version-bound catalog.
 // Mapping generation remains a developer-side build step and is never run
 // from the game process.
 struct CatalogSetup {
     uint32_t status{1};
+    std::filesystem::path packageDirectory;
+    std::filesystem::path dataDirectory(const std::filesystem::path& root) const{
+        return packageDirectory.empty()?root/L"plugins/LeonidaCue":packageDirectory;
+    }
     static bool digest(std::ifstream& file,std::string& out,std::stop_token stop){
         if(!file)return false;
         BCRYPT_ALG_HANDLE algorithm{};BCRYPT_HASH_HANDLE hash{};
@@ -59,16 +74,15 @@ struct CatalogSetup {
     void start(const std::filesystem::path& root,cue::Catalog& target){
         if(worker.joinable()||status!=1)return;
         try{
-            worker=std::jthread([this,root,&target](std::stop_token stop){
+            worker=std::jthread([this,dir=dataDirectory(root),&target](std::stop_token stop){
                 uint32_t code=10;
-                try{code=verify(root,target,stop);}catch(...){}
+                try{code=verify(dir,target,stop);}catch(...){}
                 result.store(code,std::memory_order_release);
             });
         }catch(...){status=10;}
     }
 private:
-    static uint32_t verify(const std::filesystem::path& root,cue::Catalog& target,std::stop_token stop){
-        auto dir=root/L"plugins/LeonidaCue";
+    static uint32_t verify(const std::filesystem::path& dir,cue::Catalog& target,std::stop_token stop){
         auto catalog=dir/L"catalog.bin";
         auto stamp=dir/L"catalog.version";
         // Deny writes and replacement from the header check through mapping.

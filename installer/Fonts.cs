@@ -9,7 +9,7 @@ internal static partial class Setup {
 
     internal static IEnumerable<string> CustomFontPaths(Runner runner){
         for(int i=0;i<UserFontCount;i++){
-            string path=runner.At(Files[UserFonts+i]);
+            string path=runner.InstalledFile(UserFonts+i);
             if(File.Exists(path))yield return path;
         }
     }
@@ -61,13 +61,20 @@ internal static partial class Setup {
         finally{pin.Free();}
     }
 
-    internal static void ImportFonts(Runner runner,Dictionary<int,byte[]> data,string[] paths){
+    static void ImportFonts(Runner runner,Dictionary<int,byte[]> data,string[] paths,bool package,bool disabled,
+                            Dictionary<int,string> observed){
         if(paths==null||paths.Length==0)return;
         var hashes=new HashSet<string>();
         var free=new Queue<int>();
         for(int i=0;i<UserFontCount;i++){
             int index=UserFonts+i;
-            var existing=Snapshot(runner.At(Files[index]));
+            if(package)index=InstallManifest.PackageIndex(index);
+            string existing;
+            if(data.ContainsKey(index))existing=Digest(data[index]);
+            else{
+                existing=Snapshot(runner.FileAt(index,disabled));
+                observed[index]=existing;
+            }
             if(existing==null)free.Enqueue(index);else hashes.Add(existing);
         }
         foreach(var path in paths){

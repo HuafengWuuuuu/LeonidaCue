@@ -17,14 +17,42 @@ internal sealed partial class Runner {
         Root=path;Kind=kind;Scope=scope;SelectedExe=exe;
     }
     public override string ToString(){
-        return Kind+(File.Exists(At(Setup.Files[3]))?"   ·   已安装     ":"   ·   未安装     ")+Root;
+        return Kind+(Installed?"   ·   已安装     ":"   ·   未安装     ")+Root;
     }
     internal string At(string relative){return Path.Combine(Root,relative);}
-    internal bool Installed {get{return File.Exists(At(Setup.Files[3]));}}
+    internal string FileAt(int index,bool disabled=false){return At(InstallManifest.PathFor(index,disabled));}
+    internal bool HasPackage(bool disabled){
+        return InstallManifest.Packaged.Any(i=>File.Exists(FileAt(i,disabled)));
+    }
+    internal bool PackageDisabled(){
+        bool disabled=HasPackage(true);
+        if(disabled&&HasPackage(false))throw new IOException("同时存在启用和禁用的 Leonida Cue 包，请先确认要保留的版本。");
+        return disabled;
+    }
+    internal string InstalledFile(int flat){
+        int package=InstallManifest.PackageIndex(flat);
+        if(package>=0){
+            bool disabled=PackageDisabled();
+            if(File.Exists(FileAt(package,disabled))||File.Exists(FileAt(InstallManifest.PackageIndex(3),disabled))||
+               File.Exists(FileAt(InstallManifest.PackageManifest,disabled)))
+                return FileAt(package,disabled);
+        }
+        return FileAt(flat);
+    }
+    internal bool Installed {get{
+        int package=InstallManifest.PackageIndex(3);
+        int manifest=InstallManifest.PackageManifest;
+        return File.Exists(FileAt(3))||File.Exists(FileAt(package))||File.Exists(FileAt(package,true))||
+            File.Exists(FileAt(manifest))||File.Exists(FileAt(manifest,true));
+    }}
     internal bool Indexed(){
-        string cache=At(Setup.Files[9]),stamp=At(Setup.Files[10]);
-        return File.Exists(stamp)&&File.Exists(cache)&&new FileInfo(stamp).Length<512&&
-            File.ReadAllText(stamp)==Catalog.Profile+" "+Catalog.PackHash+" "+Setup.Hash(cache);
+        string cache=InstalledFile(9),stamp=InstalledFile(10);
+        if(!File.Exists(stamp)||!File.Exists(cache)||new FileInfo(stamp).Length>=512)return false;
+        string text=File.ReadAllText(stamp);
+        if(cache==FileAt(9))return text==Catalog.Profile+" "+Catalog.PackHash+" "+Setup.Hash(cache);
+        var fields=text.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+        return fields.Length>=3&&fields[0].StartsWith("1.0.2.1-",StringComparison.Ordinal)&&
+            String.Equals(fields[2],Setup.Hash(cache),StringComparison.OrdinalIgnoreCase);
     }
     internal void Stopped(){
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"LeonidaCatalog","game_scarlett_master"};
@@ -90,6 +118,7 @@ internal sealed partial class Runner {
     internal string CheckHost(){
         Setup.Safe(Root);
         foreach(string rel in Setup.Files)Setup.Safe(At(rel));
+        foreach(int index in InstallManifest.Packaged)Setup.Safe(FileAt(index,true));
         Setup.Safe(At(Core));
         if(!File.Exists(At(Core))||!IsModule(At(Core)))
             throw new IOException("请选择含有效 Windows x64 vise_core.dll 的 VISE 目录。");
@@ -157,11 +186,12 @@ internal static partial class Setup {
                 Console.WriteLine("PanelHotkey="+(PanelHotkey.Read(selected)??"invalid (using Equals)"));
                 Console.WriteLine(selected.Indexed()?"Catalog ready":"Catalog will be installed from the release package");
 
-                var payload=Payload(selected);
-                ImportFonts(selected,payload,fonts.ToArray());
+                bool package=selected.SupportsPackages(),disabled=package&&selected.PackageDisabled();
+                var payload=InstallData(selected,package,disabled,fonts.ToArray(),null,new Dictionary<int,string>());
                 foreach(var pair in payload){
-                    string dest=selected.At(Files[pair.Key]);
-                    Console.WriteLine((File.Exists(dest)?Hash(dest)==Digest(pair.Value)?"Same ":"Update ":"New ")+Files[pair.Key]);
+                    string dest=selected.FileAt(pair.Key,disabled);
+                    Console.WriteLine((File.Exists(dest)?Hash(dest)==Digest(pair.Value)?"Same ":"Update ":"New ")+
+                        InstallManifest.PathFor(pair.Key,disabled));
                 }
             }
             Console.WriteLine("OK "+action);

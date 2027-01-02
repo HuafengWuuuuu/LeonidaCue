@@ -33,3 +33,32 @@ manual	手动安装说明.txt	docs/manual-install.txt
 manual	manual-install.en.txt	docs/manual-install.en.txt
 manual	plugins/LeonidaCue/THIRD_PARTY_NOTICES.en.md	THIRD_PARTY_NOTICES.en.md
 payload	plugins/LeonidaCue/fonts/NotoSansSC-Bold.otf	third_party/fonts/NotoSansSC-Bold.otf
+user	plugins/LeonidaCue/Levels.ini
+user	plugins/LeonidaCue/Presets.ini
+residue	plugins/LeonidaCue/THIRD_PARTY_NOTICES.en.md
+# Package aliases reuse an existing row's resource or user-file classification.
+package-payload	packages/leonidacue/vise.mod.json	build/vise.mod.json
+package	packages/leonidacue/plugins/LeonidaAudioBridge.asi	plugins/LeonidaAudioBridge.asi
+package	packages/leonidacue/scripts/diagnostic.luau	scripts/diagnostic.luau
+package	packages/leonidacue/LeonidaCue/MinHook-LICENSE.txt	plugins/LeonidaCue/MinHook-LICENSE.txt
+package	packages/leonidacue/LeonidaCue/LeonidaCue.ini	plugins/LeonidaCue/LeonidaCue.ini
+package	packages/leonidacue/LeonidaCue/LICENSE.txt	plugins/LeonidaCue/LICENSE.txt
+package	packages/leonidacue/LeonidaCue/THIRD_PARTY_NOTICES.md	plugins/LeonidaCue/THIRD_PARTY_NOTICES.md
+package-payload	packages/leonidacue/LeonidaCue/THIRD_PARTY_NOTICES.en.md	THIRD_PARTY_NOTICES.en.md
+package	packages/leonidacue/LeonidaCue/Display.ini	plugins/LeonidaCue/Display.ini
+package	packages/leonidacue/LeonidaCue/Levels.ini	plugins/LeonidaCue/Levels.ini
+package	packages/leonidacue/LeonidaCue/Presets.ini	plugins/LeonidaCue/Presets.ini
+package	packages/leonidacue/LeonidaCue/catalog.bin	plugins/LeonidaCue/catalog.bin
+package	packages/leonidacue/LeonidaCue/catalog.version	plugins/LeonidaCue/catalog.version
+package	packages/leonidacue/LeonidaCue/song-titles.tsv	plugins/LeonidaCue/song-titles.tsv
+package	packages/leonidacue/LeonidaCue/fonts/NotoSansSC-Regular.otf	plugins/LeonidaCue/fonts/NotoSansSC-Regular.otf
+package	packages/leonidacue/LeonidaCue/fonts/NotoSansSC-Bold.otf	plugins/LeonidaCue/fonts/NotoSansSC-Bold.otf
+package	packages/leonidacue/LeonidaCue/fonts/NotoSansSC-OFL.txt	plugins/LeonidaCue/fonts/NotoSansSC-OFL.txt
+package	packages/leonidacue/LeonidaCue/fonts/Custom1.ttf	plugins/LeonidaCue/fonts/Custom1.ttf
+package	packages/leonidacue/LeonidaCue/fonts/Custom2.ttf	plugins/LeonidaCue/fonts/Custom2.ttf
+package	packages/leonidacue/LeonidaCue/fonts/Custom3.ttf	plugins/LeonidaCue/fonts/Custom3.ttf
+package	packages/leonidacue/LeonidaCue/fonts/Custom4.ttf	plugins/LeonidaCue/fonts/Custom4.ttf
+package	packages/leonidacue/LeonidaCue/fonts/Custom5.ttf	plugins/LeonidaCue/fonts/Custom5.ttf
+package	packages/leonidacue/LeonidaCue/fonts/Custom6.ttf	plugins/LeonidaCue/fonts/Custom6.ttf
+package	packages/leonidacue/LeonidaCue/fonts/Custom7.ttf	plugins/LeonidaCue/fonts/Custom7.ttf
+package	packages/leonidacue/LeonidaCue/fonts/Custom8.ttf	plugins/LeonidaCue/fonts/Custom8.ttf

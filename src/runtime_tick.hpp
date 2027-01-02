@@ -4,16 +4,17 @@
 
 namespace lc {
 inline void Runtime::configure(){
- const auto config=RuntimeIni::load(root/L"plugins/LeonidaCue/LeonidaCue.ini");
+ const auto data=bootstrap.dataDirectory(root);
+ const auto config=RuntimeIni::load(data/L"LeonidaCue.ini");
  hotkey=config.hotkey;
  testMode=config.testMode;
  live.sampleStages=testMode&&config.perfSampling;
  live.ui=std::make_unique<NativeDialogue>(live.hostApi());
  callbackDisplay=&live.ui->display;
- live.ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
- presetsPath=root/L"plugins/LeonidaCue/Presets.ini";
+ live.ui->display.configure(data/L"Display.ini");
+ presetsPath=data/L"Presets.ini";
  presets.load(presetsPath);
- live.configureLevels(root/L"plugins/LeonidaCue/Levels.ini");
+ live.configureLevels(data/L"Levels.ini");
 }
 
 inline bool Runtime::supported(vise_target_image_info_v1 t){
