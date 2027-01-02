@@ -32,8 +32,10 @@ inline bool Runtime::advancedOpen(menu::Page page)const{
 }
 
 inline int Runtime::panelScrollLimit(menu::Page page)const{
- return menu::scrollLimit(page,int(live.selected),live.ui->display.anchors[live.selected],
-                          lyrics3dPage.value_or(menu::Lyrics3DGroup::Basic),advancedOpen(page));
+ const auto& anchor=live.ui->display.anchors[live.selected];
+ const auto target=menu::availableStyle(layout.styleTarget,live.selected,anchor,layout.options.showTitle);
+ return menu::scrollLimit(page,int(live.selected),anchor,
+                          lyrics3dPage.value_or(menu::Lyrics3DGroup::Basic),advancedOpen(page),target);
 }
 
 inline bool Runtime::scrollTo(menu::Page page,int64_t offset){
@@ -110,7 +112,7 @@ inline void Runtime::updatePreview(){
  if(panel)scrollTo(page,scrollOffset(page));
  const bool previewPreset=page==menu::Page::Presets&&editingLayout()&&
                           (live.selected!=3||!a.lyrics3d.enabled);
- d.preview(panel&&a.custom&&(page==menu::Page::Editor||previewPreset)?int(live.selected):-1,
+ d.preview(panel&&a.custom&&((page==menu::Page::Editor&&!a.usesPanorama())||previewPreset)?int(live.selected):-1,
            editingLayout()?std::optional{layout.options.supersample}:std::nullopt);
 }
 
@@ -255,9 +257,9 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
   if(f.layoutRevision!=panelLayoutRevision||
      f.panorama!=menu::panoramaControls(page,int(live.selected),current))return;
   if(f.modeIndex!=menu::mode(current)||
-     (page==menu::Page::Editor&&current.custom&&f.styleTarget!=
+     (page==menu::Page::Editor&&(current.custom||current.usesPanorama())&&f.styleTarget!=
       menu::availableStyle(layout.styleTarget,live.selected,current,layout.options.showTitle)))return;
-  if(page==menu::Page::Levels&&live.selected==3&&f.lyricAppearanceBand!=d.lyricAppearanceBand)return;
+  if(page==menu::Page::Editor&&live.selected==3&&f.lyricAppearanceBand!=d.lyricAppearanceBand)return;
   if(page==menu::Page::Lyrics3D&&
      (f.lyrics3dGroup!=*lyrics3dPage||f.lyrics3dEnabled!=current.lyrics3d.enabled||
       f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dAudioScope!=current.lyrics3DAudioScope||
@@ -356,6 +358,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Save:if(editingLayout())finishEdit();return;
    case Cancel:if(editingLayout())finishEdit(true);return;
    case Undo:case Redo:
+    ++panelLayoutRevision;
     if(editingLayout())layout.restore(action==Undo,d.anchors,live.selected);
     if(live.selected!=U(f.selection))presetPage=0;
     if(live.selected!=3)lyrics3dPage.reset();
@@ -379,20 +382,18 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Marker:if(testMode&&probe)probe->marker=i+1;break;
    case Mode:case Align:case Bilingual:case LyricsStyle:case Overhead:case MusicScope:
    case Lyrics2DReveal:case Lyrics2DEstimate:case RollingEasing:case LyricAppearanceReset:
-   case CustomColor:case GlowNight:case RadialBackdrop:
+   case GlowNight:case RadialBackdrop:
    case PrimaryTrack:case Lyrics3DPrimaryTrack:case FilterStaffLines:case FallbackNextLine:
    case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
-   case FaceStep:case InkColor:case ApplyType:case Reset:case ResetStyle:
+   case FaceStep:case ApplyType:case Reset:case ResetStyle:
    case Lyrics3DEnabled:case Lyrics3DRange:case Lyrics3DFallback:case Lyrics3DGround:
    case Lyrics3DFollowPos:case Lyrics3DFollowView:case Lyrics3DFacing:case Lyrics3DBackside:
    case Lyrics3DCinematic:case Lyrics3DAvoidEntity:
    case Lyrics3DTransition:case Lyrics3DStayOnScreen:case Lyrics3DCutFade:
    case Lyrics3DLanguage:case Lyrics3DAlign:case Lyrics3DShowTitle:case Lyrics3DShowNotes:
-   case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:
+   case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DStateReset:
    case Lyrics3DSongStyle:case Lyrics3DReveal:case Lyrics3DEstimate:case Lyrics3DWordPresentation:
-   case Lyrics3DStateColor:
-   case Lyrics3DYu7Theme:case Lyrics3DYu7ZhFont:
-   case Lyrics3DYu7EnFont:case Lyrics3DYu7Sparkles:case Lyrics3DYu7AmbientBar:case Lyrics3DYu7Karaoke:
+   case Lyrics3DYu7Theme:case Lyrics3DYu7Sparkles:case Lyrics3DYu7AmbientBar:case Lyrics3DYu7Karaoke:
    case Lyrics3DYu7ResetPos:{
     if(action==Reset&&page==menu::Page::Levels){
      setLimit(0,false,true);
@@ -442,12 +443,6 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
                                 menu::minWidthBP,menu::maxWidthBP);
       break;
      case FaceStep:d.fonts.cycle(a.type,i);break;
-     case InkColor:{
-      auto style=menu::subStyle(a,layout.styleTarget);
-      style.ink=i;style.customInkRgb=-1;
-      menu::setSubStyle(a,layout.styleTarget,style);
-      break;
-     }
      case ResetStyle:{
       const auto& defaults=caption::defaults[live.selected];
       switch(layout.styleTarget){
@@ -461,16 +456,6 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DEnabled:a.lyrics3d.enabled=!a.lyrics3d.enabled;break;
      case MusicScope:a.musicAudioScope=caption::display_fields::audioScope.decode<caption::MusicAudioScope>(i);break;
      case Lyrics3DRange:a.lyrics3DAudioScope=caption::display_fields::audioScope.decode<caption::MusicAudioScope>(i);break;
-     case CustomColor:{
-      const auto color=menu::HudColor(i);
-      const bool floating=page==menu::Page::Lyrics3D;
-      const auto target=floating?(f.lyrics3dOriginalTarget?menu::StyleTarget::Original:menu::StyleTarget::Chinese):
-          (layout.styleTarget==menu::StyleTarget::Title||layout.styleTarget==menu::StyleTarget::Original?
-           layout.styleTarget:menu::StyleTarget::Chinese);
-      auto& rgb=menu::hudColor(a,color,floating,target);
-      rgb=rgb<0?menu::colorDefault(a,color,floating,target):-1;
-      break;
-     }
      case GlowNight:{
       auto& type=page==menu::Page::Lyrics3D?a.lyrics3dStyle.type:a.type;
       type.glowNightOnly=!type.glowNightOnly;
@@ -493,8 +478,6 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DStayOnScreen:a.lyrics3d.stayOnScreen=!a.lyrics3d.stayOnScreen;break;
      case Lyrics3DCutFade:a.lyrics3d.cinematicCutFade=!a.lyrics3d.cinematicCutFade;break;
      case Lyrics3DYu7Theme:a.lyrics3d.yu7Theme=i;break;
-     case Lyrics3DYu7ZhFont:a.lyrics3d.yu7ZhFont=i;break;
-     case Lyrics3DYu7EnFont:a.lyrics3d.yu7EnFont=i;break;
      case Lyrics3DYu7Sparkles:a.lyrics3d.yu7Sparkles=!a.lyrics3d.yu7Sparkles;break;
      case Lyrics3DYu7AmbientBar:a.lyrics3d.yu7AmbientBar=!a.lyrics3d.yu7AmbientBar;break;
      case Lyrics3DYu7Karaoke:a.lyrics3d.yu7Karaoke=!a.lyrics3d.yu7Karaoke;break;
@@ -508,20 +491,13 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DReveal:a.lyrics3dStyle.revealMode=caption::lyrics::LyricRevealMode(i);break;
      case Lyrics3DEstimate:a.lyrics3dStyle.allowEstimatedFallback=!a.lyrics3dStyle.allowEstimatedFallback;break;
      case Lyrics3DWordPresentation:a.lyrics3dStyle.wordPresentation=caption::Lyrics3DWordPresentation(i);break;
-     case Lyrics3DStateColor:
-      a.lyrics3dStyle.triState.band(menu::lyrics3DStateIndex(f.lyrics3dGroup)).colorRgb=caption::palette[i];
+     case Lyrics3DStateReset:
+      a.lyrics3dStyle.triState.band(i)=resetAnchor().lyrics3dStyle.triState.band(i);
       break;
      case Lyrics3DAlign:a.lyrics3dStyle.align=i;break;
      case Lyrics3DShowTitle:a.lyrics3dStyle.showTitle=!a.lyrics3dStyle.showTitle;break;
      case Lyrics3DShowNotes:a.lyrics3dStyle.showNotes=!a.lyrics3dStyle.showNotes;break;
      case Lyrics3DFont:d.fonts.cycle(a.lyrics3dStyle.type,i);break;
-     case Lyrics3DInk:
-      if(f.lyrics3dOriginalTarget){
-       a.lyrics3dStyle.originalStyle.ink=i;a.lyrics3dStyle.originalStyle.customInkRgb=-1;
-      }else{
-       a.lyrics3dStyle.type.ink=i;a.lyrics3dStyle.type.customInkRgb=-1;
-      }
-      break;
      case Lyrics3DReset:
       a=resetLyrics3DSettings(a,resetAnchor());
       break;
@@ -532,6 +508,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
       break;
      default:break;
     }
+    if(a!=mouse.original&&(action==Reset||action==ResetStyle||action==Lyrics3DReset||
+       action==LyricsStyle||action==Lyrics2DReveal||action==AutoWidth))++panelLayoutRevision;
     if(action!=ApplyType)layout.remember(live.selected,mouse.original,a,previousOptions);
     break;
    }
@@ -591,7 +569,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Text:case Corner:case Scale:case Backdrop:case Opacity:case NextScale:case NextOpacity:
    case OverheadDistance:case OverheadScale:case WidthLeft:case WidthRight:case WidthSlider:
    case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:case LyricOffset:case HudValue:
-   case ColorChannel:case Lyrics3DWordSlots:case Lyrics3DStateValue:
+   case ColorStrip:case Lyrics3DStateColor:case Lyrics3DWordSlots:case Lyrics3DStateValue:
    case RollingCounts:case LyricAppearanceValue:case LyricAppearanceColor:break;
    default:return;
   }
@@ -638,15 +616,13 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     if(field==HeadFadeEnd)a.overheadFadeStart=std::min(a.overheadFadeStart,a.overheadFadeEnd);
     break;
    }
-   case ColorChannel:{
+   case ColorStrip:{
     const bool floating=page==menu::Page::Lyrics3D;
     const auto target=floating?(f.lyrics3dOriginalTarget?menu::StyleTarget::Original:menu::StyleTarget::Chinese):
         (layout.styleTarget==menu::StyleTarget::Title||layout.styleTarget==menu::StyleTarget::Original?
          layout.styleTarget:menu::StyleTarget::Chinese);
-    auto& rgb=menu::hudColor(a,menu::HudColor(mouse.drag.index/3),floating,target);
-    if(rgb<0)break;
-    const int shift=16-8*(mouse.drag.index%3);
-    rgb=(rgb&~(255<<shift))|(int(std::lround(fraction*255))<<shift);
+    auto& rgb=menu::hudColor(a,menu::HudColor(mouse.drag.index),floating,target);
+    rgb=int(menu::stripFractionToRgb(fraction));
     break;
    }
    case LyricOffset:{
@@ -669,12 +645,12 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
       });
     break;
    }
-   case LyricAppearanceColor:{
-    const int index=mouse.drag.index,shift=16-8*(index%3);
-    auto& color=a.lyrics2DTriState.band(index/3).colorRgb;
-    color=(color&~(255u<<shift))|(uint32_t(std::lround(fraction*255))<<shift);
+   case LyricAppearanceColor:
+    a.lyrics2DTriState.band(mouse.drag.index).colorRgb=menu::stripFractionToRgb(fraction);
     break;
-   }
+   case Lyrics3DStateColor:
+    a.lyrics3dStyle.triState.band(mouse.drag.index).colorRgb=menu::stripFractionToRgb(fraction);
+    break;
    case Lyrics3DSlider:menu::setLyrics3DValue(a,mouse.drag.index,fraction,f.lyrics3dOriginalTarget);break;
    case Lyrics3DWordSlots:{
     constexpr auto slots=caption::display_fields::lyrics3DMaxWordSlots;
@@ -684,13 +660,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Lyrics3DStateValue:{
     const int index=mouse.drag.index;
     auto& look=a.lyrics3dStyle.triState.band(menu::lyrics3DStateIndex(f.lyrics3dGroup));
-    if(index<int(menu::lyrics3DStateFields.size())){
-     const auto field=menu::lyrics3DStateFields[index];
-     look.*menu::lyrics3DStateValues[index]=field.decode<float>(field.min+std::lround(fraction*(field.max-field.min)));
-    }else{
-     const int shift=16-8*(index-int(menu::lyrics3DStateFields.size()));
-     look.colorRgb=(look.colorRgb&~(255u<<shift))|(uint32_t(std::lround(fraction*255))<<shift);
-    }
+    const auto field=menu::lyrics3DStateFields[index];
+    look.*menu::lyrics3DStateValues[index]=field.decode<float>(field.min+std::lround(fraction*(field.max-field.min)));
     break;
    }
    case Yu7Drag:
@@ -826,7 +797,7 @@ inline menu::Model Runtime::panelModel(std::string_view state){
  m.page=panelPage();
  scrollTo(m.page,scrollOffset(m.page));
  m.scroll=scrollOffset(m.page);m.advanced=advancedOpen(m.page);m.layoutRevision=panelLayoutRevision;
- if(m.page==menu::Page::Editor&&m.style.custom){
+ if(m.page==menu::Page::Editor&&(m.style.custom||m.panorama())){
   m.styleTarget=menu::availableStyle(layout.styleTarget,m.selected,m.style,m.showTitle);
   m.fontLabel=d.fonts.faces[m.style.type.slot].label;
   if(m.fontLabel.empty())m.fontLabel=L"未导入字体";

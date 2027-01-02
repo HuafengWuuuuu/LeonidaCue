@@ -773,7 +773,7 @@ void panoramaWithoutFloatingLyrics(){
     display.showTitle=display.showNotes=0;
 
     const auto now=(CaptionDisplay::clockMs()/3200+1)*3200+500;
-    menu::Model preview{.page=menu::Page::Levels,.selected=3,.style=music};
+    menu::Model preview{.page=menu::Page::Editor,.selected=3,.style=music};
     display.preview(-1);
     display.setPanel(preview);
     FakeUI::render(display,draw,now);

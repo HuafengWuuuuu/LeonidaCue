@@ -33,21 +33,6 @@ enum Yu7Theme : int {
     Yu7ThemeViceCyan = 3,
     Yu7ThemeAmber = 4
 };
-enum Yu7EnFont : int {
-    Yu7FontDefault = 0,
-    Yu7FontPlayfair = 1,    // 电影衬线 (Playfair Display Italic)
-    Yu7FontDancing = 2,     // 优雅花体 (Dancing Script)
-    Yu7FontGreatVibes = 3,  // 浪漫手写 (Great Vibes)
-    Yu7FontParisienne = 4   // 法式手札 (Parisienne)
-};
-enum Yu7ZhFont : int {
-    Yu7ZhDefault = 0,       // 黑体 (Noto Sans SC)
-    Yu7ZhSkySerif = 1,      // 粗宋 (思源特粗窄宋)
-    Yu7ZhCinemaSerif = 2,   // 宋体 (思源粗宋，经典电影衬线)
-    Yu7ZhXiaoWei = 3,       // 小薇 (站酷小薇 LOGO 窄长宋体)
-    Yu7ZhWenKai = 4         // 文楷 (霞鹜文楷文艺楷宋)
-};
-
 // Panorama is a 2D style. The current renderer still receives it through
 // Config while the legacy output route is in use.
 struct PanoramaConfig {
@@ -61,8 +46,6 @@ struct PanoramaConfig {
     int yu7PosX = 50;
     int yu7PosY = 16;
     int yu7CenterScale = 100;
-    int yu7ZhFont = Yu7ZhSkySerif;
-    int yu7EnFont = Yu7FontPlayfair;
 
     int panoramaScale = 100;
 

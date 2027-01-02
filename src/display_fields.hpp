@@ -224,9 +224,8 @@ void panorama(const Visit& field) {
     field(panoramaPosX, L"YU7PosX", &Config::yu7PosX);
     field(panoramaPosY, L"YU7PosY", &Config::yu7PosY);
     field({L"PanoramaCenterScale", 60, 180}, L"YU7CenterScale", &Config::yu7CenterScale);
-    field({L"PanoramaZhFont", 0, 4}, L"YU7ZhFont", &Config::yu7ZhFont);
-    field({L"PanoramaEnFont", 0, 4}, L"YU7EnFont", &Config::yu7EnFont);
     field(panoramaScale, L"YU7Scale", &Config::panoramaScale);
+    // Retired Panorama/YU7 ZhFont and EnFont keys are ignored in both config formats.
 }
 
 inline constexpr Lyrics2DStyle style2D(long long id) {

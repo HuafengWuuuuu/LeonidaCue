@@ -1000,6 +1000,33 @@ static void testMenuHitBoundaries(){
     check(160,120,3,Action::None,0);
     std::cout<<"PASS menu caption hit bounds, panel precedence and selection priority\n";
 }
+template<class Refresh>
+static menu::Frame revealPanelControl(layout_test::Panel& runtime,const Refresh& refresh,
+                                     menu::Action action,int index){
+    const auto contains=[&](const menu::Frame& f){
+        return std::ranges::any_of(f.controls,[&](const auto& hit){
+            return hit.action==action&&hit.index==index&&(!hit.track.h||hit.track.h==hit.area.h);
+        });
+    };
+    auto frame=refresh();
+    const auto scroll=[&](int delta){
+        {
+            std::lock_guard lock(lc::PanelMouseRoute::guard);
+            lc::PanelMouseRoute::motion.addWheel(static_cast<WORD>(delta));
+        }
+        runtime.pointer(frame,frame.body.x+8,frame.body.y+80,false);
+        frame=refresh();
+    };
+    if(contains(frame)||!frame.maxScroll)return frame;
+    if(frame.scroll)scroll(12000);
+    while(!contains(frame)&&frame.scroll<frame.maxScroll){
+        const auto before=frame.scroll;
+        scroll(-360);
+        if(frame.scroll==before)break;
+    }
+    return frame;
+}
+
 static void testPanelGeometry(){
     using enum menu::Action;
     using Page=menu::Page;
@@ -1054,27 +1081,30 @@ static void testPanelGeometry(){
                 assert(count(MusicNotes)==(category==3?4:0));
                 assert(count(OverheadDistance)==(category==1&&enabled));
                 assert(count(OverheadScale)==0&&count(NextScale)==0&&count(NextOpacity)==0);
-                assert(count(Scale)==0&&count(Backdrop)==0);
+                assert(count(Scale)==0&&count(Backdrop)==0&&count(ColorStrip)==0);
                 if(category!=3)expect(Label,category,780,166,44,24);
-                else if(mode==2)expect(SongTitle,0,780,166,44,24);
-                expect(FilterCategory,category,780,category==3?286.f:214.f,44,24);
-                assert(count(LyricsStyle)==(category==3?4:0));
+                else if(mode==2)expect(SongTitle,0,780,302,44,24);
+                expect(FilterCategory,category,780,category==3?175.f:214.f,44,24);
+                assert(count(LyricsStyle)==0&&count(Lyrics2DReveal)==0&&count(Lyrics3DYu7Theme)==0);
             }
             if(page==Page::Editor){
                 assert(count(Bilingual)==0&&count(MusicNotes)==0&&count(SongTitle)==0);
+                assert(count(LyricsStyle)==(category==3?4:0));
                 if(mode==2){
-                    expect(CenterX,0,262,126,52,28);expect(AutoWidth,0,385,128,44,24);
-                    expect(WidthSlider,0,452,141,368,14);
-                    expect(FaceStep,-1,178,164,24,24);expect(FaceStep,1,314,164,24,24);
-                    expect(ApplyType,0,344,162,96,28);expect(ResetStyle,0,742,208,82,28);
+                    const float y=menu::appearanceLayoutTop(category,model.style);
+                    expect(CenterX,0,264,y,52,28);
+                    expect(AutoWidth,0,430,y+2,44,24);
+                    expect(WidthSlider,0,496,y+15,324,14);
+                    expect(FaceStep,-1,178,y+44,24,24);expect(FaceStep,1,326,y+44,24,24);
+                    expect(ApplyType,0,358,y+42,116,28);expect(ResetStyle,0,742,y+86,82,28);
                     const auto target=menu::availableStyle(model.styleTarget,category,model.style,model.showTitle);
                     assert(count(SelectStyle)==(enabled?2+(category==3?2:category==1):1));
                     assert(count(NextScale)==(target==Target::Next)&&count(NextOpacity)==(target==Target::Next));
                     assert(count(OverheadScale)==(target==Target::Overhead));
-                    if(target!=Target::Next&&target!=Target::Overhead)
-                        for(int i=0;i<int(caption::palette.size());++i)expect(InkColor,i,221+i*51.f,352,38,24);
+                    if(category!=3&&target!=Target::Next&&target!=Target::Overhead)
+                        expect(ColorStrip,int(menu::HudColor::Ink),146,y+233,674,18);
                 }else{
-                    expect(NativePreview,0,142,198,140,28);
+                    expect(NativePreview,0,142,category==3?200.f:170.f,140,28);
                     assert(count(Scale)==0&&count(SelectStyle)==0);
                 }
             }
@@ -1285,7 +1315,7 @@ static void testLyrics3DPanel(const fs::path& root){
     using namespace menu;
     using enum Action;
     static_assert(std::wstring_view(lyrics3dRadioRangeLabel)==L"车内和耳机");
-    static_assert(std::wstring_view(lyrics3dFallbackLabel)==L"其余场景回退常规");
+    static_assert(std::wstring_view(lyrics3dFallbackLabel)==L"范围外回退 2D");
     const auto dir=root/L"plugins/LeonidaCue";
     assert(fs::create_directories(dir));
     layout_test::Panel runtime;
@@ -1326,7 +1356,7 @@ static void testLyrics3DPanel(const fs::path& root){
         return hit->area;
     };
     const auto click=[&](Action action,int index=0,float fraction=.5f){
-        const auto frame=render();
+        const auto frame=revealPanelControl(runtime,render,action,index);
         const auto [x,y,w,h]=locate(frame,action,index);
         runtime.pointer(frame,x+w*fraction,y+h/2,true);
         runtime.pointer(frame,x+w*fraction,y+h/2,false);
@@ -1376,6 +1406,7 @@ static void testLyrics3DPanel(const fs::path& root){
 
         click(Lyrics3DEnabled);
         assert(model().lyrics3dGroup==menu::Lyrics3DGroup::Basic);
+        assert(wheel(2400)==0);
         using enum caption::MusicAudioScope;
         assert(count(Lyrics3DRange)==4&&count(Lyrics3DFallback)==1);
         click(Lyrics3DCinematic,caption::lyrics3d::CinematicFallback2D);
@@ -1505,7 +1536,7 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3d.fadeInSec==1.f&&music.lyrics3d.fadeOutSec==1.5f);
 
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
-        assert(count(Lyrics3DSlider)==0&&count(Lyrics3DInk)==0);
+        assert(count(Lyrics3DSlider)==0&&count(ColorStrip)==0);
         assert(count(Lyrics3DLanguage)==3&&count(Lyrics3DAlign)==3);
         const auto beforeContent=render();
         click(Lyrics3DLanguage,caption::Chinese);
@@ -1544,10 +1575,24 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(wheel(-2400)==model().maxScroll());
         click(Lyrics3DState,1);
         const auto initialStyles=music.lyrics3dStyle.triState;
-        click(Lyrics3DStateColor,6);
+        {
+            const auto frame=render();
+            const auto [x,y,w,h]=locate(frame,Lyrics3DStateColor,1);
+            runtime.pointer(frame,x+w*.24f,y+h/2,true);
+            runtime.pointer(frame,x+w*.64f,y+h/2,true);
+            runtime.pointer(frame,x+w*.64f,y+h/2,false);
+        }
+        assert(music.lyrics3dStyle.triState.active.colorRgb==stripFractionToRgb(.64f));
+        click(Undo);
+        assert(music.lyrics3dStyle.triState.active==initialStyles.active);
+        click(Redo);
+        assert(music.lyrics3dStyle.triState.active.colorRgb==stripFractionToRgb(.64f));
+        click(Lyrics3DStateReset,1);
+        assert(music.lyrics3dStyle.triState==initialStyles);
+        click(Undo);
         click(Lyrics3DStateValue,1,1.f);
         click(Lyrics3DStateValue,2,0.f);
-        assert(music.lyrics3dStyle.triState.active.colorRgb==caption::palette[6]&&
+        assert(music.lyrics3dStyle.triState.active.colorRgb==stripFractionToRgb(.64f)&&
                music.lyrics3dStyle.triState.active.scale==1.5f&&music.lyrics3dStyle.triState.active.glowStrength==0.f);
         assert(music.lyrics3dStyle.triState.waiting==initialStyles.waiting&&
                music.lyrics3dStyle.triState.passed==initialStyles.passed);
@@ -1557,9 +1602,9 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3dStyle.triState.active.glowStrength==0.f);
         click(Lyrics3DState,2);
         click(Lyrics3DStateValue,0,0.f);
-        click(Lyrics3DStateValue,3,0.f);
+        click(Lyrics3DStateColor,2,0.f);
         assert(music.lyrics3dStyle.triState.passed.opacity==0.f&&
-               music.lyrics3dStyle.triState.passed.colorRgb==(initialStyles.passed.colorRgb&0xffff));
+               music.lyrics3dStyle.triState.passed.colorRgb==0xffffff);
         assert(wheel(2400)==0);
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
         assert(wheel(2400)==0);
@@ -1574,18 +1619,18 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3d.facingMode==FacingCamera&&music.lyrics3d.backsideMode==BacksideFlipReadable);
 
         click(Action::Lyrics3DGroup,3);
-        assert(count(Lyrics3DSlider)==5&&count(Lyrics3DInk)==8&&count(Lyrics3DFont)==2);
+        assert(count(Lyrics3DSlider)==5&&count(ColorStrip)==1&&count(Lyrics3DFont)==2);
         assert(count(Lyrics3DStyleTarget)==2&&!model().lyrics3dOriginalTarget);
         click(Lyrics3DSlider,int(Lyrics3DField::Scale),0.f);
         assert(music.lyrics3dStyle.scale==50);
         click(Lyrics3DSlider,int(Lyrics3DField::Scale),1.f);
-        click(Lyrics3DInk,7);
-        assert(music.lyrics3dStyle.scale==400&&music.lyrics3dStyle.type.ink==7);
+        click(ColorStrip,int(HudColor::Ink),.72f);
+        assert(music.lyrics3dStyle.scale==400&&music.lyrics3dStyle.type.customInkRgb==int(stripFractionToRgb(.72f)));
         const auto chineseStyle=music.lyrics3dStyle;
         const auto staleChinese=render();
         click(Lyrics3DStyleTarget,1);
         assert(model().lyrics3dOriginalTarget);
-        const auto staleInk=locate(staleChinese,Lyrics3DInk,2);
+        const auto staleInk=locate(staleChinese,ColorStrip,int(HudColor::Ink));
         const auto staleX=staleInk.x+staleInk.w/2,staleY=staleInk.y+staleInk.h/2;
         runtime.pointer(staleChinese,staleX,staleY,true);
         runtime.pointer(staleChinese,staleX,staleY,false);
@@ -1601,9 +1646,12 @@ static void testLyrics3DPanel(const fs::path& root){
         click(Lyrics3DSlider,int(Lyrics3DField::Weight),0.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Opacity),0.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Outline),1.f);
-        click(Lyrics3DInk,4);
+        click(ColorStrip,int(HudColor::Ink),.8f);
         const auto edited=music.lyrics3dStyle;
-        assert((edited.originalStyle==caption::Anchor::SubStyle{200,20,400,4,6.f}));
+        auto expectedOriginal=original.lyrics3dStyle.originalStyle;
+        expectedOriginal.scale=200;expectedOriginal.opacity=20;expectedOriginal.weight=400;
+        expectedOriginal.outline=6.f;expectedOriginal.customInkRgb=int(stripFractionToRgb(.8f));
+        assert(edited.originalStyle==expectedOriginal);
         auto expected=chineseStyle;
         expected.originalStyle=edited.originalStyle;
         assert(edited==expected&&music.originalStyle==original.originalStyle);
@@ -1921,6 +1969,7 @@ static void testScrollableLyrics(const fs::path& root){
     assert(music.primaryTrack==caption::PrimaryTrack::ChineseFirst&&music.filterStaffLines&&
            music.fallbackNextWhenNoTranslation&&music.lyricOffsetMs==2000);
     assert(!music.lyrics3d.enabled);
+    click(Layout);
     click(LyricsStyle,int(Panorama2D));
     const auto top=render();
     const auto topPixels=pixels;
@@ -1947,9 +1996,7 @@ static void testScrollableLyrics(const fs::path& root){
         const auto a=control(top,action).area,b=control(bottom,action).area;
         assert(a.x==b.x&&a.y==b.y&&a.w==b.w&&a.h==b.h);
     }
-    const auto partial=control(top,Lyrics3DYu7ZhFont).area;
-    assert(partial.y+partial.h==footerTop&&partial.h<Painter::H_CTRL);
-    assert(top.hit(partial.x+partial.w/2,footerTop,3).action==None);
+    assert(top.hit(bodyLeft+300,footerTop,3).action==None);
     assert(lookup(bottom,Bilingual)==bottom.controls.end());
 
     const auto thumb=control(bottom,ScrollThumb).area;
@@ -1961,7 +2008,7 @@ static void testScrollableLyrics(const fs::path& root){
     runtime.pointer(bottom,x,y,false);
     assert(render().scroll==top.maxScroll);
 
-    const auto dragFrame=render();
+    const auto dragFrame=revealPanelControl(runtime,render,Lyrics3DSlider,int(Lyrics3DField::Yu7Scale));
     const auto scale=control(dragFrame,Lyrics3DSlider,int(Lyrics3DField::Yu7Scale));
     const auto track=scale.track;
     assert(track.w==scale.area.w&&track.h==scale.area.h);
@@ -1970,7 +2017,7 @@ static void testScrollableLyrics(const fs::path& root){
     queueWheel(180);
     runtime.pointer(dragFrame,track.x+track.w,track.y+track.h/2,true);
     runtime.pointer(dragFrame,track.x+track.w,track.y+track.h/2,false);
-    assert(render().scroll==top.maxScroll&&wheel(60)==top.maxScroll);
+    assert(render().scroll==dragFrame.scroll&&wheel(60)==dragFrame.scroll);
     assert(music.lyrics3d.panoramaScale==220&&music.lyrics3dStyle.scale==100);
 
     // Preview shapes are outside the panel in the painted frame.
@@ -1982,12 +2029,15 @@ static void testScrollableLyrics(const fs::path& root){
     queueWheel(120);
     runtime.pointer(board,336,338,true);
     runtime.pointer(board,336,338,false);
-    assert(music.lyrics3d.yu7PosX==60&&music.lyrics3d.yu7PosY==26&&render().scroll==top.maxScroll);
+    assert(music.lyrics3d.yu7PosX==60&&music.lyrics3d.yu7PosY==26&&render().scroll==dragFrame.scroll);
     runtime.pointer(board,300,330,true);
     runtime.pointer(board,275,305,true);
     runtime.pointer(board,275,305,false);
     assert(music.lyrics3d.panoramaScale==110&&music.lyrics3dStyle.scale==100);
-    click(Lyrics3DYu7ResetPos);
+    {
+        const auto resetFrame=revealPanelControl(runtime,render,Lyrics3DYu7ResetPos,0);
+        press(resetFrame,control(resetFrame,Lyrics3DYu7ResetPos));
+    }
     assert(music.lyrics3d.yu7PosX==50&&music.lyrics3d.yu7PosY==16);
 
     // Exercise the same viewport-clipped layout and center used by the HUD.
@@ -2014,11 +2064,15 @@ static void testScrollableLyrics(const fs::path& root){
         runtime.pointer(edge,x,y,false);
         assert(music.lyrics3d.panoramaScale==scale/2);
     }
-    click(Lyrics3DYu7ResetPos);
+    {
+        const auto resetFrame=revealPanelControl(runtime,render,Lyrics3DYu7ResetPos,0);
+        press(resetFrame,control(resetFrame,Lyrics3DYu7ResetPos));
+    }
 
     click(Lyrics3DTab);
     click(Lyrics3DEnabled);
-    click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Style));
+    click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
+    assert(wheel(-2400)==render().maxScroll);
     click(Lyrics3DPrimaryTrack,int(caption::PrimaryTrack::ChineseFirst));
     click(LyricOffset,0,0.f);
     assert(music.lyrics3dStyle.primaryTrack==caption::PrimaryTrack::ChineseFirst&&
@@ -2045,8 +2099,11 @@ static void testScrollableLyrics(const fs::path& root){
     assert(music.lyrics3d.spreadDeg==spread);
     assert(lookup(collapsedAgain,Lyrics3DYu7Theme)==collapsedAgain.controls.end());
     click(Content);
-    assert(render().scroll==top.maxScroll);
-    assert(wheel(2400)==0);
+    assert(!render().scroll&&!render().panorama);
+    const auto content=render();
+    assert(lookup(content,LyricsStyle)==content.controls.end());
+    click(Layout);
+    if(render().scroll)assert(wheel(2400)==0);
     click(LyricsStyle,int(Rolling2D));
     const auto rolling=render();
     assert(!rolling.panorama&&!rolling.scroll&&music.lyrics2DStyle()==Rolling2D);
@@ -2054,44 +2111,87 @@ static void testScrollableLyrics(const fs::path& root){
     click(Undo);
     assert(render().panorama&&!render().scroll);
 
-    click(Bilingual,caption::Chinese);
+    click(Content);click(Bilingual,caption::Chinese);click(Layout);
     click(LyricsStyle,int(Monet2D));
     click(Mode,2);
     assert(music.monet2D&&!music.rolling&&music.language==caption::Chinese&&
            music.lyricPolicy(false).primary==caption::PrimaryTrack::OriginalFirst);
-    assert(wheel(-840)==336);
     click(Lyrics2DReveal,2);
     click(Lyrics2DEstimate);
     click(RollingCounts,0,.98f);
     assert(music.lyrics2DRevealMode==caption::lyrics::LyricRevealMode::Word&&
            !music.lyrics2DAllowEstimatedFallback&&music.rollingPrevLines==4);
-    click(LyricAppearanceBand,1);
-    click(LyricAppearanceValue,int(LyricAppearanceField::Count)+int(LyricAppearanceField::Opacity),.36f);
+    const auto choose=[&](Action action,int index=0,float fraction=.5f){
+        const auto frame=revealPanelControl(runtime,render,action,index);
+        press(frame,control(frame,action,index),fraction);
+    };
+    choose(LyricAppearanceBand,1);
+    choose(LyricAppearanceValue,int(LyricAppearanceField::Count)+int(LyricAppearanceField::Opacity),.36f);
     assert(music.lyrics2DTriState.active.opacity==.36f);
     click(Undo);
     assert(music.lyrics2DTriState.active.opacity==1.f);
     click(Redo);
     assert(music.lyrics2DTriState.active.opacity==.36f);
-    click(LyricAppearanceReset,1);
+    choose(LyricAppearanceReset,1);
     assert(music.lyrics2DTriState.active==caption::lyrics::TriStateStyle{}.active);
     click(Undo);
     assert(music.lyrics2DTriState.active.opacity==.36f);
 
-    click(Layout);
-    click(SelectStyle,int(StyleTarget::Next));
-    assert(render().styleTarget==StyleTarget::Next);
-    click(SelectStyle,int(StyleTarget::Original));
-    assert(render().styleTarget==StyleTarget::Original&&music.language==caption::Chinese);
-    if(!runtime.panelModel("ready").advanced)click(Advanced);
-    assert(wheel(-120)==48);
-    click(CustomColor,int(HudColor::Ink));
-    const auto staleColor=render();
-    const auto staleChannel=control(staleColor,ColorChannel,int(HudColor::Ink)*3);
-    click(CustomColor,int(HudColor::Ink));
-    press(staleColor,staleChannel,1.f);
-    assert(music.originalStyle.customInkRgb==-1&&music.type.customInkRgb==-1);
+    const auto previousBand=music.lyrics2DTriState.active;
+    {
+        const auto frame=revealPanelControl(runtime,render,LyricAppearanceColor,1);
+        const auto [x,y,w,h]=control(frame,LyricAppearanceColor,1).track;
+        runtime.pointer(frame,x+w*.33f,y+h/2,true);
+        runtime.pointer(frame,x+w*.63f,y+h/2,true);
+        runtime.pointer(frame,x+w*.63f,y+h/2,false);
+    }
+    const auto editedBand=music.lyrics2DTriState.active;
+    assert(editedBand.colorRgb==stripFractionToRgb(.63f));
+    click(Undo);assert(music.lyrics2DTriState.active==previousBand);
+    click(Redo);assert(music.lyrics2DTriState.active==editedBand);
 
-    click(Cancel);
+    choose(SelectStyle,int(StyleTarget::Next));
+    assert(render().styleTarget==StyleTarget::Next);
+    choose(SelectStyle,int(StyleTarget::Original));
+    assert(render().styleTarget==StyleTarget::Original&&music.language==caption::Chinese);
+    choose(ColorStrip,int(HudColor::Ink),.85f);
+    const auto staleColor=render();
+    const auto staleStrip=control(staleColor,ColorStrip,int(HudColor::Ink));
+    choose(ResetStyle);
+    press(staleColor,staleStrip,1.f);
+    assert(music.originalStyle.customInkRgb==-1&&music.type.customInkRgb==-1);
+    click(Undo);
+    assert(music.originalStyle.customInkRgb==int(stripFractionToRgb(.85f)));
+
+    if(!runtime.panelModel("ready").advanced)choose(Advanced);
+    const auto beforeOutline=music.type.outlineRgb;
+    const int outline=int(HudColor::Outline);
+    auto colorFrame=revealPanelControl(runtime,render,ColorStrip,outline);
+    const auto strip=control(colorFrame,ColorStrip,outline);
+    const auto [sx,sy,sw,sh]=strip.track;
+    runtime.pointer(colorFrame,sx+sw*.23f,sy+sh/2,true);
+    runtime.pointer(colorFrame,sx+sw*.38f,sy+sh/2,true);
+    runtime.pointer(colorFrame,sx+sw*.38f,sy+sh/2,false);
+    assert(music.type.outlineRgb==int(stripFractionToRgb(.38f)));
+    click(Undo);assert(music.type.outlineRgb==beforeOutline);
+    click(Redo);assert(music.type.outlineRgb==int(stripFractionToRgb(.38f)));
+    const auto saved=music;
+    click(Reset);assert(music.type.outlineRgb==caption::defaults[3].type.outlineRgb);
+    click(Undo);assert(music==saved);
+    click(Save);
+    CaptionDisplay loaded;
+    loaded.configure(dir/L"Display.ini");
+    assert(loaded.anchors[3]==saved);
+    click(PresetsTab);
+    click(PresetSaveNew);
+    caption::presets::PresetStore savedPresets;
+    savedPresets.load(dir/L"Presets.ini");
+    assert(savedPresets.user[3].size()==1);
+    const auto& presetAnchor=savedPresets.user[3].front().anchor;
+    assert(presetAnchor.type.outlineRgb==saved.type.outlineRgb&&
+           presetAnchor.originalStyle.customInkRgb==saved.originalStyle.customInkRgb&&
+           presetAnchor.lyrics2DTriState==saved.lyrics2DTriState);
+    assert(fs::remove(dir/L"Display.ini")&&fs::remove(dir/L"Presets.ini"));
     runtime.togglePanel();
     surface.clear({});
     assert(fs::remove(dir)&&fs::remove(dir.parent_path())&&fs::remove(root));
@@ -2101,6 +2201,19 @@ static void testAdvancedStyleGeometry(){
     using namespace menu;
     Surface surface;
     std::vector<uint8_t> pixels;
+    for(int category=0;category<4;++category)for(int mode=0;mode<3;++mode)
+        for(auto page:{Page::Hidden,Page::Levels,Page::Editor,Page::Lyrics3D,Page::Presets,
+                       Page::Recording,Page::General,Page::Tools})
+            for(auto group:{Lyrics3DGroup::Basic,Lyrics3DGroup::Motion,Lyrics3DGroup::Space,Lyrics3DGroup::Style})
+                for(bool advanced:{false,true})for(int styleId=0;styleId<4;++styleId){
+                    auto style=caption::defaults[category];
+                    style.mode(mode);
+                    style.setLyrics2DStyle(caption::display_fields::style2D(styleId));
+                    style.lyrics3d.styleId=caption::display_fields::style3D(styleId);
+                    assert(scrollLimit(page,category,style,group,advanced)>=0);
+                }
+    for(float fraction:{0.f,.03f,.09f,.12f,.18f,.36f,.6f,.9f})
+        assert(std::abs(colorToStripFraction(stripFractionToRgb(fraction))-fraction)<.002f);
     for(int category=0;category<4;++category)for(auto page:{Page::Editor,Page::Levels,Page::Lyrics3D}){
         if(page==Page::Lyrics3D&&category!=3)continue;
         Model model;
@@ -2241,9 +2354,7 @@ static void testPanelTextureCache(){
         const auto threshold=std::find_if(frame.controls.begin(),frame.controls.end(),[](const Hit& h){
             return h.action==Action::Threshold&&h.index==0;
         });
-        assert(threshold!=frame.controls.end());
-        const auto b=threshold->area;
-        assert(frame.hit(b.x+b.w/2,b.y+b.h/2,model.selected).action==Action::Threshold);
+        assert(threshold==frame.controls.end());
         if(i<2)match(frame,fullDraw());
     }
     model.selected=3;repaint(0);
@@ -2281,7 +2392,7 @@ static void testPanelTextureCache(){
     model.capturing=true;repaint(0);
     model.recording=true;repaint(0);
     model.note=L"Tools";repaint(0);
-    model.page=Page::Levels;
+    model.page=Page::Editor;
     model.style.usePanorama(true);
     repaint(0);
     model.scroll=48;
@@ -2808,9 +2919,9 @@ static void testPreviewCommands(){
         rgb=0x123456;
         panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
         const auto painted=panel.snapshot(now).generation;
-        frame.controls={{{20,20,20,20},menu::Action::ColorChannel,int(color)*3}};
+        frame.controls={{{20,20,20,20},menu::Action::ColorStrip,int(color)}};
         panel.completeFrame(painted,frame,true,Editor);
-        assert(panel.geometry().hit(30,30,3).action==menu::Action::ColorChannel);
+        assert(panel.geometry().hit(30,30,3).action==menu::Action::ColorStrip);
         rgb=-1;
         panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
         panel.completeFrame(painted,frame,true,Editor);
@@ -4643,7 +4754,7 @@ int main(){
         assert(count==(testing?6:5));
     }
     auto press=[&](menu::Action action,int index=0,float fraction=.5f,bool hold=false){
-        auto frame=refresh();
+        auto frame=hold?refresh():revealPanelControl(r,refresh,action,index);
         auto it=std::find_if(frame.controls.begin(),frame.controls.end(),[&](auto h){return h.action==action&&h.index==index;});
         assert(it!=frame.controls.end());
         auto box=it->area;
@@ -4891,20 +5002,22 @@ int main(){
     press(Filter);assert(r.panelModel("ready").filterCount()==4);
     press(Filter);assert(r.panelModel("ready").filterCount()==0);
     press(Select,3);
+    press(FilterCategory,3);
     press(Threshold,3,0.01f);assert(r.thresholds[3].db==-89);
     press(Threshold,3,0.99f);assert(r.thresholds[3].db==-1);
     press(Threshold,3);assert(r.thresholds[3].db==-45);
     press(Reset);assert(r.thresholds[3].db==Live::defaults[3].db);
+    press(FilterCategory,3);
     for(auto& value:r.thresholds)assert(!value.enabled);
     press(Select,1);
+    press(FilterCategory,1);
     press(Threshold,1,0.6f);
     {
         const auto check=std::make_unique<Live>();
         check->configureLevels(dir/L"Levels.ini");
         assert(check->thresholds[1].db==-36);
-        for(auto& value:check->thresholds)assert(!value.enabled);
+        for(size_t i=0;i<check->thresholds.size();++i)assert(check->thresholds[i].enabled==(i==1));
     }
-    press(FilterCategory,1);
     assert(r.thresholds[1].enabled&&!r.thresholds[0].enabled);
     press(General);press(Filter);
     press(Select,0);press(Category,1);assert(r.selected==0&&!d.enabled(1));
@@ -5206,7 +5319,7 @@ int main(){
     }
     {
         auto original=d.anchors;
-        press(Select,3);press(Content);
+        press(Select,3);press(Layout);
         panoramaPreview=true;
         press(LyricsStyle,int(caption::Lyrics2DStyle::Panorama2D));
         const auto panorama=refresh();
@@ -5223,7 +5336,7 @@ int main(){
         assert(d.anchors==original);
         press(Layout);press(Select,3);press(Mode,2);
         press(Opacity,0,.35f);press(Backdrop,0,.8f);
-        press(Content);press(Bilingual,caption::Original);press(LyricsStyle,int(caption::Lyrics2DStyle::Rolling2D));
+        press(Content);press(Bilingual,caption::Original);press(Layout);press(LyricsStyle,int(caption::Lyrics2DStyle::Rolling2D));
         press(Layout);press(SelectStyle,int(menu::StyleTarget::Next));
         press(NextScale,0,.25f);press(NextOpacity,0,.55f);
         auto style=d.anchors[3];
@@ -5233,7 +5346,7 @@ int main(){
         press(ResetStyle);
         assert(d.anchors[3].nextScale==80&&d.anchors[3].nextOpacity==65&&d.anchors[3].rolling);
         press(Undo);assert(d.anchors[3]==style);
-        press(Content);press(LyricsStyle,int(caption::Lyrics2DStyle::Classic2D));press(Layout);
+        press(LyricsStyle,int(caption::Lyrics2DStyle::Classic2D));
         assert(r.panelModel("ready").styleTarget==menu::StyleTarget::Original);
         press(Undo);assert(d.anchors[3]==style);
         press(Save);
@@ -5415,7 +5528,7 @@ int main(){
         press(Select,3);press(Save);
 
         auto dragMetric=[&](menu::Action action){
-            const auto f=refresh();
+            const auto f=revealPanelControl(r,refresh,action,0);
             const auto hit=std::find_if(f.controls.begin(),f.controls.end(),
                 [&](const auto& hit){return hit.action==action;});
             assert(hit!=f.controls.end());
@@ -5431,14 +5544,16 @@ int main(){
             dragMetric(Scale);
             const auto newPreview=refresh().captions[3];
             assert(oldPreview.h>0&&newPreview.h>0&&oldPreview.h!=newPreview.h);
-            dragMetric(Weight);dragMetric(Opacity);dragMetric(Outline);press(InkColor,2+int(t));
+            dragMetric(Weight);dragMetric(Opacity);dragMetric(Outline);dragMetric(ColorStrip);
             auto expected=before;
-            const Anchor::SubStyle edited{170,80,700,2+int(t),4.8f};
+            auto edited=menu::subStyle(before[3],t);
+            edited.scale=170;edited.opacity=80;edited.weight=700;edited.outline=4.8f;
+            edited.customInkRgb=int(menu::stripFractionToRgb(.8f));
             auto& a=expected[3];
             switch(t){
                 case Target::Chinese:
                     a.scale=edited.scale;a.opacity=edited.opacity;a.type.weight=edited.weight;
-                    a.type.ink=edited.ink;a.type.outline=edited.outline;
+                    a.type.customInkRgb=edited.customInkRgb;a.type.outline=edited.outline;
                     break;
                 case Target::Original:a.originalStyle=edited;break;
                 case Target::Title:a.titleStyle=edited;break;
@@ -5666,10 +5781,10 @@ int main(){
     for(int slot=1;slot<9;++slot)
         if(fs::is_regular_file(resources/fontFiles[slot]))slots.push_back(slot);
     press(FaceStep,1);assert(style.type.slot==slots[1%slots.size()]);
-    press(FaceStep,1);press(Weight,0,.75f);press(Outline,0,.75f);press(InkColor,5);
+    press(FaceStep,1);press(Weight,0,.75f);press(Outline,0,.75f);press(ColorStrip,int(menu::HudColor::Ink),.65f);
     press(AutoWidth);
     int applied=slots[2%slots.size()];
-    assert(style.type.slot==applied&&style.type.weight==700&&style.type.ink==5&&style.type.outline==4.5f);
+    assert(style.type.slot==applied&&style.type.weight==700&&style.type.customInkRgb==int(menu::stripFractionToRgb(.65f))&&style.type.outline==4.5f);
     auto before=d.anchors;
     press(ApplyType);
     for(int i=0;i<4;++i){
