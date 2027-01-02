@@ -4,6 +4,7 @@
 #include "lifecycle_gate.hpp"
 #include "scanner.hpp"
 #include <bit>
+#include <span>
 
 // The send callback is synchronous. Never retain samples, allocate, log,
 // call natives, or wait for a lock on the mixer thread.
@@ -579,35 +580,38 @@ inline void onSend(P input,U n,const float* samples,P bus,const float* current,c
         auto lease=gate.enter();
         if(lease&&running.load(std::memory_order_relaxed))meter(input,n,samples,bus,current,previous,lease);
     }
-    hook.original.load(std::memory_order_acquire)(input,n,samples,bus,current,previous);
+    hook.forward()(input,n,samples,bus,current,previous);
 }
-inline bool signatures(P base){
-    auto matches=[&](U offset,std::initializer_list<B> expected){
+inline bool signatures(P base,std::span<B> entry={}){
+    auto matches=[&](U offset,std::initializer_list<B> expected,std::span<B> result={}){
         B bytes[16];SIZE_T size{};
-        return ReadProcessMemory(GetCurrentProcess(),(void*)(base+offset),bytes,expected.size(),&size)
-            &&size==expected.size()&&!memcmp(bytes,expected.begin(),size);
+        if(result.empty())result=bytes;
+        return expected.size()<=result.size()&&
+            ReadProcessMemory(GetCurrentProcess(),(void*)(base+offset),result.data(),expected.size(),&size)&&
+            size==expected.size()&&!memcmp(result.data(),expected.begin(),size);
     };
-    return matches(game_offsets::mixer::send_hook,{0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec,0x58})
+    return matches(game_offsets::mixer::send_hook,{0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec,0x58},entry)
         &&matches(game_offsets::mixer::send_call,{0xe8,0xfe,1,0,0,0xc5,0xfc,0x10,6})
         &&matches(game_offsets::mixer::send_mode_check,{0x80,0xbf,7,8,0,0,0,0x75,0x6d,0x83,0xbf,0xf8,7,0,0,1})
         &&matches(game_offsets::mixer::send_gain_check,{0xc4,0x81,0x7a,0x10,0x0c,0xb1,0xc4,0x81,0x7a,0x10,4,0xb0});
 }
-inline U start(P base){
-    if(!signatures(base))return 1;
-    void* addr=(void*)(base+game_offsets::mixer::send_hook);
-    if(hook.observer.address){
-        if(image!=base||faults.load()||!hook.observer.resume(addr))return 2;
-    }else{
-        HMODULE pinned{};
-        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
-             reinterpret_cast<LPCWSTR>(&onSend),&pinned))return 3;
-        live_hooks::MinHookStartup startup;
-        if(!startup.initialize())return 4;
-        if(!hook.create(addr,&onSend))return 5;
-        startup.retain();
-        image=base;
-        if(!hook.observer.resume(addr))return 6;
+inline U start(P base,const vise_host_api_v1* api=nullptr){
+    B expected[16]{};
+    if(!signatures(base,expected))return 1;
+    if(faults.load())return 2;
+    constexpr auto rva=game_offsets::mixer::send_hook;
+    using live_hooks::HookStart;
+    switch(hook.start((void*)(base+rva),rva,&onSend,expected,api)){
+    case HookStart::Started:break;
+    case HookStart::SignatureMismatch:return 1;
+    case HookStart::ResumeFailed:return 2;
+    case HookStart::PinFailed:return 3;
+    case HookStart::InitFailed:return 4;
+    case HookStart::EnableFailed:return 6;
+    case HookStart::CreateFailed:
+    case HookStart::HostFailed:return 5;
     }
+    image=base;
     if(!gate.restart(base,[]{
         // No observation can still hold the meter flags when a new
         // generation opens. The script thread is the sole reader here.
@@ -616,13 +620,13 @@ inline U start(P base){
         spatial.block.reset(0,0);
         for(auto& slot:spatial.done)slot.value={};
         running=true;
-    })){hook.observer.stop();return 2;}
+    })){hook.stop();return 2;}
     return 0;
 }
-inline void stop(){
+inline void stop(bool detachHost=true){
     gate.close();
     running=false;
-    hook.observer.stop();
+    hook.stop(detachHost);
     gate.drain();
 }
 struct Decision {

@@ -214,7 +214,7 @@ inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){
         // A quick reload can still see the last session's meter and
         // position samples. Never reuse their ticket or run identifiers.
         serial=meterSerial=((sessionGeneration-1) << 32);
-        hookStatus=live_hooks::startMixer(image,trace);
+        hookStatus=live_hooks::startMixer(image,trace,hostApi());
         for(U i=0;i<4;i++){
             cue::Choice id;id.kind=i;
             trace.event("level_init",id,hookStatus,U(-thresholds[i].db));
