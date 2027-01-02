@@ -1346,6 +1346,33 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(model().page==Page::Lyrics3D&&count(Mode)==3);
         assert(count(Lyrics3DGroup)==4&&count(Lyrics3DYu7Theme)==0);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DEnabled)==1);
+        assert(!model().canResetLyrics3D);
+        click(Lyrics3DEnabled);
+        music.musicAudioScope=caption::MusicAudioScope::HeadphonesOnly;
+        music.lyrics3d.yu7PosX=95;
+        auto beforeScopeChange=music;
+        beforeScopeChange.lyrics3d.enabled=false;
+        click(Lyrics3DRange,int(caption::MusicAudioScope::HeadphonesOnly));
+        click(Lyrics3DEnabled);
+        assert(model().canResetLyrics3D);
+        click(Lyrics3DReset);
+        assert(music==beforeScopeChange&&!model().canResetLyrics3D);
+        music=original;
+
+        click(Lyrics3DEnabled);
+        click(Lyrics3DLanguage,caption::Chinese);
+        for(int style:{1,2}){
+            click(Lyrics3DSongStyle,style);
+            click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Style));
+            assert(count(Lyrics3DStyleTarget)==2);
+            click(Lyrics3DStyleTarget,1);
+            assert(model().lyrics3dOriginalTarget&&music.lyrics3dStyle.language==caption::Chinese);
+            click(Lyrics3DStyleTarget,0);
+            click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
+        }
+        click(Lyrics3DReset);
+        assert(music==original);
+
         click(Lyrics3DEnabled);
         assert(model().lyrics3dGroup==menu::Lyrics3DGroup::Basic);
         using enum caption::MusicAudioScope;
@@ -1897,6 +1924,7 @@ static void testScrollableLyrics(const fs::path& root){
     const auto top=render();
     const auto topPixels=pixels;
     assert(top.panorama&&top.maxScroll>0&&music.usesPanorama()&&!music.lyrics3d.enabled);
+    assert(!music.custom&&runtime.panelModel("ready").panoramaPreviewOnly());
     assert(lookup(top,Lyrics3DYu7Theme,caption::lyrics3d::Yu7ThemeViolet)!=top.controls.end());
     assert(wheel(-60)==0&&wheel(-60)==48);
     const auto offset=render();
@@ -1948,6 +1976,7 @@ static void testScrollableLyrics(const fs::path& root){
     auto board=render();
     board.panel={0,0,860,190};
     board.yu7Box={200,230,100,100};
+    board.yu7Center={250,280};
     runtime.pointer(board,250,280,true);
     queueWheel(120);
     runtime.pointer(board,336,338,true);
@@ -1959,6 +1988,32 @@ static void testScrollableLyrics(const fs::path& root){
     assert(music.lyrics3d.panoramaScale==110&&music.lyrics3dStyle.scale==100);
     click(Lyrics3DYu7ResetPos);
     assert(music.lyrics3d.yu7PosX==50&&music.lyrics3d.yu7PosY==16);
+
+    // Exercise the same viewport-clipped layout and center used by the HUD.
+    for(int width:{1920,3440})for(int pos:{5,95})for(int scale:{100,220}){
+        music.lyrics3d.yu7PosX=music.lyrics3d.yu7PosY=pos;
+        music.lyrics3d.panoramaScale=scale;
+        const auto g=caption::yu7::computeLayout(music,width,1080);
+        auto edge=render();
+        edge.vw=float(width);edge.vh=1080;edge.panel={};
+        edge.yu7Box=g.bounds;
+        edge.yu7Center={g.cx,g.cy};
+        const float left=std::max(0.f,g.leftX);
+        const float right=std::min(float(width),g.rightX+g.rightW);
+        const float cornerX=pos==5?right:left;
+        const float cornerY=pos==5?g.bounds.y+g.bounds.h:g.bounds.y;
+        assert(g.bounds.x==left&&g.bounds.x+g.bounds.w==right);
+        assert(edge.hit(g.cx,g.cy,3).action==Yu7Drag);
+        const auto corner=edge.hit(cornerX,cornerY,3);
+        assert(corner.action==Yu7Corner&&corner.scaleCenter.x==g.cx&&corner.scaleCenter.y==g.cy);
+        assert(edge.hit(cornerX+(pos==5?20:-20),g.cy,3).action==None);
+        runtime.pointer(edge,cornerX,cornerY,true);
+        const float x=std::lerp(cornerX,g.cx,.5f),y=std::lerp(cornerY,g.cy,.5f);
+        runtime.pointer(edge,x,y,true);
+        runtime.pointer(edge,x,y,false);
+        assert(music.lyrics3d.panoramaScale==scale/2);
+    }
+    click(Lyrics3DYu7ResetPos);
 
     click(Lyrics3DTab);
     click(Lyrics3DEnabled);
@@ -1998,9 +2053,11 @@ static void testScrollableLyrics(const fs::path& root){
     click(Undo);
     assert(render().panorama&&!render().scroll);
 
+    click(Bilingual,caption::Chinese);
     click(LyricsStyle,int(Monet2D));
     click(Mode,2);
-    assert(music.monet2D&&music.lyricPolicy(false).primary==caption::PrimaryTrack::OriginalFirst);
+    assert(music.monet2D&&!music.rolling&&music.language==caption::Chinese&&
+           music.lyricPolicy(false).primary==caption::PrimaryTrack::OriginalFirst);
     assert(wheel(-840)==336);
     click(Lyrics2DReveal,2);
     click(Lyrics2DEstimate);
@@ -2018,6 +2075,20 @@ static void testScrollableLyrics(const fs::path& root){
     assert(music.lyrics2DTriState.active==caption::lyrics::TriStateStyle{}.active);
     click(Undo);
     assert(music.lyrics2DTriState.active.opacity==.36f);
+
+    click(Layout);
+    click(SelectStyle,int(StyleTarget::Next));
+    assert(render().styleTarget==StyleTarget::Next);
+    click(SelectStyle,int(StyleTarget::Original));
+    assert(render().styleTarget==StyleTarget::Original&&music.language==caption::Chinese);
+    if(!runtime.panelModel("ready").advanced)click(Advanced);
+    assert(wheel(-120)==48);
+    click(CustomColor,int(HudColor::Ink));
+    const auto staleColor=render();
+    const auto staleChannel=control(staleColor,ColorChannel,int(HudColor::Ink)*3);
+    click(CustomColor,int(HudColor::Ink));
+    press(staleColor,staleChannel,1.f);
+    assert(music.originalStyle.customInkRgb==-1&&music.type.customInkRgb==-1);
 
     click(Cancel);
     runtime.togglePanel();
@@ -2724,6 +2795,26 @@ static void testPreviewCommands(){
     assert(panel.geometry().controls.empty());
     panel.completeFrame(panel.snapshot(now).generation,frame,true,Lyrics3D);
     assert(panel.geometry().controls.size()==1);
+
+    model.page=Editor;
+    model.style.mode(2);
+    model.style.language=caption::Dual;
+    model.styleTarget=menu::StyleTarget::Original;
+    frame.page=Editor;
+    frame.panel={0,0,100,100};
+    for(auto color:{menu::HudColor::Ink,menu::HudColor::Speaker}){
+        auto& rgb=menu::hudColor(model.style,color,false,model.styleTarget);
+        rgb=0x123456;
+        panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+        const auto painted=panel.snapshot(now).generation;
+        frame.controls={{{20,20,20,20},menu::Action::ColorChannel,int(color)*3}};
+        panel.completeFrame(painted,frame,true,Editor);
+        assert(panel.geometry().hit(30,30,3).action==menu::Action::ColorChannel);
+        rgb=-1;
+        panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+        panel.completeFrame(painted,frame,true,Editor);
+        assert(panel.geometry().hit(30,30,3).action==menu::Action::None);
+    }
     std::cout<<"PASS ordered preview snapshots, page deadline and same-page stale paint rejection\n";
 }
 #define LC_LAYOUT_LYRICS3D_TESTS

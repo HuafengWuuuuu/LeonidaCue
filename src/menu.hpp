@@ -207,7 +207,8 @@ inline constexpr std::array lyrics3dMetrics{
         Lyrics3DMetric{L"速度滤波时间",L"{:.0f} ms",caption::display_fields::speedFilter},
         Lyrics3DMetric{L"速度死区",L"{:.2f} m/s",caption::display_fields::speedDeadzone,0.1f},
 };
-inline bool effectiveLyrics3DOriginalTarget(int language,bool preferOriginal){
+inline bool effectiveLyrics3DOriginalTarget(const caption::Anchor& anchor,bool preferOriginal){
+    const int language=anchor.lyricPolicy(true).language;
     return language==caption::Original||(language==caption::Dual&&preferOriginal);
 }
 inline const Lyrics3DMetric& lyrics3DMetric(Lyrics3DField field,bool original){
@@ -267,18 +268,19 @@ inline void setLyrics3DValue(caption::Anchor& a,int index,float fraction,bool or
 }
 enum class StyleTarget {Chinese=0,Original=1,Title=2,Next=3,Overhead=4};
 inline bool styleAvailable(StyleTarget target,int category,const caption::Anchor& anchor,int showTitle){
+    const int language=anchor.lyricPolicy(false).language;
     switch(target){
-        case StyleTarget::Chinese:return anchor.language!=caption::Original;
-        case StyleTarget::Original:return anchor.language!=caption::Chinese;
+        case StyleTarget::Chinese:return language!=caption::Original;
+        case StyleTarget::Original:return language!=caption::Chinese;
         case StyleTarget::Title:return category==3&&showTitle!=0;
-        case StyleTarget::Next:return category==3&&anchor.rolling;
+        case StyleTarget::Next:return category==3&&anchor.rollsLyrics2D();
         case StyleTarget::Overhead:return category==1&&anchor.overhead!=0;
     }
     return false;
 }
 inline StyleTarget availableStyle(StyleTarget target,int category,const caption::Anchor& anchor,int showTitle){
     if(styleAvailable(target,category,anchor,showTitle))return target;
-    return anchor.language==caption::Original?StyleTarget::Original:StyleTarget::Chinese;
+    return styleAvailable(StyleTarget::Chinese,category,anchor,showTitle)?StyleTarget::Chinese:StyleTarget::Original;
 }
 inline caption::Anchor::SubStyle subStyle(const caption::Anchor& a,StyleTarget target){
     if(target==StyleTarget::Original)return a.originalStyle;
@@ -370,12 +372,17 @@ struct Model {
     bool operator==(const Model&)const=default;
     bool categoryPage()const{return page==Page::Levels||page==Page::Editor||page==Page::Lyrics3D||page==Page::Presets;}
     bool panorama()const{return panoramaControls(page,selected,style);}
+    bool panoramaPreviewOnly()const{return panorama()&&!style.custom;}
     int maxScroll()const{return scrollLimit(page,selected,style,lyrics3dGroup,advanced);}
     auto layoutKey()const{
+        const auto target=availableStyle(styleTarget,selected,style,showTitle);
+        const bool customInk=subStyle(style,target).customInkRgb>=0;
+        const bool floatingCustomInk=(lyrics3dOriginalTarget?style.lyrics3dStyle.originalStyle.customInkRgb:
+                                      style.lyrics3dStyle.type.customInkRgb)>=0;
         return std::tuple{page,selected,mode(style),styleTarget,style.language,style.overhead,style.lyrics2DStyle(),
                           showTitle,lyricAppearanceBand,lyrics3dGroup,style.lyrics3d.enabled,style.lyrics3DAudioScope,style.musicAudioScope,style.lyrics3d.followPosition,style.lyrics3d.facingMode,
                           style.lyrics3dStyle.language,style.lyrics3d.styleId,lyrics3dOriginalTarget,presetPage,presetRevision,
-                          scroll,advanced,layoutRevision};
+                          customInk,floatingCustomInk,style.speakerRgb>=0,scroll,advanced,layoutRevision};
     }
     std::wstring footerHint()const{
         if(!note.empty())return note;
@@ -413,6 +420,7 @@ struct Hit {
     Action action{};
     int index{};
     Box track{}; // Full slider track before clipping.
+    caption::lyrics3d::Point2 scaleCenter{};
     bool contains(float x,float y)const{
         // Sliders accept both endpoints. Adjacent buttons share no hit pixels.
         switch(action){
@@ -436,6 +444,7 @@ struct Frame {
     std::vector<Hit> controls;
     std::array<Box,4> captions{};
     Box yu7Box{};
+    caption::lyrics3d::Point2 yu7Center{};
     int selection{-1},modeIndex{};
     bool captionHandles{};
     StyleTarget styleTarget{};
@@ -463,7 +472,7 @@ struct Frame {
         if(panorama&&yu7Box.w>0){
             const auto b=yu7Box;
             for(float u:{b.x,b.x+b.w})for(float v:{b.y,b.y+b.h})
-                if(std::abs(x-u)<=14&&std::abs(y-v)<=14)return {b,Action::Yu7Corner,3};
+                if(std::abs(x-u)<=14&&std::abs(y-v)<=14)return {b,Action::Yu7Corner,3,{},yu7Center};
             if(Hit{b}.contains(x,y))return {b,Action::Yu7Drag,3};
             return {};
         }
@@ -708,7 +717,9 @@ struct Painter {
         const auto& cfg=a.lyrics3d;
         const float y=panoramaTop;
         divider(y);
-        text(left,y+8,workWidth,H_NAV,L"天际全景屏",white,T_HEAD,0,true);
+        text(left,y+8,115,H_NAV,L"天际全景屏",white,T_HEAD,0,true);
+        if(m.panoramaPreviewOnly())
+            text(left+128,y+8,workWidth-128,H_NAV,L"仅预览，切到自定义后生效",muted,T_CAPTION);
         text(left,y+48,80,H_CTRL,L"氛围主题",muted);
         segments(228,y+48,right-228,Action::Lyrics3DYu7Theme,cfg.yu7Theme,
                  {{L"随机",Yu7ThemeAuto},{L"玫瑰",Yu7ThemeRose},{L"电紫",Yu7ThemeViolet},
@@ -1079,14 +1090,15 @@ struct Painter {
                 }
                 break;
             case Lyrics3DGroup::Style:{
+                const int language=a.lyricPolicy(true).language;
                 text(left,172,34,H_COMPACT,L"字体",color);
                 button(178,172,H_COMPACT,L"‹",Action::Lyrics3DFont,-1,false,enabled,H_COMPACT);
                 text(204,172,140,H_COMPACT,m.fontLabel,enabled?white:dim,T_BODY,1);
                 button(350,172,H_COMPACT,L"›",Action::Lyrics3DFont,1,false,enabled,H_COMPACT);
                 slider(second,172,Backdrop,enabled);
                 segments(left,212,220,Action::Lyrics3DStyleTarget,original,
-                         {{L"中文正文",0,enabled&&style.language!=caption::Original},
-                          {L"原文",1,enabled&&style.language!=caption::Chinese}});
+                         {{L"中文正文",0,enabled&&language!=caption::Original},
+                          {L"原文",1,enabled&&language!=caption::Chinese}});
                 reset(212);
                 slider(left,252,Scale,enabled);slider(second,252,Weight,enabled);
                 slider(left,298,Opacity,enabled);slider(second,298,Outline,enabled);

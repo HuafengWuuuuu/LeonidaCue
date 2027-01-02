@@ -477,6 +477,7 @@ void routes(){
 
 struct Canvas {
     unsigned creates{},updates{},draws{},destroys{};
+    unsigned panoramaDraws{};
     uint32_t width{},height{};
     float alpha{},drawX{},drawWidth{};
     std::vector<uint8_t> pixels;
@@ -511,6 +512,7 @@ struct Canvas {
             assert(canvas.allocated[id]&&w>0&&h>0);
             if(std::exchange(canvas.failNextDraw,false))return 0;
             ++canvas.draws;
+            if(canvas.dimensions[id]==std::pair<uint32_t,uint32_t>{1024,256})++canvas.panoramaDraws;
             canvas.drawAlphas.push_back(alpha);
             canvas.alpha=alpha;
             canvas.drawX=x;
@@ -674,9 +676,17 @@ void panoramaWithoutFloatingLyrics(){
     music.lyrics3d.yu7Sparkles=false;
     music.lyrics3d.yu7AmbientBar=false;
     music.lyrics3d.yu7Karaoke=false;
+    music.lyrics3d.yu7Theme=lyrics3d::Yu7ThemeRose;
     display.showTitle=display.showNotes=0;
 
-    const auto now=CaptionDisplay::clockMs();
+    const auto now=(CaptionDisplay::clockMs()/3200+1)*3200+500;
+    menu::Model preview{.page=menu::Page::Levels,.selected=3,.style=music};
+    display.preview(-1);
+    display.setPanel(preview);
+    FakeUI::render(display,draw,now);
+    FakeUI::render(display,draw,now+80);
+    assert(canvas.panoramaDraws>0);
+    const auto demoDraws=canvas.panoramaDraws;
     live.trace.now=now;
     NativeDialogue::Ticket first{.line={.token=51,.kind=3,.position=300,.start=100,.end=1500,.station=1,.track=1,
         .text="云朵",.original="A cloud",.next="晴天",.nextOriginal="Clear skies",.observedMs=now,.playing=true}};
@@ -684,7 +694,9 @@ void panoramaWithoutFloatingLyrics(){
     live.tickDialogue(options,now);
     assert(display.presentingBar(51)&&!live.lyrics3d&&host.calls==0);
     FakeUI::render(display,draw,now+100);
-    assert(canvas.draws>0&&display.visible(51));
+    assert(canvas.panoramaDraws==demoDraws&&!display.visible(51));
+    FakeUI::render(display,draw,now+180);
+    assert(canvas.panoramaDraws>demoDraws&&display.visible(51));
 
     auto second=first;
     second.line.token=52;
@@ -693,30 +705,44 @@ void panoramaWithoutFloatingLyrics(){
     second.deadline=0;
     music.lyrics3d.enabled=true;
     options={&second};
-    live.trace.now=now+120;
+    live.trace.now=now+190;
     live.tickDialogue(options,live.trace.now);
     assert(!display.presentingBar(51)&&display.presentingBar(52)&&!live.lyrics3d&&host.calls==0);
     FakeUI::render(display,draw,now+200);
+    assert(!display.visible(52));
+    FakeUI::render(display,draw,now+280);
     assert(display.visible(52)&&!display.visible(51));
 
     music.musicAudioScope=MusicAudioScope::HeadphonesOnly;
     live.playback.update(host.player,1,1);
-    live.trace.now=now+210;
+    live.trace.now=now+290;
     live.tickDialogue(options,live.trace.now);
     assert(!display.presentingBar(52)&&!live.lyrics3d&&host.calls==2);
     host.localPlayerRadioOn=true;
-    live.trace.now=now+220;
+    live.trace.now=now+300;
     live.tickDialogue(options,live.trace.now);
     assert(display.presentingBar(52)&&!live.lyrics3d&&host.calls==4);
-    FakeUI::render(display,draw,now+230);
+    FakeUI::render(display,draw,now+310);
+
+    const auto realDraws=canvas.panoramaDraws;
+    display.publish({},now+320,nullptr,true);
+    FakeUI::render(display,draw,now+320);
+    assert(canvas.panoramaDraws==realDraws&&!display.visible(52));
+    FakeUI::render(display,draw,now+400);
+    assert(canvas.panoramaDraws>realDraws&&!display.visible(52));
 
     const auto draws=canvas.draws;
+    display.setPanel({});
     options.clear();
-    live.trace.now=now+250;
+    live.trace.now=now+410;
     live.tickDialogue(options,live.trace.now);
-    FakeUI::render(display,draw,now+250);
+    FakeUI::render(display,draw,now+410);
     assert(!display.hasRows()&&!display.visible(52)&&canvas.draws==draws);
-    assert(display.lyrics3DHudStatus().parked&&canvas.creates==canvas.destroys);
+    assert(display.lyrics3DHudStatus().parked);
+    for(size_t id=1;id<canvas.allocated.size();++id){
+        const auto [width,height]=canvas.dimensions[id];
+        if(width==1024&&height==256)assert(!canvas.allocated[id]);
+    }
     assert(VirtualFree(image,0,MEM_RELEASE));
 }
 

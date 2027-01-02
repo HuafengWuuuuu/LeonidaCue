@@ -438,14 +438,13 @@ void lyrics(const IO& io, const IO& panoramaIO, Anchor& anchor) {
     // have their own keys and remain independent of the current menu order.
     if constexpr (IO::reading) {
         constexpr int legacyPanorama = 1;
-        const auto legacy = io.integer(L"VisualStyle");
-        if (legacy == legacyPanorama) {
+        if (const auto id = io.integer(L"Style2D")) {
+            anchor.setLyrics2DStyle(style2D(*id));
+        } else if (io.string(L"Style2D").empty() && io.integer(L"VisualStyle") == legacyPanorama) {
             anchor.usePanorama(true);
             cfg.panoramaScale = style.scale;
-        }
-        if (const auto id = io.integer(L"Style2D")) {
-            const auto selected = style2D(*id);
-            anchor.setLyrics2DStyle(selected);
+            // An active legacy panorama was a playback route even in native mode.
+            if (cfg.enabled) anchor.mode(2);
         }
         cfg.styleId = style3D(io.integer(L"Style3D").value_or(0));
     } else {

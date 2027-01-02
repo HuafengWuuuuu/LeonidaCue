@@ -860,16 +860,17 @@ inline void zeroBuffer(std::vector<uint8_t>& buf, size_t bytes) {
 }
 
 // Ultra-fast 1-byte alpha mask -> premultiplied RGBA8 blit (fixed-point stepping, ZERO divisions, ZERO floats in inner loop!)
-inline void blitMaskPremul(std::vector<uint8_t>& dst, int dstW, int dstH,
+inline bool blitMaskPremul(std::vector<uint8_t>& dst, int dstW, int dstH,
                            const std::vector<uint8_t>& src, int srcW, int srcH,
                            float dx, float dy, float dw, float dh,
-                           float tr, float tg, float tb, float ta) {
-    if (src.empty() || srcW <= 0 || srcH <= 0 || dw <= 1.f || dh <= 1.f || ta <= 0.004f) return;
+                           float tr, float tg, float tb, float ta, const Box* visible=nullptr) {
+    if (src.empty() || srcW <= 0 || srcH <= 0 || dw <= 1.f || dh <= 1.f || ta <= 0.004f) return false;
     const int x0 = std::max(0, int(std::floor(dx)));
     const int y0 = std::max(0, int(std::floor(dy)));
     const int x1 = std::min(dstW, int(std::ceil(dx + dw)));
     const int y1 = std::min(dstH, int(std::ceil(dy + dh)));
-    if (x0 >= x1 || y0 >= y1) return;
+    if (x0 >= x1 || y0 >= y1) return false;
+    bool drew=false;
 
     const uint32_t cr = uint32_t(std::clamp(int(std::lround(tr * 255.f)), 0, 255));
     const uint32_t cg = uint32_t(std::clamp(int(std::lround(tg * 255.f)), 0, 255));
@@ -906,6 +907,8 @@ inline void blitMaskPremul(std::vector<uint8_t>& dst, int dstW, int dstH,
             if (!rawA) continue;
             const uint32_t sa = (rawA * ca) >> 8;
             if (!sa) continue;
+            drew=drew||!visible||(px+1>visible->x&&px<visible->x+visible->w&&
+                                  py+1>visible->y&&py<visible->y+visible->h);
 
             const uint32_t sr = (cr * sa + 128u) >> 8;
             const uint32_t sg = (cg * sa + 128u) >> 8;
@@ -924,19 +927,21 @@ inline void blitMaskPremul(std::vector<uint8_t>& dst, int dstW, int dstH,
             }
         }
     }
+    return drew;
 }
 
 // Ultra-fast premultiplied RGBA8 -> premultiplied RGBA8 blit (fixed-point stepping, ZERO divisions, ZERO floats in inner loop!)
-inline void blitPremulRgba(std::vector<uint8_t>& dst, int dstW, int dstH,
+inline bool blitPremulRgba(std::vector<uint8_t>& dst, int dstW, int dstH,
                            const std::vector<uint8_t>& src, int srcW, int srcH,
                            float dx, float dy, float dw, float dh,
-                           float tr, float tg, float tb, float ta) {
-    if (src.empty() || srcW <= 0 || srcH <= 0 || dw <= 1.f || dh <= 1.f || ta <= 0.004f) return;
+                           float tr, float tg, float tb, float ta, const Box* visible=nullptr) {
+    if (src.empty() || srcW <= 0 || srcH <= 0 || dw <= 1.f || dh <= 1.f || ta <= 0.004f) return false;
     const int x0 = std::max(0, int(std::floor(dx)));
     const int y0 = std::max(0, int(std::floor(dy)));
     const int x1 = std::min(dstW, int(std::ceil(dx + dw)));
     const int y1 = std::min(dstH, int(std::ceil(dy + dh)));
-    if (x0 >= x1 || y0 >= y1) return;
+    if (x0 >= x1 || y0 >= y1) return false;
+    bool drew=false;
 
     const uint32_t ca = uint32_t(std::clamp(int(std::lround(ta * 256.f)), 0, 256));
     const uint32_t cr = uint32_t(std::clamp(int(std::lround(tr * ta * 256.f)), 0, 256));
@@ -983,6 +988,8 @@ inline void blitPremulRgba(std::vector<uint8_t>& dst, int dstW, int dstH,
             if (!rawA) continue;
             const uint32_t sa = (rawA * ca) >> 8;
             if (!sa) continue;
+            drew=drew||!visible||(px+1>visible->x&&px<visible->x+visible->w&&
+                                  py+1>visible->y&&py<visible->y+visible->h);
 
             const uint32_t sr = (((uint32_t(p00[0]) * w00 + uint32_t(p10[0]) * w10 +
                                    uint32_t(p01[0]) * w01 + uint32_t(p11[0]) * w11) >> 8) * cr) >> 8;
@@ -1005,6 +1012,7 @@ inline void blitPremulRgba(std::vector<uint8_t>& dst, int dstW, int dstH,
             }
         }
     }
+    return drew;
 }
 
 // Straight-alpha helper kept for external test harnesses & Dual-line composition
@@ -1137,15 +1145,30 @@ inline LayoutGeom computeLayout(const Anchor& style, int vw, int vh) {
     g.barX = g.cx - g.barW * 0.5f;
     g.barY = g.cy + maxH * 0.46f;
 
-    const float margin = std::min({4.f, fvw * 0.25f, fvh * 0.25f});
-    const float boundsW = std::min(totalW, fvw - 2.f * margin);
-    const float boundsH = std::min(maxH * 1.08f, fvh - 2.f * margin);
-    g.bounds = {
-        std::clamp(g.cx - totalW * 0.5f, margin, std::max(margin, fvw - boundsW - margin)),
-        std::clamp(g.cy - maxH * 0.52f, margin, std::max(margin, fvh - boundsH - margin)),
-        boundsW, boundsH
-    };
+    float left=g.centerX, top=g.centerY, right=g.centerX+g.centerW, bottom=g.centerY+g.centerH;
+    if(cfg.yu7WingDensity>0){
+        left=totalLeft;
+        right=totalRight;
+        top=std::min(top,g.leftY);
+        bottom=std::max(bottom,g.leftY+g.leftH);
+    }
+    if(cfg.yu7AmbientBar){
+        left=std::min(left,g.barX);
+        right=std::max(right,g.barX+g.barW);
+        bottom=std::max(bottom,g.barY+g.barH);
+    }
+    left=std::max(0.f,left);
+    top=std::max(0.f,top);
+    g.bounds={left,top,std::min(fvw,right)-left,std::min(fvh,bottom)-top};
     return g;
+}
+
+inline Anchor screenStyle(Anchor style){
+    style.mode(2);
+    style.lyrics3dStyle.type=style.type;
+    style.lyrics3dStyle.language=style.lyricPolicy(false).language;
+    style.lyrics3dStyle.originalStyle=style.originalStyle;
+    return style;
 }
 
 // ============================================================================
@@ -1180,6 +1203,7 @@ public:
         leftHasContent_ = false;
         rightHasContent_ = false;
         centerHasContent_ = false;
+        centerHasHeldPixels_ = false;
         lastActiveToken_ = 0;
         lastTrack_ = 0;
         lastColorTrack_ = 0;
@@ -1208,7 +1232,9 @@ public:
         lastPaintMs_ = now;
 
         const auto& cfg = style.lyrics3d;
-        const float baseOpacity = std::clamp(style.lyrics3dStyle.opacity * 0.01f, 0.2f, 1.0f);
+        const bool screen2D=style.panorama2D();
+        const float baseOpacity=screen2D?std::clamp(style.opacity*0.01f,0.f,1.f):
+            std::clamp(style.lyrics3dStyle.opacity*0.01f,0.2f,1.f);
         const LayoutGeom geom = computeLayout(style, vw, vh);
 
         // Pick newest non-fading item (or newest item if all fading)
@@ -1326,7 +1352,10 @@ public:
             : 1.f - lyrics3d::smoothstep(6.5f, 8.2f, holdAgeSec_);
         const float holdRest = holdAgeSec_ > 0.4f ? std::lerp(1.f, 0.88f, std::min(1.f, (holdAgeSec_ - 0.4f) / 1.2f)) : 1.f;
         const float masterAlpha = baseOpacity * holdFade;
-        if (masterAlpha <= 0.005f) return metrics;
+        if (masterAlpha <= 0.005f) {
+            centerDirty_=true;
+            return metrics;
+        }
 
         // ------------------------------------------------------------------
         // 1. Progressive Staggered Wing Word Rasterization + Staggered 30 Hz Left/Right Canvases!
@@ -1378,8 +1407,9 @@ public:
         // ------------------------------------------------------------------
         // 2. Composite & Draw Center Hero Canvas (Smart dirty-skip + 60 Hz cap + 0 Hz static pause!)
         // ------------------------------------------------------------------
-        const float exitDur = std::max(0.28f, cfg.fadeOutSec);
-        const float enterDur = std::max(0.24f, cfg.fadeInSec);
+        const float exitDur=screen2D?std::max(0,style.motion.fadeOutMs)*0.001f:std::max(0.28f,cfg.fadeOutSec);
+        const float enterDur=screen2D?std::max(0,style.motion.fadeInMs)*0.001f:std::max(0.24f,cfg.fadeInSec);
+        const float tIn=enterDur>0.f?std::clamp(enterAgeSec_/enterDur,0.f,1.f):1.f;
         if (exitingSlot_.token && exitAgeSec_ >= exitDur) {
             exitingSlot_.retire();
             centerDirty_ = true;
@@ -1394,7 +1424,6 @@ public:
         const bool hadSparkles = !sparkles_.empty();
         if (cfg.yu7Sparkles && heldSlot_.token && !heldSlot_.mainSharpAlpha.empty() &&
             isLiveSinging && heldKaraoke_ < 0.995f && heldSlot_.mainW > 0) {
-            const float tIn = std::clamp(enterAgeSec_ / enterDur, 0.f, 1.f);
             const float easeIn = easeOutCubic(tIn);
             const float promoteOffsetY = std::lerp(36.f, 0.f, easeIn);
             const float promoteScale = std::lerp(0.64f, 1.f, easeIn);
@@ -1427,10 +1456,21 @@ public:
         // hit 0 Hz CPU re-composition once entry & sparkles finish!
         const bool centerAnimating =
             (exitingSlot_.token != 0) ||
-            (enterAgeSec_ < enterDur + 0.14f) ||
+            (enterAgeSec_ < std::max(enterDur+0.14f,0.48f)) ||
             !sparkles_.empty();
 
-        const bool needCenterUpload = centerDirty_ || !centerTexId_ || karaokeChanged ||
+        // Convert the visible viewport to center-texture coordinates so clipped ink cannot acknowledge a cue.
+        const float textureX=kCenterW/geom.centerW,textureY=kCenterH/geom.centerH;
+        const auto left=std::max(0.f,-geom.centerX*textureX);
+        const auto top=std::max(0.f,-geom.centerY*textureY);
+        const Box visible{
+            left,top,
+            std::min(float(kCenterW),(vw-geom.centerX)*textureX)-left,
+            std::min(float(kCenterH),(vh-geom.centerY)*textureY)-top
+        };
+        const bool clipChanged=visible.x!=centerClip_.x||visible.y!=centerClip_.y||
+            visible.w!=centerClip_.w||visible.h!=centerClip_.h;
+        const bool needCenterUpload = centerDirty_ || !centerTexId_ || karaokeChanged || clipChanged ||
             (centerAnimating && (now < lastCenterUploadMs_ || now - lastCenterUploadMs_ >= kCenterRefreshMs));
 
         const float centerDrawAlpha = masterAlpha * holdRest;
@@ -1438,6 +1478,8 @@ public:
         if (needCenterUpload) {
             zeroBuffer(centerBuf_, size_t(kCenterW) * kCenterH * 4);
             centerHasContent_ = false;
+            centerHasHeldPixels_ = false;
+            centerClip_=visible;
 
             if (exitingSlot_.token && exitAgeSec_ < exitDur && !exitingSlot_.mainPremul.empty()) {
                 const float tOut = std::clamp(exitAgeSec_ / exitDur, 0.f, 1.f);
@@ -1466,9 +1508,8 @@ public:
             }
 
             if (heldSlot_.token && !heldSlot_.mainPremul.empty()) {
-                const float tIn = std::clamp(enterAgeSec_ / enterDur, 0.f, 1.f);
                 const float easeIn = easeOutCubic(tIn);
-                const float inAlpha = lyrics3d::smoothstep(0.f, 0.35f, tIn);
+                const float inAlpha = lyrics3d::smoothstep(0.f, screen2D?1.f:0.35f, tIn);
 
                 const float promoteOffsetY = std::lerp(36.f, 0.f, easeIn);
                 const float promoteScale = std::lerp(0.64f, 1.f, easeIn);
@@ -1484,16 +1525,17 @@ public:
                 const float fy = cy - dh * 0.5f;
 
                 const float transSoft = (1.f - easeIn) * 0.36f;
-                blitPremulRgba(centerBuf_, kCenterW, kCenterH, heldSlot_.mainPremul, heldSlot_.mainW, heldSlot_.mainH,
-                               fx, fy, dw, dh, 1.f, 1.f, 1.f, inAlpha * (1.f - transSoft * 0.55f));
+                centerHasHeldPixels_=blitPremulRgba(centerBuf_, kCenterW, kCenterH,
+                    heldSlot_.mainPremul, heldSlot_.mainW, heldSlot_.mainH,
+                    fx, fy, dw, dh, 1.f, 1.f, 1.f, inAlpha*(1.f-transSoft*0.55f), &visible);
                 if (transSoft > 0.04f && !heldSlot_.mainSoftAlpha.empty()) {
                     float gr, gg, gb;
                     rgbFloats(lerpRgb(pal.centerLit, pal.centerGlow, 0.55f), gr, gg, gb);
-                    blitMaskPremul(centerBuf_, kCenterW, kCenterH, heldSlot_.mainSoftAlpha, heldSlot_.mainW, heldSlot_.mainH,
-                                   fx, fy, dw, dh, gr, gg, gb, inAlpha * transSoft * 0.85f);
+                    centerHasHeldPixels_=blitMaskPremul(centerBuf_, kCenterW, kCenterH,
+                        heldSlot_.mainSoftAlpha, heldSlot_.mainW, heldSlot_.mainH,
+                        fx, fy, dw, dh, gr, gg, gb, inAlpha*transSoft*0.85f, &visible)||centerHasHeldPixels_;
                 }
-                centerHasContent_ = true;
-                drewHeld = true;
+                centerHasContent_=centerHasContent_||centerHasHeldPixels_;
 
                 if (!heldSlot_.nextAlpha.empty() && heldSlot_.nextW > 0 && heldSlot_.nextH > 0) {
                     const float nextIn = std::clamp((enterAgeSec_ - 0.10f) / 0.34f, 0.f, 1.f);
@@ -1507,8 +1549,8 @@ public:
                                                   fy + dh * 0.90f + std::lerp(12.f, 2.f, nextEase));
                         float sr, sg, sb;
                         rgbFloats(pal.subline, sr, sg, sb);
-                        blitMaskPremul(centerBuf_, kCenterW, kCenterH, heldSlot_.nextAlpha, heldSlot_.nextW, heldSlot_.nextH,
-                                       nx, ny, nw, nh, sr, sg, sb, 0.78f * nextEase);
+                        centerHasContent_=blitMaskPremul(centerBuf_, kCenterW, kCenterH, heldSlot_.nextAlpha,
+                            heldSlot_.nextW, heldSlot_.nextH, nx, ny, nw, nh, sr, sg, sb, 0.78f*nextEase)||centerHasContent_;
                     }
                 }
             }
@@ -1521,12 +1563,13 @@ public:
                 unpremultiplyToStraight(centerBuf_);
                 const bool ok = uploadAndDrawFixed(api, centerTexId_, centerBuf_, kCenterW, kCenterH,
                                                    geom.centerX, geom.centerY, geom.centerW, geom.centerH, centerDrawAlpha, stats);
-                if (!ok) drewHeld = false;
+                drewHeld=ok&&centerHasHeldPixels_;
             }
             lastCenterUploadMs_ = now;
             centerDirty_ = false;
         } else if (centerHasContent_ && centerTexId_) {
-            drewHeld = drawFixed(api, centerTexId_, geom.centerX, geom.centerY, geom.centerW, geom.centerH, centerDrawAlpha);
+            drewHeld=drawFixed(api, centerTexId_, geom.centerX, geom.centerY, geom.centerW, geom.centerH, centerDrawAlpha)
+                &&centerHasHeldPixels_;
         }
 
         if (heldSlot_.token) {
@@ -2159,6 +2202,8 @@ private:
     bool leftHasContent_{};
     bool rightHasContent_{};
     bool centerHasContent_{};
+    bool centerHasHeldPixels_{};
+    Box centerClip_{};
 
     uint64_t lastActiveToken_{};
     uint32_t lastTrack_{};
