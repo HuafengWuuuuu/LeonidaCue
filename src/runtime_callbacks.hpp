@@ -28,21 +28,46 @@ inline void Runtime::listen(const vise_host_api_v1* api){
    if(cancelled())return false;
    return api->subscribe_event(api->ctx,sv("leonida.caption.receipt"),receipt,user,handle)==VISE_OK;
   });
+ if(cancelled()||!api->register_pause_entry||!api->unregister_pause_entry)return;
+ if(api->query_capability){
+  int32_t available{};
+  if(api->query_capability(api->ctx,sv("pause_menu"),&available)!=VISE_OK||!available)return;
+ }
+ pauseRegistration.attach(*this,[&](void* user,vise_handle_t* handle){
+  if(cancelled())return false;
+  vise_pause_entry_desc_v1 entry{};
+  entry.size=offsetof(vise_pause_entry_desc_v1,user)+sizeof(void*);
+  entry.label=sv("Leonida Cue");
+  entry.on_select=[](void* user,vise_handle_t) noexcept -> int32_t{
+   auto lease=Callbacks::enter(user,PauseEntry);
+   if(!lease||lease->isStopping())return 0;
+   lease->pausePanelRequested=true;
+   return 1;
+  };
+  entry.user=user;
+  if(api->register_pause_entry(api->ctx,&entry,handle)!=VISE_OK)return false;
+  pauseEntryHandle=*handle;
+  return true;
+ });
 }
 
 inline bool Runtime::unlisten(const vise_host_api_v1* api){
  keyRegistration.close();
  receiptRegistration.close();
+ pauseRegistration.close();
  const auto until=Callbacks::deadline();
- if(!keyRegistration.drain(until)||!receiptRegistration.drain(until))return false;
+ if(!keyRegistration.drain(until)||!receiptRegistration.drain(until)||!pauseRegistration.drain(until))return false;
  const bool keyRemoved=keyRegistration.detach([&](vise_handle_t handle){
   return api->unregister_key(api->ctx,handle)==VISE_OK;
  });
  const bool receiptRemoved=receiptRegistration.detach([&](vise_handle_t handle){
   return api->unsubscribe_event(api->ctx,handle)==VISE_OK;
  });
+ const bool pauseRemoved=pauseRegistration.detach([&](vise_handle_t handle){
+  return api->unregister_pause_entry(api->ctx,handle)==VISE_OK;
+ });
  keyCount=0;
- return keyRemoved&&receiptRemoved;
+ return keyRemoved&&receiptRemoved&&pauseRemoved;
 }
 
 inline bool Runtime::disconnectCallbacks(const vise_host_api_v1* api){
@@ -50,11 +75,13 @@ inline bool Runtime::disconnectCallbacks(const vise_host_api_v1* api){
  tickRegistration.close();
  keyRegistration.close();
  receiptRegistration.close();
+ pauseRegistration.close();
  if(callbackDisplay)callbackDisplay->closeCallbacks();
  const auto until=Callbacks::deadline();
  const bool tickIdle=tickRegistration.drain(until);
  const bool keyIdle=keyRegistration.drain(until);
  const bool receiptIdle=receiptRegistration.drain(until);
+ const bool pauseIdle=pauseRegistration.drain(until);
  const bool hudIdle=!callbackDisplay||callbackDisplay->drainCallbacks(until);
  // A shutdown reentered from a leased callback may be running on the
  // very thread the host's unregister would wait for.
@@ -66,7 +93,7 @@ inline bool Runtime::disconnectCallbacks(const vise_host_api_v1* api){
   return false;
  }
  stopTickWork();
- if(!keyIdle||!receiptIdle||!hudIdle)return false;
+ if(!keyIdle||!receiptIdle||!pauseIdle||!hudIdle)return false;
  const bool tickRemoved=tickRegistration.detach([&](vise_handle_t handle){
   return api->unregister_tick(api->ctx,handle)==VISE_OK;
  });

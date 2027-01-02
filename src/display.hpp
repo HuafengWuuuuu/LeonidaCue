@@ -189,6 +189,7 @@ public:
     bool setPanel(menu::Model model){
         std::lock_guard guard(lock);
         const bool wasHidden=panel.hidden();
+        settingsPanelOpen=model.page!=menu::Page::Hidden&&model.page!=menu::Page::Recording;
         panel.submit(caption::PreviewCommand{panel.nextGeneration(),std::move(model)},clockMs);
         if(!wasHidden||!panel.hidden())wakeHud();
         return connected()&&ready()&&panel.retryAt()<=clockMs();
@@ -614,14 +615,14 @@ private:
             return wrapped;
         }
     };
+    static constexpr unsigned canvasFailureThreshold=3;
     unsigned failedCanvasFrames{};
     void diagnoseCanvas(const CanvasFrame& frame){
         if(frame.drew){failedCanvasFrames=0;return;}
         // Count attempted frames only. Panel retries and async raster work can
         // both leave gaps between Canvas calls.
-        constexpr unsigned warningThreshold=3;
-        if(!frame.failed||failedCanvasFrames>=warningThreshold)return;
-        if(++failedCanvasFrames==warningThreshold&&hudHost&&hudHost->log){
+        if(!frame.failed||failedCanvasFrames>=canvasFailureThreshold)return;
+        if(++failedCanvasFrames==canvasFailureThreshold&&hudHost&&hudHost->log){
             std::string reason="Leonida Cue: HUD callbacks are active, but the current external HUD does not support "
                 "working dynamic Canvas rendering. Set the affected subtitle categories to NativeSubtitle in Display.ini "
                 "as a temporary fallback.";
@@ -632,6 +633,34 @@ private:
             }
             hudHost->log(hudHost->ctx,VISE_LOG_WARN,{reason.data(),reason.size()});
         }
+    }
+    void drawCanvasNotice(const vise_draw_api_v1& draw)const{
+        if(canvasBackend!=CanvasBackend::None&&failedCanvasFrames<canvasFailureThreshold)return;
+        if(draw.size<offsetof(vise_draw_api_v1,measure_text)+sizeof(void*)||!draw.draw_rect)return;
+        const bool pixels=draw.size>=offsetof(vise_draw_api_v1,measure_text_px)+sizeof(void*)&&
+                          draw.draw_text_px&&draw.measure_text_px;
+        if(!pixels&&(!draw.draw_text||!draw.measure_text))return;
+        constexpr std::string_view message="当前外部 HUD 不支持动态 Canvas，请在 Display.ini 切换到 NativeSubtitle 或升级 VISE";
+        const vise_str_view_t text{message.data(),message.size()};
+        constexpr int weight=VISE_TEXT_WEIGHT_REGULAR;
+        constexpr float pad=10.f;
+        float size=pixels?std::clamp(draw.viewport_height*.019f,14.f,24.f):1.f;
+        float width{},height{};
+        const auto measure=[&]{
+            if(pixels)draw.measure_text_px(draw.ctx,text,size,weight,&width,&height);
+            else draw.measure_text(draw.ctx,text,size,&width,&height);
+            return std::isfinite(width)&&std::isfinite(height)&&width>0&&height>0;
+        };
+        if(!measure())return;
+        const float maxWidth=draw.viewport_width-4*pad;
+        if(width>maxWidth){
+            size*=maxWidth/width;
+            if(!measure())return;
+        }
+        const float x=draw.viewport_width*.5f,y=std::round(draw.viewport_height*.06f);
+        draw.draw_rect(draw.ctx,x-width*.5f-pad,y-pad*.5f,width+2*pad,height+pad,0,0,0,.78f,4);
+        if(pixels)draw.draw_text_px(draw.ctx,x,y,text,size,weight,1,1,1,1,VISE_TEXT_ALIGN_CENTER);
+        else draw.draw_text(draw.ctx,x,y,text,size,1,1,1,1,VISE_TEXT_ALIGN_CENTER);
     }
     std::atomic_flag rendering{};
     bool paintedEditorPreview{};
@@ -759,6 +788,7 @@ private:
 
     menu::Surface panelLayer;
     caption::DisplayPanel panel;
+    bool settingsPanelOpen{}; // Guarded by lock, including during Canvas retries.
     enum class HudProfiling { Off, Total, Stages };
     std::atomic<HudProfiling> profileHud{};
     std::atomic<lc::P> profiledHudUs{};
@@ -833,7 +863,7 @@ private:
         std::vector<caption::OverheadRow> overheadRows;
         std::optional<Lyrics3DFrame> lyrics3dFrame;
         caption::PreviewSnapshot preview{};
-        bool panelOk=false,emptyFrame=false,smooth=false,resetFonts=false,trackMotion=false;
+        bool panelOk=false,showCanvasNotice=false,emptyFrame=false,smooth=false,resetFonts=false,trackMotion=false;
         uint64_t pendingOverheadRevision{},rasterGeneration{};
         std::vector<caption::Timing> rowTiming;
         std::array<caption::Timing,overheadLimit> overheadTiming{};
@@ -846,6 +876,7 @@ private:
                 renderedFontRevision=fontRevision;
             }
             preview=panel.snapshot(now);
+            showCanvasNotice=settingsPanelOpen;
             if(renderedBarRevision!=barRevision){
                 auto next=pending;
                 if(!std::ranges::equal(next,barRows,caption::sameLineSource))barLinesDirty=true;
@@ -908,6 +939,7 @@ private:
             for(auto& layer:layers)layer.forgetPresentation();
             lyrics.stop();
             clearOverheadLayers(activeCanvas,trackMotion);
+            if(showCanvasNotice)drawCanvasNotice(draw);
             return;
         }
         const auto& style=preview.edit.style;
@@ -1033,6 +1065,7 @@ private:
             }catch(...){panelOk=false;panel.retryAfter(now);}
         }
         diagnoseCanvas(canvasFrame);
+        if(showCanvasNotice)drawCanvasNotice(draw);
         std::lock_guard guard(lock);
         // A script clear or replacement may have arrived during host drawing.
         if(pendingOverheadRevision!=overheadRevision){

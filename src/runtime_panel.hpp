@@ -43,6 +43,10 @@ inline void Runtime::controls(bool local,bool down,unsigned modifiers){
 
 inline void Runtime::togglePanel(){
  if(panel){closePanel();return;}
+ openPanel();
+}
+
+inline void Runtime::openPanel(){
  mouse.focus={};
  activity={};
  panel=true;notify=0;
@@ -58,6 +62,16 @@ inline void Runtime::closePanel(){
  flushLevels();
  if(layout.active)finishEdit();
  if(!layout.suspended){appearanceOpen=false;lyrics3dPage.reset();presetsOpen=false;presetPage=0;}
+ returnToPauseEntry();
+}
+
+inline void Runtime::returnToPauseEntry(){
+ if(!std::exchange(pausePanel,false)||isStopping())return;
+ const auto* api=live.hostApi();
+ // Returning also closes the native page. Release ownership explicitly
+ // if this host cannot restore focus to the entry.
+ if(api->return_to_pause_entry&&api->return_to_pause_entry(api->ctx,pauseEntryHandle)==VISE_OK)return;
+ if(!isStopping()&&api->set_pause_page_active)api->set_pause_page_active(api->ctx,pauseEntryHandle,0);
 }
 
 inline void Runtime::updatePreview(){
@@ -117,6 +131,7 @@ inline void Runtime::finishEdit(bool discard){
  layout.message=3;layout.suspended=true;panel=false;appearanceOpen=!previousLyrics3DPage&&!presetsOpen;mouse.release();
  lyrics3dPage=previousLyrics3DPage;
  updatePreview();
+ returnToPauseEntry();
 }
 
 inline bool Runtime::saveContent(){
@@ -509,6 +524,7 @@ inline void Runtime::handleMouse(bool local,bool esc,P tickNow){
   if(panel||mouse.owns()||layout.active||levelsBefore)closePanel();
   return;
  }
+ if(escapeEdge&&pausePanel){closePanel();return;}
  auto window=GetForegroundWindow();
  RECT client{};DWORD owner{};GetWindowThreadProcessId(window,&owner);
  bool valid=owner==GetCurrentProcessId()&&GetClientRect(window,&client)&&client.right&&client.bottom;

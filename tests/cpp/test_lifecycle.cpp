@@ -362,6 +362,88 @@ static void statusPayload(bool print){
     if(!print)std::puts("PASS bridge status deduplicates idle emissions and preserves state changes");
 }
 
+static void pauseEntry(){
+    struct Host {
+        int32_t available=1;
+        unsigned registrations{},returns{},unregistrations{};
+        bool active{};
+        lc::Runtime* runtime{};
+        vise_pause_entry_desc_v1 entry{};
+    } fake;
+    vise_host_api_v1 api{};
+    api.ctx=&fake;
+    api.query_capability=[](void* ctx,vise_str_view_t name,int32_t* available){
+        assert(std::string_view(name.data,name.len)=="pause_menu");
+        *available=static_cast<Host*>(ctx)->available;
+        return VISE_OK;
+    };
+    api.register_pause_entry=[](void* ctx,const vise_pause_entry_desc_v1* desc,vise_handle_t* handle){
+        auto& host=*static_cast<Host*>(ctx);
+        ++host.registrations;
+        assert(desc->size==VISE_PAUSE_ENTRY_DESC_V15_SIZE&&desc->flags==0);
+        assert(std::string_view(desc->label.data,desc->label.len)=="Leonida Cue");
+        std::memcpy(&host.entry,desc,desc->size);
+        *handle={42,1};
+        return VISE_OK;
+    };
+    api.set_pause_page_active=[](void* ctx,vise_handle_t handle,int32_t active){
+        assert(handle.id==42&&handle.generation==1);
+        static_cast<Host*>(ctx)->active=active!=0;
+        return VISE_OK;
+    };
+    api.return_to_pause_entry=[](void* ctx,vise_handle_t handle){
+        auto& host=*static_cast<Host*>(ctx);
+        assert(handle.id==42&&handle.generation==1&&host.active);
+        ++host.returns;
+        host.active=false;
+        return VISE_OK;
+    };
+    api.unregister_pause_entry=[](void* ctx,vise_handle_t handle){
+        auto& host=*static_cast<Host*>(ctx);
+        assert(handle.id==42&&handle.generation==1&&!host.entry.on_select(host.entry.user,handle));
+        host.active=false;
+        ++host.unregistrations;
+        return VISE_OK;
+    };
+    api.target_image=[](void* ctx,vise_target_image_info_v1*){
+        auto& host=*static_cast<Host*>(ctx);
+        assert(host.runtime->panel&&host.active);
+        // Exit before desktop input handling and catalog startup.
+        host.runtime->stopping=true;
+        return VISE_ERR_UNAVAILABLE;
+    };
+    std::atomic_bool cancelled{};
+    lc::Runtime runtime(&api,cancelled);
+    fake.runtime=&runtime;
+    runtime.listen(&api);
+    assert(fake.registrations==1&&fake.entry.on_select);
+    assert(fake.entry.on_select(fake.entry.user,{42,1})&&!runtime.panel&&!fake.active);
+    runtime.tick();
+    runtime.stopping=false;
+    runtime.closePanel();
+    assert(!runtime.panel&&!fake.active&&fake.returns==1);
+    runtime.togglePanel();
+    assert(runtime.panel&&!fake.active);
+    runtime.togglePanel();
+    assert(!runtime.panel&&fake.returns==1);
+    assert(runtime.disconnectCallbacks(&api)&&fake.unregistrations==1);
+    assert(!fake.entry.on_select(fake.entry.user,{42,1}));
+    fake.available=0;
+    lc::Runtime disabled(&api,cancelled);
+    disabled.listen(&api);
+    assert(disabled.disconnectCallbacks(&api));
+    assert(fake.registrations==1&&fake.unregistrations==1);
+    api.query_capability=nullptr;
+    lc::Runtime legacy(&api,cancelled);
+    legacy.listen(&api);
+    assert(legacy.unlisten(&api)&&fake.registrations==2&&fake.unregistrations==2);
+    api.unregister_pause_entry=nullptr;
+    lc::Runtime incomplete(&api,cancelled);
+    incomplete.listen(&api);
+    assert(incomplete.unlisten(&api)&&fake.registrations==2);
+    std::puts("PASS pause entry registration, script tick handoff, return and callback teardown");
+}
+
 int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="--status-json"){statusPayload(true);return 0;}
     _set_error_mode(_OUT_TO_STDERR);
@@ -370,6 +452,7 @@ int main(int argc,char** argv){
     dragText();
     statusPayload(false);
     contextCallbacks();
+    pauseEntry();
     reentrantDrain();
     decoupledCycles();
     concurrentCycles();

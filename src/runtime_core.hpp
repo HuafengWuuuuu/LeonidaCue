@@ -12,10 +12,11 @@
 namespace lc {
 struct Runtime {
  using Callbacks=ContextGate<Runtime>;
- enum CallbackRole {Tick,KeyCallback,Receipt};
+ enum CallbackRole {Tick,KeyCallback,Receipt,PauseEntry};
  ContextRegistration<Runtime,vise_handle_t,Tick> tickRegistration;
  ContextRegistration<Runtime,vise_handle_t,KeyCallback> keyRegistration;
  ContextRegistration<Runtime,vise_handle_t,Receipt> receiptRegistration;
+ ContextRegistration<Runtime,vise_handle_t,PauseEntry> pauseRegistration;
  std::atomic_flag ticking{};
  std::atomic_bool stopping{},deferredStop{};
  const std::atomic_bool* startupCancelled{};
@@ -59,6 +60,9 @@ struct Runtime {
  P began{},last{},lastFrame{},hide{},notify{},lostFrom{},lostTo{},wall{};
  U dropped{},errors{},lastMark{},displayError{};
  bool held{},panel{};
+ std::atomic_bool pausePanelRequested{};
+ vise_handle_t pauseEntryHandle{};
+ bool pausePanel{};
  std::string_view targetState="waiting";
  P nextMouseReport{},nextHudAttempt{},panelPendingSince{};
  menu::Page statusPage{};
@@ -111,7 +115,9 @@ struct Runtime {
  void setGeneralOption(T caption::DisplayConfig::*field,T LayoutEditor::Options::*draft,T value);
  void controls(bool local,bool down,unsigned modifiers=0);
  void togglePanel();
+ void openPanel();
  void closePanel();
+ void returnToPauseEntry();
  void begin(P now);
  MenuInput mouse;
  PanelActivity activity;

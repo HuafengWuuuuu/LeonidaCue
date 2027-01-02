@@ -30,8 +30,15 @@ inline void Runtime::tick(){
  bool old=panel,wasOwned=mouse.owns();
  bool local=pid==GetCurrentProcessId();
  controls(local,down,local&&down&&!held?PanelHotkey::modifiers():0);
- vise_target_image_info_v1 image{sizeof image};
+ if(isStopping())return;
  const auto* api=live.hostApi();
+ if(pausePanelRequested.exchange(false)&&pauseRegistration.connected()&&!pausePanel){
+  if(!panel)openPanel();
+  pausePanel=true;
+  if(api->set_pause_page_active)api->set_pause_page_active(api->ctx,pauseEntryHandle,1);
+  if(isStopping())return;
+ }
+ vise_target_image_info_v1 image{sizeof image};
  bool available=api->target_image(api->ctx,&image)==VISE_OK;
  if(isStopping())return;
  // The catalog worker starts once, after a live script tick reaches the host.
