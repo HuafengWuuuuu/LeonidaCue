@@ -11,7 +11,7 @@ using namespace caption::presets;
 namespace {
 
 void officialPresets() {
-    constexpr std::array counts{2u, 2u, 2u, 3u};
+    constexpr std::array counts{2u, 2u, 2u, 4u};
     constexpr std::array coordinates{
         std::array{50, 8, int(VISE_TEXT_ALIGN_CENTER)},
         std::array{6, 50, int(VISE_TEXT_ALIGN_LEFT)},
@@ -22,7 +22,7 @@ void officialPresets() {
         std::vector<std::wstring>{L"警频顶栏双语", L"清晰原声通知"},
         std::vector<std::wstring>{L"沉浸头顶字幕", L"经典底部对话"},
         std::vector<std::wstring>{L"电台双语字幕", L"极简原生电台"},
-        std::vector<std::wstring>{L"兜风 3D 沉浸", L"右侧滚动歌词", L"极简原生歌词"}
+        std::vector<std::wstring>{L"兜风 3D 沉浸", L"右侧滚动歌词", L"极简原生歌词", L"小米 YU7 天际屏"}
     };
     for (int kind = 0; kind < 4; ++kind) {
         const auto official = builtins(kind);
@@ -57,6 +57,9 @@ void officialPresets() {
     assert(music[1].anchor == rolling);
     const auto& native = music[2].anchor;
     assert(!native.custom && !native.notification && native.language == Chinese && !native.lyrics3d.enabled);
+    const auto& yu7 = music[3].anchor;
+    assert(yu7.lyrics3d.enabled && yu7.lyrics3d.visualStyle == lyrics3d::StyleYU7Skyscreen &&
+           yu7.lyrics3d.vehicleOnly && yu7.lyrics3d.yu7Theme == lyrics3d::Yu7ThemeAuto);
     assert(builtins(-1).empty() && builtins(4).empty());
 }
 
@@ -89,6 +92,12 @@ void summaries() {
     assert(summarize(3, music) == L"自定义 · 双语 · 滚动下一句");
     music.anchor.rolling = false;
     assert(summarize(3, music) == L"自定义 · 双语");
+    auto yu7 = builtins(3)[3];
+    assert(summarize(3, yu7) == L"YU7 天际屏 · 仅载具 · 每曲随机色 · 双语 · 其余回退自定义");
+    yu7.anchor.lyrics3d.yu7Theme = lyrics3d::Yu7ThemeViolet;
+    yu7.anchor.lyrics3d.vehicleOnly = false;
+    yu7.anchor.lyrics3d.fallbackOutsideCar = false;
+    assert(summarize(3, yu7) == L"YU7 天际屏 · 电光紫 · 双语");
 }
 
 void editing() {
@@ -156,7 +165,10 @@ void roundTrip(const std::filesystem::path& file) {
     anchor.titleStyle = {119, 86, 800, 1, 3.5f};
     anchor.lyrics3d = {true, false, false, 174, 1.2f, .67f, 1.23f, 47.f, 18.f,
                        56.7f, 62.f, 57.f, 9.4f, -3.7f, 52, false, true, true,
-                       lyrics3d::FacingEntity, lyrics3d::BacksideHide};
+                       lyrics3d::FacingEntity, lyrics3d::BacksideHide,
+                       true, lyrics3d::StyleYU7Skyscreen, lyrics3d::Yu7ThemeAmber,
+                       false, false, false, 6, 130, 120, 42, 24, 115,
+                       lyrics3d::Yu7ZhWenKai, lyrics3d::Yu7FontGreatVibes};
     auto& style = anchor.lyrics3dStyle;
     style = {Typeface{.slot = 8, .weight = 500, .ink = 6, .outline = 2.1f},
              372, 33, 56, VISE_TEXT_ALIGN_RIGHT, Original, true, true};

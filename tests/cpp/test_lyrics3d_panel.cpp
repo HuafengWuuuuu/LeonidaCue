@@ -20,10 +20,11 @@ namespace {
 
 static_assert(std::wstring_view(menu::backdropLabel)==L"背景不透明度");
 static_assert(std::wstring_view(menu::lyrics3dMetrics[int(menu::Lyrics3DField::Backdrop)].label)==L"背景不透明度");
-static_assert(menu::lyrics3dGroupLabels[0]==std::wstring_view(L"基础内容"));
-static_assert(menu::lyrics3dGroupLabels[1]==std::wstring_view(L"跟随朝向"));
-static_assert(menu::lyrics3dGroupLabels[2]==std::wstring_view(L"空间动效"));
-static_assert(menu::lyrics3dGroupLabels[3]==std::wstring_view(L"字体外观"));
+static_assert(menu::lyrics3dGroupLabels[0]==std::wstring_view(L"基础"));
+static_assert(menu::lyrics3dGroupLabels[1]==std::wstring_view(L"跟随"));
+static_assert(menu::lyrics3dGroupLabels[2]==std::wstring_view(L"空间"));
+static_assert(menu::lyrics3dGroupLabels[3]==std::wstring_view(L"外观"));
+static_assert(menu::lyrics3dGroupLabels[4]==std::wstring_view(L"天际屏"));
 
 struct Ini : DisplayConfig {
     explicit Ini(const std::filesystem::path& file){path=file;}
@@ -39,6 +40,20 @@ void persistence(const std::filesystem::path& file){
     music.lyrics3d={true,false,false,177,1.9f,.67f,1.26f,49.f,31.f,63.4f,57.f,58.f,9.8f,-3.7f,60,false,true,false};
     music.lyrics3d.facingMode=lyrics3d::FacingEntity;
     music.lyrics3d.backsideMode=lyrics3d::BacksideFlipReadable;
+    music.lyrics3d.vehicleOnly=true;
+    music.lyrics3d.visualStyle=lyrics3d::StyleYU7Skyscreen;
+    music.lyrics3d.yu7Theme=lyrics3d::Yu7ThemeViceCyan;
+    music.lyrics3d.yu7Sparkles=false;
+    music.lyrics3d.yu7AmbientBar=false;
+    music.lyrics3d.yu7Karaoke=false;
+    music.lyrics3d.yu7WingDensity=10;
+    music.lyrics3d.yu7WingSpread=135;
+    music.lyrics3d.yu7BlurStrength=140;
+    music.lyrics3d.yu7PosX=46;
+    music.lyrics3d.yu7PosY=22;
+    music.lyrics3d.yu7CenterScale=125;
+    music.lyrics3d.yu7ZhFont=lyrics3d::Yu7ZhXiaoWei;
+    music.lyrics3d.yu7EnFont=lyrics3d::Yu7FontDancing;
     music.lyrics3dStyle={Typeface{},374,29,65,2,Dual,true,false};
     music.lyrics3dStyle.originalStyle={157,37,500,4,2.3f};
     auto& style=music.lyrics3dStyle.type;
@@ -49,6 +64,9 @@ void persistence(const std::filesystem::path& file){
     assert(origKey(L"OrigScale")==157&&origKey(L"OrigOpacity")==37&&origKey(L"OrigWeight")==500&&
            origKey(L"OrigInk")==4&&origKey(L"OrigOutlineTenths")==23);
     assert(origKey(L"FacingMode")==lyrics3d::FacingEntity&&origKey(L"BacksideMode")==lyrics3d::BacksideFlipReadable);
+    assert(origKey(L"VehicleOnly")==1&&origKey(L"VisualStyle")==lyrics3d::StyleYU7Skyscreen&&
+           origKey(L"YU7Theme")==lyrics3d::Yu7ThemeViceCyan&&origKey(L"YU7CenterScale")==125&&
+           origKey(L"YU7ZhFont")==lyrics3d::Yu7ZhXiaoWei&&origKey(L"YU7EnFont")==lyrics3d::Yu7FontDancing);
     loaded.readConfig(fonts);
     auto& actual=loaded.anchors[3];
     assert(actual.notification&&actual.lyrics3d==music.lyrics3d);
@@ -174,6 +192,74 @@ void appearance(){
     renderer.clear(api);
 }
 
+void yu7Skyscreen(){
+    struct MultiCanvas {
+        uint32_t nextId{1};
+        int liveCount{},peakLive{},drawCalls{};
+        CanvasApi api(){
+            CanvasApi r{};
+            r.ctx=this;
+            r.create=[](void* ctx,uint32_t,uint32_t){
+                auto* s=static_cast<MultiCanvas*>(ctx);
+                s->peakLive=std::max(s->peakLive,++s->liveCount);
+                return s->nextId++;
+            };
+            r.update=[](void*,uint32_t,const uint8_t*,size_t,uint32_t){ return 1; };
+            r.draw=[](void* ctx,uint32_t,float,float,float,float,float,float,float,float){
+                ++static_cast<MultiCanvas*>(ctx)->drawCalls;
+                return 1;
+            };
+            r.destroy=[](void* ctx,uint32_t){ --static_cast<MultiCanvas*>(ctx)->liveCount; };
+            return r;
+        }
+    };
+    MultiCanvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    Anchor style;
+    style.lyrics3d.enabled=true;
+    style.lyrics3d.visualStyle=lyrics3d::StyleYU7Skyscreen;
+    style.lyrics3d.yu7Theme=lyrics3d::Yu7ThemeAuto;
+    style.lyrics3d.yu7AmbientBar=true;
+    style.lyrics3dStyle.language=Dual;
+    auto mk=[](uint64_t tok,uint32_t track,const wchar_t* text,size_t origAt,const wchar_t* next){
+        auto l=std::make_shared<Line>();
+        l->token=tok;l->track=track;l->station=1;l->music=true;
+        l->text=text;l->originalAt=origAt;l->next=next;
+        return l;
+    };
+    auto line1=mk(1,1001,L"霓虹映在海湾\nNeon glows across the bay",7,L"沿途微风轻吹");
+    auto line2=mk(2,1001,L"沿途微风轻吹\nMidnight breeze along the shore",7,L"");
+    auto line3=mk(3,2002,L"下一首歌响起\nNext song starts in Vice City",7,L"");
+
+    const Lyrics3DItem item1{1,line1,{},1.f,1000,0.4f,3.2f,false,0.f};
+    renderer.paint(api,std::span{&item1,1},style,1920,1080,1000);
+    const int song1Palette=renderer.activeYu7RandomPalette();
+    assert(canvas.peakLive>0&&canvas.peakLive<=4&&canvas.drawCalls>0);
+
+    // Inter-line pause hold: empty item list must still keep held lyric & wings drawn.
+    const int drawsBeforePause=canvas.drawCalls;
+    renderer.paint(api,std::span<const Lyrics3DItem>{},style,1920,1080,1800);
+    assert(canvas.drawCalls>drawsBeforePause);
+
+    // Second line in same song keeps same random palette and fixed <= 4 handles.
+    const Lyrics3DItem item2{2,line2,{},1.f,2200,0.6f,3.0f,false,0.f};
+    renderer.paint(api,std::span{&item2,1},style,1920,1080,2200);
+    assert(renderer.activeYu7RandomPalette()==song1Palette&&canvas.peakLive<=4);
+
+    // New song picks a different non-repeating random palette.
+    const Lyrics3DItem item3{3,line3,{},1.f,3000,0.3f,3.0f,false,0.f};
+    renderer.paint(api,std::span{&item3,1},style,1920,1080,3000);
+    assert(renderer.activeYu7RandomPalette()!=song1Palette&&canvas.peakLive<=4);
+
+    // Switching back to Classic releases all YU7 handles with zero leaks.
+    style.lyrics3d.visualStyle=lyrics3d::StyleClassic;
+    renderer.paint(api,std::span<const Lyrics3DItem>{},style,1920,1080,3200);
+    assert(canvas.liveCount==0);
+    renderer.clear(api);
+    assert(canvas.liveCount==0);
+}
+
 }
 
 int main(){
@@ -183,5 +269,6 @@ int main(){
     persistence(file);
     assert(std::filesystem::remove(file));
     appearance();
-    std::cout<<"lyrics3d persistence and independent appearance passed\n";
+    yu7Skyscreen();
+    std::cout<<"lyrics3d persistence, appearance, and yu7 skyscreen passed\n";
 }

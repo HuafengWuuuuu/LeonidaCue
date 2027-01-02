@@ -89,6 +89,14 @@ public:
         body=addSongTitle(line.track,std::move(body),style.showTitle?1:0,true,false);
         auto row=caption::formatText(line,deadline,0,body.joined("\n"));
         if(!body.second.empty())row.originalAt=body.first.size()+1;
+        if(anchors[3].lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen&&
+           (!line.next.empty()||!line.nextOriginal.empty())){
+            const std::string_view nextChinese=style.language==caption::Original?std::string_view{}:line.next;
+            auto nextBody=caption::lyricLines(nextChinese,line.nextOriginal,style.language,style.showNotes?3:0);
+            if(nextBody.first.empty())nextBody.first=std::exchange(nextBody.second,{});
+            row.next=nextBody.joined("\n");
+            if(!nextBody.second.empty())row.nextOriginalAt=nextBody.first.size()+1;
+        }
         row.track=line.track;row.station=line.station;row.cue=line.cue;
         return row;
     }
@@ -245,6 +253,8 @@ public:
         int vw{},vh{};
         uint64_t until{},activeToken{};
         Anchor style;
+        caption::lyrics3d::CameraBasis camera{};
+        bool hasCamera{};
     };
     void publishLyrics3D(Lyrics3DFrame frame){
         std::lock_guard guard(lock);
@@ -930,9 +940,14 @@ private:
             }
             lyrics.clear(activeCanvas);
         }
-        if((!lyrics3dFrame||focus>=0)&&lyrics3dRenderer){
-            lyrics3dRenderer->clear(activeCanvas);
-            lyrics3dRenderer.reset();
+        const bool yu7Editing=preview.model.page==menu::Page::Lyrics3D&&
+            preview.edit.style[3].lyrics3d.enabled&&
+            preview.edit.style[3].lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen;
+        if((!lyrics3dFrame&&!yu7Editing)||focus>=0){
+            if(lyrics3dRenderer){
+                lyrics3dRenderer->clear(activeCanvas);
+                lyrics3dRenderer.reset();
+            }
         }
         if(emptyFrame){
             misses.fill(0);
@@ -954,13 +969,50 @@ private:
         std::vector<uint64_t> shown;
         caption::Lyrics3DMetrics frameMetrics;
         unsigned faults=0;
-        if(lyrics3dFrame&&focus<0){
-            auto& frame=*lyrics3dFrame;
+        if((lyrics3dFrame||yu7Editing)&&focus<0){
             const int vw=int(draw.viewport_width),vh=int(draw.viewport_height);
-            if(frame.vw!=vw||frame.vh!=vh)
-                for(auto& item:frame.items)item.quad.valid=false;
             if(!lyrics3dRenderer)lyrics3dRenderer=std::make_unique<caption::Lyrics3DRenderer>();
-            frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),frame.style,vw,vh,now,stats);
+            if(lyrics3dFrame){
+                auto& frame=*lyrics3dFrame;
+                if(frame.vw!=vw||frame.vh!=vh)
+                    for(auto& item:frame.items)item.quad.valid=false;
+                // When editing in the Lyrics3D panel, reflect live draft position/scale/theme immediately.
+                const Anchor& activeStyle=yu7Editing?style[3]:frame.style;
+                frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),activeStyle,vw,vh,now,stats,
+                                                     frame.hasCamera?&frame.camera:nullptr);
+            }else if(yu7Editing){
+                // Live interactive sample preview while dragging/scaling YU7 Skyscreen with no song playing.
+                static const std::array<std::shared_ptr<const caption::Line>,3> demoLines{[] {
+                    auto mk=[](uint64_t tok,const wchar_t* text,size_t origAt,const wchar_t* next){
+                        auto l=std::make_shared<caption::Line>();
+                        l->token=tok;l->music=true;l->track=0x595537u;l->station=1u;
+                        l->text=text;l->originalAt=origAt;l->next=next;
+                        return l;
+                    };
+                    return std::array<std::shared_ptr<const caption::Line>,3>{
+                        mk(90001,L"雨下整夜我的爱溢出就像雨水\nRain falls all night long",14,L"沿着海岸一路向南"),
+                        mk(90002,L"窗台蝴蝶像诗里纷飞的美丽章节\nButterflies across the verse",15,L"沿途亮起罪城霓虹"),
+                        mk(90003,L"沿着海岸一路向南\nSouth along the coast tonight",9,L"沿途亮起罪城霓虹")
+                    };
+                }()};
+                const size_t idx=size_t((now/3200)%demoLines.size());
+                const float age=float(now%3200)*0.001f;
+                caption::Lyrics3DItem sample{
+                    demoLines[idx]->token,demoLines[idx],{},1.f,now,age,3.2f,false,0.f
+                };
+                lyrics3dRenderer->paint(api,std::span(&sample,1),style[3],vw,vh,now,stats,nullptr);
+            }
+            if(yu7Editing){
+                const auto geom=caption::yu7::computeLayout(style[3],vw,vh);
+                geometry.yu7Box=geom.bounds;
+                if(draw.draw_rect_outline)
+                    draw.draw_rect_outline(draw.ctx,geom.bounds.x,geom.bounds.y,geom.bounds.w,geom.bounds.h,1,1,1,.92f,2,2);
+                if(draw.draw_rect){
+                    for(float x:{geom.bounds.x,geom.bounds.x+geom.bounds.w})
+                        for(float y:{geom.bounds.y,geom.bounds.y+geom.bounds.h})
+                            draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);
+                }
+            }
         }
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.

@@ -117,9 +117,14 @@ inline ScreenQuad projectQuad(const vise_host_api_v1&,const CameraBasis& cam,
 
 enum class RouteDecision { FallbackRegular, Render3D, Suppress };
 
-inline RouteDecision decideRoute(const Config& cfg,bool personalRadioActive,bool nearReceiver,bool gameplayVisible){
+inline RouteDecision decideRoute(const Config& cfg,bool personalRadioActive,bool nearReceiver,
+                                 bool gameplayVisible,bool inVehicle=true){
     if(!cfg.enabled)return RouteDecision::FallbackRegular;
     if(!gameplayVisible)return RouteDecision::Suppress;
+    if(cfg.vehicleOnly){
+        if(inVehicle&&(!cfg.carRadioOnly||nearReceiver))return RouteDecision::Render3D;
+        return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
+    }
     if(!cfg.carRadioOnly||(personalRadioActive&&nearReceiver))return RouteDecision::Render3D;
     return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
 }

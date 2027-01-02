@@ -219,9 +219,10 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
   if(page==menu::Page::Lyrics3D&&
      (f.lyrics3dGroup!=*lyrics3dPage||f.lyrics3dEnabled!=current.lyrics3d.enabled||
       f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dCarOnly!=current.lyrics3d.carRadioOnly||
+      f.lyrics3dVehicleOnly!=current.lyrics3d.vehicleOnly||
       f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current.lyrics3dStyle.language,lyrics3dOriginalTarget)||
       f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView||
-      f.lyrics3dFacing!=current.lyrics3d.facingMode))return;
+      f.lyrics3dFacing!=current.lyrics3d.facingMode||f.lyrics3dVisualStyle!=current.lyrics3d.visualStyle))return;
   if(page==menu::Page::Presets&&(f.presetPage!=presetPage||f.presetRevision!=presetRevision))return;
   mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
   auto i=mouse.drag.index;
@@ -323,7 +324,10 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Lyrics3DEnabled:case Lyrics3DRange:case Lyrics3DFallback:case Lyrics3DGround:
    case Lyrics3DFollowPos:case Lyrics3DFollowView:case Lyrics3DFacing:case Lyrics3DBackside:
    case Lyrics3DLanguage:case Lyrics3DAlign:case Lyrics3DShowTitle:case Lyrics3DShowNotes:
-   case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:{
+   case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:
+   case Lyrics3DVehicleOnly:case Lyrics3DVisualStyle:case Lyrics3DYu7Theme:case Lyrics3DYu7ZhFont:
+   case Lyrics3DYu7EnFont:case Lyrics3DYu7Sparkles:case Lyrics3DYu7AmbientBar:case Lyrics3DYu7Karaoke:
+   case Lyrics3DYu7ResetPos:{
     if(action==Reset&&page==menu::Page::Levels){
      setLimit(0,false,true);
      break;
@@ -373,13 +377,25 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      }
      case ApplyType:layout.applyFont(d.anchors,live.selected,d.fonts);break;
      case Lyrics3DEnabled:a.lyrics3d.enabled=!a.lyrics3d.enabled;break;
-     case Lyrics3DRange:a.lyrics3d.carRadioOnly=i==0;break;
+     case Lyrics3DRange:
+      a.lyrics3d.vehicleOnly=(i==2);
+      a.lyrics3d.carRadioOnly=(i!=1);
+      break;
+     case Lyrics3DVehicleOnly:a.lyrics3d.vehicleOnly=!a.lyrics3d.vehicleOnly;break;
      case Lyrics3DFallback:a.lyrics3d.fallbackOutsideCar=!a.lyrics3d.fallbackOutsideCar;break;
      case Lyrics3DFollowPos:a.lyrics3d.followPosition=!a.lyrics3d.followPosition;break;
      case Lyrics3DFollowView:a.lyrics3d.followView=!a.lyrics3d.followView;break;
      case Lyrics3DGround:a.lyrics3d.aboveGround=!a.lyrics3d.aboveGround;break;
      case Lyrics3DFacing:a.lyrics3d.facingMode=i;break;
      case Lyrics3DBackside:a.lyrics3d.backsideMode=i;break;
+     case Lyrics3DVisualStyle:a.lyrics3d.visualStyle=i;break;
+     case Lyrics3DYu7Theme:a.lyrics3d.yu7Theme=i;break;
+     case Lyrics3DYu7ZhFont:a.lyrics3d.yu7ZhFont=i;break;
+     case Lyrics3DYu7EnFont:a.lyrics3d.yu7EnFont=i;break;
+     case Lyrics3DYu7Sparkles:a.lyrics3d.yu7Sparkles=!a.lyrics3d.yu7Sparkles;break;
+     case Lyrics3DYu7AmbientBar:a.lyrics3d.yu7AmbientBar=!a.lyrics3d.yu7AmbientBar;break;
+     case Lyrics3DYu7Karaoke:a.lyrics3d.yu7Karaoke=!a.lyrics3d.yu7Karaoke;break;
+     case Lyrics3DYu7ResetPos:a.lyrics3d.yu7PosX=50;a.lyrics3d.yu7PosY=16;break;
      case Lyrics3DLanguage:a.lyrics3dStyle.language=i;break;
      case Lyrics3DAlign:a.lyrics3dStyle.align=i;break;
      case Lyrics3DShowTitle:a.lyrics3dStyle.showTitle=!a.lyrics3dStyle.showTitle;break;
@@ -455,7 +471,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
   switch(mouse.drag.action){
    case Text:case Corner:case Scale:case Backdrop:case Opacity:case NextScale:case NextOpacity:
    case OverheadDistance:case OverheadScale:case WidthLeft:case WidthRight:case WidthSlider:
-   case Weight:case Outline:case Lyrics3DSlider:break;
+   case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:break;
    default:return;
   }
   beginEdit();
@@ -486,6 +502,16 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    }
    case Backdrop:a.backdrop=int(std::round(fraction*100));break;
    case Lyrics3DSlider:menu::setLyrics3DValue(a,mouse.drag.index,fraction,f.lyrics3dOriginalTarget);break;
+   case Yu7Drag:
+    a.lyrics3d.yu7PosX=std::clamp(mouse.original.lyrics3d.yu7PosX+int(std::round(dx*100/f.vw)),5,95);
+    a.lyrics3d.yu7PosY=std::clamp(mouse.original.lyrics3d.yu7PosY+int(std::round(dy*100/f.vh)),5,95);
+    break;
+   case Yu7Corner:{
+    float cx=area.x+area.w/2,cy=area.y+area.h/2;
+    float dist=std::max(1.f,std::hypot(mouse.start.x-cx,mouse.start.y-cy));
+    a.lyrics3dStyle.scale=std::clamp(int(std::round(mouse.original.lyrics3dStyle.scale*std::hypot(x-cx,y-cy)/dist)),50,220);
+    break;
+   }
    case NextScale:a.nextScale=50+int(std::round(fraction*100));break;
    case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
    case OverheadDistance:

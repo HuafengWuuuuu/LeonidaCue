@@ -95,10 +95,42 @@ inline std::vector<CategoryPreset> builtins(int kind) {
     driving.anchor.lyrics3d.enabled = true;
     driving.anchor.lyrics3dStyle = Anchor::Lyrics3DStyle{};
     driving.anchor.lyrics3dStyle.backdrop = 0;
+    auto yu7 = driving;
+    yu7.name = L"小米 YU7 天际屏";
+    yu7.anchor.lyrics3d.visualStyle = lyrics3d::StyleYU7Skyscreen;
+    yu7.anchor.lyrics3d.vehicleOnly = true;
+    yu7.anchor.lyrics3d.yu7Theme = lyrics3d::Yu7ThemeAuto;
+    yu7.anchor.lyrics3d.yu7Sparkles = true;
+    yu7.anchor.lyrics3d.yu7AmbientBar = true;
+    yu7.anchor.lyrics3d.yu7Karaoke = true;
+    yu7.anchor.lyrics3d.yu7WingDensity = 8;
+    yu7.anchor.lyrics3d.yu7WingSpread = 100;
+    yu7.anchor.lyrics3d.yu7BlurStrength = 100;
+    yu7.anchor.lyrics3d.yu7PosX = 50;
+    yu7.anchor.lyrics3d.yu7PosY = 16;
+    yu7.anchor.lyrics3d.yu7CenterScale = 100;
+    yu7.anchor.lyrics3d.yu7ZhFont = lyrics3d::Yu7ZhSkySerif;
+    yu7.anchor.lyrics3d.yu7EnFont = lyrics3d::Yu7FontPlayfair;
+    yu7.anchor.lyrics3d.followPosition = true;
+    yu7.anchor.lyrics3d.followView = true;
+    yu7.anchor.lyrics3d.facingMode = lyrics3d::FacingCamera;
+    yu7.anchor.lyrics3d.baseDistanceM = 14.0f;
+    yu7.anchor.lyrics3d.speedExtraDistanceM = 2.0f;
+    yu7.anchor.lyrics3d.spreadDeg = 0.0f;
+    yu7.anchor.lyrics3d.heightRandomM = 0.0f;
+    yu7.anchor.lyrics3d.distanceRandomPct = 0;
+    yu7.anchor.lyrics3d.aboveGround = false;
+    yu7.anchor.lyrics3d.baseHeightOffsetM = -2.6f;
+    yu7.anchor.lyrics3d.fadeInSec = 0.40f;
+    yu7.anchor.lyrics3d.fadeOutSec = 0.45f;
+    yu7.anchor.lyrics3dStyle.opacity = 92;
+    yu7.anchor.lyrics3dStyle.scale = 100;
+    yu7.anchor.lyrics3dStyle.type.outline = 0.0f;
+    yu7.anchor.lyrics3dStyle.originalStyle.outline = 0.0f;
     auto native = make(L"极简原生歌词", 0, Chinese);
     native.showNotes = 3;
     native.anchor.lyrics3d.enabled = false;
-    return {driving, rolling, native};
+    return {driving, rolling, native, yu7};
 }
 
 inline std::wstring summarize(int kind, const CategoryPreset& preset) {
@@ -117,11 +149,19 @@ inline std::wstring summarize(int kind, const CategoryPreset& preset) {
     };
     if (kind == 3 && anchor.lyrics3d.enabled) {
         const auto& cfg = anchor.lyrics3d;
-        append(L"3D 悬浮");
-        append(facingLabels[std::clamp(cfg.facingMode, int(lyrics3d::FacingFixedWorld),
-                                      int(lyrics3d::FacingCamera))]);
+        if (cfg.visualStyle == lyrics3d::StyleYU7Skyscreen) {
+            constexpr std::array themeLabels{L"每曲随机色", L"落日玫瑰", L"电光紫", L"冰川蓝", L"琥珀金"};
+            append(L"YU7 天际屏");
+            if (cfg.vehicleOnly) append(L"仅载具");
+            append(themeLabels[std::clamp(cfg.yu7Theme, int(lyrics3d::Yu7ThemeAuto), int(lyrics3d::Yu7ThemeAmber))]);
+        } else {
+            append(L"3D 悬浮");
+            if (cfg.vehicleOnly) append(L"仅载具");
+            append(facingLabels[std::clamp(cfg.facingMode, int(lyrics3d::FacingFixedWorld),
+                                          int(lyrics3d::FacingCamera))]);
+        }
         append(language(anchor.lyrics3dStyle.language));
-        if (cfg.carRadioOnly && cfg.fallbackOutsideCar) append(std::wstring(L"其余回退") + mode);
+        if ((cfg.carRadioOnly || cfg.vehicleOnly) && cfg.fallbackOutsideCar) append(std::wstring(L"其余回退") + mode);
         return summary;
     }
     if (kind == 1 && anchor.overhead > 0)
@@ -256,6 +296,7 @@ void fields(const IO& io, int kind, Preset& preset) {
     auto& cfg = a.lyrics3d;
     io.number(L"L3D_Enabled", cfg.enabled);
     io.number(L"L3D_CarRadioOnly", cfg.carRadioOnly);
+    io.number(L"L3D_VehicleOnly", cfg.vehicleOnly);
     io.number(L"L3D_FallbackOutsideCar", cfg.fallbackOutsideCar);
     io.number(L"L3D_InitSpeedPct", cfg.initSpeedPct, 0, 180);
     io.fixed(L"L3D_SpeedDecayTenths", cfg.speedDecay, 10);
@@ -274,6 +315,19 @@ void fields(const IO& io, int kind, Preset& preset) {
     io.number(L"L3D_FollowView", cfg.followView);
     io.number(L"L3D_FacingMode", cfg.facingMode, lyrics3d::FacingFixedWorld, lyrics3d::FacingCamera);
     io.number(L"L3D_BacksideMode", cfg.backsideMode, lyrics3d::BacksideMirror, lyrics3d::BacksideHide);
+    io.number(L"L3D_VisualStyle", cfg.visualStyle, lyrics3d::StyleClassic, lyrics3d::StyleYU7Skyscreen);
+    io.number(L"L3D_YU7Theme", cfg.yu7Theme, lyrics3d::Yu7ThemeAuto, lyrics3d::Yu7ThemeAmber);
+    io.number(L"L3D_YU7Sparkles", cfg.yu7Sparkles);
+    io.number(L"L3D_YU7AmbientBar", cfg.yu7AmbientBar);
+    io.number(L"L3D_YU7Karaoke", cfg.yu7Karaoke);
+    io.number(L"L3D_YU7WingDensity", cfg.yu7WingDensity, 0, 12);
+    io.number(L"L3D_YU7WingSpread", cfg.yu7WingSpread, 50, 160);
+    io.number(L"L3D_YU7BlurStrength", cfg.yu7BlurStrength, 0, 160);
+    io.number(L"L3D_YU7PosX", cfg.yu7PosX, 5, 95);
+    io.number(L"L3D_YU7PosY", cfg.yu7PosY, 5, 95);
+    io.number(L"L3D_YU7CenterScale", cfg.yu7CenterScale, 60, 180);
+    io.number(L"L3D_YU7ZhFont", cfg.yu7ZhFont, lyrics3d::Yu7ZhDefault, lyrics3d::Yu7ZhWenKai);
+    io.number(L"L3D_YU7EnFont", cfg.yu7EnFont, lyrics3d::Yu7FontDefault, lyrics3d::Yu7FontParisienne);
 
     auto& style = a.lyrics3dStyle;
     io.number(L"L3D_Language", style.language, Chinese, Dual);

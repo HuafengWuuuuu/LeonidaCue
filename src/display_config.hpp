@@ -72,6 +72,7 @@ struct DisplayConfig {
             put(key,int(std::lround(value*factor)));
         };
         put(L"Enabled",cfg.enabled);put(L"CarRadioOnly",cfg.carRadioOnly);
+        put(L"VehicleOnly",cfg.vehicleOnly);
         put(L"FallbackOutsideCar",cfg.fallbackOutsideCar);put(L"InitSpeedPct",cfg.initSpeedPct);
         fixed(L"SpeedDecayTenths",cfg.speedDecay,10);
         fixed(L"FadeInMs",cfg.fadeInSec,1000);fixed(L"FadeOutMs",cfg.fadeOutSec,1000);
@@ -82,6 +83,12 @@ struct DisplayConfig {
         put(L"DistanceRandomPct",cfg.distanceRandomPct);put(L"AboveGround",cfg.aboveGround);
         put(L"FollowPosition",cfg.followPosition);put(L"FollowView",cfg.followView);
         put(L"FacingMode",cfg.facingMode);put(L"BacksideMode",cfg.backsideMode);
+        put(L"VisualStyle",cfg.visualStyle);put(L"YU7Theme",cfg.yu7Theme);
+        put(L"YU7Sparkles",cfg.yu7Sparkles);put(L"YU7AmbientBar",cfg.yu7AmbientBar);
+        put(L"YU7Karaoke",cfg.yu7Karaoke);put(L"YU7WingDensity",cfg.yu7WingDensity);
+        put(L"YU7WingSpread",cfg.yu7WingSpread);put(L"YU7BlurStrength",cfg.yu7BlurStrength);
+        put(L"YU7PosX",cfg.yu7PosX);put(L"YU7PosY",cfg.yu7PosY);
+        put(L"YU7CenterScale",cfg.yu7CenterScale);put(L"YU7ZhFont",cfg.yu7ZhFont);put(L"YU7EnFont",cfg.yu7EnFont);
         put(L"Language",std::clamp(style.language,int(Chinese),int(Dual)));
         put(L"Align",std::clamp(style.align,0,2));
         put(L"ShowTitle",style.showTitle);put(L"ShowNotes",style.showNotes);
@@ -249,6 +256,7 @@ private:
         };
         cfg.enabled=get(L"Enabled",cfg.enabled,0,1)!=0;
         cfg.carRadioOnly=get(L"CarRadioOnly",cfg.carRadioOnly,0,1)!=0;
+        cfg.vehicleOnly=get(L"VehicleOnly",cfg.vehicleOnly,0,1)!=0;
         cfg.fallbackOutsideCar=get(L"FallbackOutsideCar",cfg.fallbackOutsideCar,0,1)!=0;
         cfg.initSpeedPct=get(L"InitSpeedPct",cfg.initSpeedPct,0,180);
         cfg.speedDecay=fixed(L"SpeedDecayTenths",cfg.speedDecay,10);
@@ -267,6 +275,19 @@ private:
         cfg.followView=get(L"FollowView",cfg.followView,0,1)!=0;
         cfg.facingMode=get(L"FacingMode",cfg.facingMode,lyrics3d::FacingFixedWorld,lyrics3d::FacingCamera);
         cfg.backsideMode=get(L"BacksideMode",cfg.backsideMode,lyrics3d::BacksideMirror,lyrics3d::BacksideHide);
+        cfg.visualStyle=get(L"VisualStyle",cfg.visualStyle,lyrics3d::StyleClassic,lyrics3d::StyleYU7Skyscreen);
+        cfg.yu7Theme=get(L"YU7Theme",cfg.yu7Theme,lyrics3d::Yu7ThemeAuto,lyrics3d::Yu7ThemeAmber);
+        cfg.yu7Sparkles=get(L"YU7Sparkles",cfg.yu7Sparkles,0,1)!=0;
+        cfg.yu7AmbientBar=get(L"YU7AmbientBar",cfg.yu7AmbientBar,0,1)!=0;
+        cfg.yu7Karaoke=get(L"YU7Karaoke",cfg.yu7Karaoke,0,1)!=0;
+        cfg.yu7WingDensity=get(L"YU7WingDensity",cfg.yu7WingDensity,0,12);
+        cfg.yu7WingSpread=get(L"YU7WingSpread",cfg.yu7WingSpread,50,160);
+        cfg.yu7BlurStrength=get(L"YU7BlurStrength",cfg.yu7BlurStrength,0,160);
+        cfg.yu7PosX=get(L"YU7PosX",cfg.yu7PosX,5,95);
+        cfg.yu7PosY=get(L"YU7PosY",cfg.yu7PosY,5,95);
+        cfg.yu7CenterScale=get(L"YU7CenterScale",cfg.yu7CenterScale,60,180);
+        cfg.yu7ZhFont=get(L"YU7ZhFont",cfg.yu7ZhFont,lyrics3d::Yu7ZhDefault,lyrics3d::Yu7ZhWenKai);
+        cfg.yu7EnFont=get(L"YU7EnFont",cfg.yu7EnFont,lyrics3d::Yu7FontDefault,lyrics3d::Yu7FontParisienne);
         cfg.clamp();
         style.language=get(L"Language",style.language,Chinese,Dual);
         style.align=get(L"Align",style.align,0,2);

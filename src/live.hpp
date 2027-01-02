@@ -28,7 +28,7 @@ public:
     struct Lyrics3DLive {
         caption::lyrics3d::State world;
         std::array<std::shared_ptr<const caption::Line>,caption::lyrics3d::State::maxSlots> text;
-        P token{},refreshed{};
+        P token{},refreshed{},lastActiveMs{};
         Handle player{};
         bool nearReceiver{};
     };
