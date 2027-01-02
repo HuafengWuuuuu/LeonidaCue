@@ -18,12 +18,17 @@ struct WordVisualStyle {
     float glowStrength = 0.f;
     float sweepFeather = 0.12f; // Fraction of the unit width.
     float blurPx = 0.f;
+    bool operator==(const WordVisualStyle&) const = default;
 };
 
 struct TriStateStyle {
     WordVisualStyle waiting{0xd2daeb, 0.56f, 0.97f, 0.f, 0.f, 0.f, 0.12f, 0.6f};
     WordVisualStyle active{0xffffff, 1.f, 1.045f, 60.f, 2.f, 0.65f, 0.12f, 0.f};
     WordVisualStyle passed{0xe4ebf8, 0.81f, 1.f, 0.f, 0.f, 0.f, 0.12f, 0.f};
+    bool operator==(const TriStateStyle&) const = default;
+
+    auto& band(int index) const { return index == 0 ? waiting : index == 1 ? active : passed; }
+    auto& band(int index) { return index == 0 ? waiting : index == 1 ? active : passed; }
 };
 
 struct TriStateVisual {

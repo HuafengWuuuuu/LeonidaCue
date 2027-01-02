@@ -25,6 +25,23 @@ struct Key {
 struct Entry {Key key; U first,count,kind,track;};
 struct Cue {U start,end,offset,size;};
 static_assert(sizeof(Entry)==80&&sizeof(Cue)==16);
+inline constexpr size_t lyricContextRadius=4;
+struct LyricWord {
+    std::wstring text;
+    U start{},end{};
+    bool operator==(const LyricWord&) const = default;
+};
+struct LyricCue {
+    U cue{},start{},end{};
+    std::string chinese,original;
+    std::vector<LyricWord> chineseWords,originalWords;
+};
+struct LyricWindow {
+    std::vector<LyricCue> lines;
+    size_t current{};
+    U entryFirst{},trackEnd{};
+    bool bilingual{};
+};
 struct Choice {
     P token{};
     U kind{},cue{},position{},start{},end{},station{},track{};
@@ -34,6 +51,7 @@ struct Choice {
     P observedMs{};
     int lyricOffsetMs{};
     bool playing{};
+    std::shared_ptr<const LyricWindow> lyricWindow;
     U displayEnd()const{return rollingUntil?rollingUntil:end;}
 };
 inline constexpr U shiftedLyricPosition(U position,int offset){
@@ -386,7 +404,7 @@ public:
             (line.cue-e.first+1==e.count||pos<cues[line.cue+1].start);
     }
     bool resolve(const Entry& e,U pos,Choice& out,bool bilingual=false,bool rolling=false,U trackEnd=0,
-                 bool previewNext=false,int lyricOffsetMs=0)const{
+                 bool previewNext=false,int lyricOffsetMs=0,bool context=false)const{
         if(e.kind==3)pos=shiftedLyricPosition(pos,lyricOffsetMs);
         auto first=cues+e.first;
         auto q=std::upper_bound(first,first+e.count,pos,[](U a,const Cue& b){return a<b.start;});
@@ -417,6 +435,31 @@ public:
                     out.next=std::move(future.plain);out.nextOriginal=std::move(future.original);
                 }
             }
+        }
+        if(!context||e.kind!=3)out.lyricWindow.reset();
+        else if(!out.lyricWindow||out.lyricWindow->current>=out.lyricWindow->lines.size()||
+                out.lyricWindow->lines[out.lyricWindow->current].cue!=out.cue||
+                out.lyricWindow->entryFirst!=e.first||out.lyricWindow->trackEnd!=trackEnd||
+                out.lyricWindow->bilingual!=bilingual){
+            auto window=std::make_shared<LyricWindow>();
+            window->entryFirst=e.first;window->trackEnd=trackEnd;window->bilingual=bilingual;
+            const size_t at=q-first;
+            const size_t begin=at-std::min(at,lyricContextRadius);
+            const size_t end=std::min(size_t(e.count),at+lyricContextRadius+1);
+            for(size_t i=begin;i<end;++i){
+                if(i==at){
+                    window->current=window->lines.size();
+                    window->lines.push_back({out.cue,out.start,out.end,out.plain,out.original});
+                }else{
+                    const auto start=first[i].start;
+                    Choice nearby;
+                    if((!trackEnd||start<trackEnd)&&resolve(e,start,nearby,bilingual)&&
+                       nearby.cue==e.first+i&&nearby.id==out.id)
+                        window->lines.push_back({nearby.cue,nearby.start,nearby.end,
+                                                std::move(nearby.plain),std::move(nearby.original)});
+                }
+            }
+            out.lyricWindow=std::move(window);
         }
         if(e.kind==3)out.text="♪ "+zh+" ♪";
         else {

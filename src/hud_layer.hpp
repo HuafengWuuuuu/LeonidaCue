@@ -182,6 +182,7 @@ struct Layer : Texture {
             // The fill and outline already share a straight-alpha pixel.
             if(opacity!=100)for(size_t i=3;i<dest.data.size();i+=4)
                 dest.data[i]=uint8_t((dest.data[i]*opacity+50)/100);
+            if(line.softBlurTenths&&!dest.data.empty())soften(dest,line.softBlurTenths*.1f);
             return true;
         };
         auto body=[&](const std::wstring& text,float px,size_t prefix,uint32_t rgb,
@@ -236,6 +237,31 @@ struct Layer : Texture {
             if(line.radialOpacity)compositeBackdrop(fresh,line.radialOpacity,line.textAlpha(),line.background);
         }
         return {std::move(image)};
+    }
+    static void soften(Image& image,float radius){
+        const int reach=std::min(8,int(std::ceil(radius)));
+        if(!reach)return;
+        auto source=image.data;
+        const auto pass=[&](int dx,int dy){
+            for(int y=0;y<image.h;++y)for(int x=0;x<image.w;++x){
+                float r=0,g=0,b=0,alpha=0,total=0;
+                for(int offset=-reach;offset<=reach;++offset){
+                    const float weight=std::max(0.f,radius+1.f-std::abs(float(offset)));
+                    const int sx=x+offset*dx,sy=y+offset*dy;
+                    total+=weight;
+                    if(sx<0||sx>=image.w||sy<0||sy>=image.h)continue;
+                    const auto* p=&source[(size_t(sy)*image.w+sx)*4];
+                    const float a=weight*p[3];
+                    r+=p[0]*a;g+=p[1]*a;b+=p[2]*a;alpha+=a;
+                }
+                auto* dest=&image.data[(size_t(y)*image.w+x)*4];
+                if(alpha>0){dest[0]=uint8_t(r/alpha);dest[1]=uint8_t(g/alpha);dest[2]=uint8_t(b/alpha);}
+                dest[3]=uint8_t(alpha/total);
+            }
+        };
+        pass(1,0);
+        source=image.data;
+        pass(0,1);
     }
     static void compositeBackdrop(Image& image,int opacity,float textAlpha,const BackgroundStyle& style={}){
         const int pad=style.padding;

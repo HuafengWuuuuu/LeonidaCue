@@ -3686,6 +3686,44 @@ static void checkTailSetting(){
     assert(admit(0)==1150);
 }
 
+static void lyricCatalogWindow(){
+    const auto path=fs::temp_directory_path()/(L"lc-window-"+std::to_wstring(GetCurrentProcessId())+L".bin");
+    {
+        std::ofstream file(path,std::ios::binary);
+        const auto write=[&](const auto& item){file.write(reinterpret_cast<const char*>(&item),sizeof item);};
+        constexpr cue::U entries=1,count=12,rowSize=5;
+        file.write("LC080v1",8);
+        write(entries);write(count);
+        write(cue::Entry{.count=count,.kind=3,.track=42});
+        for(cue::U i=0;i<count;++i)write(cue::Cue{i*100,(i+1)*100,i*rowSize,rowSize});
+        for(cue::U i=0;i<count;++i){
+            // Two neighboring lyric IDs sharing a catalog entry must not mix.
+            const char row[]{i==10?'x':'s',0,0,'L',char('a'+i)};
+            file.write(row,sizeof row);
+        }
+        assert(file);
+    }
+    {
+        cue::Catalog catalog;
+        assert(catalog.open(path));
+        const auto* entry=catalog.lookup({});
+        assert(entry);
+        cue::Choice line;
+        assert(catalog.resolve(*entry,575,line,false,true,1100,true,25,true));
+        assert(line.position==600&&line.cue==6&&line.rollingUntil==700&&line.next=="Lh");
+        const auto window=line.lyricWindow;
+        assert(window&&window->current==4&&window->lines.size()==8);
+        assert(window->lines.front().cue==2&&window->lines.back().cue==9);
+        assert(window->lines[window->current].chinese=="Lg"&&window->lines[window->current].start==600);
+        assert(catalog.resolve(*entry,600,line,false,true,1100,true,25,true)&&line.lyricWindow==window);
+        assert(catalog.resolve(*entry,675,line,false,true,1100,true,25,true)&&line.lyricWindow!=window);
+        assert(catalog.resolve(*entry,25,line,false,false,0,false,0,true)&&line.lyricWindow->current==0&&
+               line.lyricWindow->lines.size()==5);
+    }
+    assert(fs::remove(path));
+    std::cout<<"PASS bounded lyric catalog context, offset boundary, track separation and reuse\n";
+}
+
 int main(int argc,char** argv){
     lyricClockAndStaff();
     checkTailSetting();
@@ -3696,6 +3734,7 @@ int main(int argc,char** argv){
     }
     if(argc==1||(argc==2&&std::string_view(argv[1])=="catalog-mapping")){
         catalogMapping();
+        lyricCatalogWindow();
         if(argc==2)return 0;
     }
     if(argc==1||(argc==2&&std::string_view(argv[1])=="m4a-repair")){

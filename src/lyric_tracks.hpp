@@ -27,6 +27,9 @@ struct LyricClock {
         const auto advance=playing&&now>observedMs?now-observedMs:0;
         return elapsed+uint32_t(std::min<uint64_t>(advance,span-elapsed));
     }
+    uint32_t timelineMs(uint64_t now)const{
+        return sourcePositionMs<lineStartMs?sourcePositionMs:lineStartMs+elapsedMs(now);
+    }
     bool operator==(const LyricClock&)const=default;
 };
 
@@ -35,6 +38,7 @@ struct LyricPolicy {
     PrimaryTrack primary;
     bool strictOriginal{};
     bool filterStaffLines{};
+    bool operator==(const LyricPolicy&)const=default;
 
     LyricPolicy effective(bool folia)const{
         return folia?LyricPolicy{Dual,PrimaryTrack::OriginalFirst,false,filterStaffLines}:*this;
