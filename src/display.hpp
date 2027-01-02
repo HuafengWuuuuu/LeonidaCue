@@ -98,14 +98,25 @@ public:
         const auto& style=anchor.lyrics3dStyle;
         const auto policy=anchor.lyricPolicy(true);
         auto body=caption::lyricLines(line.text,line.original,policy,style.showNotes?3:0);
+        std::string bottomTranslation;
+        const auto overlay=caption::lyrics::selectBottomTranslation(anchor.lyrics3d.styleId,body.first,body.second,line.token);
+        if(overlay.suppressOrdinaryTranslation()){
+            bottomTranslation.assign(overlay.text);
+            body.second.clear();
+        }
         size_t prefix{};
         body=addSongTitle(line.track,std::move(body),style.showTitle?1:0,true,false,&prefix);
         auto row=caption::formatText(line,deadline,0,body.joined("\n"));
+        row.bottomTranslation=std::move(bottomTranslation);
         row.prefix=prefix;
         row.firstOriginal=body.firstTrack==caption::LyricTrack::Original;
         if(!body.second.empty())row.originalAt=body.first.size()+1;
-        if(anchor.fallbackNextWhenNoTranslation&&!body.hasTranslation)
-            addLyricPreview(row,line,policy,style.showNotes?3:0);
+        if(anchor.fallbackNextWhenNoTranslation&&!body.hasTranslation){
+            auto previewPolicy=policy;
+            if(caption::lyrics::usesBottomTranslationOverlay(anchor.lyrics3d.styleId))
+                previewPolicy.language=caption::Original;
+            addLyricPreview(row,line,previewPolicy,style.showNotes?3:0);
+        }
         row.track=line.track;row.station=line.station;row.cue=line.cue;
         return row;
     }
@@ -1123,7 +1134,8 @@ private:
                 if(frame.vw!=vw||frame.vh!=vh)
                     for(auto& item:frame.items)item.quad.valid=false;
                 frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),frame.style,vw,vh,now,stats,
-                                                     frame.hasCamera?&frame.camera:nullptr,trackLyrics3D?&stages:nullptr,source);
+                                                     frame.hasCamera?&frame.camera:nullptr,trackLyrics3D?&stages:nullptr,
+                                                     source,{},&draw);
             }else if(yu7Editing){
                 // Sample panorama layout when editing without an active song.
                 static const std::array<std::shared_ptr<const caption::Line>,3> demoLines{[] {
@@ -1172,7 +1184,8 @@ private:
         }else if(!rows.empty()){
             for(size_t i=0;i<rows.size();++i){
                 const auto& row=*rows[i];
-                if((row.kind==1&&style[1].overheadOnly())||(row.kind==3&&(yu7Editing||panoramaRow)))continue;
+                if((row.kind==1&&style[1].overheadOnly())||
+                   (row.kind==3&&(yu7Editing||panoramaRow||paintLiveLyrics3D)))continue;
                 if(const auto& line=convertedLines[rows[i]-barRows.data()]){
                     lines[row.kind].push_back(*line);
                     lines[row.kind].back().clock=row.clock;
@@ -1183,7 +1196,7 @@ private:
         if(lines[3].size()!=1||!style[3].custom)lyrics.stop();
         const auto* music=lines[3].size()==1?&lines[3].front():nullptr;
         const bool lyricEnded=music&&music->clock.lineEndMs&&music->clock.timelineMs(now)>=music->clock.lineEndMs;
-        lyrics.updateTranslation(style[3],lyricEnded?nullptr:music,now);
+        lyrics.updateTranslation(style[3],lyricEnded?nullptr:music,now,focus<0&&paintLiveLyrics3D);
         // Draw the selected lane last, without manufacturing any playback tickets.
         std::vector<caption::Box> occupied;
         for(size_t i=0;i<layers.size();++i){

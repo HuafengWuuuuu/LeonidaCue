@@ -27,6 +27,7 @@ struct CaptionRow {
     int lyricNotes{};
     bool lyricOverlay{};
     std::string overlayPrimary,overlayTranslation;
+    std::string bottomTranslation;
     bool operator==(const CaptionRow&)const=default;
     bool samePresentation(const CaptionRow& other)const{
         return until==other.until&&plain==other.plain&&clock==other.clock&&sameLineSource(*this,other);
@@ -43,10 +44,10 @@ struct OverheadRow {
 inline bool sameLineSource(const CaptionRow& a,const CaptionRow& b){
     return std::tie(a.token,a.kind,a.text,a.prefix,a.rgb,a.next,a.track,a.station,a.cue,a.originalAt,
                     a.nextOriginalAt,a.firstOriginal,a.nextFirstOriginal,a.lyricWindow,a.lyricPolicy,a.lyricNotes,a.lyricOverlay,
-                    a.overlayPrimary,a.overlayTranslation)==
+                    a.overlayPrimary,a.overlayTranslation,a.bottomTranslation)==
            std::tie(b.token,b.kind,b.text,b.prefix,b.rgb,b.next,b.track,b.station,b.cue,b.originalAt,
                     b.nextOriginalAt,b.firstOriginal,b.nextFirstOriginal,b.lyricWindow,b.lyricPolicy,b.lyricNotes,b.lyricOverlay,
-                    b.overlayPrimary,b.overlayTranslation);
+                    b.overlayPrimary,b.overlayTranslation,b.bottomTranslation);
 }
 
 inline std::wstring wideLyric(std::string_view text){
@@ -74,6 +75,7 @@ inline std::optional<Line> toLine(const CaptionRow& row){
     line.firstOriginal=row.firstOriginal;line.nextFirstOriginal=row.nextFirstOriginal;
     line.clock=row.clock;
     if(row.lyricPolicy)line.lyricPresentation=convertLyricPresentation(row);
+    line.bottomTranslation=row.bottomTranslation;
     line.track=row.track;line.station=row.station;line.cue=row.cue;
     if(row.kind==3&&!row.next.empty()){
         int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.next.data(),int(row.next.size()),nullptr,0);

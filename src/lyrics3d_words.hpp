@@ -234,9 +234,9 @@ inline void nudge(WordBlock& word, const WordPlane& parent, const WordFirstPlace
 
 class WordPool {
 public:
-    static constexpr int minWordSlots = 4;
-    static constexpr int defaultWordSlots = 12;
-    static constexpr int maxWordSlots = 32;
+    static constexpr int minWordSlots = display_fields::lyrics3DMaxWordSlots.min;
+    static constexpr int defaultWordSlots = display_fields::defaultLyrics3DWordSlots;
+    static constexpr int maxWordSlots = display_fields::lyrics3DMaxWordSlots.max;
 
     explicit WordPool(int limit = defaultWordSlots, std::uint64_t seed = 0) : seed_(seed) {
         setLimit(limit);

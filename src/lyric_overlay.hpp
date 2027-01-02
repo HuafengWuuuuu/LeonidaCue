@@ -71,6 +71,15 @@ inline std::string_view withoutNoteDecoration(std::string_view text) {
 
 } // namespace overlay_detail
 
+inline BottomTranslationSnapshot selectBottomTranslation(Lyrics3DStyleId style,std::string_view primary,
+                                                         std::string_view translation,std::uint64_t token) {
+    primary = overlay_detail::withoutNoteDecoration(primary);
+    translation = overlay_detail::withoutNoteDecoration(translation);
+    if (!usesBottomTranslationOverlay(style) || !token || primary.empty() ||
+        translation.empty() || primary == translation) return {};
+    return {token,translation};
+}
+
 class BottomTranslationOverlay {
 public:
     explicit BottomTranslationOverlay(BottomTranslationStyle style = {}) : style_(style) {}
@@ -89,7 +98,16 @@ public:
             clear();
             return;
         }
+        updateSelectedTranslation(translation, token, nowMs);
+    }
 
+    // The track selector has already verified that the two bands are distinct.
+    void updateSelectedTranslation(std::string_view translation, std::uint64_t token, std::uint64_t nowMs) {
+        translation = overlay_detail::withoutNoteDecoration(translation);
+        if (translation.empty() || !token) {
+            clear();
+            return;
+        }
         if (token == token_ && translation == text_) {
             if (fadingOut_) {
                 startOpacity_ = opacityAt(nowMs);

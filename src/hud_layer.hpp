@@ -159,13 +159,93 @@ struct Layer : Texture {
         t=t*t*(3-2*t);
         return int(std::lround(std::lerp(float(moveFrom[i]),float(seats[i].top),t)));
     }
+    static bool rasterizeReveal(Bitmap& bitmap,std::wstring_view text,std::span<const Line::RevealRun> runs,
+                                float px,int limit,int justify,const TypefaceBinding& type,Image& dest,HudStats* stats){
+        struct Piece { Image image; int x,y,row; float opacity,sweep,feather; };
+        std::vector<Piece> pieces;
+        std::vector<int> rowWidths(1);
+        const int margin=int(std::ceil(px*.4f))+rasterPadding(type.outline,type)+12;
+        const int pitch=int(std::ceil(px*1.65f));
+        const int sourceLimit=std::min(limit,8192);
+        int row=0;
+        size_t start=0;
+        for(const auto& run:runs){
+            if(run.end<=start||run.end>text.size())return false;
+            const auto segment=text.substr(start,run.end-start);
+            start=run.end;
+            const auto first=segment.find_first_not_of(L" \t\r\n");
+            const auto last=segment.find_last_not_of(L" \t\r\n");
+            const bool blank=first==segment.npos;
+            const auto word=blank?std::wstring{}:std::wstring(segment.substr(first,last-first+1));
+            Image nominal;
+            if(!blank&&!bitmap.render(word,px,sourceLimit,0,nominal.w,nominal.h,nominal.data,0,0xffffff,type,stats))
+                return false;
+            const int body=blank?0:std::max(1,nominal.w-2*rasterPadding(type.outline,type));
+            const int space=std::max(1,int(px*.28f));
+            int before=int(blank?segment.size():first)*space;
+            const int after=blank?0:int(segment.size()-last-1)*space;
+            const bool lineBreak=segment.find(L'\n')!=segment.npos;
+            if((rowWidths[row]&&rowWidths[row]+before+body>sourceLimit)||lineBreak){
+                if((row+2)*pitch+2*margin>1024)return false;
+                ++row;
+                rowWidths.push_back(0);
+                before=0;
+            }
+            if(!blank){
+                auto font=type;
+                font.customInkRgb=int(run.style.colorRgb);
+                font.weight=std::clamp(type.weight+int(run.style.weightOffset),100,999);
+                font.glowStrength=int(run.style.glowStrength*100.f);
+                font.glowRadius=std::max(type.glowRadius,int(run.style.blurPx*2.f));
+                font.glowRgb=font.customInkRgb;
+                Image part;
+                if(!bitmap.render(word,px*run.style.scale,sourceLimit,0,part.w,part.h,part.data,0,0xffffff,font,stats))
+                    return false;
+                const int x=rowWidths[row]+before+(body-part.w)/2;
+                const int y=(pitch-part.h)/2-int(std::round(run.style.liftPx*px/96.f));
+                pieces.push_back({std::move(part),x,row*pitch+y,row,run.style.opacity,run.sweep,run.style.sweepFeather});
+            }
+            rowWidths[row]+=before+body+after;
+        }
+        if(start!=text.size())return false;
+        const int width=*std::ranges::max_element(rowWidths);
+        dest.w=width+2*margin;
+        dest.h=dest.mainHeight=int(rowWidths.size())*pitch+2*margin;
+        if(dest.h>1024||size_t(dest.w)*dest.h>1024*1024)return false;
+        dest.data.resize(size_t(dest.w)*dest.h*4);
+        for(const auto& piece:pieces){
+            const int left=margin+piece.x+(width-rowWidths[piece.row])*justify/2;
+            for(int y=0;y<piece.image.h;++y){
+                const int destY=margin+piece.y+y;
+                if(destY<0||destY>=dest.h)continue;
+                for(int x=0;x<piece.image.w;++x){
+                    const int destX=left+x;
+                    if(destX<0||destX>=dest.w)continue;
+                    const auto* src=&piece.image.data[(size_t(y)*piece.image.w+x)*4];
+                    if(!src[3])continue;
+                    auto* dst=&dest.data[(size_t(destY)*dest.w+destX)*4];
+                    const float edge=std::max(.01f,piece.feather);
+                    const float amount=piece.sweep<=0.f||piece.sweep>=1.f?1.f:
+                        std::lerp(.65f,1.f,std::clamp((piece.sweep-float(x)/piece.image.w)/edge+.5f,0.f,1.f));
+                    const auto alpha=unsigned(std::lround(src[3]*piece.opacity*amount));
+                    const uint32_t behind=uint32_t(dst[0])<<16|uint32_t(dst[1])<<8|dst[2];
+                    const unsigned oldAlpha=dst[3];
+                    std::copy_n(src,3,dst);
+                    dst[3]=uint8_t(alpha);
+                    compositeBehind(dst,oldAlpha,behind);
+                }
+            }
+        }
+        return true;
+    }
     static RasterResult rasterize(Bitmap& bitmap,const Line& line,float size,int limit,int justify,
                                   const TypefaceBinding& type,HudStats* stats){
         std::array<Image,5> bands;
         std::array<int,5> gaps{};
         int count=0;
         auto band=[&](const std::wstring& text,float px,size_t prefix,uint32_t rgb,
-                      const std::optional<Anchor::SubStyle>& style,int opacity){
+                      const std::optional<Anchor::SubStyle>& style,int opacity,
+                      std::span<const Line::RevealRun> runs={}){
             auto& dest=bands[count++];
             std::optional<TypefaceBinding> font;
             int width=limit;
@@ -177,7 +257,9 @@ struct Layer : Texture {
                 width-=2*std::max(0,padding(font->outline)-padding(type.outline));
                 opacity=style->opacity;
             }
-            if(!bitmap.render(text,px,width,justify,dest.w,dest.h,dest.data,prefix,rgb,font?*font:type,stats))
+            const auto& useFont=font?*font:type;
+            if((runs.empty()||!rasterizeReveal(bitmap,text,runs,px,width,justify,useFont,dest,stats))&&
+               !bitmap.render(text,px,width,justify,dest.w,dest.h,dest.data,prefix,rgb,useFont,stats))
                 return !bitmap.tooWide&&dest.h>1024;
             // The fill and outline already share a straight-alpha pixel.
             if(opacity!=100)for(size_t i=3;i<dest.data.size();i+=4)
@@ -186,23 +268,24 @@ struct Layer : Texture {
             return true;
         };
         auto body=[&](const std::wstring& text,float px,size_t prefix,uint32_t rgb,
-                      size_t originalAt,const std::optional<Anchor::SubStyle>& firstStyle,bool bakeOpacity){
+                      size_t originalAt,const std::optional<Anchor::SubStyle>& firstStyle,bool bakeOpacity,
+                      std::span<const Line::RevealRun> runs={}){
             if(line.originalStyle&&originalAt&&originalAt<text.size()){
-                if(originalAt>1&&!band(text.substr(0,originalAt-1),px,prefix,rgb,firstStyle,line.opacity))
+                if(originalAt>1&&!band(text.substr(0,originalAt-1),px,prefix,rgb,firstStyle,line.opacity,runs))
                     return false;
                 if(originalAt>1)gaps[count]=line.paragraphGap;
                 return firstStyle?band(text.substr(originalAt),px,0,0xffffff,{},line.opacity):
                     band(text.substr(originalAt),px,0,0xffffff,line.originalStyle,100);
             }
-            return band(text,px,prefix,rgb,firstStyle,bakeOpacity?line.opacity:100);
+            return band(text,px,prefix,rgb,firstStyle,bakeOpacity?line.opacity:100,runs);
         };
         if(line.titleStyle){
             if(!band(line.text.substr(0,line.prefix),size,0,0xffffff,line.titleStyle,100))
                 return {{},bitmap.tooWide};
             const size_t start=line.prefix+1;
             if(!body(line.text.substr(start),size,0,0xffffff,
-                     line.originalAt>start?line.originalAt-start:0,line.mainStyle,true))return {{},bitmap.tooWide};
-        }else if(!body(line.text,size,line.prefix,line.rgb,line.originalAt,line.mainStyle,false))
+                     line.originalAt>start?line.originalAt-start:0,line.mainStyle,true,line.revealRuns))return {{},bitmap.tooWide};
+        }else if(!body(line.text,size,line.prefix,line.rgb,line.originalAt,line.mainStyle,false,line.revealRuns))
             return {{},bitmap.tooWide};
         const int mainCount=count;
         if(!line.next.empty()&&!body(line.next,Line::nextSize(size,line.nextScale),0,0xffffff,

@@ -11,6 +11,7 @@ enum Language { Chinese, Original, Dual };
 enum class PrimaryTrack : int { OriginalFirst, ChineseFirst };
 enum class Lyrics2DStyle : int { Classic2D = 0, Rolling2D = 1, Monet2D = 2, Panorama2D = 3 };
 enum class Lyrics3DStyleId : int { Classic3D = 0, Luminous3D = 1, Partita3D = 2 };
+enum class Lyrics3DWordPresentation : int { InLine, Spatial };
 enum class MusicAudioScope : int { All = 0, Personal = 1, VehicleOnly = 2, HeadphonesOnly = 3 };
 
 inline constexpr bool needsHeadphoneState(MusicAudioScope scope) {
@@ -115,6 +116,15 @@ inline constexpr Number overheadFadeStart{L"OverheadFadeStartPct", 0, 100};
 inline constexpr Number overheadFadeEnd{L"OverheadFadeEndPct", 0, 100};
 inline constexpr Number language{L"Language", Chinese, Dual};
 inline constexpr Number primaryTrack{L"PrimaryTrack", 0, 1};
+inline constexpr Number lyrics3DRevealMode{L"RevealMode", 0, 2};
+inline constexpr Number lyrics3DAllowEstimatedFallback{L"AllowEstimatedFallback"};
+inline constexpr Number lyrics3DWordPresentation{L"WordPresentation", 0, 1};
+inline constexpr Number lyrics3DMaxWordSlots{L"MaxWordSlots", 4, 32};
+inline constexpr int defaultLyrics3DWordSlots = 12;
+inline constexpr Number lyricStateScale{L"Scale", 70, 150, 100};
+inline constexpr Number lyricStateGlow{L"Glow", 0, 100, 100};
+inline constexpr Number lyricStateLift{L"LiftTenths", -120, 120, 10};
+inline constexpr Number lyricStateBlur{L"BlurTenths", 0, 40, 10};
 inline constexpr Number lyricOffsetMs{L"LyricOffsetMs", -2000, 2000};
 inline constexpr Number reveal2D{L"Lyrics2DRevealMode", 0, 2};
 inline constexpr Number rollingPrevLines{L"RollingPrevLines", 0, 4};
@@ -397,6 +407,23 @@ void lyrics(const IO& io, const IO& panoramaIO, Anchor& anchor) {
     io(audioScope, anchor.lyrics3DAudioScope);
     languageField(io, style.language);
     io(primaryTrack, style.primaryTrack);
+    io(lyrics3DRevealMode, style.revealMode);
+    io(lyrics3DAllowEstimatedFallback, style.allowEstimatedFallback);
+    io(lyrics3DWordPresentation, style.wordPresentation);
+    io(lyrics3DMaxWordSlots, style.maxWordSlots);
+    const auto state = [](const IO& fields, auto& look) {
+        fields(lyricColor, look.colorRgb);
+        fields(lyricOpacity, look.opacity);
+        fields(lyricStateScale, look.scale);
+        fields(lyricStateGlow, look.glowStrength);
+        fields(lyricWeight, look.weightOffset);
+        fields(lyricStateLift, look.liftPx);
+        fields(lyricFeather, look.sweepFeather);
+        fields(lyricStateBlur, look.blurPx);
+    };
+    state(io.prefixed(L"Waiting"), style.triState.waiting);
+    state(io.prefixed(L"Active"), style.triState.active);
+    state(io.prefixed(L"Passed"), style.triState.passed);
     io(align, style.align);
     io({L"ShowTitle"}, style.showTitle);
     io({L"ShowNotes"}, style.showNotes);

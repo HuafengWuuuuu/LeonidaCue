@@ -283,8 +283,8 @@ struct LyricGroup {
         if(!radialBackdrop.draw(api,tile,box.x,box.y,opacity,box.w/tile,box.h/tile))
             radialBackdrop.clear(api);
     }
-    void updateTranslation(const Anchor& anchor,const Line* line,uint64_t now){
-        const bool enabled=anchor.custom&&lyrics::usesBottomTranslationOverlay(anchor.lyrics2DStyle());
+    void updateTranslation(const Anchor& anchor,const Line* line,uint64_t now,bool floatingLyrics=false){
+        const bool enabled=!floatingLyrics&&anchor.custom&&lyrics::usesBottomTranslationOverlay(anchor.lyrics2DStyle());
         if(!effects&&enabled&&line)effects=std::make_unique<EffectsState>();
         if(!effects)return;
         auto& state=*effects;
