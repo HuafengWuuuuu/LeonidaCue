@@ -256,6 +256,7 @@ static void testIndependentStyles(const caption::CanvasApi& api,const caption::F
         style.language=Original;
         Line only{2,original,0,0xffffff,nextOriginal};only.music=true;only.nextScale=style.nextScale;
         only.nextOpacity=style.nextOpacity;
+        only.firstOriginal=only.nextFirstOriginal=true;
         only.applyStyles(style);
         assert(compact.paint(api,hud,style,{only},false,box));
         assert(compact.rasters.front()->mainHeight==orig.h&&compact.rasters.front()->h==orig.h+nextOrig.h);
@@ -264,7 +265,7 @@ static void testIndependentStyles(const caption::CanvasApi& api,const caption::F
         compact.clear(api);
         assert(rolling.paint(api,hud,style,only,false,box,nullptr,1000));
         sameBand(*rolling.upcoming.rasters.front(),0,nextOrig);
-        assert(std::abs(drawnAlpha.back()-style.opacity*style.nextOpacity*.0001f)<.0001f);
+        assert(std::abs(drawnAlpha.back()-style.nextOpacity*.01f)<.0001f);
         rolling.clear(api);
         style.language=Dual;
     }
@@ -1135,7 +1136,7 @@ static void testPresetPanel(const fs::path& root,const fs::path& resources){
         for(size_t i=0;i<frame.controls.size();++i){
             const auto& h=frame.controls[i];
             const auto [x,y,w,height]=h.area;
-            if(h.action>PresetsTab)
+            if(h.action>PresetsTab&&h.action<=PresetPageStep)
                 assert(x>=142&&x+w<=824&&y>=124&&y+height<=406);
             const auto hit=frame.hit(x+w/2,y+height/2,m.selected);
             assert(hit.action==h.action&&hit.index==h.index);
@@ -1585,10 +1586,10 @@ static void testLyrics3DContent(){
     lyric.kind=3;lyric.token=1;lyric.track=1;lyric.end=2000;
     lyric.text="♪ 测试歌词 ♪";lyric.original="Original line";lyric.next="下一行";
     const auto regular=display.formatCurrent(lyric,1234);
-    assert(regular.text=="测试歌名\n♪ 测试歌词 ♪\n♪ Original line ♪"&&!regular.next.empty());
+    assert(regular.text=="测试歌名\n♪ Original line ♪\n♪ 测试歌词 ♪"&&regular.next=="♪ 下一行 ♪");
     const auto floating=display.formatLyrics3D(lyric,1234);
-    assert(floating.text=="测试歌词\nOriginal line"&&floating.until==1234&&floating.token==1&&floating.track==1);
-    assert(!floating.prefix&&floating.originalAt==std::string_view("测试歌词\n").size()&&
+    assert(floating.text=="Original line\n测试歌词"&&floating.until==1234&&floating.token==1&&floating.track==1);
+    assert(!floating.prefix&&floating.originalAt==std::string_view("Original line\n").size()&&
            floating.next.empty()&&music.lyrics3dStyle.align==1);
     auto& style=music.lyrics3dStyle;
     style.language=caption::Original;
@@ -1617,6 +1618,51 @@ static void testLyrics3DContent(){
     ticket.line.text.clear();
     ticket.line.original=lyric.original;
     assert(selected()==&ticket&&display.formatLyrics3D(ticket.line,1234).text=="测试歌名\n♪ Original line ♪");
+
+    using enum caption::PrimaryTrack;
+    auto primary=caption::toLine(regular);
+    primary->applyStyles(music);
+    assert(primary->firstOriginal&&primary->mainStyle==music.originalStyle&&
+           primary->titleStyle==music.titleStyle&&!primary->nextMainStyle);
+    music.language=caption::Dual;
+    music.primaryTrack=ChineseFirst;
+    auto secondary=caption::toLine(display.formatCurrent(lyric,1234));
+    secondary->applyStyles(music);
+    assert(!secondary->firstOriginal&&!secondary->mainStyle&&secondary->originalStyle==music.originalStyle);
+    assert(secondary->text.substr(secondary->originalAt)==L"♪ Original line ♪");
+    auto shifted=*primary;
+    shifted.clock={385,100,1000,1230,true};
+    assert(shifted.samePixels(*primary)&&shifted==*primary);
+
+    display.showNotes=2;
+    music.language=caption::Chinese;
+    music.custom=true;
+    music.monet2D=true;
+    assert(display.formatCurrent(lyric,1234).text=="测试歌名\n♪ Original line ♪\n测试歌词");
+    auto same=lyric;
+    same.original="测试歌词";
+    assert(display.formatCurrent(same,1234).text=="测试歌名\n♪ 测试歌词 ♪");
+    same.original.clear();
+    assert(display.formatCurrent(same,1234).text=="测试歌名\n测试歌词");
+    music.monet2D=false;
+    assert(display.formatCurrent(lyric,1234).text=="测试歌名\n测试歌词");
+    music.language=caption::Dual;
+    music.rolling=false;
+    music.fallbackNextWhenNoTranslation=true;
+    assert(display.formatCurrent(lyric,1234).next.empty());
+    assert(display.formatCurrent(same,1234).next=="下一行");
+    assert(display.formatCurrent(same,1234).until==1234);
+
+    style.language=caption::Original;
+    style.primaryTrack=ChineseFirst;
+    for(auto id:{caption::Lyrics3DStyleId::Luminous3D,caption::Lyrics3DStyleId::Partita3D}){
+        music.lyrics3d.styleId=id;
+        assert(display.formatLyrics3D(lyric,1234).text=="测试歌名\n♪ Original line ♪\n♪ 测试歌词 ♪");
+        assert(display.formatLyrics3D(same,1234).text=="测试歌名\n♪ 测试歌词 ♪");
+        assert(style.language==caption::Original&&style.primaryTrack==ChineseFirst);
+    }
+    music.lyrics3d.styleId=caption::Lyrics3DStyleId::Classic3D;
+    assert(display.formatLyrics3D(same,1234).text.empty());
 }
 
 static void testScrollableLyrics(const fs::path& root){
@@ -1653,6 +1699,8 @@ static void testScrollableLyrics(const fs::path& root){
     };
     const auto control=[&](const menu::Frame& f,Action action,int index=0){
         const auto hit=lookup(f,action,index);
+        if(hit==f.controls.end())
+            std::cerr<<"Missing scrollable control "<<int(action)<<" index "<<index<<" at scroll "<<f.scroll<<"\n";
         assert(hit!=f.controls.end());
         return *hit;
     };
@@ -1677,6 +1725,13 @@ static void testScrollableLyrics(const fs::path& root){
     };
     const auto classic=render();
     assert(!classic.panorama&&!classic.maxScroll&&lookup(classic,Lyrics3DYu7Theme)==classic.controls.end());
+    click(Bilingual,caption::Dual);
+    click(PrimaryTrack,int(caption::PrimaryTrack::ChineseFirst));
+    click(FilterStaffLines);
+    click(FallbackNextLine);
+    click(LyricOffset,0,1.f);
+    assert(music.primaryTrack==caption::PrimaryTrack::ChineseFirst&&music.filterStaffLines&&
+           music.fallbackNextWhenNoTranslation&&music.lyricOffsetMs==2000);
     assert(!music.lyrics3d.enabled);
     click(LyricsStyle,int(Panorama2D));
     const auto top=render();
@@ -1747,6 +1802,11 @@ static void testScrollableLyrics(const fs::path& root){
 
     click(Lyrics3DTab);
     click(Lyrics3DEnabled);
+    click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Style));
+    click(Lyrics3DPrimaryTrack,int(caption::PrimaryTrack::ChineseFirst));
+    click(LyricOffset,0,0.f);
+    assert(music.lyrics3dStyle.primaryTrack==caption::PrimaryTrack::ChineseFirst&&
+           music.primaryTrack==caption::PrimaryTrack::ChineseFirst&&music.lyricOffsetMs==-2000);
     click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Space));
     const auto collapsed=render();
     assert(!collapsed.maxScroll&&lookup(collapsed,Lyrics3DSlider,int(Lyrics3DField::SpeedMaxRef))!=collapsed.controls.end());
@@ -1770,6 +1830,7 @@ static void testScrollableLyrics(const fs::path& root){
     assert(lookup(collapsedAgain,Lyrics3DYu7Theme)==collapsedAgain.controls.end());
     click(Content);
     assert(render().scroll==top.maxScroll);
+    assert(wheel(2400)==0);
     click(LyricsStyle,int(Rolling2D));
     const auto rolling=render();
     assert(!rolling.panorama&&!rolling.maxScroll&&!rolling.scroll&&music.lyrics2DStyle()==Rolling2D);
@@ -3990,21 +4051,22 @@ int main(){
         titledSong.original="one";titledSong.next="下一句";titledSong.nextOriginal="two";
         d.anchors[3].rolling=true;d.anchors[3].language=caption::Dual;
         auto pair=d.formatCurrent(titledSong,5600);
-        assert(pair.text=="歌曲一\n♪ lyric ♪\none"&&pair.next=="♪ 下一句 ♪\ntwo");
+        assert(pair.text=="歌曲一\none\n♪ lyric ♪"&&pair.next=="two\n♪ 下一句 ♪");
         auto wide=caption::toLine(pair);
-        assert(wide&&wide->text.substr(wide->originalAt)==L"one"&&wide->next.substr(wide->nextOriginalAt)==L"two");
+        assert(wide&&wide->firstOriginal&&wide->nextFirstOriginal&&wide->text.substr(wide->originalAt)==L"♪ lyric ♪"&&
+               wide->next.substr(wide->nextOriginalAt)==L"♪ 下一句 ♪");
         d.showNotes=false;
         pair=d.formatCurrent(titledSong,5600);
-        assert(pair.text=="歌曲一\nlyric\none"&&pair.next=="下一句\ntwo");
+        assert(pair.text=="歌曲一\none\nlyric"&&pair.next=="two\n下一句");
         d.showNotes=true;titledSong.next="♪ 下一句 ♪";
-        assert(d.formatCurrent(titledSong,5600).next=="♪ 下一句 ♪\ntwo");
+        assert(d.formatCurrent(titledSong,5600).next=="two\n♪ 下一句 ♪");
         d.anchors[3].language=caption::Original;
         titledSong.nextOriginal.clear();
         pair=d.formatCurrent(titledSong,5600);
-        assert(pair.text=="歌曲一\none"&&pair.next=="下一句");
+        assert(pair.text=="歌曲一\none"&&pair.next=="♪ 下一句 ♪");
         titledSong.original.clear();
         auto missing=d.formatCurrent(titledSong,5600);
-        assert(missing.text=="歌曲一\nlyric"&&caption::toLine(missing));
+        assert(missing.text=="歌曲一\n♪ lyric ♪"&&caption::toLine(missing));
         d.anchors[3].rolling=false;d.anchors[3].language=caption::Chinese;
         d.anchors[3].custom=false;d.anchors[3].notification=true;
         assert(d.songText(song)=="歌曲一: ♪ lyric ♪");
@@ -4552,6 +4614,12 @@ int main(){
             cue::Catalog catalog;cue::Choice line;
             assert(catalog.open(catalogPath)&&catalog.hasOriginals());
             assert(catalog.resolve(e,100,line,true,true)&&line.original=="one"&&line.nextOriginal=="two");
+            assert(catalog.resolve(e,90,line,true,false,0,true,10)&&line.position==100&&
+                   line.nextOriginal=="two"&&line.rollingUntil==0&&line.displayEnd()==300);
+            assert(!catalog.resolve(e,296,line,true,false,0,true,9));
+            assert(catalog.resolve(e,314,line,true,false,0,true,-16)&&line.cue==0&&line.position==298);
+            assert(!catalog.resolve(e,1,line,true,false,0,true,-2000));
+            assert(!catalog.resolve(e,UINT32_MAX-1,line,true,false,0,true,2000));
             assert(!catalog.resolve(e,99,line,true,true));
             assert(!catalog.resolve(e,305,line,true,false));
             assert(catalog.resolve(e,305,line,true,true)&&line.plain=="A"&&line.next=="B"&&line.end==300&&line.displayEnd()==310);
@@ -4601,11 +4669,41 @@ int main(){
                 assert((line.original=="one")==(language!=caption::Chinese));
                 assert(live.states.at(0).cueStyle==(language==caption::Chinese?0u:1u));
                 const auto row=display.formatLyrics3D(line,2000);
-                assert(row.text==(language==caption::Dual?"A\none":language==caption::Original?"one":"A"));
+                assert(row.text==(language==caption::Dual?"one\nA":language==caption::Original?"one":"A"));
             }
             music.lyrics3d.enabled=false;
             observe();
             assert(options.size()==1&&options.front()->line.token==token&&options.front()->line.original.empty());
+            music.custom=true;
+            music.usePanorama(true);
+            music.lyricOffsetMs=100;
+            observe();
+            assert(options.size()==1&&options.front()->line.cue==1&&options.front()->line.token!=token&&
+                   options.front()->line.rollingUntil==0&&options.front()->line.next=="C");
+            const auto playing=display.formatCurrent(options.front()->line,2000);
+            assert(playing.clock.sourcePositionMs==position-20+100&&playing.clock.lineStartMs==310&&
+                   playing.clock.lineEndMs==500&&playing.clock.playing);
+            display.publish({playing},decoder.ms,nullptr,true);
+            options.clear();
+            decoder.ms+=10;
+            live.observe(0,decoder,true,radio.control,radio,options);
+            assert(options.size()==1);
+            const auto paused=display.formatCurrent(options.front()->line,2000);
+            assert(!paused.clock.playing&&paused.clock.elapsedMs(5000)==playing.clock.elapsedMs(playing.clock.observedMs));
+            // Re-establish decoder motion after seeking backward in the same track.
+            music.lyricOffsetMs=-20;
+            decoder.ms+=20;
+            decoder.sample=140*96;
+            decoder.total=decoder.sample;
+            options.clear();
+            live.observe(0,decoder,true,radio.control,radio,options);
+            assert(options.empty());
+            decoder.ms+=20;
+            decoder.sample=160*96;
+            decoder.total=decoder.sample;
+            live.observe(0,decoder,true,radio.control,radio,options);
+            assert(options.size()==1&&options.front()->line.position==140&&options.front()->line.cue==0&&
+                   options.front()->line.playing);
         }
         fs::remove(catalogPath);
         std::cout<<"PASS single catalog, legacy Chinese, invalid offsets, bilingual timing, next lyrics and gaps\n";

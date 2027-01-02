@@ -1,6 +1,7 @@
 #pragma once
 #include "dwrite_raster.hpp"
 #include "lyrics3d_state.hpp"
+#include "lyric_tracks.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -93,6 +94,9 @@ struct Anchor {
     int opacity=100,nextScale=80,nextOpacity=65;
     int language=Chinese;
     bool rolling{};
+    PrimaryTrack primaryTrack=PrimaryTrack::OriginalFirst;
+    int lyricOffsetMs{};
+    bool filterStaffLines{},fallbackNextWhenNoTranslation{};
     int overhead=0,overheadDistance=15,overheadScale=100;
     struct SubStyle {
         int scale=100,opacity=100,weight=600,ink{};
@@ -107,10 +111,20 @@ struct Anchor {
         int scale=100,opacity=70,backdrop=0;
         int align=VISE_TEXT_ALIGN_CENTER,language=Dual;
         bool showTitle=false,showNotes=false;
+        PrimaryTrack primaryTrack=PrimaryTrack::OriginalFirst;
         SubStyle originalStyle{85,70,700,0,0.f};
         bool operator==(const Lyrics3DStyle&)const=default;
     } lyrics3dStyle{};
     bool monet2D{}; // Reserved selection until Monet rendering is available.
+    LyricPolicy lyricPolicy(bool floating)const{
+        if(floating){
+            const bool folia=lyrics3d.styleId==Lyrics3DStyleId::Luminous3D||
+                lyrics3d.styleId==Lyrics3DStyleId::Partita3D;
+            return LyricPolicy{lyrics3dStyle.language,lyrics3dStyle.primaryTrack,true,filterStaffLines}.effective(folia);
+        }
+        return LyricPolicy{language,primaryTrack,false,filterStaffLines}.effective(custom&&monet2D);
+    }
+    bool panorama2D()const{return custom&&usesPanorama();}
     bool usesPanorama() const { return lyrics3d.visualStyle == lyrics3d::StyleYU7Skyscreen; }
     void usePanorama(bool enabled) {
         lyrics3d.visualStyle = enabled ? lyrics3d::StyleYU7Skyscreen : lyrics3d::StyleClassic;
@@ -157,27 +171,38 @@ struct Line {
     std::wstring next;
     int opacity=100,nextScale=80,nextOpacity=65;
     uint32_t track{},station{},cue{};
-    // Offsets point past the separator, so embedded newlines within either language are preserved.
+    // Offsets point to the second band after the separator.
     size_t originalAt{},nextOriginalAt{};
     bool music{};
-    std::optional<Anchor::SubStyle> mainStyle,originalStyle,titleStyle;
+    bool firstOriginal{},nextFirstOriginal{};
+    std::optional<Anchor::SubStyle> mainStyle,originalStyle,titleStyle,nextMainStyle;
+    LyricClock clock;
     static float nextSize(float size,int scale){return std::max(.25f,size*scale/100.f);}
     bool hasTitle()const{return prefix&&prefix<text.size()&&text[prefix]==L'\n';}
     void applyStyles(const Anchor& anchor){
-        if(anchor.language==Original)mainStyle=anchor.originalStyle;
-        if(originalAt||nextOriginalAt)originalStyle=anchor.originalStyle;
+        applyTrackStyles(anchor.originalStyle,!music&&anchor.language==Original);
         if(music&&hasTitle())titleStyle=anchor.titleStyle;
+    }
+    void applyTrackStyles(const Anchor::SubStyle& original,bool legacyOriginal=false){
+        if(firstOriginal||legacyOriginal)mainStyle=original;
+        if(originalAt||nextOriginalAt)originalStyle=original;
+        if(nextFirstOriginal||legacyOriginal)nextMainStyle=original;
     }
     float mainAlpha()const{return mainStyle||(originalAt&&originalStyle)||titleStyle?1.f:opacity*.01f;}
     float nextAlpha()const{
-        return nextOpacity*.01f*(music&&!(nextOriginalAt&&originalStyle)?opacity*.01f:1.f);
+        return nextOpacity*.01f*(music&&!nextMainStyle&&!(nextOriginalAt&&originalStyle)?opacity*.01f:1.f);
     }
     bool samePixels(const Line& other)const{
         return text==other.text&&prefix==other.prefix&&rgb==other.rgb&&next==other.next&&
             nextScale==other.nextScale&&originalAt==other.originalAt&&nextOriginalAt==other.nextOriginalAt&&
+            firstOriginal==other.firstOriginal&&nextFirstOriginal==other.nextFirstOriginal&&
             mainStyle==other.mainStyle&&originalStyle==other.originalStyle&&titleStyle==other.titleStyle&&
-            (!(originalAt||nextOriginalAt||titleStyle)||mainStyle||opacity==other.opacity);
+            nextMainStyle==other.nextMainStyle&&
+            (!(originalAt||nextOriginalAt||titleStyle)||opacity==other.opacity);
     }
-    bool operator==(const Line&)const=default;
+    bool operator==(const Line& other)const{
+        return token==other.token&&track==other.track&&station==other.station&&cue==other.cue&&
+            music==other.music&&opacity==other.opacity&&nextOpacity==other.nextOpacity&&samePixels(other);
+    }
 };
 }

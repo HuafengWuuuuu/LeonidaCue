@@ -8,6 +8,7 @@
 namespace caption {
 
 enum Language { Chinese, Original, Dual };
+enum class PrimaryTrack : int { OriginalFirst, ChineseFirst };
 enum class Lyrics2DStyle : int { Classic2D = 0, Rolling2D = 1, Monet2D = 2, Panorama2D = 3 };
 enum class Lyrics3DStyleId : int { Classic3D = 0, Luminous3D = 1, Partita3D = 2 };
 
@@ -69,6 +70,8 @@ inline constexpr Number outline{L"OutlineTenths", 0, 60, 10};
 inline constexpr Number align{L"Align", 0, 2};
 inline constexpr Number backdrop{L"Backdrop", 0, 100};
 inline constexpr Number language{L"Language", Chinese, Dual};
+inline constexpr Number primaryTrack{L"PrimaryTrack", 0, 1};
+inline constexpr Number lyricOffsetMs{L"LyricOffsetMs", -2000, 2000};
 inline constexpr Number scale{L"Scale", 50, 200};
 inline constexpr Number floatingScale{L"Scale", 50, 400};
 // Keep the previous serialized range. The current Panorama controls go up to 220%.
@@ -247,6 +250,10 @@ void category(const IO& modeIO, const wchar_t* modeKey, const IO& io, int kind, 
         io({L"OverheadScale", scale.min, scale.max}, a.overheadScale);
     }
     if (kind == 3) {
+        io(primaryTrack, a.primaryTrack);
+        io(lyricOffsetMs, a.lyricOffsetMs);
+        io({L"FilterStaffLines"}, a.filterStaffLines);
+        io({L"FallbackNextLine"}, a.fallbackNextWhenNoTranslation);
         io({L"Rolling"}, a.rolling);
         io({L"NextScale", 50, 150}, a.nextScale);
         io({L"NextOpacity", 0, 100}, a.nextOpacity);
@@ -261,6 +268,7 @@ void lyrics(const IO& io, const IO& panoramaIO, Anchor& anchor) {
     using Config = std::remove_cvref_t<decltype(cfg)>;
     motion<Config>([&](Number field, auto member) { io(field, cfg.*member); });
     languageField(io, style.language);
+    io(primaryTrack, style.primaryTrack);
     io(align, style.align);
     io({L"ShowTitle"}, style.showTitle);
     io({L"ShowNotes"}, style.showNotes);

@@ -1948,33 +1948,37 @@ private:
         std::vector<uint8_t> combinedRgba;
         int combinedW = 0, combinedH = 0;
 
-        const bool hasTranslation = input->originalAt > 1 && input->originalAt < input->text.size();
-        if (style.language == Dual && hasTranslation) {
-            const std::wstring zhPart = input->text.substr(0, input->originalAt - 1);
-            const std::wstring enPart = input->text.substr(input->originalAt);
-            std::vector<uint8_t> zhRgba, enRgba;
-            int zw = 0, zh = 0, ew = 0, eh = 0;
-            const bool okZh = renderRunRgba(zhPart, heroPx, heroWrap, type, cfg.yu7ZhFont, cfg.yu7EnFont, zw, zh, zhRgba, stats);
-            const float enPx = heroPx * std::clamp(style.originalStyle.scale * 0.01f, 0.55f, 0.90f);
-            TypefaceBinding enFallback = type;
-            enFallback.weight = style.originalStyle.weight;
-            const bool okEn = renderRunRgba(enPart, enPx, heroWrap, enFallback, cfg.yu7ZhFont, cfg.yu7EnFont, ew, eh, enRgba, stats);
+        const auto renderBand = [&](const std::wstring& text, bool original, int& width, int& height,
+                                    std::vector<uint8_t>& rgba) {
+            auto bandType = type;
+            if (original) bandType.weight = style.originalStyle.weight;
+            const float size = original ? heroPx * std::clamp(style.originalStyle.scale * 0.01f, 0.55f, 0.90f) : heroPx;
+            return renderRunRgba(text, size, heroWrap, bandType, cfg.yu7ZhFont, cfg.yu7EnFont, width, height, rgba, stats);
+        };
+        const bool bilingual = input->originalAt > 1 && input->originalAt < input->text.size();
+        if (bilingual) {
+            std::vector<uint8_t> firstRgba, secondRgba;
+            int firstW = 0, firstH = 0, secondW = 0, secondH = 0;
+            const bool firstOk = renderBand(input->text.substr(0, input->originalAt - 1), input->firstOriginal,
+                                            firstW, firstH, firstRgba);
+            const bool secondOk = renderBand(input->text.substr(input->originalAt), !input->firstOriginal,
+                                             secondW, secondH, secondRgba);
 
-            if (okZh && okEn) {
-                combinedW = std::max(zw, ew);
+            if (firstOk && secondOk) {
+                combinedW = std::max(firstW, secondW);
                 const int gapY = 8;
-                combinedH = zh + gapY + eh;
+                combinedH = firstH + gapY + secondH;
                 combinedRgba.assign(size_t(combinedW) * combinedH * 4, 0);
-                const int zLeft = (combinedW - zw) / 2;
-                for (int y = 0; y < zh; ++y)
-                    std::copy_n(zhRgba.data() + size_t(y) * zw * 4, size_t(zw) * 4,
-                                combinedRgba.data() + (size_t(y) * combinedW + zLeft) * 4);
-                const int eLeft = (combinedW - ew) / 2;
-                const int eTop = zh + gapY;
-                for (int y = 0; y < eh; ++y) {
-                    const uint8_t* srcRow = enRgba.data() + size_t(y) * ew * 4;
-                    uint8_t* dstRow = combinedRgba.data() + (size_t(eTop + y) * combinedW + eLeft) * 4;
-                    for (int x = 0; x < ew; ++x) {
+                const int firstLeft = (combinedW - firstW) / 2;
+                for (int y = 0; y < firstH; ++y)
+                    std::copy_n(firstRgba.data() + size_t(y) * firstW * 4, size_t(firstW) * 4,
+                                combinedRgba.data() + (size_t(y) * combinedW + firstLeft) * 4);
+                const int secondLeft = (combinedW - secondW) / 2;
+                const int secondTop = firstH + gapY;
+                for (int y = 0; y < secondH; ++y) {
+                    const uint8_t* srcRow = secondRgba.data() + size_t(y) * secondW * 4;
+                    uint8_t* dstRow = combinedRgba.data() + (size_t(secondTop + y) * combinedW + secondLeft) * 4;
+                    for (int x = 0; x < secondW; ++x) {
                         const uint32_t a = (uint32_t(srcRow[x * 4 + 3]) * 235u) >> 8;
                         if (a > dstRow[x * 4 + 3]) {
                             dstRow[x * 4 + 0] = 255;
@@ -1984,16 +1988,13 @@ private:
                         }
                     }
                 }
-            } else if (okZh) {
-                combinedRgba = std::move(zhRgba); combinedW = zw; combinedH = zh;
-            } else if (okEn) {
-                combinedRgba = std::move(enRgba); combinedW = ew; combinedH = eh;
+            } else if (firstOk) {
+                combinedRgba = std::move(firstRgba); combinedW = firstW; combinedH = firstH;
+            } else if (secondOk) {
+                combinedRgba = std::move(secondRgba); combinedW = secondW; combinedH = secondH;
             }
         } else {
-            const auto text = !hasTranslation ? input->text : style.language == Original
-                ? input->text.substr(input->originalAt) : input->text.substr(0, input->originalAt - 1);
-            if (!renderRunRgba(text, heroPx, heroWrap, type, cfg.yu7ZhFont, cfg.yu7EnFont,
-                               combinedW, combinedH, combinedRgba, stats)) return false;
+            if (!renderBand(input->text, input->firstOriginal, combinedW, combinedH, combinedRgba)) return false;
         }
 
         if (combinedRgba.empty() || combinedW <= 0 || combinedH <= 0) return false;
@@ -2026,10 +2027,12 @@ private:
             previewText = stripNotes(previewText);
             if (!previewText.empty()) {
                 TypefaceBinding nextType = type;
-                nextType.weight = 600;
+                nextType.weight = input->nextFirstOriginal ? style.originalStyle.weight : 600;
+                const float nextSize = input->nextFirstOriginal
+                    ? 44.f * std::clamp(style.originalStyle.scale * 0.01f, 0.55f, 0.90f) : 44.f;
                 std::vector<uint8_t> rgba;
                 int nw = 0, nh = 0;
-                if (renderRunRgba(previewText, 44.f, 920, nextType, cfg.yu7ZhFont, cfg.yu7EnFont, nw, nh, rgba, stats)) {
+                if (renderRunRgba(previewText, nextSize, 920, nextType, cfg.yu7ZhFont, cfg.yu7EnFont, nw, nh, rgba, stats)) {
                     constexpr int nPad = 5;
                     std::vector<uint8_t> nAlpha, nHalo;
                     extractPaddedAlpha(rgba, nw, nh, nPad, nAlpha, slot.nextW, slot.nextH);

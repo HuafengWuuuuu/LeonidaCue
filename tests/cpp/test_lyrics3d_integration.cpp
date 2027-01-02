@@ -522,6 +522,75 @@ struct Canvas {
 };
 
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
+void panoramaWithoutFloatingLyrics(){
+    Host host;
+    host.inVehicle=false;
+    host.brokenCamera=true;
+    Canvas canvas;
+    const auto api=canvas.api();
+    vise_draw_api_v1 draw{};
+    draw.size=sizeof draw;
+    draw.ctx=api.ctx;
+    draw.viewport_width=800;
+    draw.viewport_height=600;
+    draw.create_canvas=api.create;
+    draw.update_canvas=api.update;
+    draw.draw_canvas=api.draw;
+    draw.destroy_canvas=api.destroy;
+
+    const auto runtime=std::make_unique<lc::Live>(&host.api);
+    auto& live=*runtime;
+    live.ui=std::make_unique<NativeDialogue>(&host.api);
+    auto& display=live.ui->display;
+    auto image=static_cast<uint8_t*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
+    assert(image);
+    uint8_t manager[0x118]{};
+    FakeUI::prepareNative(*live.ui,image,manager);
+    display.enableLyrics3DDiagnostics();
+    auto& music=display.anchors[3];
+    music.mode(2);
+    music.language=Dual;
+    music.usePanorama(true);
+    music.lyrics3d.vehicleOnly=true;
+    music.lyrics3d.yu7WingDensity=0;
+    music.lyrics3d.yu7Sparkles=false;
+    music.lyrics3d.yu7AmbientBar=false;
+    music.lyrics3d.yu7Karaoke=false;
+    display.showTitle=display.showNotes=0;
+
+    const auto now=CaptionDisplay::clockMs();
+    live.trace.now=now;
+    NativeDialogue::Ticket first{.line={.token=51,.kind=3,.position=300,.start=100,.end=1500,.station=1,.track=1,
+        .text="云朵",.original="A cloud",.next="晴天",.nextOriginal="Clear skies",.observedMs=now,.playing=true}};
+    std::vector<NativeDialogue::Ticket*> options{&first};
+    live.tickDialogue(options,now);
+    assert(display.presentingBar(51)&&!live.lyrics3d&&host.calls==0);
+    FakeUI::render(display,draw,now+100);
+    assert(canvas.draws>0&&display.visible(51));
+
+    auto second=first;
+    second.line.token=52;
+    second.line.station=2;
+    second.line.track=2;
+    second.deadline=0;
+    music.lyrics3d.enabled=true;
+    options={&second};
+    live.trace.now=now+120;
+    live.tickDialogue(options,live.trace.now);
+    assert(!display.presentingBar(51)&&display.presentingBar(52)&&!live.lyrics3d&&host.calls==0);
+    FakeUI::render(display,draw,now+200);
+    assert(display.visible(52)&&!display.visible(51));
+
+    const auto draws=canvas.draws;
+    options.clear();
+    live.trace.now=now+250;
+    live.tickDialogue(options,live.trace.now);
+    FakeUI::render(display,draw,now+250);
+    assert(!display.hasRows()&&!display.visible(52)&&canvas.draws==draws);
+    assert(display.lyrics3DHudStatus().parked&&canvas.creates==canvas.destroys);
+    assert(VirtualFree(image,0,MEM_RELEASE));
+}
+
 void liveRecovery(){
     struct Journal : cue::EventTap {
         struct Entry {std::string_view event; uint64_t token; uint32_t flags; uint64_t value;};
@@ -730,12 +799,9 @@ void liveRecovery(){
     live.logLyrics3DHud();
     assert(journal.count("lyrics3d_draw_failure")==2&&journal.last("lyrics3d_draw_failure").value==2);
 
-    cfg.visualStyle=StyleYU7Skyscreen;
     cfg.vehicleOnly=true;
     refresh();
     paint();
-    const auto panorama=display.lyrics3DHudStatus();
-    assert(panorama.stages.prepared==1&&panorama.stages.quad==0);
     host.inVehicle=false;
     refresh();
     assert(!live.lyrics3d);
@@ -1002,12 +1068,13 @@ void originalAppearance(){
         }
         return alpha;
     };
-    for(int language:{Dual,Original}){
-        style.language=language;
-        const bool dual=language==Dual;
-        const auto text=dual?std::wstring(chinese)+L"\n"+std::wstring(original):std::wstring(original);
+    for(const auto [dual,originalFirst]:{std::pair{true,false},std::pair{true,true},std::pair{false,true}}){
+        style.language=dual?Dual:Original;
+        const auto primary=originalFirst?original:chinese;
+        const auto secondary=originalFirst?chinese:original;
+        const auto text=dual?std::wstring(primary)+L"\n"+std::wstring(secondary):std::wstring(primary);
         const auto line=std::make_shared<const Line>(Line{.token=1,.text=text,
-            .originalAt=dual?chinese.size()+1:0,.music=true});
+            .originalAt=dual?primary.size()+1:0,.music=true,.firstOriginal=originalFirst});
         const Lyrics3DItem item{1,line,quad,.75f,1000};
         HudStats stats;
         const auto paint=[&]{
@@ -1056,6 +1123,7 @@ void run(){
     cinematicRoutes();
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
     liveSampling();
+    panoramaWithoutFloatingLyrics();
     liveRecovery();
 #endif
     projection();

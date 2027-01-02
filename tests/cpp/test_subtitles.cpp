@@ -70,6 +70,30 @@ struct TraceTestAccess {
 };
 }
 
+static void lyricClockAndStaff(){
+    using caption::LyricClock;
+    LyricClock clock{250,100,600,1000,true};
+    assert(clock.elapsedMs(1100)==250&&clock.elapsedMs(900)==150);
+    clock={350,100,600,1100,false};
+    assert(clock.elapsedMs(1100)==250&&clock.elapsedMs(9000)==250);
+    clock={125,100,600,1200,true};
+    assert(clock.elapsedMs(1200)==25&&clock.elapsedMs(UINT64_MAX)==500);
+    assert(cue::shiftedLyricPosition(1,-2000)==0);
+    assert(cue::shiftedLyricPosition(UINT32_MAX-1,2000)==UINT32_MAX);
+    assert(cue::shiftedLyricPosition(5000,3000)==7000);
+
+    using namespace caption;
+    LyricPolicy policy{Dual,PrimaryTrack::OriginalFirst,false,true};
+    for(auto text:{"♪ 作词：甲 ♪","MIXED BY: A"," // ","●●●","🎵"}){
+        assert(selectLyricTracks(text,{},policy).first.text.empty());
+        assert(selectLyricTracks("正文",text,policy).first.text=="正文");
+    }
+    for(auto text:{"九","2","歌词：唱吧","♪ 正文 ♪"})
+        assert(!selectLyricTracks(text,{},policy).first.text.empty());
+    policy.filterStaffLines=false;
+    assert(selectLyricTracks("//",{},policy).first.text=="//");
+}
+
 static void catalogMapping(){
     using Access=cue::CatalogTestAccess;
     constexpr uintptr_t high=sizeof(void*)==8?0x0000001000000000ull:0;
@@ -364,7 +388,8 @@ struct FakeUI {
     }
     static void nativeBilingualSubtitles(){
         cue::Trace trace;trace.now=1000;
-        auto check=[&](std::vector<Ticket*> options,const std::string& expected,int language=caption::Dual){
+        auto check=[&](std::vector<Ticket*> options,const std::string& expected,int language=caption::Dual,
+                       caption::PrimaryTrack primary=caption::PrimaryTrack::OriginalFirst){
             NativeFixture fixture;
             NativeDialogue ui(nullptr);
             bindHud(ui,fixture);
@@ -372,6 +397,7 @@ struct FakeUI {
             for(auto& anchor:ui.display.anchors){
                 anchor.mode(0);
                 anchor.language=language;
+                anchor.primaryTrack=primary;
             }
             ui.tick(options,trace);
             if(expected.empty())assert(!ui.native_.hasOwner());
@@ -384,7 +410,7 @@ struct FakeUI {
         auto lyrics=makeTicket(3,3,"歌词");
         lyrics.line.original="Lyrics";
         check({&police},"警频~n~Dispatch");
-        check({&lyrics,&ped,&police},"警频~n~Dispatch~n~路人~n~Pedestrian~n~歌词~n~Lyrics");
+        check({&lyrics,&ped,&police},"警频~n~Dispatch~n~路人~n~Pedestrian~n~Lyrics~n~歌词");
         ped.line.original.clear();
         lyrics.line.original=lyrics.line.plain;
         check({&lyrics,&ped},"路人~n~歌词");
@@ -399,12 +425,14 @@ struct FakeUI {
         for(int i=0;i<329;++i)longLine.line.text+="长"; // 996 UTF-8 bytes
         longLine.line.plain=longLine.line.text;
         longLine.line.original="English";
-        check({&longLine},longLine.line.text);
+        check({&longLine},"English");
+        const auto chineseFirst=caption::PrimaryTrack::ChineseFirst;
+        check({&longLine},longLine.line.text,caption::Dual,chineseFirst);
         assert(!longLine.waiting);
         longLine.line.text+="长";
-        check({&longLine},longLine.line.text);
+        check({&longLine},longLine.line.text,caption::Dual,chineseFirst);
         longLine.line.text+="长";
-        check({&longLine},"");
+        check({&longLine},"",caption::Dual,chineseFirst);
         assert(longLine.waiting&&!longLine.done);
 
         // The same line fits bilingually alone, but only its translation fits
@@ -412,8 +440,8 @@ struct FakeUI {
         longLine=makeTicket(3,5,"");
         longLine.line.text=longLine.line.plain=std::string(975,'x');
         longLine.line.original="English lyrics";
-        check({&longLine},longLine.line.text+"~n~English lyrics");
-        check({&longLine,&police},"警频~n~Dispatch~n~"+longLine.line.text);
+        check({&longLine},longLine.line.text+"~n~English lyrics",caption::Dual,chineseFirst);
+        check({&longLine,&police},"警频~n~Dispatch~n~"+longLine.line.text,caption::Dual,chineseFirst);
         assert(!longLine.waiting);
         std::cout<<"PASS native bilingual subtitle groups, duplicate originals and 999 byte fallback\n";
     }
@@ -763,13 +791,13 @@ struct FakeUI {
         fixture.use(fixture.manager);fixture.show({});fixture.next(126);
         assert(ui.previewNative(3,trace,true,0,3));
         const std::string prefix="~HC_0x20D8288E~歌曲名称:~s~ ";
-        assert(ui.native_.preview_->text==prefix+"字幕预览：沿着海岸一路向南。~n~"+
-                                         prefix+"Heading south along the coast.");
+        assert(ui.native_.preview_->text==prefix+"Heading south along the coast.~n~"+
+                                         prefix+"字幕预览：沿着海岸一路向南。");
         music.mode(1);
         assert(ui.previewNative(3,trace,true,0,3));
         ui.tick(empty,trace);
-        assert(packets.back().find("\"text\":\"歌曲名称: 字幕预览：沿着海岸一路向南。~n~"
-                                   "歌曲名称: Heading south along the coast.\"")!=std::string::npos);
+        assert(packets.back().find("\"text\":\"歌曲名称: Heading south along the coast.~n~"
+                                   "歌曲名称: 字幕预览：沿着海岸一路向南。\"")!=std::string::npos);
         std::cout<<"PASS M4 preview pause, expiry, retry, identity reuse and manager change\n";
     }
 
@@ -1462,12 +1490,14 @@ struct FakeUI {
                 song.line.kind=3;song.line.token=151;song.line.track=101;song.line.end=1000;
                 song.line.text="♪ 歌词 ♪";song.line.plain="歌词";
                 song.line.original="♪ current ♪";song.line.next="下一句";song.line.nextOriginal="♪ next ♪";
+                titled.display.anchors[3].primaryTrack=caption::PrimaryTrack::ChineseFirst;
                 for(int mode:{0,1,2})for(int language:{caption::Chinese,caption::Original,caption::Dual})
                 for(int title:{0,1,2,3})for(int notes:{0,1,2,3}){
                     NativeDialogue view(&api);view.native_.base_=P(mem);
                     view.display.titles=titled.display.titles;
                     auto& anchor=view.display.anchors[3];
                     anchor.mode(mode);anchor.language=language;anchor.rolling=true;
+                    anchor.primaryTrack=caption::PrimaryTrack::ChineseFirst;
                     view.display.showTitle=title;view.display.showNotes=notes;
                     auto current=song;
                     std::vector<NativeDialogue::Ticket*> currentOptions{&current};
@@ -3643,6 +3673,7 @@ static void checkProjectionFilter(){
 }
 
 int main(int argc,char** argv){
+    lyricClockAndStaff();
     _set_error_mode(_OUT_TO_STDERR);
     if(argc==1||(argc==2&&std::string_view(argv[1])=="projection-filter")){
         checkProjectionFilter();

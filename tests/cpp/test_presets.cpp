@@ -189,6 +189,9 @@ void roundTrip(const std::filesystem::path& file) {
     anchor.type.outline = 4.2f;
     anchor.nextScale = 124;
     anchor.nextOpacity = 38;
+    anchor.primaryTrack = PrimaryTrack::ChineseFirst;
+    anchor.lyricOffsetMs = -1960;
+    anchor.filterStaffLines = anchor.fallbackNextWhenNoTranslation = true;
     anchor.originalStyle = {121, 72, 500, 5, 1.7f};
     anchor.titleStyle = {119, 86, 800, 1, 3.5f};
     anchor.lyrics3d = {.enabled = true, .carRadioOnly = false, .fallbackOutsideCar = false,
@@ -208,6 +211,7 @@ void roundTrip(const std::filesystem::path& file) {
     style = {Typeface{.slot = 8, .weight = 500, .ink = 6, .outline = 2.1f},
              372, 33, 56, VISE_TEXT_ALIGN_RIGHT, Original, true, true};
     style.originalStyle = {136, 61, 400, 4, 3.4f};
+    style.primaryTrack = PrimaryTrack::ChineseFirst;
     music.showTitle = 2;
     music.showNotes = 0;
     assert(source.add(3, music, L"夜间兜风 \"Mix\""));
@@ -241,6 +245,8 @@ void roundTrip(const std::filesystem::path& file) {
            field(L"L3D_RollRandomDeg") == 21);
     assert(field(L"L3D_CinematicMode") == lyrics3d::CinematicFallback2D && field(L"L3D_CinematicCutFade") == 0);
     assert(field(L"L3D_NearReceiverDistanceTenths")==86 && field(L"L3D_SpeedDeadzoneHundredths")==27);
+    assert(field(L"PrimaryTrack")==1 && field(L"L3D_PrimaryTrack")==1 &&
+           field(L"LyricOffsetMs")==-1960 && field(L"FilterStaffLines")==1 && field(L"FallbackNextLine")==1);
     PresetStore restored;
     restored.load(file);
     assert(restored.user == source.user);
@@ -301,6 +307,8 @@ void manualEdits(const std::filesystem::path& file) {
     assert(store.user[3][0] == music);
     assert(store.user[3][0].anchor.lyrics3d.visualStyle == lyrics3d::StyleClassic);
     const auto& legacy = store.user[3][1].anchor;
+    assert(legacy.primaryTrack==PrimaryTrack::OriginalFirst&&legacy.lyrics3dStyle.primaryTrack==PrimaryTrack::OriginalFirst&&
+           legacy.lyricOffsetMs==0&&!legacy.filterStaffLines&&!legacy.fallbackNextWhenNoTranslation);
     expectPlacementDefaults(legacy.lyrics3d);
     assert(legacy.lyrics3d.cinematicMode == lyrics3d::CinematicContinue3D && legacy.lyrics3d.cinematicCutFade);
     assert(legacy.lyrics3d.maxPitchDeg == 22 && legacy.lyrics3d.maxYawFollowDeg == 90 &&
@@ -329,6 +337,11 @@ void displayCinematicRoundTrip(const std::filesystem::path& file) {
         void load() { readConfig(Fonts{}); }
     };
     ConfigFixture config(file);
+    auto& music=config.anchors[3];
+    music.primaryTrack=PrimaryTrack::ChineseFirst;
+    music.lyrics3dStyle.primaryTrack=PrimaryTrack::ChineseFirst;
+    music.lyricOffsetMs=2000;
+    music.filterStaffLines=music.fallbackNextWhenNoTranslation=true;
     auto& lyrics = config.anchors[3].lyrics3d;
     tunePlacement(lyrics);
     const auto field = [&](const wchar_t* key) {
@@ -343,9 +356,14 @@ void displayCinematicRoundTrip(const std::filesystem::path& file) {
         ConfigFixture restored(file);
         restored.load();
         assert(restored.anchors[3].lyrics3d == lyrics);
+        const auto& actual=restored.anchors[3];
+        assert(actual.primaryTrack==music.primaryTrack&&actual.lyrics3dStyle.primaryTrack==music.lyrics3dStyle.primaryTrack&&
+               actual.lyricOffsetMs==2000&&actual.filterStaffLines&&actual.fallbackNextWhenNoTranslation);
     }
     assert(DisplayConfig::writeConfig(file,L"[Lyrics3D]\r\nEnabled=1\r\n"));
     config.load();
+    assert(music.primaryTrack==PrimaryTrack::OriginalFirst&&music.lyrics3dStyle.primaryTrack==PrimaryTrack::OriginalFirst&&
+           music.lyricOffsetMs==0&&!music.filterStaffLines&&!music.fallbackNextWhenNoTranslation);
     assert(lyrics.enabled && lyrics.cinematicMode == lyrics3d::CinematicContinue3D && lyrics.cinematicCutFade);
     expectPlacementDefaults(lyrics);
     assert(std::filesystem::remove(file));

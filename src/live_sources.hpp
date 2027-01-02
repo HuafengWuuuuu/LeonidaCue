@@ -3,6 +3,10 @@
 #include "live.hpp"
 
 namespace lc {
+inline int configuredLyricOffset(const NativeDialogue* ui,unsigned kind){
+    return kind==3&&ui?ui->display.anchors[3].lyricOffsetMs:0;
+}
+
 inline void Live::observe(U j,const Frame& f,bool layered,U control,Radio r,std::vector<Ticket*>& options,U routeChannel){
     auto& s=states[j];auto& old=s.prev;
     // The renderer can expire a HUD row while script callbacks are absent.
@@ -134,10 +138,14 @@ inline void Live::observe(U j,const Frame& f,bool layered,U control,Radio r,std:
         }
     }
     if(moving){s.advanced=f.ms;++progress;}
+    const int lyricOffset=configuredLyricOffset(ui.get(),e->kind);
+    const U lyricPos=e->kind==3?cue::shiftedLyricPosition(pos,lyricOffset):pos;
     if(!s.advanced||f.ms-s.advanced>110){
         if(ui&&mayHold(s,r,f.ms)&&ui->presenting(s.ticket.line.token)&&
-           pos>=s.ticket.line.start&&pos<s.ticket.line.displayEnd()){
-            s.ticket.line.position=pos;options.push_back(&s.ticket);
+           lyricPos>=s.ticket.line.start&&lyricPos<s.ticket.line.displayEnd()){
+            if(e->kind==3)s.ticket.line.playing=false;
+            else s.ticket.line.position=pos;
+            options.push_back(&s.ticket);
             trace.event("progress_gap",s.ticket.line,j,f.ms-s.advanced);
         }
         return;
@@ -155,13 +163,16 @@ inline void Live::observe(U j,const Frame& f,bool layered,U control,Radio r,std:
     auto& t=s.ticket;
     const auto* anchor=ui&&e->kind<ui->display.anchors.size()?&ui->display.anchors[e->kind]:nullptr;
     const auto* style=anchor&&ui->display.custom(e->kind)?anchor:nullptr;
+    const bool music=e->kind==3&&anchor;
     const bool needOriginal=anchor&&(anchor->language!=caption::Chinese||
-        (e->kind==3&&anchor->lyrics3d.enabled&&anchor->lyrics3dStyle.language!=caption::Chinese));
-    const U cueStyle=(needOriginal?1u:0u)|(style&&style->rolling?2u:0u);
+        (music&&(anchor->lyricPolicy(false).language!=caption::Chinese||anchor->fallbackNextWhenNoTranslation||
+                 (anchor->lyrics3d.enabled&&anchor->lyricPolicy(true).language!=caption::Chinese))));
+    const bool preview=music&&(anchor->panorama2D()||anchor->fallbackNextWhenNoTranslation);
+    const U cueStyle=(needOriginal?1u:0u)|(style&&style->rolling&&!style->panorama2D()?2u:0u)|(preview?4u:0u);
     const U trackEnd=live_radio::usesStationClock(layered,*e,r)?r.duration:0;
     if(resumeMoving&&t.line.token&&s.cueStyle==cueStyle&&s.cueTrackEnd==trackEnd&&
-       catalog.current(*e,t.line,pos)){
-        c=t.line;c.position=pos;
+       t.line.lyricOffsetMs==lyricOffset&&catalog.current(*e,t.line,lyricPos)){
+        c=t.line;c.position=lyricPos;
     }else if(!resolveCue(*e,pos,c,cueStyle,trackEnd))return;
     s.cueStyle=cueStyle;s.cueTrackEnd=trackEnd;
     if(e->kind>=2){c.station=r.station;c.track=e->track;}
@@ -169,7 +180,11 @@ inline void Live::observe(U j,const Frame& f,bool layered,U control,Radio r,std:
     // boundary. Only an already presented line may survive that gap.
     if(e->kind==3&&!moving&&(!t.line.token||t.line.cue!=c.cue||
        (ui&&!ui->presenting(t.line.token))))return;
-    if(!t.line.token||t.line.cue!=c.cue){
+    if(e->kind==3){
+        c.observedMs=f.ms;c.playing=moving;
+        if(!moving)c.position=t.line.position;
+    }
+    if(!t.line.token||t.line.cue!=c.cue||t.line.lyricOffsetMs!=c.lyricOffsetMs){
         t={};c.token=++serial;trace.event("candidate",c);++lines;
         s.resumeHud=false;
     }else{
@@ -205,7 +220,8 @@ inline bool Live::resolveCue(const cue::Entry& entry,U pos,cue::Choice& c,U styl
 #ifdef LC_TEST
     ++resumeResolves;
 #endif
-    return catalog.resolve(entry,pos,c,style&1,style&2,trackEnd);
+    return catalog.resolve(entry,pos,c,style&1,style&2,trackEnd,style&4,
+                           configuredLyricOffset(ui.get(),entry.kind));
 }
 
 inline bool Live::mayHold(const Source& s,const Radio& r,P now){
@@ -215,6 +231,10 @@ inline bool Live::mayHold(const Source& s,const Radio& r,P now){
 }
 
 inline bool Live::recoverPosition(Ticket& ticket,P now){
+    if(ticket.line.kind==3){
+        ticket.line.playing=false;
+        return true;
+    }
     if(ticket.line.rollingUntil)return true;
     const P remaining=ticket.deadline-now; // Both callers have checked mayHold.
     if(remaining>ticket.line.end)return false;
@@ -244,14 +264,16 @@ inline void Live::retainProgram(std::vector<Ticket*>& options){
            !s.advanced||trace.now-s.advanced>145||!ui->presenting(t.line.token))continue;
         auto r=resolveStation(s.control);
         auto previous=s.clock;
+        const U position=t.line.kind==3?cue::shiftedLyricPosition(r.ms,t.line.lyricOffsetMs):r.ms;
         if(!r.station||!r.track||r.ms==NA||previous.ms==NA||r.ms<=previous.ms||
            r.ms-previous.ms>300||r.track!=previous.track||r.station!=previous.station||
            r.control!=previous.control||s.match->track!=r.track||!mayHold(s,r,trace.now)||
-           r.ms<t.line.start||r.ms>=t.line.displayEnd())continue;
+           position<t.line.start||position>=t.line.displayEnd())continue;
         if(std::any_of(options.begin(),options.end(),[&](auto p){
             return p==&t||p->line.id==t.line.id;
         }))continue;
-        t.line.position=r.ms;
+        t.line.position=position;
+        if(t.line.kind==3){t.line.observedMs=trace.now;t.line.playing=true;}
         trace.event("program_clock",t.line,j,trace.now-s.advanced);
         options.push_back(&t);
     }
@@ -288,8 +310,9 @@ inline void Live::recoverReadMiss(Source& s,std::vector<Ticket*>& options){
        !ui->display.visible(t.line.token)||t.quiet||s.silentRun)return;
     auto r=t.line.kind>=2?resolveStation(s.control):Radio{};
     if(!mayHold(s,r,trace.now))return;
+    const U position=t.line.kind==3?cue::shiftedLyricPosition(r.ms,t.line.lyricOffsetMs):r.ms;
     if(t.line.kind>=2&&r.ms!=NA&&s.clock.ms!=NA&&t.line.track&&
-       (r.ms<s.clock.ms||r.ms>=t.line.displayEnd()||r.ms<t.line.start))return;
+       (r.ms<s.clock.ms||position>=t.line.displayEnd()||position<t.line.start))return;
     if(!recoverPosition(t,trace.now))return;
     options.push_back(&t);
     trace.event("hud_read_gap",t.line);

@@ -286,9 +286,13 @@ private:
             slot.originalStyle==style.originalStyle&&
             slot.language==style.language&&slot.styled.opacity==style.opacity;
         if(!sameStyle||slot.input!=input){
-            Line line{.text=input->text,.rgb=input->rgb,.opacity=style.opacity,.originalAt=input->originalAt};
-            if(style.language==Original)line.mainStyle=style.originalStyle;
-            else if(style.language==Dual&&line.originalAt)line.originalStyle=style.originalStyle;
+            Line line{.text=input->text,.prefix=input->prefix,.rgb=input->rgb,.next=input->next,
+                      .opacity=style.opacity,.nextScale=a.nextScale,.nextOpacity=a.nextOpacity,
+                      .originalAt=input->originalAt,.nextOriginalAt=input->nextOriginalAt,
+                      .music=input->music,.firstOriginal=input->firstOriginal,.nextFirstOriginal=input->nextFirstOriginal};
+            line.applyTrackStyles(style.originalStyle,!input->music&&style.language==Original);
+            if(line.hasTitle())
+                line.titleStyle=Anchor::SubStyle{100,style.opacity,type.weight,type.ink,type.outline};
             if(slot.align!=style.align||slot.warpStyle!=warpStyle||!slot.type.sameRaster(type)||
                (warpStyle.backdrop&&slot.styled.opacity!=line.opacity)||!slot.styled.samePixels(line)){
                 slot.source.reset();
