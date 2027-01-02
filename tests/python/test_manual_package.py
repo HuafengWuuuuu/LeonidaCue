@@ -1,5 +1,6 @@
 """Exercise the manual ZIP contract without private release inputs."""
 import hashlib
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -32,9 +33,9 @@ class ManualPackage(unittest.TestCase):
                 file.write_bytes(b"fixture")
             (source / "untracked.txt").write_bytes(b"outside the manifest")
 
-            def package():
+            def package(*options):
                 return subprocess.run([sys.executable, ROOT / "scripts/package_manual.py",
-                                       "--source", source, "--output", archive], capture_output=True)
+                                       "--source", source, "--output", archive, *options], capture_output=True)
 
             self.assertNotEqual(package().returncode, 0)
             guide = (ROOT / "docs/manual-install.txt").read_bytes()
@@ -83,7 +84,31 @@ class ManualPackage(unittest.TestCase):
             self.assertEqual(archive.read_bytes(), previous)
             self.assertEqual(list(Path(temp).glob("*.tmp")), [])
 
+            result = package("--layout", "package")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            version = (ROOT / "src/runtime_status_payload.hpp").read_text().split('bridgeVersion="')[1].split('"')[0]
+            with zipfile.ZipFile(archive) as z:
+                prefix = "packages/leonidacue/"
+                self.assertEqual(json.loads(z.read(prefix + "vise.mod.json")), {
+                    "schema": "vise.mod.v1", "id": "leonidacue", "name": "Leonida Cue",
+                    "version": version, "entry": "scripts/diagnostic.luau",
+                    "plugins": ["plugins/LeonidaAudioBridge.asi"],
+                })
+                for entry in MANUAL:
+                    if entry.destination.startswith("plugins/LeonidaCue/"):
+                        destination = entry.destination.removeprefix("plugins/")
+                    elif entry.destination.startswith(("scripts/", "plugins/")):
+                        destination = entry.destination
+                    else:
+                        continue
+                    staged = source / entry.destination
+                    if destination.endswith("/THIRD_PARTY_NOTICES.en.md"):
+                        self.assertEqual(z.read(prefix + destination), (ROOT / entry.source).read_bytes())
+                    else:
+                        self.assertEqual(z.read(prefix + destination), staged.read_bytes())
+                self.assertTrue(all(name.startswith(prefix) for name in z.namelist()))
+
     def test_resource_order_keeps_existing_installer_ids(self):
-        self.assertEqual([ENTRIES.index(entry) for entry in PAYLOAD],
+        self.assertEqual([ENTRIES.index(entry) for entry in PAYLOAD if entry.kind != "package-payload"],
                          [1, 2, 3, 4, 5, 6, 9, 10, 26, 27, 28, 32])
-        self.assertTrue(set(PAYLOAD).issubset(MANUAL))
+        self.assertTrue(set(entry for entry in PAYLOAD if entry.kind != "package-payload").issubset(MANUAL))

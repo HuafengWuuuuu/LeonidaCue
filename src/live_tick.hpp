@@ -200,7 +200,8 @@ inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){
         ui->display.setHudProfiling(diagnostics&&profiling(),sampleStages);
         // A replaced UI still needs fonts and titles. The panel's original
         // UI already has both and may contain unsaved user edits.
-        ui->display.ensureConfigured(root/L"plugins/LeonidaCue/Display.ini");
+        const auto data=levelsPath.empty()?root/L"plugins/LeonidaCue":levelsPath.parent_path();
+        ui->display.ensureConfigured(data/L"Display.ini");
         trace.event("ready");
         if(diagnostics&&catalog.hasOriginals())trace.event("originals_ready");
         if(diagnostics){

@@ -83,7 +83,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info) try{
   HMODULE pinned{};
   if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
        reinterpret_cast<LPCWSTR>(&sample),&pinned)){
-   plugin.runtime=new Runtime(api,plugin.startupCancelled);plugin.runtime->root=fs::path(name).parent_path();plugin.runtime->configure();
+   plugin.runtime=new Runtime(api,plugin.startupCancelled);
+   plugin.runtime->root=fs::path(name).parent_path();
+   auto length=GetModuleFileNameW(pinned,name,32768);
+   if(length&&length<32768)plugin.runtime->bootstrap.packageDirectory=packageDataDirectory(fs::path(name));
+   plugin.runtime->configure();
    *info={sizeof(*info),VISE_ABI_MAJOR,requiredMinor,sv("Leonida Audio Bridge"),sv(bridgeVersion),sv("Leonida")};
    if(!plugin.startupCancelled)plugin.runtime->callbackDisplay->connect(api);
    if(!plugin.startupCancelled&&plugin.runtime->tickRegistration.attach(*plugin.runtime,[&](void* user,vise_handle_t* handle){

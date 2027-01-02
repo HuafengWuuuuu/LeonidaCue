@@ -11,9 +11,11 @@ internal static partial class Setup {
     const int UserFonts=15;
     static readonly int[] LegacyCleanup=InstallManifest.Legacy;
     // Disable the ASI before removing its resources.
-    static readonly int[] RemovalFiles=new[]{3}.Concat(InstallManifest.Removable.Where(i=>i!=3))
-                                               .Concat(LegacyCleanup).ToArray();
-    static readonly int[] ResourceFiles=InstallManifest.Payload;
+    static readonly int[] RemovalFiles=new[]{3,InstallManifest.PackageIndex(3)}.Concat(
+        Enumerable.Range(0,Files.Length).Where(i=>InstallManifest.LogicalIndex(i)!=3&&
+            (InstallManifest.Kind(i)=="payload"||InstallManifest.Kind(i)=="legacy"))).ToArray();
+    static readonly int[] PersonalFiles=new[]{4,8,9,10}.Concat(InstallManifest.Flat.Where(i=>
+        InstallManifest.Kind(i)=="user"&&i!=8)).ToArray();
     const string Store=".leonida-install";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
     internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null,string hotkey=null){
@@ -49,18 +51,51 @@ internal static partial class Setup {
         if(Directory.Exists(path))throw new IOException("文件路径被目录占用 "+path);
         return File.Exists(path)?Hash(path):null;
     }
-    static Dictionary<int,byte[]> Payload(Runner runner){
+    static byte[] ReadVerified(string path,string expected){
+        byte[] data=File.ReadAllBytes(path);
+        if(Digest(data)!=expected)throw new IOException("文件已变化，请重新检查。 "+path);
+        return data;
+    }
+    static Dictionary<int,byte[]> InstallData(Runner runner,bool package,bool disabled,string[] fonts,
+                                               string hotkey,Dictionary<int,string> observed){
         var data=new Dictionary<int,byte[]>();
-        foreach(int index in ResourceFiles){
+        if(package){
+            foreach(int flat in PersonalFiles){
+                string original=runner.FileAt(flat);
+                string source=Snapshot(original);
+                observed[flat]=source;
+                if(source==null)continue;
+                int index=InstallManifest.PackageIndex(flat);
+                string destination=runner.FileAt(index,disabled), current=Snapshot(destination);
+                if(current!=null&&current!=source)
+                    throw new IOException("散装与整包的个人文件内容不同，迁移已停止。 "+destination);
+                observed[index]=current;
+                data[index]=ReadVerified(original,source);
+            }
+            if((observed[9]!=null)!=(observed[10]!=null))
+                throw new IOException("旧版字幕映射表或版本文件缺失，迁移已停止。");
+        }
+        int config=package?InstallManifest.PackageIndex(4):4;
+        if(!observed.ContainsKey(config))observed[config]=Snapshot(runner.FileAt(config,disabled));
+        foreach(int index in package?InstallManifest.Packaged:InstallManifest.Flat){
+            if(!InstallManifest.IsResource(index)||data.ContainsKey(index))continue;
             // Existing settings, comments and encoding are left byte-for-byte intact.
-            if(index==4&&File.Exists(runner.At(Files[index])))continue;
-            using(var s=InstallManifest.Open(index))
-            using(var m=new MemoryStream()){
+            if(index==config&&observed[config]!=null)continue;
+            using(var s=InstallManifest.Open(index)){
                 if(s==null||s.Length==0)throw new IOException("安装文件不完整 "+Files[index]);
-                s.CopyTo(m);
-                data[index]=m.ToArray();
+                using(var reader=new BinaryReader(s)){
+                    byte[] bytes=reader.ReadBytes(checked((int)s.Length));
+                    if(bytes.Length!=s.Length)throw new IOException("安装文件不完整 "+Files[index]);
+                    data[index]=bytes;
+                }
             }
         }
+        if(hotkey!=null){
+            byte[] ini;
+            if(!data.TryGetValue(config,out ini))ini=ReadVerified(runner.FileAt(config,disabled),observed[config]);
+            data[config]=PanelHotkey.Update(ini,hotkey);
+        }
+        ImportFonts(runner,data,fonts,package,disabled,observed);
         return data;
     }
     public class Entry {
@@ -71,6 +106,8 @@ internal static partial class Setup {
     }
     public class Journal {
         public bool Removal {get;set;}
+        public bool Migration {get;set;}
+        public bool DisabledPackage {get;set;}
         public string Target {get;set;}
         public string Parent {get;set;}
         public List<Entry> Items {get;set;}
@@ -117,15 +154,18 @@ internal static partial class Setup {
     static bool ValidDigest(string value){
         return value==null||(value.Length==64&&value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')));
     }
-    static bool ValidEntry(Entry item,bool removal){
+    static bool ValidEntry(Entry item,Journal journal){
         if(item==null||item.Index<0||item.Index>=Files.Length||item.Before==item.After||
            !ValidDigest(item.Before)||!ValidDigest(item.After))return false;
-        if(removal)return item.After==null&&RemovalFiles.Contains(item.Index);
-        if(item.After==null)return LegacyCleanup.Contains(item.Index);
+        if(journal.Removal)return item.After==null&&RemovalFiles.Contains(item.Index);
+        if(item.After==null)return LegacyCleanup.Contains(item.Index)||
+            (journal.Migration&&!InstallManifest.IsPackaged(item.Index));
         // Earlier installers also wrote the legacy resources. Custom slots
         // are only populated when empty, and Display.ini is player-owned.
-        if(item.Index>=UserFonts&&item.Index<UserFonts+UserFontCount)return item.Before==null;
-        return ResourceFiles.Contains(item.Index)||LegacyCleanup.Contains(item.Index);
+        if(InstallManifest.Kind(item.Index)=="user")
+            return item.Before==null&&(InstallManifest.IsPackaged(item.Index)||
+                (item.Index>=UserFonts&&item.Index<UserFonts+UserFontCount));
+        return InstallManifest.IsResource(item.Index)||LegacyCleanup.Contains(item.Index);
     }
     static void Restore(Runner runner,string dir,string id,bool interrupted){
         string folder=Path.Combine(dir,id), manifest=Path.Combine(folder,"manifest.json");
@@ -141,16 +181,18 @@ internal static partial class Setup {
             throw new IOException("回滚记录与所选目录不符。");
         var seen=new HashSet<int>();
         foreach(var item in journal.Items){
-            if(!ValidEntry(item,journal.Removal)||!seen.Add(item.Index))
+            if(!ValidEntry(item,journal)||!seen.Add(item.Index))
                 throw new IOException("回滚项目无效。");
-            string current=Snapshot(runner.At(Files[item.Index]));
+            string current=Snapshot(runner.FileAt(item.Index,journal.DisabledPackage));
             if(current!=item.After && current!=item.Before)throw new IOException("文件已被外部修改，保留现状 "+Files[item.Index]);
             if(item.Before!=null && Snapshot(Path.Combine(folder,item.Index+".bak"))!=item.Before)
                 throw new IOException("备份缺失或损坏 "+Files[item.Index]);
         }
+        if(journal.Items.Any(item=>InstallManifest.IsPackaged(item.Index))&&runner.HasPackage(!journal.DisabledPackage))
+            throw new IOException("请先将 Leonida Cue 包恢复到操作前的启用状态。");
         if(!interrupted)Point(dir,"pending",id);
         foreach(var item in journal.Items.AsEnumerable().Reverse()){
-            string dest=runner.At(Files[item.Index]), current=Snapshot(dest);
+            string dest=runner.FileAt(item.Index,journal.DisabledPackage), current=Snapshot(dest);
             if(current==item.Before)continue;
             if(current!=item.After)throw new IOException("回滚期间文件发生变化 "+dest);
             if(item.Before==null)File.Delete(dest);
@@ -168,6 +210,7 @@ internal static partial class Setup {
         }
         Point(dir,"latest",journal.Parent);
         Point(dir,"pending","");
+        if(journal.Migration)CleanupFlatFolders(runner);
     }
     static string HostState(Runner runner){
         var files=new[]{"launcher-config.json","vise.ini","vise_core.dll",
@@ -177,11 +220,39 @@ internal static partial class Setup {
         return String.Join("|",files.Select(n=>File.Exists(runner.At(n))?Hash(runner.At(n)):"-")
             .Concat(entries.Select(path=>Path.GetFileName(path)+"="+Hash(path))));
     }
+    static bool OwnedScript(Runner runner,int index,bool disabled,bool required,Dictionary<int,string> observed){
+        string path=runner.FileAt(index,disabled);
+        string old=Snapshot(path);
+        observed[index]=old;
+        if(old==null)return false;
+        using(var buffer=new MemoryStream(ReadVerified(path,old)))
+        using(var reader=new StreamReader(buffer)){
+            if(reader.ReadToEnd().Contains("leonida.bridge.status"))return true;
+        }
+        if(required)throw new IOException("diagnostic.luau 属于其他程序，已保留原文件。请先确认文件归属。 "+path);
+        return false;
+    }
+    static void CleanupFlatFolders(Runner runner){
+        foreach(string name in new[]{"plugins/LeonidaCue/fonts","plugins/LeonidaCue"}){
+            string path=runner.At(name);
+            Cleanup(()=>{
+                Safe(path);
+                if(Directory.Exists(path))Directory.Delete(path);
+            });
+        }
+    }
+    static void AddDeletion(Runner runner,Journal journal,int index,Dictionary<int,string> observed){
+        string old=Snapshot(runner.FileAt(index,journal.DisabledPackage)), expected;
+        if(observed.TryGetValue(index,out expected)&&old!=expected)
+            throw new IOException("文件已变化，请重新检查。 "+Files[index]);
+        if(old!=null)journal.Items.Add(new Entry{Index=index,Before=old});
+    }
     static void Commit(Runner runner,bool rollback,bool remove,Action<string> progress,string[] fonts=null,string hotkey=null){
         runner.Stopped();
         string dir=runner.At(Store);
         Safe(dir);
         foreach(string file in Files)Safe(runner.At(file));
+        foreach(int index in InstallManifest.Packaged)Safe(runner.FileAt(index,true));
         if(remove&&!runner.Installed&&!File.Exists(runner.At(Files[0])))
             throw new IOException("未找到已安装的 Leonida Cue。");
         if(!rollback){CheckState(runner);}
@@ -198,50 +269,48 @@ internal static partial class Setup {
             }
             CheckState(runner);
             string id=Guid.NewGuid().ToString("N");
-            var journal=new Journal{Target=runner.Root,Parent=previous,Removal=remove,Items=new List<Entry>()};
-            string iniBefore=remove?null:Snapshot(runner.At(Files[4]));
-            var data=remove?new Dictionary<int,byte[]>():Payload(runner);
-            if(!remove&&hotkey!=null){
-                byte[] ini=iniBefore==null?data[4]:File.ReadAllBytes(runner.At(Files[4]));
-                if(iniBefore!=null&&Digest(ini)!=iniBefore)throw new IOException("配置已变化，请重新检查。");
-                data[4]=PanelHotkey.Update(ini,hotkey);
-            }
-            if(!remove&&fonts!=null)ImportFonts(runner,data,fonts);
-            string script=runner.At(Files[2]);
-            if(File.Exists(script)&&!File.ReadAllText(script).Contains("leonida.bridge.status"))
-                throw new IOException("diagnostic.luau 属于其他程序，已保留原文件。请先确认文件归属。");
+            bool package=!remove&&runner.SupportsPackages(), disabled=runner.PackageDisabled();
+            var observed=new Dictionary<int,string>();
+            bool flatScriptRequired=(!remove&&!package)||File.Exists(runner.FileAt(3))||File.Exists(runner.FileAt(0));
+            bool ownsFlatScript=OwnedScript(runner,2,false,flatScriptRequired,observed);
+            if(remove||package)OwnedScript(runner,InstallManifest.PackageIndex(2),disabled,true,observed);
+            var journal=new Journal{Target=runner.Root,Parent=previous,Removal=remove,Migration=package,
+                DisabledPackage=disabled,Items=new List<Entry>()};
+            var migrated=new Dictionary<int,string>();
+            var data=remove?new Dictionary<int,byte[]>():InstallData(runner,package,disabled,fonts,hotkey,observed);
             if(remove){
-                // Disable the ASI first. Keep both user INIs and unrelated files.
-                foreach(int i in RemovalFiles){
-                    string old=Snapshot(runner.At(Files[i]));
-                    if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old});
-                }
+                foreach(int i in RemovalFiles.Where(i=>i!=2||ownsFlatScript))AddDeletion(runner,journal,i,observed);
             }else{
-                if(data.ContainsKey(9)&&data.ContainsKey(10))progress("正在校验预构建字幕映射表…");
-                else if(!runner.Indexed())throw new IOException("安装包缺少预构建映射表。");
-                else progress("已校验现有字幕映射表，直接复用。");
-                foreach(var pair in data.OrderBy(p=>p.Key==3?Files.Length:p.Key)){
+                progress(package&&observed[9]!=null?"正在校验迁移的字幕映射表…":"正在校验预构建字幕映射表…");
+                Entry activation=null;
+                foreach(var pair in data.OrderBy(p=>InstallManifest.LogicalIndex(p.Key)==3?Files.Length:p.Key)){
                     int i=pair.Key;
-                    string old=Snapshot(runner.At(Files[i]));
-                    if(i==4&&old!=iniBefore)throw new IOException("配置已变化，请重新检查。");
+                    string old=Snapshot(runner.FileAt(i,disabled)), expected;
+                    if(observed.TryGetValue(i,out expected)&&old!=expected)
+                        throw new IOException("文件已变化，请重新检查。 "+Files[i]);
                     string next=Digest(pair.Value);
-                    if(old!=next)journal.Items.Add(new Entry{Index=i,Before=old,After=next});
+                    if(package&&observed.ContainsKey(i)&&PersonalFiles.Contains(InstallManifest.LogicalIndex(i))&&
+                       observed[InstallManifest.LogicalIndex(i)]!=null)migrated[i]=next;
+                    if(old==next)continue;
+                    var change=new Entry{Index=i,Before=old,After=next};
+                    if(i==InstallManifest.PackageManifest)activation=change;
+                    else journal.Items.Add(change);
                 }
-                // The catalog helper, subtitle pack and fixed fonts are
-                // retired. Record their backups with the rest of the upgrade.
-                foreach(int i in LegacyCleanup){
-                    string old=Snapshot(runner.At(Files[i]));
-                    if(old!=null)journal.Items.Add(new Entry{Index=i,Before=old,After=null});
-                }
+                // All known flat files are retired after the package has been verified.
+                var cleanup=package?new[]{3}.Concat(InstallManifest.Flat.Where(i=>i!=3&&(i!=2||ownsFlatScript))):LegacyCleanup;
+                foreach(int i in cleanup)AddDeletion(runner,journal,i,observed);
+                // Publish the package after the old loader entry points are gone.
+                if(activation!=null)journal.Items.Add(activation);
             }
             if(journal.Items.Count==0)return;
             progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");
-            try{Apply(runner,dir,id,data,journal);}
+            try{Apply(runner,dir,id,data,journal,migrated);}
             catch{
                 // Keep recovery data whenever the pointer state cannot be verified.
                 Cleanup(()=>DiscardFailed(dir,id,journal));
                 throw;
             }
+            if(package)CleanupFlatFolders(runner);
         }
     }
     static void DiscardFailed(string dir,string id,Journal journal){
@@ -254,13 +323,13 @@ internal static partial class Setup {
         Cleanup(()=>File.Delete(Path.Combine(failed,"manifest.json")));
         Cleanup(()=>Directory.Delete(failed));
     }
-    static void Apply(Runner runner,string dir,string id,Dictionary<int,byte[]> data,Journal journal){
+    static void Apply(Runner runner,string dir,string id,Dictionary<int,byte[]> data,Journal journal,
+                      Dictionary<int,string> migrated){
         string host=HostState(runner),folder=Path.Combine(dir,id);
         Directory.CreateDirectory(folder);
         // Stage and validate every replacement and backup before touching the first live file.
         foreach(var item in journal.Items){
-            string dest=runner.At(Files[item.Index]), stem=Path.Combine(folder,item.Index.ToString());
-            Directory.CreateDirectory(Path.GetDirectoryName(dest));
+            string dest=runner.FileAt(item.Index,journal.DisabledPackage), stem=Path.Combine(folder,item.Index.ToString());
             if(item.Before!=null){
                 File.Copy(dest,stem+".bak");
                 if(Hash(stem+".bak")!=item.Before)throw new IOException("备份校验失败 "+dest);
@@ -273,11 +342,21 @@ internal static partial class Setup {
         runner.Stopped();
         Point(dir,"pending",id);
         try{
+            bool migrationVerified=false;
             foreach(var item in journal.Items){
-                string dest=runner.At(Files[item.Index]);
+                if(journal.Migration&&item.After==null&&!migrationVerified){
+                    foreach(var pair in migrated)
+                        if(Snapshot(runner.FileAt(pair.Key,journal.DisabledPackage))!=pair.Value)
+                            throw new IOException("迁移校验失败 "+Files[pair.Key]);
+                    migrationVerified=true;
+                }
+                string dest=runner.FileAt(item.Index,journal.DisabledPackage);
                 if(Snapshot(dest)!=item.Before)throw new IOException("安装期间文件发生变化 "+dest);
                 if(journal.Removal||item.After==null)File.Delete(dest);
-                else Replace(Path.Combine(folder,item.Index+".new"),dest);
+                else{
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    Replace(Path.Combine(folder,item.Index+".new"),dest);
+                }
                 if(Snapshot(dest)!=item.After)throw new IOException("写入校验失败 "+dest);
             }
             if(host!=HostState(runner))throw new IOException("启动器文件发生变化。");

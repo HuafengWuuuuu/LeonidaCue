@@ -444,10 +444,38 @@ static void pauseEntry(){
     std::puts("PASS pause entry registration, script tick handoff, return and callback teardown");
 }
 
+static void packagePaths(){
+    const auto root=lc::fs::temp_directory_path()/(L"lc-package-"+std::to_wstring(GetCurrentProcessId()));
+    const auto package=root/L"VISE 测试/packages/leonidacue";
+    const auto module=package/L"plugins/LeonidaAudioBridge.asi";
+    const auto data=package/L"LeonidaCue";
+    lc::fs::create_directories(data);
+    assert(lc::packageDataDirectory(module).empty());
+    std::ofstream(package/L"vise.mod.json")<<"{}";
+    std::ofstream(data/L"LeonidaCue.ini")<<"[LeonidaCue]\nPanelHotkey=F10\n";
+    assert(lc::packageDataDirectory(module)==data);
+    assert(lc::packageDataDirectory(package/L"LeonidaAudioBridge.asi").empty());
+    assert(lc::packageDataDirectory(package/L"plugins/Other.asi").empty());
+    {
+        lc::Runtime runtime;
+        runtime.root=package.parent_path().parent_path();
+        assert(runtime.bootstrap.dataDirectory(runtime.root)==runtime.root/L"plugins/LeonidaCue");
+        runtime.bootstrap.packageDirectory=lc::packageDataDirectory(module);
+        runtime.configure();
+        assert(runtime.hotkey.key==VK_F10);
+        assert(runtime.presetsPath==data/L"Presets.ini");
+        assert(runtime.live.levelsPath==data/L"Levels.ini");
+        assert(runtime.root==package.parent_path().parent_path());
+    }
+    lc::fs::remove_all(root);
+    std::puts("PASS package paths select bundled data and preserve the VISE root");
+}
+
 int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="--status-json"){statusPayload(true);return 0;}
     _set_error_mode(_OUT_TO_STDERR);
     runtimeIni();
+    packagePaths();
     retryPosition();
     dragText();
     statusPayload(false);

@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 
 internal sealed partial class Runner {
     const string Core="vise_core.dll",Luau="plugins/vise-luau.asi";
     const string Profile="profiles/1.0.2.1.json",Natives="profiles/natives.1.0.2.1.json";
+    static readonly Version FirstPackageVersion=new Version(0,9,1,0);
     static readonly HashSet<string> Skip=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
         ".leonida-install",".git","leonida-diagnostics","leonida-recordings","shader-cache",
         "cache","backups","backup","ViceSubNative-backups"
@@ -18,14 +20,20 @@ internal sealed partial class Runner {
     static bool UsableDirectory(string path){
         return Directory.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)==0;
     }
+    internal bool SupportsPackages(){
+        if(Directory.Exists(At("packages")))return true;
+        var version=FileVersionInfo.GetVersionInfo(At(Core));
+        return new Version(version.FileMajorPart,version.FileMinorPart,version.FileBuildPart,version.FilePrivatePart)
+            >=FirstPackageVersion;
+    }
     static Runner Probe(string dir,string scope,string exe,bool exact){
         bool core=File.Exists(Path.Combine(dir,Core));
         // The install target is the VISE root, independent of the launcher
         // used to start the game. Keep known installations accessible for
         // repair or rollback even if VISE was temporarily removed.
-        if(!core&&!Directory.Exists(Path.Combine(dir,".leonida-install"))&&
-           !(exact&&File.Exists(Path.Combine(dir,Setup.Files[3]))))return null;
-        return new Runner(dir,"VISE",scope,exe);
+        var candidate=new Runner(dir,"VISE",scope,exe);
+        if(!core&&!Directory.Exists(Path.Combine(dir,".leonida-install"))&&!(exact&&candidate.Installed))return null;
+        return candidate;
     }
     // Validate the architecture without loading any code from the selected directory.
     static bool IsModule(string path){
