@@ -127,6 +127,7 @@ struct Anchor {
         int scale=100,opacity=70,backdrop=0;
         int align=VISE_TEXT_ALIGN_CENTER,language=Dual;
         bool showTitle=false,showNotes=false;
+        SubStyle originalStyle{85,70,700,0,0.f};
         bool operator==(const Lyrics3DStyle&)const=default;
     } lyrics3dStyle{};
     bool overheadOnly()const{return overhead==2;}

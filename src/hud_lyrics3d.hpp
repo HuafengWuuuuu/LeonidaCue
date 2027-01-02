@@ -58,6 +58,7 @@ private:
         std::shared_ptr<const Line> input;
         Line styled;
         TypefaceBinding type{Typeface{}};
+        Anchor::SubStyle originalStyle{};
         int align{},language{},backdrop{};
         std::shared_ptr<Layer::Image> image;
         lyrics3d::WarpCache warp;
@@ -166,6 +167,7 @@ private:
             styled={};
             image.reset();
             type=TypefaceBinding{Typeface{}};
+            originalStyle={};
         }
     };
 
@@ -209,7 +211,7 @@ private:
         const auto& type=sampledType?*sampledType:selectedType;
         const int opacity=style.opacity,backdrop=style.backdrop;
         const bool sameSourceStyle=slot.image&&slot.align==style.align&&slot.type.sameRaster(type)&&
-            slot.backdrop==backdrop&&(!backdrop||slot.styled.opacity==opacity);
+            slot.originalStyle==style.originalStyle&&slot.backdrop==backdrop&&(!backdrop||slot.styled.opacity==opacity);
         if(sameSourceStyle&&slot.input==input&&slot.language==style.language&&slot.styled.opacity==opacity)
             return !slot.image->data.empty();
         Line line=*input;
@@ -218,6 +220,8 @@ private:
         line.mainStyle.reset();
         line.originalStyle.reset();
         line.titleStyle.reset();
+        if(style.language==Original)line.mainStyle=style.originalStyle;
+        else if(style.language==Dual&&line.originalAt)line.originalStyle=style.originalStyle;
         if(!sameSourceStyle||!slot.styled.samePixels(line)){
             if(stats)++stats->cacheMisses;
             slot.image=Layer::rasterize(bitmap_,line,size,wrap,style.align,type,stats).image;
@@ -228,6 +232,7 @@ private:
         slot.input=input;
         slot.styled=std::move(line);
         slot.type=type;
+        slot.originalStyle=style.originalStyle;
         slot.align=style.align;
         slot.language=style.language;
         slot.backdrop=backdrop;

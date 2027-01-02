@@ -30,10 +30,14 @@ void persistence(const std::filesystem::path& file){
     music.mode(1);
     music.lyrics3d={true,false,false,177,1.9f,.67f,1.26f,49.f,31.f,63.4f,57.f,58.f,9.8f,-3.7f,60,false,true,false};
     music.lyrics3dStyle={Typeface{},374,29,65,2,Dual,true,false};
+    music.lyrics3dStyle.originalStyle={157,37,500,4,2.3f};
     auto& style=music.lyrics3dStyle.type;
     fonts.select(style,2);
     style.weight=700;style.ink=6;style.outline=3.7f;
     assert(source.save());
+    const auto origKey=[&](const wchar_t* key){return GetPrivateProfileIntW(L"Lyrics3D",key,999,file.c_str());};
+    assert(origKey(L"OrigScale")==157&&origKey(L"OrigOpacity")==37&&origKey(L"OrigWeight")==500&&
+           origKey(L"OrigInk")==4&&origKey(L"OrigOutlineTenths")==23);
     loaded.readConfig(fonts);
     auto& actual=loaded.anchors[3];
     assert(actual.notification&&actual.lyrics3d==music.lyrics3d);
@@ -45,7 +49,8 @@ void persistence(const std::filesystem::path& file){
     loaded.readConfig(fonts);
     assert(actual.lyrics3d==music.lyrics3d);
 
-    assert(DisplayConfig::writeConfig(file,L"[Display]\r\nMusic=Custom\r\nMusicScale=144\r\n"));
+    assert(DisplayConfig::writeConfig(file,L"[Display]\r\nMusic=Custom\r\nMusicScale=144\r\n"
+                                           L"[Lyrics3D]\r\nEnabled=0\r\n"));
     loaded.readConfig(fonts);
     Anchor defaultAnchor;
     fonts.select(defaultAnchor.lyrics3dStyle.type,0);
@@ -58,6 +63,7 @@ void persistence(const std::filesystem::path& file){
     assert(defaultStyle.type.slot==0&&defaultStyle.type.weight==800&&defaultStyle.type.outline==0.f&&defaultStyle.type.ink==0);
     assert(defaultStyle.align==VISE_TEXT_ALIGN_CENTER&&defaultStyle.language==Dual&&
            !defaultStyle.showTitle&&!defaultStyle.showNotes);
+    assert((defaultStyle.originalStyle==Anchor::SubStyle{85,70,700,0,0.f}));
 
     assert(DisplayConfig::writeConfig(file,
         L"[Lyrics3D]\r\nEnabled=7\r\nCarRadioOnly=-1\r\nFallbackOutsideCar=oops\r\n"
@@ -66,7 +72,8 @@ void persistence(const std::filesystem::path& file){
         L"SpreadDeg=70\r\nYawTiltDeg=61\r\nHeightRandomTenths=101\r\nBaseHeightOffsetTenths=-99\r\n"
         L"DistanceRandomPct=61\r\nAboveGround=-1\r\nCustomStyle=8\r\nFont=99\r\n"
         L"FollowPosition=99\r\nFollowView=-5\r\nLanguage=10\r\nAlign=-5\r\nShowTitle=2\r\nShowNotes=-1\r\n"
-        L"Scale=999\r\nWeight=100\r\nOpacity=3\r\nBackdrop=101\r\nInk=19\r\nOutlineTenths=-1\r\n"));
+        L"Scale=999\r\nWeight=100\r\nOpacity=3\r\nBackdrop=101\r\nInk=19\r\nOutlineTenths=-1\r\n"
+        L"OrigScale=999\r\nOrigOpacity=3\r\nOrigWeight=749\r\nOrigInk=-1\r\nOrigOutlineTenths=100\r\n"));
     loaded.readConfig(fonts);
     const lyrics3d::Config clamped{true,false,true,180,.1f,1.f,.2f,8.f,45.f,10.f,65.f,60.f,10.f,-4.f,60,false,true,false};
     assert(actual.lyrics3d==clamped);
@@ -74,6 +81,7 @@ void persistence(const std::filesystem::path& file){
     assert(bounded.scale==400&&bounded.opacity==20&&bounded.backdrop==100);
     assert(bounded.language==Dual&&bounded.align==0&&bounded.showTitle&&!bounded.showNotes);
     assert(bounded.type.slot==0&&bounded.type.weight==400&&bounded.type.ink==7&&bounded.type.outline==0.f);
+    assert((bounded.originalStyle==Anchor::SubStyle{200,20,700,0,6.f}));
     assert(loaded.save());
     wchar_t legacy[16]{};
     assert(GetPrivateProfileStringW(L"Lyrics3D",L"CustomStyle",L"",legacy,16,file.c_str())==0);

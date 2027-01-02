@@ -1,5 +1,6 @@
 #include "layout_adapter.hpp"
 #include "display_panel.hpp"
+#include "live_sources.hpp"
 #include <cassert>
 #include <fstream>
 #include <functional>
@@ -1102,6 +1103,7 @@ static void testLyrics3DPanel(const fs::path& root){
                           .lyrics3dGroup=m.lyrics3dGroup,.lyrics3dEnabled=m.style.lyrics3d.enabled,
                           .lyrics3dCarOnly=m.style.lyrics3d.carRadioOnly,
                           .lyrics3dFollowPos=m.style.lyrics3d.followPosition,.lyrics3dFollowView=m.style.lyrics3d.followView,
+                          .lyrics3dOriginalTarget=m.lyrics3dOriginalTarget,
                           .lyrics3dStyle=m.style.lyrics3dStyle};
         for(size_t i=0;i<frame.controls.size();++i){
             const auto& h=frame.controls[i];
@@ -1122,11 +1124,14 @@ static void testLyrics3DPanel(const fs::path& root){
         const auto frame=render();
         return std::ranges::count(frame.controls,action,&Hit::action);
     };
-    const auto click=[&](Action action,int index=0,float fraction=.5f){
-        const auto frame=render();
+    const auto locate=[](const menu::Frame& frame,Action action,int index){
         const auto hit=std::ranges::find_if(frame.controls,[&](const auto& h){return h.action==action&&h.index==index;});
         assert(hit!=frame.controls.end());
-        const auto [x,y,w,h]=hit->area;
+        return hit->area;
+    };
+    const auto click=[&](Action action,int index=0,float fraction=.5f){
+        const auto frame=render();
+        const auto [x,y,w,h]=locate(frame,action,index);
         runtime.pointer(frame,x+w*fraction,y+h/2,true);
         runtime.pointer(frame,x+w*fraction,y+h/2,false);
     };
@@ -1214,15 +1219,54 @@ static void testLyrics3DPanel(const fs::path& root){
 
         click(Action::Lyrics3DGroup,3);
         assert(count(Lyrics3DSlider)==5&&count(Lyrics3DInk)==8&&count(Lyrics3DFont)==2);
+        assert(count(Lyrics3DStyleTarget)==2&&!model().lyrics3dOriginalTarget);
         click(Lyrics3DSlider,int(Lyrics3DField::Scale),0.f);
         assert(music.lyrics3dStyle.scale==50);
         click(Lyrics3DSlider,int(Lyrics3DField::Scale),1.f);
         click(Lyrics3DInk,7);
         assert(music.lyrics3dStyle.scale==400&&music.lyrics3dStyle.type.ink==7);
+        const auto chineseStyle=music.lyrics3dStyle;
+        const auto staleChinese=render();
+        click(Lyrics3DStyleTarget,1);
+        assert(model().lyrics3dOriginalTarget);
+        const auto staleInk=locate(staleChinese,Lyrics3DInk,2);
+        const auto staleX=staleInk.x+staleInk.w/2,staleY=staleInk.y+staleInk.h/2;
+        runtime.pointer(staleChinese,staleX,staleY,true);
+        runtime.pointer(staleChinese,staleX,staleY,false);
+        assert(music.lyrics3dStyle==chineseStyle);
+
+        const auto scaleFrame=render();
+        const auto scaleTrack=locate(scaleFrame,Lyrics3DSlider,int(Lyrics3DField::Scale));
+        const float scaleY=scaleTrack.y+scaleTrack.h/2;
+        runtime.pointer(scaleFrame,scaleTrack.x,scaleY,true);
+        assert(music.lyrics3dStyle.originalStyle.scale==50);
+        runtime.pointer(render(),scaleTrack.x+scaleTrack.w,scaleY,true);
+        runtime.pointer(render(),scaleTrack.x+scaleTrack.w,scaleY,false);
+        click(Lyrics3DSlider,int(Lyrics3DField::Weight),0.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::Opacity),0.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::Outline),1.f);
+        click(Lyrics3DInk,4);
+        const auto edited=music.lyrics3dStyle;
+        assert((edited.originalStyle==caption::Anchor::SubStyle{200,20,400,4,6.f}));
+        auto expected=chineseStyle;
+        expected.originalStyle=edited.originalStyle;
+        assert(edited==expected&&music.originalStyle==original.originalStyle);
+
+        for(int language:{caption::Chinese,caption::Original,caption::Dual}){
+            click(Action::Lyrics3DGroup,2);
+            click(Lyrics3DLanguage,language);
+            click(Action::Lyrics3DGroup,3);
+            const auto frame=render();
+            assert(frame.lyrics3dOriginalTarget==(language!=caption::Chinese));
+            assert(std::ranges::count(frame.controls,Lyrics3DStyleTarget,&Hit::action)==(language==caption::Dual?2:1));
+            locate(frame,Lyrics3DStyleTarget,language==caption::Chinese?0:1);
+        }
+        click(Lyrics3DStyleTarget,0);
+        assert(!model().lyrics3dOriginalTarget&&music.lyrics3dStyle==edited);
         click(Lyrics3DReset);
         assert(music==original);
         click(Undo);
-        assert(music.lyrics3dStyle.scale==400&&music.lyrics3dStyle.type.ink==7);
+        assert(music.lyrics3dStyle==edited);
         click(Reset);
         assert(music==original);
         click(Undo);
@@ -3769,6 +3813,11 @@ int main(){
         const auto catalogPath=dir/L"sample.bin";
         auto write=[](std::ofstream& f,auto& value){f.write(reinterpret_cast<const char*>(&value),sizeof value);};
         cue::Entry e{};e.kind=3;e.count=3;
+        Frame decoder;
+        decoder.id.rate=48000;
+        decoder.id.length=480000;
+        decoder.channels=2;
+        e.key=live_radio::key(decoder,true);
         {
             std::ofstream f(catalogPath,std::ios::binary);
             uint32_t total=1;
@@ -3813,6 +3862,45 @@ int main(){
             for(unsigned i=0;i<3;++i){
                 e.kind=i;assert(catalog.resolve(e,100,line,true,true)&&line.original=="one"&&line.next.empty());
             }
+        }
+        {
+            const auto fixture=std::make_unique<Live>();
+            auto& live=*fixture;
+            assert(live.catalog.open(catalogPath));
+            live.ui=std::make_unique<NativeDialogue>(nullptr);
+            auto& display=live.ui->display;
+            auto& music=display.anchors[3];
+            music.language=caption::Chinese;
+            Live::Radio radio{};
+            radio.station=1;
+            radio.control=13;
+            std::vector<Live::Ticket*> options;
+            unsigned position=100;
+            const auto observe=[&]{
+                options.clear();
+                decoder.ms=900+position;
+                decoder.sample=position*96;
+                decoder.total=decoder.sample;
+                live.observe(0,decoder,true,radio.control,radio,options);
+                position+=20;
+            };
+            observe();observe();
+            assert(options.size()==1&&options.front()->line.original.empty());
+            const auto token=options.front()->line.token;
+            music.lyrics3d.enabled=true;
+            for(int language:{caption::Dual,caption::Original,caption::Chinese,caption::Dual}){
+                music.lyrics3dStyle.language=language;
+                observe();
+                assert(options.size()==1&&options.front()->line.token==token);
+                const auto& line=options.front()->line;
+                assert((line.original=="one")==(language!=caption::Chinese));
+                assert(live.states.at(0).cueStyle==(language==caption::Chinese?0u:1u));
+                const auto row=display.formatLyrics3D(line,2000);
+                assert(row.text==(language==caption::Dual?"A\none":language==caption::Original?"one":"A"));
+            }
+            music.lyrics3d.enabled=false;
+            observe();
+            assert(options.size()==1&&options.front()->line.token==token&&options.front()->line.original.empty());
         }
         fs::remove(catalogPath);
         std::cout<<"PASS single catalog, legacy Chinese, invalid offsets, bilingual timing, next lyrics and gaps\n";
