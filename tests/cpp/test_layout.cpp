@@ -1103,6 +1103,7 @@ static void testLyrics3DPanel(const fs::path& root){
                           .lyrics3dGroup=m.lyrics3dGroup,.lyrics3dEnabled=m.style.lyrics3d.enabled,
                           .lyrics3dCarOnly=m.style.lyrics3d.carRadioOnly,
                           .lyrics3dFollowPos=m.style.lyrics3d.followPosition,.lyrics3dFollowView=m.style.lyrics3d.followView,
+                          .lyrics3dFacing=m.style.lyrics3d.facingMode,
                           .lyrics3dOriginalTarget=m.lyrics3dOriginalTarget,
                           .lyrics3dStyle=m.style.lyrics3dStyle};
         for(size_t i=0;i<frame.controls.size();++i){
@@ -1191,6 +1192,30 @@ static void testLyrics3DPanel(const fs::path& root){
         click(Lyrics3DGround);
         assert(!music.lyrics3d.aboveGround);
 
+        using namespace caption::lyrics3d;
+        assert(count(Lyrics3DFacing)==3&&count(Lyrics3DBackside)==3);
+        assert(locate(render(),Lyrics3DFacing,FacingFixedWorld).h==24.f);
+        assert(locate(render(),Lyrics3DBackside,BacksideMirror).y==368.f);
+        click(Lyrics3DBackside,BacksideFlipReadable);
+        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
+        click(Undo);
+        assert(music.lyrics3d.backsideMode==BacksideMirror);
+        click(Redo);
+        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
+        click(Lyrics3DFacing,FacingEntity);
+        assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DSlider)==6&&count(Lyrics3DBackside)==3);
+        const auto staleSpace=render();
+        click(Lyrics3DFacing,FacingCamera);
+        assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DSlider)==6&&count(Lyrics3DBackside)==0);
+        const auto [bx,by,bw,bh]=locate(staleSpace,Lyrics3DBackside,BacksideHide);
+        runtime.pointer(staleSpace,bx+bw/2,by+bh/2,true);
+        runtime.pointer(staleSpace,bx+bw/2,by+bh/2,false);
+        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
+        click(Undo);
+        assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DBackside)==3);
+        click(Redo);
+        assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DBackside)==0);
+
         click(Action::Lyrics3DGroup,2);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DInk)==0);
         assert(count(Lyrics3DLanguage)==3&&count(Lyrics3DAlign)==3);
@@ -1216,6 +1241,7 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music==original);
         click(Undo);
         assert(music.lyrics3dStyle.showTitle&&music.lyrics3dStyle.showNotes);
+        assert(music.lyrics3d.facingMode==FacingCamera&&music.lyrics3d.backsideMode==BacksideFlipReadable);
 
         click(Action::Lyrics3DGroup,3);
         assert(count(Lyrics3DSlider)==5&&count(Lyrics3DInk)==8&&count(Lyrics3DFont)==2);

@@ -28,7 +28,7 @@ struct Host {
     lc::Handle player{101,102},vehicle{201,202};
     bool inVehicle=true,firstPerson=true,rendering=true;
     bool faded{},switching{},loading{},missingVehicle{},brokenCamera{};
-    bool missingForward{},nanForward{};
+    bool missingForward{},nanForward{},missingCoords{},nanCoords{},zeroCoords{};
     unsigned calls{};
     vise_host_api_v1 api{};
 
@@ -80,6 +80,14 @@ struct Host {
             else if(entity==host.vehicle)vector(0,3,4);
             else vector(5,0,0);
             break;
+        case 0x6C660BB25792A0F9ull:
+            arguments({entity.a,entity.b,1});
+            if(host.missingCoords)return VISE_ERR_UNAVAILABLE;
+            if(host.nanCoords)vector(0,std::numeric_limits<float>::quiet_NaN(),0);
+            else if(host.zeroCoords)vector(0,0,0);
+            else if(entity==host.vehicle)vector(7,8,9);
+            else vector(-3,4,5);
+            break;
         case 0xF467A691A6ACDFDFull:
             arguments({});vector(1.f,2.f,3.f);break;
         case 0xA7D6A859FDAD2D4Aull:
@@ -111,15 +119,24 @@ void telemetry(){
     assert(sample.valid&&sample.gameplayVisible&&sample.firstPerson&&sample.inVehicle);
     assert(sample.speedMps==24.5f&&(sample.velocity==Vec3{1.5f,-2.f,3.f}));
     assert((sample.entityForward==Vec3{0,.6f,.8f}));
+    assert((sample.entityPos==Vec3{7,8,9}));
     assert(sample.camera.fovDeg==75.f&&(sample.camera.pos==Vec3{1.f,2.f,3.f}));
     assert(std::abs(sample.camera.forward.x+1.f)<1e-5f);
     assert(std::abs(sample.camera.forward.dot(sample.camera.right))<1e-5f);
     host.missingVehicle=true;
     sample=sampleTelemetry(host.api,host.player);
     assert(sample.speedMps==1.25f&&(sample.entityForward==Vec3{1,0,0}));
+    assert((sample.entityPos==Vec3{-3,4,5}));
     host.inVehicle=host.firstPerson=false;
     sample=sampleTelemetry(host.api,host.player);
     assert(sample.valid&&!sample.inVehicle&&!sample.firstPerson&&sample.speedMps==1.25f);
+    assert((sample.entityPos==Vec3{-3,4,5}));
+    for(auto flag:{&Host::missingCoords,&Host::nanCoords,&Host::zeroCoords}){
+        host.*flag=true;
+        sample=sampleTelemetry(host.api,host.player);
+        assert(sample.valid&&sample.entityPos==sample.camera.pos);
+        host.*flag=false;
+    }
     for(auto flag:{&Host::missingForward,&Host::nanForward}){
         host.*flag=true;
         sample=sampleTelemetry(host.api,host.player);
@@ -164,7 +181,7 @@ void projection(){
     }
     assert(host.calls==0);
 
-    const Config cfg{.baseDistanceM=10,.spreadDeg=0,.heightRandomM=0,.baseHeightOffsetM=0,
+    Config cfg{.baseDistanceM=10,.spreadDeg=0,.heightRandomM=0,.baseHeightOffsetM=0,
                      .distanceRandomPct=0};
     State state;
     auto line=state.spawn(1,0,camera,{},cfg);
@@ -174,6 +191,14 @@ void projection(){
     assert(nearQuad.valid&&farQuad.valid);
     assert(std::abs((nearQuad.tr.x-nearQuad.tl.x)-2*(farQuad.tr.x-farQuad.tl.x))<1e-4f);
     assert(std::abs((nearQuad.bl.y-nearQuad.tl.y)-2*(farQuad.bl.y-farQuad.tl.y))<1e-4f);
+    const auto behind=basisFromCamRotRad({0,30,0},{0,0,std::numbers::pi_v<float>},90);
+    const auto mirror=projectQuad(host.api,behind,*visibleQuadWorld(line,300,100,1,behind,cfg),800,400);
+    assert(mirror.valid&&mirror.tl.x>mirror.tr.x);
+    cfg.backsideMode=BacksideFlipReadable;
+    const auto readable=projectQuad(host.api,behind,*visibleQuadWorld(line,300,100,1,behind,cfg),800,400);
+    assert(readable.valid&&readable.tl.x==mirror.tr.x&&readable.tr.x==mirror.tl.x);
+    cfg.backsideMode=BacksideHide;
+    assert(!visibleQuadWorld(line,300,100,1,behind,cfg));
 }
 
 void routes(){

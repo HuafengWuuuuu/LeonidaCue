@@ -41,8 +41,9 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
         item={line.token,*text,{},line.alpha(cfg),observed};
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
         if(item.alpha>0.005f&&source!=metrics.sources.end()){
-            const auto world=quadWorld(line,float(source->width),float(source->height),style.lyrics3dStyle.scale*.01f);
-            item.quad=projectQuad(api,telemetry.camera,world,float(frame.vw),float(frame.vh));
+            const auto world=visibleQuadWorld(line,float(source->width),float(source->height),
+                                              style.lyrics3dStyle.scale*.01f,telemetry.camera,cfg);
+            if(world)item.quad=projectQuad(api,telemetry.camera,*world,float(frame.vw),float(frame.vh));
         }
     }
     ui->display.publishLyrics3D(std::move(frame));
@@ -67,7 +68,7 @@ inline void Live::refreshLyrics3D(P now){
         return;
     }
     const auto dt=float(observed-std::exchange(lyrics3d->refreshed,observed))*.001f;
-    lyrics3d->world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg);
+    lyrics3d->world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg,telemetry.entityPos);
     publishLyrics3D(observed,*api,telemetry);
 }
 
@@ -120,7 +121,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     }
     auto& active=*lyrics3d;
     const auto dt=float(observed-std::exchange(active.refreshed,observed))*.001f;
-    active.world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg);
+    active.world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg,telemetry.entityPos);
     const auto token=selected?selected->line.token:0;
     if(token!=active.token)finishLyrics3D();
     if(token&&token!=active.token&&std::ranges::none_of(active.world.lines(),[&](const auto& line){
@@ -128,7 +129,8 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     })){
         const auto& cue=selected->line;
         const float remaining=cue.end>cue.position&&selected->deadline>now?float(selected->deadline-now)*.001f:0.f;
-        active.world.spawn(token,remaining,telemetry.camera,telemetry.velocity,cfg,telemetry.entityForward);
+        active.world.spawn(token,remaining,telemetry.camera,telemetry.velocity,cfg,telemetry.entityForward,
+                           telemetry.entityPos);
         active.token=token;
     }
     for(auto& text:active.text)if(text&&std::ranges::none_of(active.world.lines(),[&](const auto& line){

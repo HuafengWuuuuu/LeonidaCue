@@ -14,6 +14,7 @@ inline constexpr uint64_t vehicle=0xE5D157829F6B52FEull;
 inline constexpr uint64_t speed=0x5ACC207E04945AEFull;
 inline constexpr uint64_t velocity=0x27306B56B7FA2D4Eull;
 inline constexpr uint64_t entityForward=0xA44F6468DBED263Full;
+inline constexpr uint64_t entityCoords=0x6C660BB25792A0F9ull;
 inline constexpr uint64_t cameraPos=0xF467A691A6ACDFDFull;
 inline constexpr uint64_t cameraRot=0xA7D6A859FDAD2D4Aull;
 inline constexpr uint64_t cameraFov=0x311391AF095691A5ull;
@@ -38,7 +39,7 @@ inline Vec3 vector(const vise_native_ctx_v1& ctx){
 struct TelemetrySample {
     bool valid{},gameplayVisible{},inVehicle{},firstPerson{};
     float speedMps{};
-    Vec3 velocity{},entityForward{};
+    Vec3 velocity{},entityForward{},entityPos{};
     CameraBasis camera{};
 };
 
@@ -76,6 +77,11 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     if(!pos.valid()||!rot.valid()||!std::isfinite(fov)||fov<=0||
        !std::isfinite(sample.speedMps)||!sample.velocity.valid())return sample;
     sample.camera=basisFromCamRotRad(pos,rot,fov);
+    sample.entityPos=pos;
+    if(native::invoke(api,native::entityCoords,{entity.a,entity.b,1},ctx,2)){
+        const auto coords=native::vector(ctx);
+        if(coords.valid()&&coords!=Vec3{})sample.entityPos=coords;
+    }
     sample.valid=true;
     return sample;
 }
