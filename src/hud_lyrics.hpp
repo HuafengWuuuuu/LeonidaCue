@@ -13,6 +13,9 @@ namespace caption {
 // as a unit, and another track can never inherit the departing caption.
 struct LyricGroup {
     Layer title,current,upcoming,departing;
+    Texture radialBackdrop;
+    CanvasPacking backdropPacking;
+    int radialRgb=-1;
     Line previous;
     bool compactLayout{},partial{};
     Anchor style;
@@ -29,6 +32,8 @@ struct LyricGroup {
     }
     void clear(const CanvasApi& api){
         for(auto layer:{&title,&current,&upcoming,&departing})layer->clear(api);
+        radialBackdrop.clear(api);
+        radialRgb=-1;
         style.type.resources.reset();
         stop();
     }
@@ -47,6 +52,27 @@ struct LyricGroup {
     }
     static float upcomingAlpha(const Line& line){
         return line.mainAlpha();
+    }
+    void drawBackground(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,Box box){
+        if(!a.backdrop)return;
+        const float pad=float(a.background.padding);
+        box={box.x-pad,box.y-pad,box.w+2*pad,box.h+2*pad};
+        const float opacity=a.backdrop*.01f;
+        if(!a.background.radial){
+            Layer::drawBackdrop(hud,box,a.background,opacity);
+            return;
+        }
+        constexpr int tile=64;
+        if(!radialBackdrop.id||radialRgb!=a.background.rgb){
+            Layer::Image image{tile,tile,std::vector<uint8_t>(tile*tile*4)};
+            Layer::compositeBackdrop(image,100,1.f,{a.background.rgb,0,0,true});
+            backdropPacking.prepare(tile,tile);
+            backdropPacking.copy(image.data.data(),0,0,tile,tile);
+            if(!radialBackdrop.upload(api,backdropPacking,tile,tile))return;
+            radialRgb=a.background.rgb;
+        }
+        if(!radialBackdrop.draw(api,tile,box.x,box.y,opacity,box.w/tile,box.h/tile))
+            radialBackdrop.clear(api);
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,const Line& line,
                bool selected,Box& box,const std::vector<Box>* busy,uint64_t now,HudStats* stats=nullptr,
@@ -76,6 +102,7 @@ struct LyricGroup {
             Line body{0,line.text.substr(start)};
             if(body.text.empty())return false;
             body.opacity=a.opacity;
+            body.paragraphGap=line.paragraphGap;
             body.mainStyle=line.mainStyle;
             body.originalAt=line.originalAt>start?line.originalAt-start:0;
             if(body.originalAt)body.originalStyle=line.originalStyle;
@@ -83,6 +110,7 @@ struct LyricGroup {
             name.mainStyle=a.titleStyle;
             Line next{0,line.next};
             next.opacity=a.opacity;
+            next.paragraphGap=line.paragraphGap;
             next.mainStyle=line.nextMainStyle;
             next.originalAt=line.nextOriginalAt;
             if(next.originalAt)next.originalStyle=line.originalStyle;
@@ -110,7 +138,7 @@ struct LyricGroup {
             if(!currentReady||(restyling&&(!titleReady||!nextReady))){
                 if(waiting)*waiting=true;
                 // Continue the committed animation without moving any textures into the new cue.
-                if(compactLayout||(!same&&!restyling)||previous.text.empty()||!current.id)return false;
+                if(compactLayout||!same||previous.text.empty()||!current.id)return false;
             }else{
                 compactLayout=false;
                 if(changed)started=advance?now:0;
@@ -151,13 +179,12 @@ struct LyricGroup {
         int top=std::clamp(cy-height/2,0,vh-height);
         Box target{float(left),float(top),float(width),float(height)};
         box=started?blend(from,target,move):target;
-        if(busy)box.y+=avoidOverlap(box,vh,*busy,0);
+        if(busy)box.y+=avoidOverlap(box,vh,*busy,0,a.overlapGap);
         auto place=[&](const Layer& layer,int dy){
             return Box{std::round(box.x+(box.w-layer.width)*a.align*.5f),box.y+dy,
                        float(layer.width),float(layer.height)};
         };
-        if(hud.draw_rect&&a.backdrop)
-            hud.draw_rect(hud.ctx,box.x-3,box.y,box.w+6,box.h,.02f,.03f,.05f,a.backdrop*.01f,4);
+        drawBackground(api,hud,a,box);
         const float alpha=current.cached.front().mainAlpha(),dim=style.nextOpacity*.01f;
         if(showTitle&&!draw(api,title,place(title,0),title.cached.front().mainAlpha()))return fail(false);
         auto active=place(current,header);

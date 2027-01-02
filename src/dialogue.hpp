@@ -39,7 +39,7 @@ private:
 #endif
 
     // Detached copies, never pointers to a disappearing or recycled audio slot.
-    static constexpr size_t partyLimit=3, pedLimit=lc::overhead::pedLimit;
+    static constexpr size_t pedLimit=lc::overhead::pedLimit;
     SpeakerLabels labels;
     uintptr_t labelManager{};
     std::vector<Ticket> heldPed;
@@ -164,10 +164,11 @@ public:
             }
         }
         sample.text=notification?formatNotification(lines):lines.joined("~n~");
-        if(!notification)return native_.preview(sample.text.c_str(),3000,dialogue::Events(trace));
+        const auto duration=uint32_t(display.anchors[kind].nativePreviewMs);
+        if(!notification)return native_.preview(sample.text.c_str(),duration,dialogue::Events(trace));
         if(!host_||!host_->emit_event)return false;
         sample.token=++previewToken;
-        previewNotice=dialogue::NotificationRow{.line=std::move(sample),.key=previewToken,.until=now+3000,.preview=true};
+        previewNotice=dialogue::NotificationRow{.line=std::move(sample),.key=previewToken,.until=now+duration,.preview=true};
         return true;
     }
 
@@ -188,7 +189,8 @@ public:
     }
 
     void tick(std::vector<Ticket*>& options,cue::Trace& trace,bool lyricsResolved=false,
-              const lc::overhead::Routing* routing=nullptr,Lyrics3DSelection* lyrics3d=nullptr){
+              const lc::overhead::Routing* routing=nullptr,Lyrics3DSelection* lyrics3d=nullptr,
+              bool allowMusic2D=true){
         const dialogue::Events events(trace);
         using enum caption::lyrics3d::RouteDecision;
         const bool redirectMusic=lyrics3d&&lyrics3d->route!=FallbackRegular;
@@ -198,7 +200,10 @@ public:
         // The tracker assigns head slots before the bar can claim its share.
         const size_t headCount=routing?std::count_if(routing->slots.begin(),routing->slots.end(),
                                                     [](const auto& slot){return slot.visible;}):0;
-        const size_t barLimit=routing?routing->barLimit():pedLimit;
+        const auto& npcStyle=display.anchors[1];
+        const size_t barLimit=routing?routing->barLimit():
+            size_t(caption::display_fields::npcTotalLimit.bounded(npcStyle.npcTotalLimit,6));
+        const size_t partyLimit=size_t(caption::display_fields::npcGroupLimit.bounded(npcStyle.npcGroupLimit,3));
         if(overheadOnly)heldPed.clear();
         const bool nativeBound=native_.bound(events);
         if(nativeBound&&!native_.hasTracked()&&options.empty()&&heldPed.empty()&&headTickets_.empty()&&
@@ -224,7 +229,8 @@ public:
         const auto expiredOrRouted=[&](const Ticket& p){
             return !display.enabled(1)||p.deadline<=events.now()||blocksBar(p.line.token);
         };
-        if(headCount){
+        const bool trimBar=heldPed.size()>barLimit;
+        if(headCount||trimBar){
             std::erase_if(heldPed,expiredOrRouted);
             if(heldPed.size()>barLimit)heldPed.resize(barLimit);
         }
@@ -325,6 +331,7 @@ public:
             if(c.kind>=display.anchors.size())continue;
             const bool floating=c.kind==3&&redirectMusic;
             if(floating&&(lyrics3d->route!=Render3D||p!=lyrics3d->candidate))continue;
+            if(c.kind==3&&!floating&&!allowMusic2D)continue;
             const auto& anchor=display.anchors[c.kind];
             const bool hasLanguage=c.kind==3?
                 !caption::selectLyricTracks(c.text,c.original,anchor.lyricPolicy(floating)).first.text.empty():
@@ -362,7 +369,7 @@ public:
                 [&]{return !slot&&notification;},
                 [&]{return notifications_.presenting(c.token);},
                 [&](uint64_t until){return notifications_.continues(c,until,events.now());},
-                floating?lyrics3d->admission:nullptr);};
+                floating?lyrics3d->admission:nullptr,uint32_t(anchor.tailMs));};
             const auto end=[&]{
                 if(!slot||!p->quiet)return admit(*p);
                 auto distanceOnly=*p;
@@ -383,7 +390,8 @@ public:
                 if(!routing&&*admitting!=p->party){titleSkip("title_skip_party");continue;}
                 auto occupied=std::count_if(nextPed.begin(),nextPed.end(),
                     [&](const Ticket& q){return q.party==p->party;});
-                if(nextPed.size()>=barLimit||((!routing||p->party)&&size_t(occupied)>=partyLimit)){
+                const size_t groupBudget=p->party?partyLimit:3;
+                if(nextPed.size()>=barLimit||((!routing||p->party)&&size_t(occupied)>=groupBudget)){
                     if(!p->waiting)events.emit("npc_limit",c);
                     p->waiting=true;titleSkip("title_skip_npc_limit");continue;
                 }
@@ -464,12 +472,15 @@ public:
             }
         }
         notifications_.syncNotifications(std::move(noticeRows),options,originals,events,
-                                         [&](unsigned kind){return !(kind==3&&redirectMusic)&&display.notification(kind);});
+                                         [&](unsigned kind){
+            return (kind!=3||(!redirectMusic&&allowMusic2D))&&display.notification(kind);
+        });
         // An older HUD snapshot can retain omitted rows through their deadline.
         // While heads occupy slots, retain only the bar rows admitted this tick.
         std::array<uint64_t,pedLimit> barTokens{};
         lc::overhead::Routing retention;
-        if(headCount){
+        const bool limitBarRows=headCount||barLimit!=lc::overhead::defaultPedLimit||trimBar;
+        if(limitBarRows){
             size_t count=0;
             for(const auto& p:nextPed)
                 if(!notifications_.presenting(p.line.token))barTokens[count++]=p.line.token;
@@ -477,7 +488,7 @@ public:
         }
         custom_.publish(std::move(overlay),events.now(),originals,lyricsResolved||redirectMusic,
                         [&](uint64_t token){return notifications_.presenting(token);},std::move(overhead),
-                        headCount?&retention:routing);
+                        limitBarRows?&retention:routing);
         headTickets_=std::move(nextHeads);
         for(auto p:options)if(p->line.kind>=2&&notifications_.presenting(p->line.token))p->noticeSent=true;
         if(display.notification(1)){

@@ -210,7 +210,8 @@ void cinematicRoutes(){
     constexpr auto gameplay=bit(cameraPos)|bit(cameraRot)|bit(cameraFov);
     constexpr auto final=bit(finalCameraPos)|bit(finalCameraRot)|bit(finalCameraFov);
     Host host;
-    Config cfg{.enabled=true,.carRadioOnly=false};
+    Config cfg{.enabled=true};
+    auto scope=MusicAudioScope::All;
     TelemetryNativeResults masks;
     TelemetrySample sample;
     const auto route=[&]{
@@ -218,7 +219,7 @@ void cinematicRoutes(){
         sample=sampleTelemetry(host.api,host.player,{
             .portableRadio=false,.entityForward=false,.entityPosition=false,.cinematicMode=cfg.cinematicMode
         },&masks);
-        return decideRoute(cfg,true,sample);
+        return decideRoute(cfg,scope,sample);
     };
 
     host.rendering=false;
@@ -239,7 +240,7 @@ void cinematicRoutes(){
         assert(route()==Suppress&&sample.cameraSource==CameraSource::None&&!sample.cinematicAnchor());
         host.*flag=false;
     }
-    cfg.carRadioOnly=true;
+    scope=MusicAudioScope::Personal;
     host.inVehicle=false;
     assert(route()==FallbackRegular);
     cfg.fallbackOutsideCar=false;
@@ -260,7 +261,7 @@ void cinematicRoutes(){
     }
 
     cfg.cinematicMode=CinematicContinue3D;
-    cfg.carRadioOnly=false;
+    scope=MusicAudioScope::All;
     host.brokenCamera=false;
     for(auto hash:{native::cutscenePlaying,native::cinematicRendering,native::cinematicIdleRendering,
                    native::finalCameraPos,native::finalCameraRot,native::finalCameraFov}){
@@ -279,6 +280,34 @@ void cinematicRoutes(){
 }
 
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
+void glowClockSampling(){
+    struct Clock {unsigned calls{},hour=22;} clock;
+    vise_host_api_v1 api{};
+    api.ctx=&clock;
+    api.invoke_native=[](void* ctx,uint64_t hash,vise_native_ctx_v1* query)->vise_status_t{
+        assert(hash==0x3D4E6E6637D30DF7ull&&query->arg_count==0);
+        auto& clock=*static_cast<Clock*>(ctx);
+        ++clock.calls;
+        query->return_count=1;query->returns[0]=clock.hour;
+        return VISE_OK;
+    };
+    CaptionDisplay display;
+    auto& type=display.anchors[3].lyrics3dStyle.type;
+    type.glowStrength=65;
+    display.sampleGlowClock(&api,1000);
+    assert(clock.calls==0);
+    type.glowNightOnly=true;
+    display.sampleGlowClock(&api,1050);
+    display.sampleGlowClock(&api,2000);
+    assert(clock.calls==1);
+    clock.hour=13;
+    display.sampleGlowClock(&api,2050);
+    assert(clock.calls==2);
+    type.glowNightOnly=false;
+    display.sampleGlowClock(&api,4000);
+    assert(clock.calls==2);
+}
+
 void liveSampling(){
     Host host;
     host.api.emit_event=[](void*,vise_str_view_t,vise_str_view_t,uint32_t)->vise_status_t{return VISE_OK;};
@@ -288,7 +317,7 @@ void liveSampling(){
     live.ui=std::make_unique<NativeDialogue>(&host.api);
     auto& anchor=live.ui->display.anchors[3];
     anchor.lyrics3d.enabled=true;
-    anchor.lyrics3d.carRadioOnly=true;
+    anchor.lyrics3DAudioScope=MusicAudioScope::Personal;
     anchor.lyrics3d.fallbackOutsideCar=true;
     anchor.mode(1);
     std::vector<NativeDialogue::Ticket*> options;
@@ -398,81 +427,52 @@ TelemetrySample gameplaySample(bool radio,bool inVehicle,bool visible){
             .cameraSource=visible?CameraSource::Gameplay:CameraSource::None};
 }
 
-void routes(){
+void independentAudioScopes(){
+    using enum MusicAudioScope;
     using enum RouteDecision;
-    for(bool enabled:{false,true})for(bool carOnly:{false,true})for(bool fallback:{false,true})
-        for(bool car:{false,true})for(bool radio:{false,true})for(bool visible:{false,true}){
-            const Config cfg{.enabled=enabled,.carRadioOnly=carOnly,.fallbackOutsideCar=fallback};
-            RouteDecision expected=FallbackRegular;
-            if(enabled){
-                expected=Suppress;
-                if(visible){
-                    if(!carOnly||(car&&radio))expected=Render3D;
-                    else if(fallback)expected=FallbackRegular;
-                }
-            }
-            assert(decideRoute(cfg,radio,gameplaySample(car,car,visible))==expected);
+    const std::array scopes{All,Personal,VehicleOnly,HeadphonesOnly};
+    const Config cfg{.enabled=true,.fallbackOutsideCar=true};
+    Host host;
+    for(int source=0;source<3;++source){
+        host.inVehicle=source==0;
+        host.localPlayerRadioOn=source==1;
+        const std::array matches{true,source!=2,source==0,source==1};
+        for(size_t i=0;i<scopes.size();++i)for(size_t j=0;j<scopes.size();++j){
+            const auto sample=gameplaySample(host.localPlayerRadioOn,host.inVehicle,true);
+            assert(decideRoute(cfg,scopes[j],sample)==(matches[j]?Render3D:FallbackRegular));
+            host.calls=0;
+            assert(allowsMusic2D(scopes[i],&host.api,host.player)==matches[i]);
+            const unsigned expectedCalls=i==0?0u:(!host.inVehicle&&needsHeadphoneState(scopes[i])?2u:1u);
+            assert(host.calls==expectedCalls);
         }
+    }
+    host.inVehicle=false;host.localPlayerRadioOn=true;
+    auto sample=sampleTelemetry(host.api,host.player);
+    host.calls=0;
+    assert(allowsMusic2D(HeadphonesOnly,&host.api,host.player,&sample)&&host.calls==0);
 }
 
-void personalRadioRoutes(){
+void routes(){
     using enum RouteDecision;
+    using enum MusicAudioScope;
     Host host;
+    Config cfg;
     host.inVehicle=false;
-    host.localPlayerRadioOn=true;
-    Config cfg{.enabled=true,.carRadioOnly=true,.fallbackOutsideCar=true};
-    const auto route=[&](const TelemetrySample& sample,bool nearReceiver){
-        return decideRoute(cfg,nearReceiver,sample);
-    };
-
-    auto sample=sampleTelemetry(host.api,host.player);
-    assert(sample.valid&&!sample.inVehicle&&sample.localPlayerRadioOn);
-    assert(route(sample,true)==Render3D);
-    assert(route(sample,false)==FallbackRegular);
-
-    host.localPlayerRadioOn=false;
-    sample=sampleTelemetry(host.api,host.player);
-    assert(sample.valid&&!sample.localPlayerRadioOn);
-    assert(route(sample,true)==FallbackRegular);
-    assert(decideRoute(cfg,true,sample,true)==FallbackRegular);
-    cfg.allowExternalRadioOutsideCar=true;
-    assert(decideRoute(cfg,true,sample,true)==Render3D);
-    assert(decideRoute(cfg,true,sample,false)==FallbackRegular);
-    assert(decideRoute(cfg,false,sample,true)==FallbackRegular);
-    cfg.vehicleOnly=true;
-    assert(decideRoute(cfg,true,sample,true)==FallbackRegular);
-    cfg.vehicleOnly=false;
-    cfg.allowExternalRadioOutsideCar=false;
-    cfg.fallbackOutsideCar=false;
-    assert(route(sample,true)==Suppress);
-
     host.localPlayerRadioOn=host.missingLocalPlayerRadio=true;
-    sample=sampleTelemetry(host.api,host.player);
+    auto sample=sampleTelemetry(host.api,host.player);
     assert(sample.valid&&!sample.localPlayerRadioOn);
-    assert(route(sample,true)==Suppress);
+    assert(decideRoute(cfg,Personal,sample)==FallbackRegular);
+    cfg.enabled=true;
+    assert(decideRoute(cfg,Personal,sample)==FallbackRegular);
+    cfg.fallbackOutsideCar=false;
+    assert(decideRoute(cfg,HeadphonesOnly,sample)==Suppress);
+    assert(decideRoute(cfg,All,sample)==Render3D);
     host.inVehicle=true;
     sample=sampleTelemetry(host.api,host.player);
     assert(sample.valid&&!sample.localPlayerRadioOn);
-    assert(route(sample,true)==Render3D);
-}
-
-void vehicleOnlyRoutes(){
-    using enum RouteDecision;
-    Config cfg{.enabled=true,.carRadioOnly=true,.fallbackOutsideCar=true};
-    cfg.vehicleOnly=true;
-    // In vehicle + near receiver -> Render3D
-    assert(decideRoute(cfg,true,gameplaySample(true,true,true))==Render3D);
-    // On foot with portable radio on -> vehicleOnly blocks 3D and falls back to regular
-    assert(decideRoute(cfg,true,gameplaySample(true,false,true))==FallbackRegular);
-    cfg.fallbackOutsideCar=false;
-    assert(decideRoute(cfg,true,gameplaySample(true,false,true))==Suppress);
-    // In vehicle + not near receiver + carRadioOnly -> Suppress when fallback is off
-    assert(decideRoute(cfg,false,gameplaySample(true,true,true))==Suppress);
-    // In vehicle + carRadioOnly=false -> Render3D even without receiver proximity
-    cfg.carRadioOnly=false;
-    assert(decideRoute(cfg,false,gameplaySample(false,true,true))==Render3D);
-    // Gameplay hidden always suppresses
-    assert(decideRoute(cfg,true,gameplaySample(true,true,false))==Suppress);
+    assert(decideRoute(cfg,VehicleOnly,sample)==Render3D);
+    assert(decideRoute(cfg,HeadphonesOnly,sample)==Suppress);
+    assert(decideRoute(cfg,VehicleOnly,gameplaySample(true,true,false))==Suppress);
 }
 
 struct Canvas {
@@ -551,7 +551,7 @@ void panoramaWithoutFloatingLyrics(){
     music.mode(2);
     music.language=Dual;
     music.usePanorama(true);
-    music.lyrics3d.vehicleOnly=true;
+    music.lyrics3DAudioScope=MusicAudioScope::VehicleOnly;
     music.lyrics3d.yu7WingDensity=0;
     music.lyrics3d.yu7Sparkles=false;
     music.lyrics3d.yu7AmbientBar=false;
@@ -580,6 +580,17 @@ void panoramaWithoutFloatingLyrics(){
     assert(!display.presentingBar(51)&&display.presentingBar(52)&&!live.lyrics3d&&host.calls==0);
     FakeUI::render(display,draw,now+200);
     assert(display.visible(52)&&!display.visible(51));
+
+    music.musicAudioScope=MusicAudioScope::HeadphonesOnly;
+    live.playback.update(host.player,1,1);
+    live.trace.now=now+210;
+    live.tickDialogue(options,live.trace.now);
+    assert(!display.presentingBar(52)&&!live.lyrics3d&&host.calls==2);
+    host.localPlayerRadioOn=true;
+    live.trace.now=now+220;
+    live.tickDialogue(options,live.trace.now);
+    assert(display.presentingBar(52)&&!live.lyrics3d&&host.calls==4);
+    FakeUI::render(display,draw,now+230);
 
     const auto draws=canvas.draws;
     options.clear();
@@ -623,7 +634,7 @@ void liveRecovery(){
     display.anchors[0].mode(2);
     auto& cfg=display.anchors[3].lyrics3d;
     cfg.enabled=true;
-    cfg.carRadioOnly=false;
+    display.anchors[3].lyrics3DAudioScope=MusicAudioScope::All;
     cfg.facingMode=FacingCamera;
     cfg.spreadDeg=cfg.heightRandomM=cfg.baseHeightOffsetM=0;
     live.trace.tap=&journal;
@@ -799,7 +810,7 @@ void liveRecovery(){
     live.logLyrics3DHud();
     assert(journal.count("lyrics3d_draw_failure")==2&&journal.last("lyrics3d_draw_failure").value==2);
 
-    cfg.vehicleOnly=true;
+    display.anchors[3].lyrics3DAudioScope=MusicAudioScope::VehicleOnly;
     refresh();
     paint();
     host.inVehicle=false;
@@ -1122,14 +1133,14 @@ void run(){
     telemetry();
     cinematicRoutes();
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
+    glowClockSampling();
     liveSampling();
     panoramaWithoutFloatingLyrics();
     liveRecovery();
 #endif
     projection();
     routes();
-    personalRadioRoutes();
-    vehicleOnlyRoutes();
+    independentAudioScopes();
     renderer();
     rendererMotion();
     rendererSampleCadence();

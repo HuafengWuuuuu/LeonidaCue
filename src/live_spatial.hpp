@@ -252,7 +252,9 @@ inline overhead::Routing Live::routeOverhead(const std::vector<Ticket*>& options
     auto reader=[](P address,auto& value){return read<Bucket::OverheadWorld>(address,value);};
     const cue::Choice unused{};
     lastOverheadRefresh=now;
-    overheadTracker.update({true,style.overheadDistance,1.f,style.overheadOnly()},now,sessionGeneration,
+    routing.totalLimit=size_t(caption::display_fields::npcTotalLimit.bounded(style.npcTotalLimit,6));
+    routing.groupLimit=size_t(caption::display_fields::npcGroupLimit.bounded(style.npcGroupLimit,3));
+    overheadTracker.update({true,style.overheadDistance,style.overheadZ,style.overheadOnly(),style.headSlots()},now,sessionGeneration,
         candidates,pos,api,[&](const overhead::CandidateInput& line)->overhead::Position{
             const overhead_probe::Target target{unused,line.poolId,line.node,line.playback};
             const auto sample=overhead_probe::entityPosition(base,line.poolId,reader,line.held?nullptr:&target);

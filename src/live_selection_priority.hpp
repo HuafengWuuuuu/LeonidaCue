@@ -331,7 +331,7 @@ inline void LiveSelection<TicketValue>::chooseParty(const std::vector<Ticket*>& 
             for(size_t i=0;i<members.size()&&selected<capacity;++i){
                 if(members[i].index!=unit)continue;
                 bar[selected++]=i;
-                if(units[unit].group&&++seats==3)break;
+                if(units[unit].group&&++seats>=routing->groupLimit)break;
             }
             if(selected==capacity)break;
         }

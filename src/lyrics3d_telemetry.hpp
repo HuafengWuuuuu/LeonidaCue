@@ -83,7 +83,7 @@ struct TelemetrySample {
     Vec3 velocity{},entityForward{},entityPos{};
     CameraSource cameraSource=CameraSource::None;
     CameraBasis camera{};
-    bool firstPersonKnown{}, vehicleCenterKnown{};
+    bool firstPersonKnown{}, vehicleCenterKnown{},vehicleStateKnown{},headphoneStateKnown{};
 
     bool protectedView() const { return fadedOut||switching||loading||cutscenePlaying; }
     bool personalRadioActive() const { return inVehicle||localPlayerRadioOn; }
@@ -158,13 +158,13 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     // A failed final-camera read never publishes a partial basis.
     if(sample.cinematicVisible&&!readCamera(true))sample.cinematicVisible=false;
     if(!sample.cinematicVisible&&!sample.gameplayVisible){sample.valid=hasGameplay;return sample;}
-    if(!boolean(inVehicle,native::inVehicle,{player.a,player.b,0,0,0},sample.inVehicle)&&
-       (needs.portableRadio||needs.requireVehicleState))
+    sample.vehicleStateKnown=boolean(inVehicle,native::inVehicle,{player.a,player.b,0,0,0},sample.inVehicle);
+    if(!sample.vehicleStateKnown&&(needs.portableRadio||needs.requireVehicleState))
         return sample;
     if(!sample.cinematicVisible)
         sample.firstPersonKnown=boolean(firstPerson,native::firstPerson,{1,1,1},sample.firstPerson);
     if(needs.portableRadio&&!sample.inVehicle)
-        boolean(localPlayerRadioOn,native::localPlayerRadioOn,{},sample.localPlayerRadioOn);
+        sample.headphoneStateKnown=boolean(localPlayerRadioOn,native::localPlayerRadioOn,{},sample.localPlayerRadioOn);
     auto entity=player;
     if(sample.inVehicle&&record(vehicle,native::invoke(api,native::vehicle,{player.a,player.b,0},ctx,2)&&ctx.returns[0])){
         entity={ctx.returns[0],ctx.returns[1]};
@@ -198,8 +198,26 @@ inline ScreenQuad projectQuad(const vise_host_api_v1&,const CameraBasis& cam,
 
 enum class RouteDecision { FallbackRegular, Render3D, Suppress };
 
-inline RouteDecision decideRoute(const Config& cfg,bool nearReceiver,
-                                 const TelemetrySample& sample,bool confirmedExternalReceiver=false){
+inline bool allowsMusic2D(MusicAudioScope scope,const vise_host_api_v1* api,lc::Handle player,
+                          const TelemetrySample* previous=nullptr){
+    if(scope==MusicAudioScope::All)return true;
+    vise_native_ctx_v1 ctx{};
+    if(!api||!player.a)return false;
+    bool inVehicle{};
+    if(previous&&previous->vehicleStateKnown)inVehicle=previous->inVehicle;
+    else {
+        if(!native::invoke(*api,native::inVehicle,{player.a,player.b,0,0,0},ctx)||ctx.returns[0]>1)return false;
+        inVehicle=ctx.returns[0]!=0;
+    }
+    bool headphones{};
+    if(!inVehicle&&needsHeadphoneState(scope)){
+        if(previous&&previous->headphoneStateKnown)headphones=previous->localPlayerRadioOn;
+        else headphones=native::invoke(*api,native::localPlayerRadioOn,{},ctx)&&ctx.returns[0]==1;
+    }
+    return allowsMusic(scope,inVehicle,headphones);
+}
+
+inline RouteDecision decideRoute(const Config& cfg,MusicAudioScope scope,const TelemetrySample& sample){
     if(sample.protectedView())return RouteDecision::Suppress;
     if(!cfg.enabled)return RouteDecision::FallbackRegular;
     if(sample.cinematicVisible){
@@ -207,13 +225,9 @@ inline RouteDecision decideRoute(const Config& cfg,bool nearReceiver,
         if(cfg.cinematicMode==CinematicFallback2D)return RouteDecision::FallbackRegular;
     }
     if(!sample.valid||sample.cameraSource==CameraSource::None)return RouteDecision::Suppress;
-    if(cfg.vehicleOnly){
-        if(sample.inVehicle&&(!cfg.carRadioOnly||nearReceiver))return RouteDecision::Render3D;
-        return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
-    }
-    const bool allowedExternal=cfg.allowExternalRadioOutsideCar&&!sample.inVehicle&&confirmedExternalReceiver;
-    if(!cfg.carRadioOnly||(nearReceiver&&(sample.personalRadioActive()||allowedExternal)))return RouteDecision::Render3D;
-    return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
+    const bool matches=allowsMusic(scope,sample.inVehicle,sample.localPlayerRadioOn);
+    if(!matches)return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
+    return RouteDecision::Render3D;
 }
 
 }

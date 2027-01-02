@@ -139,9 +139,10 @@ private:
 };
 
 struct OverheadPlacement {
-    static constexpr float inset=6.f,gap=6.f;
+    static constexpr float inset=6.f;
     float vw,vh;
     const std::vector<Box>& occupied;
+    float gap=6.f;
 
     Box reticle()const{return {vw*.45f,vh*.44f,vw*.10f,vh*.12f};}
     Box bottom()const{return {0,vh*.86f,vw,vh*.14f};}
@@ -165,6 +166,11 @@ struct OverheadPlacement {
     }
     std::optional<Box> nearest(Box ideal)const;
 };
+
+inline float rangeProgress(float distance,float start,float end){
+    if(distance<=start)return 0.f;
+    return end<=start?1.f:std::min(1.f,(distance-start)/(end-start));
+}
 
 inline std::optional<Box> OverheadPlacement::nearest(Box ideal)const{
     if(usable(ideal))return ideal;

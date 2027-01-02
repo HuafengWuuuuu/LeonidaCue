@@ -201,6 +201,10 @@ inline Line editorExample(unsigned kind,bool speaker,int language,bool rolling,i
 inline void applyTextStyle(Line& line,const Anchor& style,bool useSubStyles=true){
     line.opacity=style.opacity;
     if(useSubStyles)line.applyStyles(style);
+    if(!line.music&&line.prefix&&style.speakerRgb>=0)line.rgb=uint32_t(style.speakerRgb);
+    line.paragraphGap=style.paragraphGap;
+    line.background=style.background;
+    line.radialOpacity=style.background.radial?style.backdrop:0;
     if(!line.next.empty()){
         line.nextScale=style.nextScale;
         line.nextOpacity=style.nextOpacity;

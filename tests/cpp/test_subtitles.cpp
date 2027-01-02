@@ -3672,8 +3672,23 @@ static void checkProjectionFilter(){
     std::cout<<"PASS projection preserves existing Source, resumePending, silentRun and retry\n";
 }
 
+static void checkTailSetting(){
+    cue::Trace trace;
+    trace.now=1000;
+    auto admit=[&](uint32_t threshold){
+        NativeDialogue::Ticket ticket{.line={.token=1,.kind=2,.position=850,.end=1000}};
+        const auto no=[] {return false;};
+        return dialogue::eligible(ticket,false,true,false,false,false,false,{}, {},
+                                  dialogue::Events(trace),no,no,no,no,[](uint64_t){return false;},nullptr,threshold);
+    };
+    assert(!admit(200));
+    assert(admit(100)==1150);
+    assert(admit(0)==1150);
+}
+
 int main(int argc,char** argv){
     lyricClockAndStaff();
+    checkTailSetting();
     _set_error_mode(_OUT_TO_STDERR);
     if(argc==1||(argc==2&&std::string_view(argv[1])=="projection-filter")){
         checkProjectionFilter();

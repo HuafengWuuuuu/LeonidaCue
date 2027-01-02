@@ -27,7 +27,8 @@ inline int& Runtime::scrollOffset(menu::Page page){
 }
 
 inline bool Runtime::advancedOpen(menu::Page page)const{
- return page==menu::Page::Lyrics3D&&panelAdvanced[int(*lyrics3dPage)];
+ if(page==menu::Page::Lyrics3D)return panelAdvanced[int(*lyrics3dPage)];
+ return (page==menu::Page::Levels||page==menu::Page::Editor)&&panelAdvanced[int(menu::Lyrics3DGroup::Basic)];
 }
 
 inline int Runtime::panelScrollLimit(menu::Page page)const{
@@ -246,8 +247,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      (page==menu::Page::Editor&&current.custom&&f.styleTarget!=layout.styleTarget))return;
   if(page==menu::Page::Lyrics3D&&
      (f.lyrics3dGroup!=*lyrics3dPage||f.lyrics3dEnabled!=current.lyrics3d.enabled||
-      f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dCarOnly!=current.lyrics3d.carRadioOnly||
-      f.lyrics3dVehicleOnly!=current.lyrics3d.vehicleOnly||
+      f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dAudioScope!=current.lyrics3DAudioScope||
       f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current.lyrics3dStyle.language,lyrics3dOriginalTarget)||
       f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView||
       f.lyrics3dGround!=current.lyrics3d.aboveGround||
@@ -267,9 +267,10 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     mouse.scrollAtPress=scrollOffset(page);mouse.scrollTravel=f.scrollTravel;
     break;
    case Advanced:
-    if(page==menu::Page::Lyrics3D){
-     auto& expanded=panelAdvanced[int(*lyrics3dPage)];
+    if(page==menu::Page::Lyrics3D||page==menu::Page::Levels||page==menu::Page::Editor){
+     auto& expanded=panelAdvanced[page==menu::Page::Lyrics3D?int(*lyrics3dPage):int(menu::Lyrics3DGroup::Basic)];
      expanded=!expanded;
+     scrollTo(page,scrollOffset(page));
      ++panelLayoutRevision;
     }
     break;
@@ -357,13 +358,14 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Record:recordClick=testMode;break;
    case Capture:captureClick=testMode;break;
    case Marker:if(testMode&&probe)probe->marker=i+1;break;
-   case Mode:case Align:case Bilingual:case LyricsStyle:case Overhead:
+   case Mode:case Align:case Bilingual:case LyricsStyle:case Overhead:case MusicScope:
+   case CustomColor:case GlowNight:case RadialBackdrop:
    case PrimaryTrack:case Lyrics3DPrimaryTrack:case FilterStaffLines:case FallbackNextLine:
    case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
    case FaceStep:case InkColor:case ApplyType:case Reset:case ResetStyle:
    case Lyrics3DEnabled:case Lyrics3DRange:case Lyrics3DFallback:case Lyrics3DGround:
    case Lyrics3DFollowPos:case Lyrics3DFollowView:case Lyrics3DFacing:case Lyrics3DBackside:
-   case Lyrics3DCinematic:case Lyrics3DExternalRadio:case Lyrics3DAvoidEntity:
+   case Lyrics3DCinematic:case Lyrics3DAvoidEntity:
    case Lyrics3DTransition:case Lyrics3DStayOnScreen:case Lyrics3DCutFade:
    case Lyrics3DLanguage:case Lyrics3DAlign:case Lyrics3DShowTitle:case Lyrics3DShowNotes:
    case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:
@@ -418,7 +420,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case FaceStep:d.fonts.cycle(a.type,i);break;
      case InkColor:{
       auto style=menu::subStyle(a,layout.styleTarget);
-      style.ink=i;
+      style.ink=i;style.customInkRgb=-1;
       menu::setSubStyle(a,layout.styleTarget,style);
       break;
      }
@@ -426,16 +428,33 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
       const auto& defaults=caption::defaults[live.selected];
       switch(layout.styleTarget){
        case menu::StyleTarget::Next:a.nextScale=defaults.nextScale;a.nextOpacity=defaults.nextOpacity;break;
-       case menu::StyleTarget::Overhead:a.overheadScale=defaults.overheadScale;break;
+       case menu::StyleTarget::Overhead:a.overheadScale=defaults.overheadScale;a.overheadBackdrop=defaults.overheadBackdrop;break;
        default:menu::setSubStyle(a,layout.styleTarget,menu::subStyle(defaults,layout.styleTarget));break;
       }
       break;
      }
      case ApplyType:layout.applyFont(d.anchors,live.selected,d.fonts);break;
      case Lyrics3DEnabled:a.lyrics3d.enabled=!a.lyrics3d.enabled;break;
-     case Lyrics3DRange:{
-      a.lyrics3d.vehicleOnly=(i==2);
-      a.lyrics3d.carRadioOnly=(i==0);
+     case MusicScope:a.musicAudioScope=caption::display_fields::audioScope.decode<caption::MusicAudioScope>(i);break;
+     case Lyrics3DRange:a.lyrics3DAudioScope=caption::display_fields::audioScope.decode<caption::MusicAudioScope>(i);break;
+     case CustomColor:{
+      const auto color=menu::HudColor(i);
+      const bool floating=page==menu::Page::Lyrics3D;
+      const auto target=floating?(f.lyrics3dOriginalTarget?menu::StyleTarget::Original:menu::StyleTarget::Chinese):
+          (layout.styleTarget==menu::StyleTarget::Title||layout.styleTarget==menu::StyleTarget::Original?
+           layout.styleTarget:menu::StyleTarget::Chinese);
+      auto& rgb=menu::hudColor(a,color,floating,target);
+      rgb=rgb<0?menu::colorDefault(a,color,floating,target):-1;
+      break;
+     }
+     case GlowNight:{
+      auto& type=page==menu::Page::Lyrics3D?a.lyrics3dStyle.type:a.type;
+      type.glowNightOnly=!type.glowNightOnly;
+      break;
+     }
+     case RadialBackdrop:{
+      auto& background=page==menu::Page::Lyrics3D?a.lyrics3dStyle.background:a.background;
+      background.radial=!background.radial;
       break;
      }
      case Lyrics3DFallback:a.lyrics3d.fallbackOutsideCar=!a.lyrics3d.fallbackOutsideCar;break;
@@ -445,7 +464,6 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DFacing:a.lyrics3d.facingMode=i;break;
      case Lyrics3DBackside:a.lyrics3d.backsideMode=i;break;
      case Lyrics3DCinematic:a.lyrics3d.cinematicMode=static_cast<caption::lyrics3d::CinematicMode>(i);break;
-     case Lyrics3DExternalRadio:a.lyrics3d.allowExternalRadioOutsideCar=!a.lyrics3d.allowExternalRadioOutsideCar;break;
      case Lyrics3DAvoidEntity:a.lyrics3d.avoidEntityOverlap=!a.lyrics3d.avoidEntityOverlap;break;
      case Lyrics3DTransition:a.lyrics3d.transitionStyle=i;break;
      case Lyrics3DStayOnScreen:a.lyrics3d.stayOnScreen=!a.lyrics3d.stayOnScreen;break;
@@ -467,14 +485,18 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DShowNotes:a.lyrics3dStyle.showNotes=!a.lyrics3dStyle.showNotes;break;
      case Lyrics3DFont:d.fonts.cycle(a.lyrics3dStyle.type,i);break;
      case Lyrics3DInk:
-      if(f.lyrics3dOriginalTarget)a.lyrics3dStyle.originalStyle.ink=i;
-      else a.lyrics3dStyle.type.ink=i;
+      if(f.lyrics3dOriginalTarget){
+       a.lyrics3dStyle.originalStyle.ink=i;a.lyrics3dStyle.originalStyle.customInkRgb=-1;
+      }else{
+       a.lyrics3dStyle.type.ink=i;a.lyrics3dStyle.type.customInkRgb=-1;
+      }
       break;
      case Lyrics3DReset:{
       auto defaults=resetAnchor();
       using caption::lyrics3d::PanoramaConfig;
       static_cast<PanoramaConfig&>(defaults.lyrics3d)=a.lyrics3d;
       defaults.lyrics3d.visualStyle=a.lyrics3d.visualStyle;
+      a.lyrics3DAudioScope=defaults.lyrics3DAudioScope;
       a.lyrics3d=defaults.lyrics3d;
       a.lyrics3dStyle=defaults.lyrics3dStyle;
       break;
@@ -544,7 +566,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
   switch(mouse.drag.action){
    case Text:case Corner:case Scale:case Backdrop:case Opacity:case NextScale:case NextOpacity:
    case OverheadDistance:case OverheadScale:case WidthLeft:case WidthRight:case WidthSlider:
-   case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:case LyricOffset:break;
+   case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:case LyricOffset:case HudValue:case ColorChannel:break;
    default:return;
   }
   beginEdit();
@@ -574,6 +596,32 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     break;
    }
    case Backdrop:a.backdrop=int(std::round(fraction*100));break;
+   case HudValue:{
+    const auto field=menu::HudField(mouse.drag.index);
+    menu::withHudValue(a,field,page==menu::Page::Lyrics3D,[&](const wchar_t*,caption::display_fields::Number spec,auto& value){
+     using Value=std::remove_reference_t<decltype(value)>;
+     value=spec.decode<Value>(spec.min+std::lround(fraction*(spec.max-spec.min)));
+    });
+    using enum menu::HudField;
+    if(field==NpcTotal)a.overheadSlots=int(a.headSlots());
+    if(field==HeadShrinkStart&&a.overheadShrinkEnd)
+     a.overheadShrinkEnd=std::max(a.overheadShrinkStart,a.overheadShrinkEnd);
+    if(field==HeadShrinkEnd&&a.overheadShrinkEnd)
+     a.overheadShrinkStart=std::min(a.overheadShrinkStart,a.overheadShrinkEnd);
+    if(field==HeadFadeStart)a.overheadFadeEnd=std::max(a.overheadFadeStart,a.overheadFadeEnd);
+    if(field==HeadFadeEnd)a.overheadFadeStart=std::min(a.overheadFadeStart,a.overheadFadeEnd);
+    break;
+   }
+   case ColorChannel:{
+    const bool floating=page==menu::Page::Lyrics3D;
+    const auto target=floating?(f.lyrics3dOriginalTarget?menu::StyleTarget::Original:menu::StyleTarget::Chinese):
+        (layout.styleTarget==menu::StyleTarget::Title||layout.styleTarget==menu::StyleTarget::Original?
+         layout.styleTarget:menu::StyleTarget::Chinese);
+    auto& rgb=menu::hudColor(a,menu::HudColor(mouse.drag.index/3),floating,target);
+    const int shift=16-8*(mouse.drag.index%3);
+    rgb=(rgb&~(255<<shift))|(int(std::lround(fraction*255))<<shift);
+    break;
+   }
    case LyricOffset:{
     constexpr auto offset=caption::display_fields::lyricOffsetMs;
     a.lyricOffsetMs=offset.min+int(std::round(fraction*(offset.max-offset.min)));

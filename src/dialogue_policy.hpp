@@ -83,7 +83,8 @@ std::optional<uint64_t> eligible(Ticket& ticket, bool keep, bool enabled, bool n
                                  const Originals& originals, const std::vector<Choice>& nextLines,
                                  const Events& events, Presenting presenting, Rolling canRoll,
                                  NotificationMode notification, Notifying notifying,
-                                 ContinuesNotification continuesNotification, Admission* result=nullptr) {
+                                 ContinuesNotification continuesNotification, Admission* result=nullptr,
+                                 uint32_t minTailMs=200) {
     const auto& c=ticket.line;
     const auto reject=[&](Admission reason,const char* event=nullptr)->std::optional<uint64_t>{
         if(result)*result=reason;
@@ -140,7 +141,6 @@ std::optional<uint64_t> eligible(Ticket& ticket, bool keep, bool enabled, bool n
     // Only gate a new sentence. A decoder can hand off the last few
     // frames to a new ticket while the original toast is still alive.
     const auto remaining=end-events.now();
-    constexpr uint32_t minTailMs=200;
     if(ticket.resumedCue&&ticket.noticeSent&&notification()&&!notifying())return reject(Admission::ResumedNotice);
     // A cancelled broadcast returning for only its tail should not
     // pop a second toast. Original short lines still get a first show.

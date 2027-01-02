@@ -137,16 +137,18 @@ inline std::wstring summarize(int kind, const CategoryPreset& preset) {
         if (anchor.usesPanorama()) {
             constexpr std::array themeLabels{L"每曲随机色", L"落日玫瑰", L"电光紫", L"冰川蓝", L"琥珀金"};
             append(L"天际全景屏");
-            if (cfg.vehicleOnly) append(L"仅载具");
+            if (anchor.musicAudioScope == MusicAudioScope::VehicleOnly) append(L"仅车内");
             append(themeLabels[std::clamp(cfg.yu7Theme, int(lyrics3d::Yu7ThemeAuto), int(lyrics3d::Yu7ThemeAmber))]);
         } else {
             append(L"3D 悬浮");
-            if (cfg.vehicleOnly) append(L"仅载具");
+            if (anchor.lyrics3DAudioScope == MusicAudioScope::VehicleOnly) append(L"仅车内");
+            if (anchor.lyrics3DAudioScope == MusicAudioScope::HeadphonesOnly) append(L"仅耳机");
             append(facingLabels[std::clamp(cfg.facingMode, int(lyrics3d::FacingFixedWorld),
                                           int(lyrics3d::FacingCamera))]);
         }
         append(language(anchor.lyrics3dStyle.language));
-        if ((cfg.carRadioOnly || cfg.vehicleOnly) && cfg.fallbackOutsideCar) append(std::wstring(L"其余回退") + mode);
+        if (!anchor.usesPanorama() && anchor.lyrics3DAudioScope != MusicAudioScope::All && cfg.fallbackOutsideCar)
+            append(std::wstring(L"其余回退") + mode);
         return summary;
     }
     if (kind == 1 && anchor.overhead > 0)

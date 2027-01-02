@@ -11,6 +11,19 @@ enum Language { Chinese, Original, Dual };
 enum class PrimaryTrack : int { OriginalFirst, ChineseFirst };
 enum class Lyrics2DStyle : int { Classic2D = 0, Rolling2D = 1, Monet2D = 2, Panorama2D = 3 };
 enum class Lyrics3DStyleId : int { Classic3D = 0, Luminous3D = 1, Partita3D = 2 };
+enum class MusicAudioScope : int { All = 0, Personal = 1, VehicleOnly = 2, HeadphonesOnly = 3 };
+
+inline constexpr bool needsHeadphoneState(MusicAudioScope scope) {
+    return scope == MusicAudioScope::Personal || scope == MusicAudioScope::HeadphonesOnly;
+}
+inline constexpr bool allowsMusic(MusicAudioScope scope, bool inVehicle, bool localPlayerRadioOn) {
+    switch (scope) {
+    case MusicAudioScope::Personal: return inVehicle || localPlayerRadioOn;
+    case MusicAudioScope::VehicleOnly: return inVehicle;
+    case MusicAudioScope::HeadphonesOnly: return !inVehicle && localPlayerRadioOn;
+    default: return true;
+    }
+}
 
 inline constexpr int weightStep(int value) {
     return (std::clamp(value,400,800)+50)/100*100;
@@ -69,6 +82,37 @@ inline constexpr Number ink{L"Ink", 0, inkCount - 1};
 inline constexpr Number outline{L"OutlineTenths", 0, 60, 10};
 inline constexpr Number align{L"Align", 0, 2};
 inline constexpr Number backdrop{L"Backdrop", 0, 100};
+inline constexpr Number customInkRgb{L"CustomInkRgb", -1, 0xffffff};
+inline constexpr Number outlineRgb{L"OutlineRgb", 0, 0xffffff};
+inline constexpr Number speakerRgb{L"SpeakerRgb", -1, 0xffffff};
+inline constexpr Number shadowOpacity{L"ShadowOpacity", 0, 100};
+inline constexpr Number shadowOffset{L"ShadowOffset", -12, 12};
+inline constexpr Number glowStrength{L"GlowStrength", 0, 100};
+inline constexpr Number glowRadius{L"GlowRadius", 1, 12};
+inline constexpr Number glowRgb{L"GlowRgb", 0, 0xffffff};
+inline constexpr Number backdropRgb{L"BackdropRgb", 0, 0xffffff};
+inline constexpr Number backdropRadius{L"BackdropRadius", 0, 24};
+inline constexpr Number backdropPadding{L"BackdropPadding", 0, 20};
+inline constexpr Number lineSpacing{L"LineSpacingPct", 100, 180, 100};
+inline constexpr Number paragraphGap{L"ParagraphGapPx", 0, 30};
+inline constexpr Number wrapLimit{L"AutoWrapLimitPx", 120, 1920};
+inline constexpr Number floatingWrapLimit{wrapLimit.key, wrapLimit.min, 8192};
+inline constexpr Number fadeInMs{L"FadeInMs", 0, 500};
+inline constexpr Number fadeOutMs{L"FadeOutMs", 0, 500};
+inline constexpr Number moveMs{L"MoveMs", 0, 600};
+inline constexpr Number initialOpacity{L"InitialOpacity", 0, 100};
+inline constexpr Number shortLineMs{L"ShortLineMs", 0, 1200};
+inline constexpr Number tailMs{L"TailMs", 0, 1000};
+inline constexpr Number nativePreviewMs{L"NativePreviewMs", 500, 8000};
+inline constexpr Number overlapGap{L"OverlapGapPx", 0, 24};
+inline constexpr Number npcTotalLimit{L"TotalLimit", 1, 12};
+inline constexpr Number npcGroupLimit{L"GroupLimit", 1, npcTotalLimit.max};
+inline constexpr Number overheadSlots{L"OverheadSlots", 0, npcTotalLimit.max};
+inline constexpr Number overheadZ{L"OverheadZTenths", 0, 30, 10};
+inline constexpr Number shrinkStart{L"OverheadShrinkStartM", 0, 40};
+inline constexpr Number shrinkEnd{L"OverheadShrinkEndM", 0, 40};
+inline constexpr Number overheadFadeStart{L"OverheadFadeStartPct", 0, 100};
+inline constexpr Number overheadFadeEnd{L"OverheadFadeEndPct", 0, 100};
 inline constexpr Number language{L"Language", Chinese, Dual};
 inline constexpr Number primaryTrack{L"PrimaryTrack", 0, 1};
 inline constexpr Number lyricOffsetMs{L"LyricOffsetMs", -2000, 2000};
@@ -83,6 +127,7 @@ inline constexpr Number showTitle{L"ShowTitle", 0, 3}, showNotes{L"ShowNotes", 0
 inline constexpr Number smoothMotion{L"SmoothMotion"};
 inline constexpr Number supersample{L"Supersample", 1, 4, 1, Number::Supersample};
 inline constexpr Number vehicleOnly{L"VehicleOnly"};
+inline constexpr Number audioScope{L"AudioScope", 0, 3};
 inline constexpr Number speedMaxRef{L"SpeedMaxRefTenths", 100, 1000, 10};
 inline constexpr Number maxPitch{L"MaxPitchDeg", 0, 60};
 inline constexpr Number maxYawFollow{L"MaxYawFollowDeg", 0, 180};
@@ -205,6 +250,16 @@ void typeface(const IO& io, Type& type, bool oldFontSlots = false, bool writeLeg
     } else io(font, type.slot);
     io(weight, type.weight);
     io(ink, type.ink);
+    io(customInkRgb, type.customInkRgb);
+    io(outlineRgb, type.outlineRgb);
+    io(shadowOpacity, type.shadowOpacity);
+    io(shadowOffset.named(L"ShadowX"), type.shadowX);
+    io(shadowOffset.named(L"ShadowY"), type.shadowY);
+    io(glowStrength, type.glowStrength);
+    io(glowRadius, type.glowRadius);
+    io(glowRgb, type.glowRgb);
+    io({L"GlowNightOnly"}, type.glowNightOnly);
+    io(lineSpacing, type.lineSpacing);
     if constexpr (!IO::reading) {
         if (writeLegacyOutline) io(outline.named(L"Outline"), type.outline);
     }
@@ -217,7 +272,18 @@ void subStyle(const IO& io, Style& style, int minOpacity = 0) {
     io({L"Opacity", minOpacity, 100}, style.opacity);
     io(weight, style.weight);
     io(ink, style.ink);
+    io(customInkRgb, style.customInkRgb);
     io(outline, style.outline);
+}
+
+template<class IO, class Style>
+void surface(const IO& io, Style& style, Number widthLimit = wrapLimit) {
+    io(backdropRgb, style.background.rgb);
+    io(backdropRadius, style.background.radius);
+    io(backdropPadding, style.background.padding);
+    io({L"BackdropRadial"}, style.background.radial);
+    io(paragraphGap, style.paragraphGap);
+    io(widthLimit, style.wrapLimit);
 }
 
 template<class IO, class Anchor>
@@ -238,6 +304,16 @@ void category(const IO& modeIO, const wchar_t* modeKey, const IO& io, int kind, 
     io(scale, a.scale);
     io(align, a.align);
     io(backdrop, a.backdrop);
+    surface(io, a);
+    io(speakerRgb, a.speakerRgb);
+    io(fadeInMs, a.motion.fadeInMs);
+    io(fadeOutMs, a.motion.fadeOutMs);
+    io(moveMs, a.motion.moveMs);
+    io(initialOpacity, a.motion.initialOpacity);
+    io(shortLineMs, a.motion.shortLineMs);
+    io(overlapGap, a.overlapGap);
+    io(tailMs, a.tailMs);
+    io(nativePreviewMs, a.nativePreviewMs);
     io({L"WidthBP", 0, 10000}, a.widthBP);
     io({L"XFine", -100, 100}, a.xFine);
     io({L"TextOpacity", 0, 100}, a.opacity);
@@ -248,8 +324,25 @@ void category(const IO& modeIO, const wchar_t* modeKey, const IO& io, int kind, 
         io({L"Overhead", 0, 2}, a.overhead);
         io({L"OverheadDistance", 5, 40}, a.overheadDistance);
         io({L"OverheadScale", scale.min, scale.max}, a.overheadScale);
+        io(npcTotalLimit, a.npcTotalLimit);
+        io(npcGroupLimit, a.npcGroupLimit);
+        io(overheadSlots, a.overheadSlots);
+        io(overheadZ, a.overheadZ);
+        io(shrinkStart, a.overheadShrinkStart);
+        io(shrinkEnd, a.overheadShrinkEnd);
+        io(overheadFadeStart, a.overheadFadeStart);
+        io(overheadFadeEnd, a.overheadFadeEnd);
+        io(backdrop.named(L"OverheadBackdrop"), a.overheadBackdrop);
+        if constexpr (IO::reading) {
+            a.overheadSlots=std::min(a.overheadSlots,a.npcTotalLimit);
+            if(a.overheadShrinkEnd&&a.overheadShrinkEnd<a.overheadShrinkStart)
+                a.overheadShrinkEnd=a.overheadShrinkStart;
+            a.overheadFadeEnd=std::max(a.overheadFadeEnd,a.overheadFadeStart);
+        }
     }
     if (kind == 3) {
+        // Display adds the Music prefix. Presets have a category section.
+        io(audioScope.named(legacyDisplay ? L"AudioScope" : L"MusicAudioScope"), a.musicAudioScope);
         io(primaryTrack, a.primaryTrack);
         io(lyricOffsetMs, a.lyricOffsetMs);
         io({L"FilterStaffLines"}, a.filterStaffLines);
@@ -267,6 +360,11 @@ void lyrics(const IO& io, const IO& panoramaIO, Anchor& anchor) {
     auto& style = anchor.lyrics3dStyle;
     using Config = std::remove_cvref_t<decltype(cfg)>;
     motion<Config>([&](Number field, auto member) { io(field, cfg.*member); });
+    if constexpr (IO::reading) {
+        anchor.lyrics3DAudioScope = cfg.vehicleOnly ? MusicAudioScope::VehicleOnly :
+            !cfg.carRadioOnly || cfg.allowExternalRadioOutsideCar ? MusicAudioScope::All : MusicAudioScope::Personal;
+    }
+    io(audioScope, anchor.lyrics3DAudioScope);
     languageField(io, style.language);
     io(primaryTrack, style.primaryTrack);
     io(align, style.align);
@@ -275,6 +373,7 @@ void lyrics(const IO& io, const IO& panoramaIO, Anchor& anchor) {
     io(floatingScale, style.scale);
     io({L"Opacity", 20, 100}, style.opacity);
     io(backdrop, style.backdrop);
+    surface(io, style, floatingWrapLimit);
     typeface(io, style.type);
     subStyle(io.prefixed(L"Orig"), style.originalStyle, 20);
 

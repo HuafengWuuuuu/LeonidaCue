@@ -9,8 +9,8 @@
 #include <vector>
 
 namespace lc::overhead {
-inline constexpr size_t slotLimit=4;
-inline constexpr size_t pedLimit=6;
+inline constexpr size_t defaultSlotLimit=4,defaultPedLimit=6;
+inline constexpr size_t slotLimit=12,pedLimit=12;
 
 struct SlotSnapshot {
     P token{},generation{},observedMs{};
@@ -46,6 +46,7 @@ struct Routing {
     std::vector<P> retainedHeads;
     std::vector<P> heldHeads;
     std::optional<std::span<const P>> retainedBar;
+    size_t totalLimit=defaultPedLimit,groupLimit=3;
     const SlotSnapshot* slot(P token)const{
         for(const auto& s:slots)if(s.visible&&s.token==token)return &s;
         return nullptr;
@@ -62,7 +63,9 @@ struct Routing {
         return std::find(heldHeads.begin(),heldHeads.end(),token)!=heldHeads.end();
     }
     size_t barLimit()const{
-        return pedLimit-std::count_if(slots.begin(),slots.end(),[](const auto& slot){return slot.visible;});
+        const size_t total=std::min(totalLimit,pedLimit);
+        const size_t occupied=std::count_if(slots.begin(),slots.end(),[](const auto& slot){return slot.visible;});
+        return total-std::min(total,occupied);
     }
 };
 
@@ -190,6 +193,7 @@ public:
         int distance=15;
         float headOffsetZ=1.f;
         bool overheadOnly{};
+        size_t slots=defaultSlotLimit;
     };
 
     // The visible prefix is in stable rendering order. Position refreshes
@@ -471,7 +475,7 @@ public:
         const auto admit=[&](Target& t){
             auto& line=*t.line;
             const auto& input=line.input;
-            if(visible_==limit){
+            if(visible_>=std::min(settings.slots,limit)){
                 if(line.active){
                     if(!line.unseatedSince)line.unseatedSince=now;
                     if(!overheadOnly_&&!line.input.held&&now-*line.unseatedSince>=firstProbeMs)
