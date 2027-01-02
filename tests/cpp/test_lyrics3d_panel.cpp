@@ -12,9 +12,26 @@
 #include "../../src/hud_lyrics3d.hpp"
 #include "../../src/menu.hpp"
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 
 using namespace caption;
+
+namespace {
+size_t failAllocationSize{}, allocationsUntilFailure{};
+size_t* captureAllocationSize{};
+}
+
+void* operator new(size_t bytes){
+    if(captureAllocationSize)*captureAllocationSize=bytes;
+    if(bytes==failAllocationSize&&allocationsUntilFailure&&!--allocationsUntilFailure)
+        throw std::bad_alloc{};
+    if(void* p=std::malloc(bytes?bytes:1))return p;
+    throw std::bad_alloc{};
+}
+void operator delete(void* p)noexcept{std::free(p);}
+void operator delete(void* p,size_t)noexcept{std::free(p);}
 
 namespace {
 
@@ -24,7 +41,7 @@ static_assert(menu::lyrics3dGroupLabels[0]==std::wstring_view(L"基础"));
 static_assert(menu::lyrics3dGroupLabels[1]==std::wstring_view(L"跟随"));
 static_assert(menu::lyrics3dGroupLabels[2]==std::wstring_view(L"空间"));
 static_assert(menu::lyrics3dGroupLabels[3]==std::wstring_view(L"外观"));
-static_assert(menu::lyrics3dGroupLabels[4]==std::wstring_view(L"天际屏"));
+static_assert(menu::lyrics3dGroupLabels[4]==std::wstring_view(L"天际全景屏"));
 
 struct Ini : DisplayConfig {
     explicit Ini(const std::filesystem::path& file){path=file;}
@@ -65,8 +82,9 @@ void persistence(const std::filesystem::path& file){
            origKey(L"OrigInk")==4&&origKey(L"OrigOutlineTenths")==23);
     assert(origKey(L"FacingMode")==lyrics3d::FacingEntity&&origKey(L"BacksideMode")==lyrics3d::BacksideFlipReadable);
     assert(origKey(L"VehicleOnly")==1&&origKey(L"VisualStyle")==lyrics3d::StyleYU7Skyscreen&&
-           origKey(L"YU7Theme")==lyrics3d::Yu7ThemeViceCyan&&origKey(L"YU7CenterScale")==125&&
-           origKey(L"YU7ZhFont")==lyrics3d::Yu7ZhXiaoWei&&origKey(L"YU7EnFont")==lyrics3d::Yu7FontDancing);
+           origKey(L"PanoramaTheme")==lyrics3d::Yu7ThemeViceCyan&&origKey(L"PanoramaCenterScale")==125&&
+           origKey(L"PanoramaZhFont")==lyrics3d::Yu7ZhXiaoWei&&origKey(L"PanoramaEnFont")==lyrics3d::Yu7FontDancing&&
+           origKey(L"YU7Theme")==999);
     loaded.readConfig(fonts);
     auto& actual=loaded.anchors[3];
     assert(actual.notification&&actual.lyrics3d==music.lyrics3d);
@@ -117,6 +135,15 @@ void persistence(const std::filesystem::path& file){
     assert(loaded.save());
     wchar_t legacy[16]{};
     assert(GetPrivateProfileStringW(L"Lyrics3D",L"CustomStyle",L"",legacy,16,file.c_str())==0);
+
+    assert(DisplayConfig::writeConfig(file,
+        L"[Lyrics3D]\r\nVisualStyle=2\r\nYU7Theme=3\r\nPanoramaTheme=2\r\nYU7CenterScale=130\r\n"));
+    loaded.readConfig(fonts);
+    assert(actual.lyrics3d.visualStyle==lyrics3d::StyleClassic);
+    assert(actual.lyrics3d.yu7Theme==lyrics3d::Yu7ThemeViolet&&actual.lyrics3d.yu7CenterScale==130);
+    assert(loaded.save());
+    assert(origKey(L"VisualStyle")==lyrics3d::StyleClassic&&origKey(L"PanoramaTheme")==2&&
+           origKey(L"PanoramaCenterScale")==130&&origKey(L"YU7CenterScale")==999);
 }
 
 struct Canvas {
@@ -173,6 +200,8 @@ void appearance(){
     };
     const auto independent=paint();
     const auto centered=canvas.pixels;
+    style.lyrics3d.visualStyle=37;
+    assert(paint().width==independent.width&&canvas.pixels==centered);
     assert(canvas.alpha==.75f*(40*.01f)&&canvas.hasColor(palette[3])&&!canvas.hasColor(palette[6]));
     style.align=2;style.type.ink=5;style.opacity=10;style.language=Original;
     paint();
@@ -192,27 +221,52 @@ void appearance(){
     renderer.clear(api);
 }
 
+struct MultiCanvas {
+    uint32_t nextId{1};
+    int liveCount{},peakLive{},drawCalls{};
+    uint32_t ambientId{},failDrawId{};
+    int centerUploads{},wingDraws{};
+    std::array<uint32_t,64> widths{};
+    std::vector<uint8_t> centerPixels;
+    CanvasApi api(){
+        CanvasApi r{};
+        r.ctx=this;
+        r.create=[](void* ctx,uint32_t w,uint32_t){
+            auto* s=static_cast<MultiCanvas*>(ctx);
+            s->peakLive=std::max(s->peakLive,++s->liveCount);
+            const auto id=s->nextId++;
+            s->widths.at(id)=w;
+            if(w==256)s->ambientId=id;
+            return id;
+        };
+        r.update=[](void* ctx,uint32_t id,const uint8_t* bytes,size_t size,uint32_t){
+            auto& s=*static_cast<MultiCanvas*>(ctx);
+            assert(s.widths.at(id));
+            if(s.widths[id]==yu7::Renderer::kCenterW){
+                ++s.centerUploads;
+                s.centerPixels.assign(bytes,bytes+size);
+            }
+            return 1;
+        };
+        r.draw=[](void* ctx,uint32_t id,float,float,float,float,float,float,float,float){
+            auto& s=*static_cast<MultiCanvas*>(ctx);
+            assert(s.widths.at(id));
+            if(id==s.failDrawId)return 0;
+            if(s.widths[id]==yu7::Renderer::kWingW)++s.wingDraws;
+            ++s.drawCalls;
+            return 1;
+        };
+        r.destroy=[](void* ctx,uint32_t id){
+            auto& s=*static_cast<MultiCanvas*>(ctx);
+            assert(s.widths.at(id));
+            s.widths[id]=0;
+            --s.liveCount;
+        };
+        return r;
+    }
+};
+
 void yu7Skyscreen(){
-    struct MultiCanvas {
-        uint32_t nextId{1};
-        int liveCount{},peakLive{},drawCalls{};
-        CanvasApi api(){
-            CanvasApi r{};
-            r.ctx=this;
-            r.create=[](void* ctx,uint32_t,uint32_t){
-                auto* s=static_cast<MultiCanvas*>(ctx);
-                s->peakLive=std::max(s->peakLive,++s->liveCount);
-                return s->nextId++;
-            };
-            r.update=[](void*,uint32_t,const uint8_t*,size_t,uint32_t){ return 1; };
-            r.draw=[](void* ctx,uint32_t,float,float,float,float,float,float,float,float){
-                ++static_cast<MultiCanvas*>(ctx)->drawCalls;
-                return 1;
-            };
-            r.destroy=[](void* ctx,uint32_t){ --static_cast<MultiCanvas*>(ctx)->liveCount; };
-            return r;
-        }
-    };
     MultiCanvas canvas;
     const auto api=canvas.api();
     Lyrics3DRenderer renderer;
@@ -260,15 +314,104 @@ void yu7Skyscreen(){
     assert(canvas.liveCount==0);
 }
 
+void panoramaChangesAndRecovery(){
+    Anchor style;
+    auto& cfg=style.lyrics3d;
+    cfg.enabled=true;
+    cfg.visualStyle=lyrics3d::StyleYU7Skyscreen;
+    cfg.yu7ZhFont=cfg.yu7EnFont=0;
+    cfg.yu7WingDensity=0;
+    cfg.yu7AmbientBar=true;
+    cfg.yu7Karaoke=cfg.yu7Sparkles=false;
+    auto line=std::make_shared<const Line>(Line{.token=1,.text=L"Morning\nMorning clouds pass over the harbor",
+                                               .originalAt=8,.music=true});
+    Lyrics3DItem item{1,line,{},1.f,1000,1.f,3.f,false};
+    MultiCanvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    uint64_t now=1000;
+    const auto paint=[&](bool active=true){
+        now+=50;
+        const auto items=active?std::span<const Lyrics3DItem>{&item,1}:std::span<const Lyrics3DItem>{};
+        return renderer.paint(api,items,style,360,640,now).sources[0];
+    };
+    const auto dual=paint();
+    assert(dual.drawn);
+    const auto badBar=canvas.ambientId;
+    canvas.failDrawId=badBar;
+    paint();
+    assert(!canvas.widths[badBar]);
+    paint();
+    assert(canvas.ambientId!=badBar&&canvas.widths[canvas.ambientId]==256);
+    for(int i=0;i<9;++i)paint();
+    const auto single=std::make_shared<const Line>(Line{.token=1,.text=L"Morning",.music=true});
+    item.line=single;
+    style.lyrics3dStyle.language=Chinese;
+    const auto chinese=paint();
+    assert(chinese.drawn&&chinese.height<dual.height);
+    const int uploads=canvas.centerUploads;
+    item.line=std::make_shared<const Line>(Line{.token=1,.text=L"Morning",.next=L"A cloud passes",.music=true});
+    assert(paint().drawn&&canvas.centerUploads==uploads+1);
+    const auto withNext=canvas.centerPixels;
+    item.line=std::make_shared<const Line>(Line{.token=1,.text=L"Morning",.next=L"The hills are quiet",.music=true});
+    assert(paint().drawn&&canvas.centerPixels!=withNext);
+    const int uploadsBeforeFontReload=canvas.centerUploads;
+    style.lyrics3dStyle.type.resources=std::make_shared<TypefaceResources>(TypefaceResources::Files{});
+    assert(paint().drawn&&canvas.centerUploads==uploadsBeforeFontReload+1);
+
+    // The first allocation at these dimensions holds the sharp mask, the second holds the glow.
+    // Leave an established cue in the held slot and force the new cue to fail during glow allocation.
+    item.line=single;
+    paint();
+    item.token=2;
+    // Measure the allocator request including any STL alignment padding.
+    captureAllocationSize=&failAllocationSize;
+    std::vector<uint8_t> allocationProbe(size_t(chinese.width)*chinese.height);
+    captureAllocationSize=nullptr;
+    assert(failAllocationSize>=allocationProbe.size());
+    allocationsUntilFailure=2;
+    const auto failed=paint();
+    assert(allocationsUntilFailure==0);
+    assert(failed.drawn&&failed.token==1);
+    assert(paint(false).token==1);
+    const auto retried=paint();
+    assert(retried.drawn&&retried.token==2);
+
+    cfg.yu7WingDensity=8;
+    for(int i=0;i<6;++i)paint();
+    assert(canvas.wingDraws>0&&canvas.peakLive<=4);
+    for(int i=0;i<170;++i)paint(false);
+    assert(!paint(false).token);
+    const auto returned=paint();
+    assert(returned.drawn&&returned.token==2);
+    renderer.clear(api);
+    assert(canvas.liveCount==0);
+}
+
+void panoramaSmallViewports(){
+    Anchor style;
+    for(const auto [width,height]:{std::pair{320,200},std::pair{360,640},
+                                  std::pair{40,2000},std::pair{2000,40}}){
+        const auto layout=yu7::computeLayout(style,width,height);
+        assert(layout.centerW>0&&layout.centerW<=width*.78f);
+        assert(layout.leftW>0&&layout.leftW<=width*.44f);
+        assert(layout.barW>0&&layout.barW<=width*.96f);
+        assert(layout.bounds.x>=0&&layout.bounds.x+layout.bounds.w<=width);
+        assert(layout.bounds.y>=0&&layout.bounds.y+layout.bounds.h<=height);
+    }
+}
+
 }
 
 int main(){
     _set_error_mode(_OUT_TO_STDERR);
+    panoramaSmallViewports();
     const auto file=std::filesystem::temp_directory_path()/
         (L"lc-lyrics3d-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L".ini");
     persistence(file);
     assert(std::filesystem::remove(file));
     appearance();
     yu7Skyscreen();
-    std::cout<<"lyrics3d persistence, appearance, and yu7 skyscreen passed\n";
+    panoramaChangesAndRecovery();
+    std::cout<<"lyrics3d persistence, appearance, panorama layout and recovery passed\n";
 }

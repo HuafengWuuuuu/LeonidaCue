@@ -45,7 +45,7 @@ public:
     Lyrics3DMetrics paint(const CanvasApi& api,std::span<const Lyrics3DItem> items,const Anchor& style,
                           int vw,int vh,uint64_t now,HudStats* stats=nullptr,
                           const lyrics3d::CameraBasis* camera=nullptr){
-        const int visualStyle=style.lyrics3d.visualStyle;
+        const int visualStyle=lyrics3d::supportedVisualStyle(style.lyrics3d.visualStyle);
         if(lastVisualStyle_>=0&&lastVisualStyle_!=visualStyle){
             if(visualStyle==lyrics3d::StyleYU7Skyscreen){
                 for(auto& slot:slots_)slot.retire(api);

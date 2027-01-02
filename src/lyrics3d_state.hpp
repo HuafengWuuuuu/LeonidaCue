@@ -16,6 +16,12 @@ namespace caption::lyrics3d {
 enum FacingMode : int { FacingFixedWorld = 0, FacingEntity = 1, FacingCamera = 2 };
 enum BacksideMode : int { BacksideMirror = 0, BacksideFlipReadable = 1, BacksideHide = 2 };
 enum VisualStyle : int { StyleClassic = 0, StyleYU7Skyscreen = 1 };
+inline constexpr VisualStyle supportedVisualStyle(int style) {
+    switch (style) {
+    case StyleYU7Skyscreen: return StyleYU7Skyscreen;
+    default: return StyleClassic;
+    }
+}
 enum Yu7Theme : int {
     Yu7ThemeAuto = 0,
     Yu7ThemeRose = 1,
@@ -32,7 +38,7 @@ enum Yu7EnFont : int {
 };
 enum Yu7ZhFont : int {
     Yu7ZhDefault = 0,       // 黑体 (Noto Sans SC)
-    Yu7ZhSkySerif = 1,      // 粗宋 (思源特粗窄宋，复刻小米 YU7 天际屏照片)
+    Yu7ZhSkySerif = 1,      // 粗宋 (思源特粗窄宋)
     Yu7ZhCinemaSerif = 2,   // 宋体 (思源粗宋，经典电影衬线)
     Yu7ZhXiaoWei = 3,       // 小薇 (站酷小薇 LOGO 窄长宋体)
     Yu7ZhWenKai = 4         // 文楷 (霞鹜文楷文艺楷宋)
@@ -95,7 +101,7 @@ struct Config {
         distanceRandomPct = std::clamp(distanceRandomPct, 0, 60);
         facingMode = std::clamp(facingMode, int(FacingFixedWorld), int(FacingCamera));
         backsideMode = std::clamp(backsideMode, int(BacksideMirror), int(BacksideHide));
-        visualStyle = std::clamp(visualStyle, int(StyleClassic), int(StyleYU7Skyscreen));
+        visualStyle = supportedVisualStyle(visualStyle);
         yu7Theme = std::clamp(yu7Theme, int(Yu7ThemeAuto), int(Yu7ThemeAmber));
         yu7WingDensity = std::clamp(yu7WingDensity, 0, 12);
         yu7WingSpread = std::clamp(yu7WingSpread, 50, 160);

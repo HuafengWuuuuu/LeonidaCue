@@ -10,6 +10,9 @@
 #include <cwctype>
 #include <filesystem>
 #include <memory>
+#include <limits>
+#include <new>
+#include <type_traits>
 #include <numbers>
 #include <span>
 #include <string>
@@ -129,18 +132,21 @@ public:
         bool loaded{};
     };
 
-    void ensureLoaded(const DWriteFonts* baseFonts) {
-        if (initialized_) return;
-        initialized_ = true;
+    void ensureLoaded(const std::shared_ptr<const TypefaceResources>& resources) {
+        if (initialized_ && resources_ == resources) return;
+        reset();
         factory_ = DWriteFonts::createFactory();
         if (!factory_) return;
 
         // Build fallback chain so mixed punctuation / musical notes / rare glyphs render cleanly!
+        const auto* baseFonts = resources ? resources->privateFonts() : nullptr;
         fallback_ = baseFonts && baseFonts->fallback
             ? baseFonts->fallback
             : DWriteFonts::createSystemFallback(*factory_);
 
-        fontDir_ = locateFontDir();
+        fontRoots_ = locateFontRoots();
+        resources_ = resources;
+        initialized_ = true;
     }
 
     bool availableEn(int slot) {
@@ -177,7 +183,8 @@ public:
         for (auto& f : zhFaces_) f = {};
         fallback_.Reset();
         factory_.reset();
-        fontDir_.clear();
+        fontRoots_.clear();
+        resources_.reset();
         initialized_ = false;
     }
 
@@ -185,7 +192,7 @@ private:
     void loadEnSlot(int slot) {
         auto& face = enFaces_[size_t(slot)];
         face.attempted = true;
-        if (!factory_ || fontDir_.empty()) return;
+        if (!factory_) return;
         struct Spec {
             int slot;
             const wchar_t* filename;
@@ -202,11 +209,7 @@ private:
         }};
         for (const auto& sp : kEnSpecs) {
             if (sp.slot != slot) continue;
-            const auto p = fontDir_ / sp.filename;
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(p, ec)) {
-                loadOne(face, p, sp.weight, sp.style, sp.opticalScale, sp.scaleX, L"en-US");
-            }
+            loadOptional(face, sp.filename, sp.weight, sp.style, sp.opticalScale, sp.scaleX, L"en-US");
             return;
         }
     }
@@ -215,7 +218,6 @@ private:
         auto& face = zhFaces_[size_t(slot)];
         face.attempted = true;
         if (!factory_) return;
-        std::error_code ec;
         if (slot == lyrics3d::Yu7ZhSkySerif || slot == lyrics3d::Yu7ZhCinemaSerif) {
             const int peerIdx = (slot == lyrics3d::Yu7ZhSkySerif) ? int(lyrics3d::Yu7ZhCinemaSerif) : int(lyrics3d::Yu7ZhSkySerif);
             if (zhFaces_[size_t(peerIdx)].loaded) {
@@ -232,36 +234,23 @@ private:
                 }
                 return;
             }
-            std::filesystem::path serifPath = fontDir_.empty() ? std::filesystem::path{} : (fontDir_ / L"NotoSerifSC-VF.ttf");
-            if (serifPath.empty() || !std::filesystem::is_regular_file(serifPath, ec)) {
-                serifPath = L"C:\\Windows\\Fonts\\NotoSerifSC-VF.ttf";
-            }
-            if (std::filesystem::is_regular_file(serifPath, ec)) {
-                if (slot == lyrics3d::Yu7ZhSkySerif) {
-                    loadOne(face, serifPath, DWRITE_FONT_WEIGHT_BLACK, DWRITE_FONT_STYLE_NORMAL, 1.12f, 0.86f, L"zh-CN");
-                } else {
-                    loadOne(face, serifPath, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, 1.06f, 0.96f, L"zh-CN");
-                }
-            }
-            return;
-        }
-        if (fontDir_.empty()) return;
-        if (slot == lyrics3d::Yu7ZhXiaoWei) {
-            const auto p = fontDir_ / L"ZCOOLXiaoWei-Regular.ttf";
-            if (std::filesystem::is_regular_file(p, ec)) {
-                loadOne(face, p, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 1.14f, 0.94f, L"zh-CN");
-            }
+            const bool sky = slot == lyrics3d::Yu7ZhSkySerif;
+            loadOptional(face, L"NotoSerifSC-VF.ttf", sky ? DWRITE_FONT_WEIGHT_BLACK : DWRITE_FONT_WEIGHT_BOLD,
+                         DWRITE_FONT_STYLE_NORMAL, sky ? 1.12f : 1.06f, sky ? 0.86f : 0.96f, L"zh-CN");
+        } else if (slot == lyrics3d::Yu7ZhXiaoWei) {
+            loadOptional(face, L"ZCOOLXiaoWei-Regular.ttf", DWRITE_FONT_WEIGHT_NORMAL,
+                         DWRITE_FONT_STYLE_NORMAL, 1.14f, 0.94f, L"zh-CN");
         } else if (slot == lyrics3d::Yu7ZhWenKai) {
-            const auto p = fontDir_ / L"LXGWWenKai-Medium.ttf";
-            if (std::filesystem::is_regular_file(p, ec)) {
-                loadOne(face, p, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, 1.08f, 1.00f, L"zh-CN");
-            }
+            loadOptional(face, L"LXGWWenKai-Medium.ttf", DWRITE_FONT_WEIGHT_MEDIUM,
+                         DWRITE_FONT_STYLE_NORMAL, 1.08f, 1.00f, L"zh-CN");
         }
     }
     bool renderFace(const ArtFace& face, const std::wstring& text, float basePx, int maxWidth,
                     int& outW, int& outH, std::vector<uint8_t>& outRgba) {
-        if (!factory_ || !face.loaded || text.empty() || maxWidth <= 0) return false;
+        if (!factory_ || !face.loaded || text.empty() || maxWidth <= 0 ||
+            text.size() > std::numeric_limits<UINT32>::max()) return false;
         const float px = basePx * face.opticalScale;
+        if (!std::isfinite(px) || px <= 0.f || !std::isfinite(face.scaleX)) return false;
         const float sx = std::clamp(face.scaleX, 0.65f, 1.25f);
         const float layoutMaxW = float(maxWidth) / sx;
 
@@ -288,11 +277,14 @@ private:
         if (FAILED(layout->GetMetrics(&tm))) return false;
         layout->GetOverhangMetrics(&om);
 
-        // Generous padding so sweeping italic/calligraphy swashes & bold Songti serifs NEVER clip!
-        const int padX = std::clamp(int(std::ceil(std::max({om.left, om.right, 0.f}) * sx)) + 16, 16, 56);
-        const int padY = std::clamp(int(std::ceil(std::max({om.top, om.bottom, 0.f}))) + 10, 10, 42);
-        const int contentW = std::max(8, int(std::ceil(tm.widthIncludingTrailingWhitespace * sx)));
-        const int contentH = std::max(8, int(std::ceil(tm.height)));
+        if (!std::isfinite(tm.left) || !std::isfinite(tm.widthIncludingTrailingWhitespace) ||
+            !std::isfinite(tm.height) || !std::isfinite(om.left) || !std::isfinite(om.right) ||
+            !std::isfinite(om.top) || !std::isfinite(om.bottom)) return false;
+
+        const int padX = 16 + int(std::ceil(std::clamp(std::max(om.left, om.right) * sx, 0.f, 40.f)));
+        const int padY = 10 + int(std::ceil(std::clamp(std::max(om.top, om.bottom), 0.f, 32.f)));
+        const int contentW = int(std::ceil(std::clamp(tm.widthIncludingTrailingWhitespace * sx, 8.f, 1400.f)));
+        const int contentH = int(std::ceil(std::clamp(tm.height, 8.f, 420.f)));
         outW = std::min(1400, contentW + 2 * padX);
         outH = std::min(420, contentH + 2 * padY);
 
@@ -340,34 +332,45 @@ private:
         return true;
     }
 
-    static std::filesystem::path locateFontDir() {
+    static std::vector<std::filesystem::path> locateFontRoots() {
         std::vector<std::filesystem::path> candidates;
         wchar_t modPath[MAX_PATH]{};
         // 1. Resolve exact directory of the current module (supports both flat plugins/ and VISE packages/leonidacue/plugins/)
         HMODULE selfMod = nullptr;
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCWSTR>(&locateFontDir), &selfMod) &&
+                               reinterpret_cast<LPCWSTR>(&locateFontRoots), &selfMod) &&
             selfMod && GetModuleFileNameW(selfMod, modPath, MAX_PATH)) {
             auto p = std::filesystem::path(modPath).parent_path();
-            candidates.push_back(p / L"LeonidaCue" / L"fonts" / L"yu7");
-            candidates.push_back(p / L"fonts" / L"yu7");
-            candidates.push_back(p.parent_path() / L"fonts" / L"yu7");
-            candidates.push_back(p.parent_path() / L"third_party" / L"fonts" / L"yu7");
+            candidates.push_back(p / L"LeonidaCue" / L"fonts");
+            candidates.push_back(p / L"fonts");
+            candidates.push_back(p.parent_path() / L"fonts");
+            candidates.push_back(p.parent_path() / L"third_party" / L"fonts");
         }
         // 2. Relative to host executable
         if (GetModuleFileNameW(nullptr, modPath, MAX_PATH)) {
             auto p = std::filesystem::path(modPath).parent_path();
-            candidates.push_back(p / L"plugins" / L"LeonidaCue" / L"fonts" / L"yu7");
-            candidates.push_back(p / L"packages" / L"leonidacue" / L"plugins" / L"LeonidaCue" / L"fonts" / L"yu7");
-            candidates.push_back(p / L"fonts" / L"yu7");
-            candidates.push_back(p.parent_path() / L"third_party" / L"fonts" / L"yu7");
+            candidates.push_back(p / L"plugins" / L"LeonidaCue" / L"fonts");
+            candidates.push_back(p / L"packages" / L"leonidacue" / L"plugins" / L"LeonidaCue" / L"fonts");
+            candidates.push_back(p / L"fonts");
+            candidates.push_back(p.parent_path() / L"third_party" / L"fonts");
         }
 
-        std::error_code ec;
-        for (const auto& c : candidates) {
-            if (std::filesystem::is_directory(c, ec)) return c;
+        return candidates;
+    }
+
+    void loadOptional(ArtFace& out, const wchar_t* filename,
+                      DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style,
+                      float opticalScale, float scaleX, const wchar_t* locale) {
+        for (const auto* folder : {L"panorama", L"yu7"}) {
+            for (const auto& root : fontRoots_) {
+                const auto path = root / folder / filename;
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(path, ec)) continue;
+                loadOne(out, path, weight, style, opticalScale, scaleX, locale);
+                if (out.loaded) return;
+                out.collection.Reset();
+            }
         }
-        return {};
     }
 
     void loadOne(ArtFace& out, const std::filesystem::path& filePath,
@@ -426,10 +429,20 @@ private:
     HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL, IUnknown*) override { return E_NOTIMPL; }
 
     HRESULT STDMETHODCALLTYPE DrawGlyphRun(void* ctx, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE measuring,
-                                           const DWRITE_GLYPH_RUN* run, const DWRITE_GLYPH_RUN_DESCRIPTION*, IUnknown*) override {
+                                           const DWRITE_GLYPH_RUN* run, const DWRITE_GLYPH_RUN_DESCRIPTION*, IUnknown*) noexcept override try {
+        if (!ctx || !run || !std::isfinite(x) || !std::isfinite(y) ||
+            !std::isfinite(curScaleX_) || bufW_ <= 0 || bufH_ <= 0 ||
+            alphaBuf_.size() != uint64_t(bufW_) * bufH_) return E_INVALIDARG;
         if (!run->glyphCount) return S_OK;
-        // DirectWrite already transforms (baselineOriginX, baselineOriginY) by `mat` — pass raw (x, y) so
-        // mixed CJK + Latin glyph runs never double-scale or overlap!
+        if (!run->fontFace || !run->glyphIndices || !std::isfinite(run->fontEmSize) ||
+            run->fontEmSize <= 0.f) return E_INVALIDARG;
+        for (UINT32 i = 0; i < run->glyphCount; ++i) {
+            if (!run->glyphIndices[i] ||
+                (run->glyphAdvances && !std::isfinite(run->glyphAdvances[i])) ||
+                (run->glyphOffsets && (!std::isfinite(run->glyphOffsets[i].advanceOffset) ||
+                                       !std::isfinite(run->glyphOffsets[i].ascenderOffset)))) return E_FAIL;
+        }
+
         const DWRITE_MATRIX mat{curScaleX_, 0, 0, 1, 0, 0};
         ComPtr<IDWriteGlyphRunAnalysis> analysis;
         auto hr = static_cast<IDWriteFactory3*>(ctx)->CreateGlyphRunAnalysis(
@@ -438,30 +451,37 @@ private:
         if (FAILED(hr)) return hr;
         RECT bounds{};
         hr = analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &bounds);
-        if (FAILED(hr) || bounds.left >= bounds.right || bounds.top >= bounds.bottom) return S_OK;
-        const int rw = bounds.right - bounds.left;
-        const int rh = bounds.bottom - bounds.top;
-        const size_t n = size_t(rw) * rh;
-        if (cov_.size() < n) cov_.resize(n);
-        hr = analysis->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, cov_.data(), UINT32(n));
         if (FAILED(hr)) return hr;
-        for (int py = bounds.top; py < bounds.bottom; ++py) {
-            if (py < 0 || py >= bufH_) continue;
-            const uint8_t* srcRow = cov_.data() + size_t(py - bounds.top) * rw;
+        const RECT target{0, 0, bufW_, bufH_};
+        RECT clipped{};
+        if (!IntersectRect(&clipped, &bounds, &target)) return S_OK;
+        const auto rw = uint64_t(int64_t(clipped.right) - clipped.left);
+        const auto rh = uint64_t(int64_t(clipped.bottom) - clipped.top);
+        const uint64_t bytes = rw * rh;
+        if (bytes > rasterByteLimit || bytes > std::numeric_limits<UINT32>::max()) return E_OUTOFMEMORY;
+        if (cov_.size() < bytes) cov_.resize(size_t(bytes));
+        hr = analysis->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &clipped, cov_.data(), UINT32(bytes));
+        if (FAILED(hr)) return hr;
+        for (LONG py = clipped.top; py < clipped.bottom; ++py) {
+            const uint8_t* srcRow = cov_.data() + size_t(py - clipped.top) * size_t(rw);
             uint8_t* dstRow = alphaBuf_.data() + size_t(py) * bufW_;
-            for (int px = bounds.left; px < bounds.right; ++px) {
-                if (px < 0 || px >= bufW_) continue;
-                const uint32_t a = srcRow[px - bounds.left];
+            for (LONG px = clipped.left; px < clipped.right; ++px) {
+                const uint32_t a = srcRow[px - clipped.left];
                 const uint32_t prior = dstRow[px];
                 dstRow[px] = uint8_t(a + ((prior * (255u - a) + 127u) / 255u));
             }
         }
         return S_OK;
+    } catch (const std::bad_alloc&) {
+        return E_OUTOFMEMORY;
+    } catch (...) {
+        return E_FAIL;
     }
 
     DWriteFonts::Factory factory_;
     ComPtr<IDWriteFontFallback> fallback_;
-    std::filesystem::path fontDir_;
+    std::vector<std::filesystem::path> fontRoots_;
+    std::shared_ptr<const TypefaceResources> resources_;
     std::array<ArtFace, 5> enFaces_{};
     std::array<ArtFace, 5> zhFaces_{};
     std::vector<uint8_t> alphaBuf_;
@@ -1082,8 +1102,9 @@ struct LayoutGeom {
 
 inline LayoutGeom computeLayout(const Anchor& style, int vw, int vh) {
     const auto& cfg = style.lyrics3d;
-    const float fvw = float(std::max(320, vw));
-    const float fvh = float(std::max(200, vh));
+    if (vw <= 0 || vh <= 0) return {};
+    const float fvw = float(vw);
+    const float fvh = float(vh);
     const float vhScale = fvh / 1440.f;
     const float overallScale = std::clamp(style.lyrics3dStyle.scale * 0.01f, 0.40f, 2.20f);
     const float centerMul = std::clamp(cfg.yu7CenterScale * 0.01f, 0.60f, 1.80f);
@@ -1096,15 +1117,18 @@ inline LayoutGeom computeLayout(const Anchor& style, int vw, int vh) {
     g.cy = fvh * (std::clamp(cfg.yu7PosY, 5, 95) * 0.01f);
 
     // Center hero box scales independently with yu7CenterScale!
-    const float baseCenterW = std::clamp(880.f * u, 220.f, fvw * 0.60f);
+    const auto fitWidth = [](float width, float minimum, float available) {
+        return std::clamp(width, std::min(minimum, available), available);
+    };
+    const float baseCenterW = fitWidth(880.f * u, 220.f, fvw * 0.60f);
     const float baseCenterH = baseCenterW * (256.f / 1024.f);
-    g.centerW = std::clamp(baseCenterW * centerMul, 180.f, fvw * 0.78f);
+    g.centerW = fitWidth(baseCenterW * centerMul, 180.f, fvw * 0.78f);
     g.centerH = g.centerW * (256.f / 1024.f);
     g.centerX = g.cx - g.centerW * 0.5f;
     g.centerY = g.cy - g.centerH * 0.5f;
 
     // Left & Right 3-layer wing strips scale with overallScale (independent of yu7CenterScale!)
-    const float wingSpan = std::clamp(840.f * u * spread, 160.f, fvw * 0.44f);
+    const float wingSpan = fitWidth(840.f * u * spread, 160.f, fvw * 0.44f);
     const float wingH = baseCenterH * 1.06f;
     const float wingOverlap = std::min(g.centerW * 0.10f, baseCenterW * 0.14f);
     g.leftW = wingSpan;
@@ -1122,16 +1146,18 @@ inline LayoutGeom computeLayout(const Anchor& style, int vw, int vh) {
     const float totalW = totalRight - totalLeft;
     const float maxH = std::max(g.centerH, wingH);
 
-    g.barW = std::clamp(totalW * 0.96f, 260.f * vhScale, fvw * 0.96f);
+    g.barW = fitWidth(totalW * 0.96f, 260.f * vhScale, fvw * 0.96f);
     g.barH = std::clamp(28.f * u, 14.f * vhScale, 48.f * vhScale);
     g.barX = g.cx - g.barW * 0.5f;
     g.barY = g.cy + maxH * 0.46f;
 
+    const float margin = std::min({4.f, fvw * 0.25f, fvh * 0.25f});
+    const float boundsW = std::min(totalW, fvw - 2.f * margin);
+    const float boundsH = std::min(maxH * 1.08f, fvh - 2.f * margin);
     g.bounds = {
-        std::clamp(g.cx - totalW * 0.5f, 4.f, std::max(4.f, fvw - std::min(totalW, fvw - 8.f) - 4.f)),
-        std::clamp(g.cy - maxH * 0.52f, 4.f, std::max(4.f, fvh - std::min(maxH * 1.08f, fvh - 8.f) - 4.f)),
-        std::min(totalW, fvw - 8.f),
-        std::min(maxH * 1.08f, fvh - 8.f)
+        std::clamp(g.cx - totalW * 0.5f, margin, std::max(margin, fvw - boundsW - margin)),
+        std::clamp(g.cy - maxH * 0.52f, margin, std::max(margin, fvh - boundsH - margin)),
+        boundsW, boundsH
     };
     return g;
 }
@@ -1189,11 +1215,10 @@ public:
         Metrics metrics{vw, vh};
         if (vw <= 0 || vh <= 0) return metrics;
 
-        if (sparkleAlpha_.empty()) sparkleAlpha_ = buildSparkleAlpha(32);
-        artFonts_.ensureLoaded(style.lyrics3dStyle.type.privateFonts());
 
-        const float dt = (lastPaintMs_ > 0 && now >= lastPaintMs_ && now - lastPaintMs_ < 250)
+        const float elapsed = lastPaintMs_ > 0 && now >= lastPaintMs_
             ? float(now - lastPaintMs_) * 0.001f : 0.016f;
+        const float dt = elapsed < 0.25f ? elapsed : 0.016f;
         lastPaintMs_ = now;
 
         const auto& cfg = style.lyrics3d;
@@ -1248,79 +1273,36 @@ public:
             wingCfgEnFont_ != cfg.yu7EnFont ||
             !wingCfgType_.sameRaster(style.lyrics3dStyle.type);
 
-        // Track seamless cue transitions & hold across short pauses!
-        const bool isLiveSinging = activeItem && activeItem->line && !activeItem->fading;
-        if (activeItem && activeItem->line) {
-            const bool newCue = activeItem->token != lastActiveToken_;
-            const bool newSong = lastTrack_ != 0 && activeItem->line->track != lastTrack_;
-
-            if (newSong) {
-                for (auto& gen : wingGens_) {
-                    if (gen.active && gen.depthGen < 3) {
-                        gen.depthGen = 3;
-                        gen.promoAge = 0.f;
+        auto input = activeItem ? activeItem->line : heldSlot_.input;
+        const uint64_t token = activeItem ? activeItem->token : lastActiveToken_;
+        const bool newCue = token != lastActiveToken_;
+        const bool textChanged = input && (!heldSlot_.input ||
+            (input != heldSlot_.input && !input->samePixels(*heldSlot_.input)));
+        if (input && prepareCenterSlot(token, input, style, newCue, textChanged, stats)) {
+            if (newCue) {
+                const bool newSong = lastTrack_ != 0 && input->track != lastTrack_;
+                if (newSong) {
+                    for (auto& gen : wingGens_) {
+                        if (gen.active && gen.depthGen < 3) {
+                            gen.depthGen = 3;
+                            gen.promoAge = 0.f;
+                        }
                     }
                 }
-                leftDirty_ = rightDirty_ = true;
+                lastTrack_ = input->track;
             }
-            lastTrack_ = activeItem->line->track;
-
-            if (newCue) {
-                // Smoothly promote previous held center lyric to exiting slot!
-                if (heldSlot_.token && !heldSlot_.mainPremul.empty()) {
-                    exitingSlot_ = std::move(heldSlot_);
-                    heldSlot_.retire();
-                    exitAgeSec_ = 0.f;
-                }
-                heldSlot_.token = activeItem->token;
-                prepareCenterSlot(heldSlot_, activeItem->line, style, stats);
-                enterAgeSec_ = 0.f;
-                holdAgeSec_ = 0.f;
-                heldKaraoke_ = 0.f;
-                centerDirty_ = true;
-
-                if (cfg.yu7WingDensity > 0) {
-                    pushNewWingGeneration(activeItem->token, activeItem->line, style);
-                } else {
+            if (newCue || textChanged || styleSettingsChanged) {
+                if (cfg.yu7WingDensity <= 0) {
                     clearWingStack();
+                } else if (newCue || std::ranges::none_of(wingGens_, &WingGeneration::active)) {
+                    pushNewWingGeneration(token, input, style);
+                } else {
+                    for (auto& gen : wingGens_) {
+                        if (!gen.active) continue;
+                        if (gen.token == token) gen.sourceLine = input;
+                        prepareWingMetadata(gen, style);
+                    }
                 }
-                leftDirty_ = rightDirty_ = true;
-                lastActiveToken_ = activeItem->token;
-            } else if (styleSettingsChanged) {
-                // Live theme / font / blur / density tweak without losing current held lyric or 3 wing layers!
-                if (heldSlot_.input) {
-                    heldSlot_.forceDirty = true;
-                    prepareCenterSlot(heldSlot_, heldSlot_.input, style, stats);
-                }
-                if (cfg.yu7WingDensity > 0) markWingStackForRebuild(style);
-                else clearWingStack();
-                centerDirty_ = true;
-                leftDirty_ = rightDirty_ = true;
-            }
-
-            if (isLiveSinging) {
-                holdAgeSec_ = 0.f;
-                const float dur = activeItem->durationSec > 0.4f ? activeItem->durationSec : 4.2f;
-                heldKaraoke_ = std::clamp(activeItem->ageSec / dur, 0.f, 1.f);
-            } else {
-                heldKaraoke_ = 1.f;
-                holdAgeSec_ += dt;
-            }
-
-            wingCfgDensity_ = cfg.yu7WingDensity;
-            wingCfgBlur_ = cfg.yu7BlurStrength;
-            wingCfgTheme_ = cfg.yu7Theme;
-            wingCfgLang_ = style.lyrics3dStyle.language;
-            wingCfgZhFont_ = cfg.yu7ZhFont;
-            wingCfgEnFont_ = cfg.yu7EnFont;
-            wingCfgType_ = style.lyrics3dStyle.type;
-        } else {
-            if (styleSettingsChanged && heldSlot_.input) {
-                heldSlot_.forceDirty = true;
-                prepareCenterSlot(heldSlot_, heldSlot_.input, style, stats);
-                if (cfg.yu7WingDensity > 0) markWingStackForRebuild(style);
-                else clearWingStack();
-                centerDirty_ = true;
                 leftDirty_ = rightDirty_ = true;
                 wingCfgDensity_ = cfg.yu7WingDensity;
                 wingCfgBlur_ = cfg.yu7BlurStrength;
@@ -1330,14 +1312,24 @@ public:
                 wingCfgEnFont_ = cfg.yu7EnFont;
                 wingCfgType_ = style.lyrics3dStyle.type;
             }
+        }
+
+        const bool isLiveSinging = activeItem && token == lastActiveToken_ && !activeItem->fading;
+        if (isLiveSinging) {
+            holdAgeSec_ = 0.f;
+            const float dur = activeItem->durationSec > 0.4f ? activeItem->durationSec : 4.2f;
+            heldKaraoke_ = std::clamp(activeItem->ageSec / dur, 0.f, 1.f);
+        } else {
             heldKaraoke_ = 1.f;
-            holdAgeSec_ += dt;
-            if (holdAgeSec_ > 8.2f) {
+            holdAgeSec_ += elapsed;
+            if (holdAgeSec_ >= 8.2f) {
                 heldSlot_.retire();
                 exitingSlot_.retire();
+                lastActiveToken_ = 0;
                 clearWingStack();
                 sparkles_.clear();
-                leftHasContent_ = rightHasContent_ = centerHasContent_ = false;
+                centerDirty_ = true;
+                centerHasContent_ = false;
                 return metrics;
             }
         }
@@ -1433,6 +1425,7 @@ public:
             const float activeFrac = cfg.yu7Karaoke
                 ? std::lerp(inkLFrac, inkRFrac, heldKaraoke_)
                 : std::lerp(inkLFrac, inkRFrac, std::fmod(enterAgeSec_ * 0.25f, 1.f));
+            if (sparkleAlpha_.empty()) sparkleAlpha_ = buildSparkleAlpha(32);
             emitWordSparkles(fx + dw * activeFrac, fy + dh * 0.24f, std::clamp(dw * 0.08f, 18.f, 48.f),
                              pal.sparkle, pal.centerGlow, dt, now);
         }
@@ -1572,8 +1565,8 @@ public:
                 const float steady = 0.95f + 0.05f * std::sin(float(now % 600000) * 0.0014f);
                 float br, bg, bb;
                 rgbFloats(pal.ambientBar, br, bg, bb);
-                api.draw(api.ctx, ambientTexId_, geom.barX, geom.barY, geom.barW, geom.barH,
-                         br, bg, bb, masterAlpha * 0.56f * steady);
+                drawFixed(api, ambientTexId_, geom.barX, geom.barY, geom.barW, geom.barH,
+                          masterAlpha * 0.56f * steady, br, bg, bb);
             }
         } else if (ambientTexId_) {
             api.destroy(api.ctx, ambientTexId_);
@@ -1633,9 +1626,8 @@ private:
         uint64_t token{};
         std::shared_ptr<const Line> input;
         TypefaceBinding type{Typeface{}};
-        Anchor::SubStyle originalStyle{};
-        int language{}, zhFont{}, enFont{};
-        bool forceDirty{};
+        Anchor::Lyrics3DStyle style{};
+        int zhFont{}, enFont{};
 
         std::vector<uint8_t> mainSharpAlpha;
         std::vector<uint8_t> mainGlowAlpha;
@@ -1659,35 +1651,42 @@ private:
             mainW = mainH = nextW = nextH = 0;
             lastKaraokeProgress = -1.f;
             lastThemeRgb = 0;
-            forceDirty = false;
             input.reset();
             type = TypefaceBinding{Typeface{}};
-            originalStyle = {};
+            style = {};
         }
     };
 
     bool renderRunRgba(const std::wstring& text, float px, int maxW, const TypefaceBinding& fallbackType,
                        int zhFontSlot, int enFontSlot, int& w, int& h, std::vector<uint8_t>& rgba, HudStats* stats) {
+        const auto valid = [&] {
+            return w > 0 && h > 0 && rgba.size() == uint64_t(w) * h * 4;
+        };
         const bool hasCjk = hasAnyCjk(text);
-        if (hasCjk) {
-            if (zhFontSlot > 0 && artFonts_.availableZh(zhFontSlot)) {
-                if (artFonts_.renderZh(zhFontSlot, text, px, maxW, w, h, rgba) && w > 0 && h > 0 && !rgba.empty())
-                    return true;
+        const bool useArt = hasCjk ? zhFontSlot > 0 : enFontSlot > 0 && hasAnyLatin(text);
+        auto type = fallbackType;
+        if (useArt) {
+            try {
+                artFonts_.ensureLoaded(fallbackType.resources);
+                const bool drawn = hasCjk
+                    ? artFonts_.renderZh(zhFontSlot, text, px, maxW, w, h, rgba)
+                    : artFonts_.renderEn(enFontSlot, text, px, maxW, w, h, rgba);
+                if (drawn && valid()) return true;
+            } catch (...) {
+                artFonts_.reset();
             }
-        } else if (hasAnyLatin(text)) {
-            if (enFontSlot > 0 && artFonts_.availableEn(enFontSlot)) {
-                if (artFonts_.renderEn(enFontSlot, text, px, maxW, w, h, rgba) && w > 0 && h > 0 && !rgba.empty())
-                    return true;
-            }
+            type.slot = 0;
+            wcscpy_s(type.family.data(), type.family.size(), L"Noto Sans SC");
         }
-        return bitmap_.render(text, px, maxW, VISE_TEXT_ALIGN_CENTER, w, h, rgba, 0, 0xffffff, fallbackType, stats)
-            && w > 0 && h > 0 && !rgba.empty();
+        return bitmap_.render(text, px, maxW, VISE_TEXT_ALIGN_CENTER, w, h, rgba, 0, 0xffffff, type, stats)
+            && valid();
     }
 
     bool drawFixed(const CanvasApi& api, uint32_t& texId,
-                   float x, float y, float w, float h, float alpha) {
+                   float x, float y, float w, float h, float alpha,
+                   float r = 1.f, float g = 1.f, float b = 1.f) {
         if (!texId) return false;
-        if (api.draw(api.ctx, texId, x, y, w, h, 1.f, 1.f, 1.f, alpha)) return true;
+        if (api.draw(api.ctx, texId, x, y, w, h, r, g, b, alpha)) return true;
         api.destroy(api.ctx, texId);
         texId = 0;
         return false;
@@ -1804,12 +1803,6 @@ private:
             }
         }
         return built > 0;
-    }
-
-    void markWingStackForRebuild(const Anchor& anchor) {
-        for (auto& g : wingGens_) {
-            if (g.active && g.sourceLine) prepareWingMetadata(g, anchor);
-        }
     }
 
     void pushNewWingGeneration(uint64_t token, const std::shared_ptr<const Line>& line, const Anchor& anchor) {
@@ -1935,8 +1928,8 @@ private:
         return drewAny;
     }
 
-    bool prepareCenterSlot(Slot& slot, const std::shared_ptr<const Line>& input,
-                           const Anchor& anchor, HudStats* stats) {
+    bool prepareCenterSlot(uint64_t token, const std::shared_ptr<const Line>& input,
+                           const Anchor& anchor, bool newCue, bool textChanged, HudStats* stats) try {
         const auto& cfg = anchor.lyrics3d;
         const auto& style = anchor.lyrics3dStyle;
         TypefaceBinding type = style.type;
@@ -1944,24 +1937,19 @@ private:
         type.outline = 0.f;
         type.ink = 0;
 
-        const bool unchanged = !slot.forceDirty && slot.input == input &&
-            slot.type.sameRaster(type) &&
-            slot.language == style.language &&
-            slot.originalStyle == style.originalStyle &&
-            slot.zhFont == cfg.yu7ZhFont &&
-            slot.enFont == cfg.yu7EnFont &&
-            !slot.mainSharpAlpha.empty();
-        if (unchanged) return true;
-        slot.forceDirty = false;
+        if (!newCue && !textChanged && heldSlot_.type.sameRaster(type) &&
+            heldSlot_.style == style && heldSlot_.zhFont == cfg.yu7ZhFont &&
+            heldSlot_.enFont == cfg.yu7EnFont) return true;
 
+        Slot slot;
         constexpr float heroPx = 68.f;
         constexpr int heroWrap = 940;
 
         std::vector<uint8_t> combinedRgba;
         int combinedW = 0, combinedH = 0;
 
-        const bool isDualSplit = style.language == Dual && input->originalAt > 1 && input->originalAt < input->text.size();
-        if (isDualSplit) {
+        const bool hasTranslation = input->originalAt > 1 && input->originalAt < input->text.size();
+        if (style.language == Dual && hasTranslation) {
             const std::wstring zhPart = input->text.substr(0, input->originalAt - 1);
             const std::wstring enPart = input->text.substr(input->originalAt);
             std::vector<uint8_t> zhRgba, enRgba;
@@ -2002,14 +1990,21 @@ private:
                 combinedRgba = std::move(enRgba); combinedW = ew; combinedH = eh;
             }
         } else {
-            renderRunRgba(input->text, heroPx, heroWrap, type, cfg.yu7ZhFont, cfg.yu7EnFont, combinedW, combinedH, combinedRgba, stats);
+            const auto text = !hasTranslation ? input->text : style.language == Original
+                ? input->text.substr(input->originalAt) : input->text.substr(0, input->originalAt - 1);
+            if (!renderRunRgba(text, heroPx, heroWrap, type, cfg.yu7ZhFont, cfg.yu7EnFont,
+                               combinedW, combinedH, combinedRgba, stats)) return false;
         }
 
         if (combinedRgba.empty() || combinedW <= 0 || combinedH <= 0) return false;
 
         constexpr int glowPad = 16;
         extractPaddedAlpha(combinedRgba, combinedW, combinedH, glowPad, slot.mainSharpAlpha, slot.mainW, slot.mainH);
+        if (slot.mainW <= 0 || slot.mainH <= 0) return false;
+        const size_t pixels = size_t(slot.mainW) * slot.mainH;
+        if (slot.mainSharpAlpha.size() != pixels) return false;
         gaussianBlurAlpha(slot.mainSharpAlpha.data(), slot.mainGlowAlpha, slot.mainW, slot.mainH, 7, &blurScratch_);
+        if (slot.mainGlowAlpha.size() != pixels) return false;
         slot.mainSoftAlpha = slot.mainGlowAlpha;
         boostAlphaMask(slot.mainSoftAlpha, 1.15f);
 
@@ -2025,11 +2020,6 @@ private:
         }
         slot.inkLeft = minX < maxX ? minX : glowPad;
         slot.inkRight = minX < maxX ? maxX : std::max(glowPad + 1, slot.mainW - glowPad);
-        slot.lastKaraokeProgress = -1.f;
-        slot.lastThemeRgb = 0;
-
-        slot.nextAlpha.clear();
-        slot.nextW = slot.nextH = 0;
         if (!input->next.empty()) {
             std::wstring previewText = input->next;
             if (auto nl = previewText.find(L'\n'); nl != std::wstring::npos) previewText.resize(nl);
@@ -2054,13 +2044,28 @@ private:
             }
         }
 
+        slot.token = token;
         slot.input = input;
         slot.type = type;
-        slot.language = style.language;
-        slot.originalStyle = style.originalStyle;
+        slot.style = style;
         slot.zhFont = cfg.yu7ZhFont;
         slot.enFont = cfg.yu7EnFont;
+
+        static_assert(std::is_nothrow_move_assignable_v<Slot>);
+        if (newCue) {
+            if (heldSlot_.token && !heldSlot_.mainPremul.empty()) {
+                exitingSlot_ = std::move(heldSlot_);
+                exitAgeSec_ = 0.f;
+            }
+            enterAgeSec_ = holdAgeSec_ = 0.f;
+        }
+        heldSlot_ = std::move(slot);
+        lastActiveToken_ = token;
+        centerDirty_ = true;
         return true;
+    } catch (...) {
+        // Keep the last complete slot available for pauses and retry the new raster on the next cue frame.
+        return false;
     }
 
     bool updateCenterHeroCpu(Slot& slot, const Palette& pal, bool karaokeEnabled, float progress) {

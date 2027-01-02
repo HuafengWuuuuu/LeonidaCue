@@ -22,7 +22,7 @@ void officialPresets() {
         std::vector<std::wstring>{L"警频顶栏双语", L"清晰原声通知"},
         std::vector<std::wstring>{L"沉浸头顶字幕", L"经典底部对话"},
         std::vector<std::wstring>{L"电台双语字幕", L"极简原生电台"},
-        std::vector<std::wstring>{L"兜风 3D 沉浸", L"右侧滚动歌词", L"极简原生歌词", L"小米 YU7 天际屏"}
+        std::vector<std::wstring>{L"兜风 3D 沉浸", L"右侧滚动歌词", L"极简原生歌词", L"天际全景屏"}
     };
     for (int kind = 0; kind < 4; ++kind) {
         const auto official = builtins(kind);
@@ -59,7 +59,7 @@ void officialPresets() {
     assert(!native.custom && !native.notification && native.language == Chinese && !native.lyrics3d.enabled);
     const auto& yu7 = music[3].anchor;
     assert(yu7.lyrics3d.enabled && yu7.lyrics3d.visualStyle == lyrics3d::StyleYU7Skyscreen &&
-           yu7.lyrics3d.vehicleOnly && yu7.lyrics3d.yu7Theme == lyrics3d::Yu7ThemeAuto);
+           yu7.lyrics3d.vehicleOnly && !yu7.lyrics3d.carRadioOnly && yu7.lyrics3d.yu7Theme == lyrics3d::Yu7ThemeAuto);
     assert(builtins(-1).empty() && builtins(4).empty());
 }
 
@@ -93,11 +93,11 @@ void summaries() {
     music.anchor.rolling = false;
     assert(summarize(3, music) == L"自定义 · 双语");
     auto yu7 = builtins(3)[3];
-    assert(summarize(3, yu7) == L"YU7 天际屏 · 仅载具 · 每曲随机色 · 双语 · 其余回退自定义");
+    assert(summarize(3, yu7) == L"天际全景屏 · 仅载具 · 每曲随机色 · 双语 · 其余回退自定义");
     yu7.anchor.lyrics3d.yu7Theme = lyrics3d::Yu7ThemeViolet;
     yu7.anchor.lyrics3d.vehicleOnly = false;
     yu7.anchor.lyrics3d.fallbackOutsideCar = false;
-    assert(summarize(3, yu7) == L"YU7 天际屏 · 电光紫 · 双语");
+    assert(summarize(3, yu7) == L"天际全景屏 · 电光紫 · 双语");
 }
 
 void editing() {
@@ -194,6 +194,10 @@ void roundTrip(const std::filesystem::path& file) {
         assert(input.get() == 0xff && input.get() == 0xfe);
         assert(input.get() == '[' && input.get() == 0);
     }
+    const auto field = [&](const wchar_t* key) {
+        return GetPrivateProfileIntW(L"Preset.Music.1", key, 999, file.c_str());
+    };
+    assert(field(L"PanoramaTheme") == lyrics3d::Yu7ThemeAmber && field(L"L3D_YU7Theme") == 999);
     PresetStore restored;
     restored.load(file);
     assert(restored.user == source.user);
@@ -215,6 +219,7 @@ void manualEdits(const std::filesystem::path& file) {
         L"L3D_FadeOutMs=3\r\nL3D_SpeedDecayTenths=999\r\nL3D_SpeedMaxRefTenths=bad\r\n"
         L"L3D_FacingMode=999\r\nL3D_BacksideMode=-99\r\nL3D_OrigOpacity=5\r\n"
         L"L3D_OutlineTenths=65\r\n"
+        L"L3D_VisualStyle=51\r\nL3D_YU7Theme=2\r\nPanoramaTheme=3\r\nL3D_YU7CenterScale=120\r\n"
         L"[Preset.Music.8]\r\nName=我的音乐预设 1\r\n"
         L"[Preset.Music.9]\r\nName=超限\r\n", true));
     PresetStore store;
@@ -244,8 +249,17 @@ void manualEdits(const std::filesystem::path& file) {
     music.anchor.lyrics3d.facingMode = lyrics3d::FacingCamera;
     music.anchor.lyrics3dStyle.originalStyle.opacity = 20;
     music.anchor.lyrics3dStyle.type.outline = 6.f;
+    music.anchor.lyrics3d.yu7Theme = lyrics3d::Yu7ThemeViceCyan;
+    music.anchor.lyrics3d.yu7CenterScale = 120;
     assert(store.user[3][0] == music);
+    assert(store.user[3][0].anchor.lyrics3d.visualStyle == lyrics3d::StyleClassic);
     assert((store.user[3][1] == CategoryPreset{L"我的音乐预设 1", false, defaults[3]}));
+    assert(store.save(file));
+    const auto field = [&](const wchar_t* key) {
+        return GetPrivateProfileIntW(L"Preset.Music.1", key, 999, file.c_str());
+    };
+    assert(field(L"L3D_VisualStyle") == lyrics3d::StyleClassic && field(L"PanoramaTheme") == 3 &&
+           field(L"PanoramaCenterScale") == 120 && field(L"L3D_YU7CenterScale") == 999);
     assert(std::filesystem::remove(file));
     store.load(file);
     assert(store.user == PresetStore{}.user);

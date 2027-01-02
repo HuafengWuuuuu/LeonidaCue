@@ -1318,15 +1318,19 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(count(Lyrics3DYu7Theme)==5&&count(Lyrics3DYu7ZhFont)==5&&count(Lyrics3DYu7EnFont)==5);
         click(Lyrics3DYu7Theme,caption::lyrics3d::Yu7ThemeViolet);
         assert(music.lyrics3d.yu7Theme==caption::lyrics3d::Yu7ThemeViolet);
+        click(Lyrics3DVehicleOnly);
+        assert(music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly);
+        click(Lyrics3DVehicleOnly);
+        assert(!music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly);
         click(Lyrics3DVisualStyle,caption::lyrics3d::StyleClassic);
         assert(music.lyrics3d.visualStyle==caption::lyrics3d::StyleClassic);
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
         click(Lyrics3DRange,2);
-        assert(music.lyrics3d.vehicleOnly&&music.lyrics3d.carRadioOnly&&count(Lyrics3DFallback)==1);
+        assert(music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly&&count(Lyrics3DFallback)==1);
         click(Lyrics3DRange,1);
         assert(count(Lyrics3DFallback)==0&&!music.lyrics3d.carRadioOnly&&!music.lyrics3d.vehicleOnly);
         click(Undo);
-        assert(count(Lyrics3DFallback)==1&&music.lyrics3d.carRadioOnly&&music.lyrics3d.vehicleOnly);
+        assert(count(Lyrics3DFallback)==1&&!music.lyrics3d.carRadioOnly&&music.lyrics3d.vehicleOnly);
         click(Redo);
         assert(!music.lyrics3d.carRadioOnly&&!music.lyrics3d.vehicleOnly);
 

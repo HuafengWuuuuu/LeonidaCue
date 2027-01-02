@@ -118,7 +118,7 @@ inline ScreenQuad projectQuad(const vise_host_api_v1&,const CameraBasis& cam,
 enum class RouteDecision { FallbackRegular, Render3D, Suppress };
 
 inline RouteDecision decideRoute(const Config& cfg,bool personalRadioActive,bool nearReceiver,
-                                 bool gameplayVisible,bool inVehicle=true){
+                                 bool gameplayVisible,bool inVehicle){
     if(!cfg.enabled)return RouteDecision::FallbackRegular;
     if(!gameplayVisible)return RouteDecision::Suppress;
     if(cfg.vehicleOnly){

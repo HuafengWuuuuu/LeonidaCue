@@ -377,11 +377,12 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      }
      case ApplyType:layout.applyFont(d.anchors,live.selected,d.fonts);break;
      case Lyrics3DEnabled:a.lyrics3d.enabled=!a.lyrics3d.enabled;break;
-     case Lyrics3DRange:
-      a.lyrics3d.vehicleOnly=(i==2);
-      a.lyrics3d.carRadioOnly=(i!=1);
+     case Lyrics3DRange:case Lyrics3DVehicleOnly:{
+      const int range=action==Lyrics3DRange?i:(a.lyrics3d.vehicleOnly?1:2);
+      a.lyrics3d.vehicleOnly=(range==2);
+      a.lyrics3d.carRadioOnly=(range==0);
       break;
-     case Lyrics3DVehicleOnly:a.lyrics3d.vehicleOnly=!a.lyrics3d.vehicleOnly;break;
+     }
      case Lyrics3DFallback:a.lyrics3d.fallbackOutsideCar=!a.lyrics3d.fallbackOutsideCar;break;
      case Lyrics3DFollowPos:a.lyrics3d.followPosition=!a.lyrics3d.followPosition;break;
      case Lyrics3DFollowView:a.lyrics3d.followView=!a.lyrics3d.followView;break;

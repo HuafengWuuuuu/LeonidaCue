@@ -981,18 +981,19 @@ private:
                 frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),activeStyle,vw,vh,now,stats,
                                                      frame.hasCamera?&frame.camera:nullptr);
             }else if(yu7Editing){
-                // Live interactive sample preview while dragging/scaling YU7 Skyscreen with no song playing.
+                // Sample panorama layout when editing without an active song.
                 static const std::array<std::shared_ptr<const caption::Line>,3> demoLines{[] {
-                    auto mk=[](uint64_t tok,const wchar_t* text,size_t origAt,const wchar_t* next){
+                    auto mk=[](uint64_t tok,std::wstring_view zh,std::wstring_view en,const wchar_t* next){
                         auto l=std::make_shared<caption::Line>();
                         l->token=tok;l->music=true;l->track=0x595537u;l->station=1u;
-                        l->text=text;l->originalAt=origAt;l->next=next;
+                        l->text=std::wstring(zh)+L"\n"+std::wstring(en);
+                        l->originalAt=zh.size()+1;l->next=next;
                         return l;
                     };
                     return std::array<std::shared_ptr<const caption::Line>,3>{
-                        mk(90001,L"雨下整夜我的爱溢出就像雨水\nRain falls all night long",14,L"沿着海岸一路向南"),
-                        mk(90002,L"窗台蝴蝶像诗里纷飞的美丽章节\nButterflies across the verse",15,L"沿途亮起罪城霓虹"),
-                        mk(90003,L"沿着海岸一路向南\nSouth along the coast tonight",9,L"沿途亮起罪城霓虹")
+                        mk(90001,L"电车拐过清晨的街角",L"A streetcar rounds the corner at dawn",L"云影爬上旧仓库"),
+                        mk(90002,L"云影爬上旧仓库",L"Cloud shadows climb the old warehouse",L"桥下浮起一圈涟漪"),
+                        mk(90003,L"桥下浮起一圈涟漪",L"A ripple spreads beneath the bridge",L"电车拐过清晨的街角")
                     };
                 }()};
                 const size_t idx=size_t((now/3200)%demoLines.size());

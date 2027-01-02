@@ -286,7 +286,7 @@ void routes(){
                     else if(fallback)expected=FallbackRegular;
                 }
             }
-            assert(decideRoute(cfg,car,radio,visible)==expected);
+            assert(decideRoute(cfg,car,radio,visible,car)==expected);
         }
 }
 
@@ -297,7 +297,7 @@ void personalRadioRoutes(){
     host.localPlayerRadioOn=true;
     Config cfg{.enabled=true,.carRadioOnly=true,.fallbackOutsideCar=true};
     const auto route=[&](const TelemetrySample& sample,bool nearReceiver){
-        return decideRoute(cfg,sample.personalRadioActive(),nearReceiver,sample.gameplayVisible);
+        return decideRoute(cfg,sample.personalRadioActive(),nearReceiver,sample.gameplayVisible,sample.inVehicle);
     };
 
     auto sample=sampleTelemetry(host.api,host.player);

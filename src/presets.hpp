@@ -96,9 +96,10 @@ inline std::vector<CategoryPreset> builtins(int kind) {
     driving.anchor.lyrics3dStyle = Anchor::Lyrics3DStyle{};
     driving.anchor.lyrics3dStyle.backdrop = 0;
     auto yu7 = driving;
-    yu7.name = L"小米 YU7 天际屏";
+    yu7.name = L"天际全景屏";
     yu7.anchor.lyrics3d.visualStyle = lyrics3d::StyleYU7Skyscreen;
     yu7.anchor.lyrics3d.vehicleOnly = true;
+    yu7.anchor.lyrics3d.carRadioOnly = false;
     yu7.anchor.lyrics3d.yu7Theme = lyrics3d::Yu7ThemeAuto;
     yu7.anchor.lyrics3d.yu7Sparkles = true;
     yu7.anchor.lyrics3d.yu7AmbientBar = true;
@@ -151,7 +152,7 @@ inline std::wstring summarize(int kind, const CategoryPreset& preset) {
         const auto& cfg = anchor.lyrics3d;
         if (cfg.visualStyle == lyrics3d::StyleYU7Skyscreen) {
             constexpr std::array themeLabels{L"每曲随机色", L"落日玫瑰", L"电光紫", L"冰川蓝", L"琥珀金"};
-            append(L"YU7 天际屏");
+            append(L"天际全景屏");
             if (cfg.vehicleOnly) append(L"仅载具");
             append(themeLabels[std::clamp(cfg.yu7Theme, int(lyrics3d::Yu7ThemeAuto), int(lyrics3d::Yu7ThemeAmber))]);
         } else {
@@ -209,6 +210,13 @@ struct IniWriter {
     void weight(const std::wstring& key, int value) const {
         number(key, weightStep(value), 400, 800);
     }
+    template<class T>
+    void panorama(const wchar_t* key, const wchar_t*, T value, int low = 0, int high = 1) const {
+        number(key, value, low, high);
+    }
+    void visualStyle(int value) const {
+        put(L"L3D_VisualStyle", std::to_wstring(lyrics3d::supportedVisualStyle(value)));
+    }
     void displayMode(const Anchor& anchor) const {
         put(L"Mode", modes[mode(anchor)]);
     }
@@ -237,6 +245,14 @@ struct IniReader {
     }
     void weight(const std::wstring& key, int& value) const {
         value = weightStep(integer(key, value, 400, 800));
+    }
+    template<class T>
+    void panorama(const wchar_t* key, const wchar_t* legacy, T& value, int low = 0, int high = 1) const {
+        const int current = integer(key, -1, low, high);
+        value = static_cast<T>(current == -1 ? integer(legacy, int(value), low, high) : current);
+    }
+    void visualStyle(int& value) const {
+        value = lyrics3d::supportedVisualStyle(integer(L"L3D_VisualStyle", value, INT_MIN, INT_MAX));
     }
     void displayMode(Anchor& anchor) const {
         wchar_t value[32]{};
@@ -315,19 +331,19 @@ void fields(const IO& io, int kind, Preset& preset) {
     io.number(L"L3D_FollowView", cfg.followView);
     io.number(L"L3D_FacingMode", cfg.facingMode, lyrics3d::FacingFixedWorld, lyrics3d::FacingCamera);
     io.number(L"L3D_BacksideMode", cfg.backsideMode, lyrics3d::BacksideMirror, lyrics3d::BacksideHide);
-    io.number(L"L3D_VisualStyle", cfg.visualStyle, lyrics3d::StyleClassic, lyrics3d::StyleYU7Skyscreen);
-    io.number(L"L3D_YU7Theme", cfg.yu7Theme, lyrics3d::Yu7ThemeAuto, lyrics3d::Yu7ThemeAmber);
-    io.number(L"L3D_YU7Sparkles", cfg.yu7Sparkles);
-    io.number(L"L3D_YU7AmbientBar", cfg.yu7AmbientBar);
-    io.number(L"L3D_YU7Karaoke", cfg.yu7Karaoke);
-    io.number(L"L3D_YU7WingDensity", cfg.yu7WingDensity, 0, 12);
-    io.number(L"L3D_YU7WingSpread", cfg.yu7WingSpread, 50, 160);
-    io.number(L"L3D_YU7BlurStrength", cfg.yu7BlurStrength, 0, 160);
-    io.number(L"L3D_YU7PosX", cfg.yu7PosX, 5, 95);
-    io.number(L"L3D_YU7PosY", cfg.yu7PosY, 5, 95);
-    io.number(L"L3D_YU7CenterScale", cfg.yu7CenterScale, 60, 180);
-    io.number(L"L3D_YU7ZhFont", cfg.yu7ZhFont, lyrics3d::Yu7ZhDefault, lyrics3d::Yu7ZhWenKai);
-    io.number(L"L3D_YU7EnFont", cfg.yu7EnFont, lyrics3d::Yu7FontDefault, lyrics3d::Yu7FontParisienne);
+    io.visualStyle(cfg.visualStyle);
+    io.panorama(L"PanoramaTheme", L"L3D_YU7Theme", cfg.yu7Theme, lyrics3d::Yu7ThemeAuto, lyrics3d::Yu7ThemeAmber);
+    io.panorama(L"PanoramaSparkles", L"L3D_YU7Sparkles", cfg.yu7Sparkles);
+    io.panorama(L"PanoramaAmbientBar", L"L3D_YU7AmbientBar", cfg.yu7AmbientBar);
+    io.panorama(L"PanoramaKaraoke", L"L3D_YU7Karaoke", cfg.yu7Karaoke);
+    io.panorama(L"PanoramaWingDensity", L"L3D_YU7WingDensity", cfg.yu7WingDensity, 0, 12);
+    io.panorama(L"PanoramaWingSpread", L"L3D_YU7WingSpread", cfg.yu7WingSpread, 50, 160);
+    io.panorama(L"PanoramaBlurStrength", L"L3D_YU7BlurStrength", cfg.yu7BlurStrength, 0, 160);
+    io.panorama(L"PanoramaPosX", L"L3D_YU7PosX", cfg.yu7PosX, 5, 95);
+    io.panorama(L"PanoramaPosY", L"L3D_YU7PosY", cfg.yu7PosY, 5, 95);
+    io.panorama(L"PanoramaCenterScale", L"L3D_YU7CenterScale", cfg.yu7CenterScale, 60, 180);
+    io.panorama(L"PanoramaZhFont", L"L3D_YU7ZhFont", cfg.yu7ZhFont, lyrics3d::Yu7ZhDefault, lyrics3d::Yu7ZhWenKai);
+    io.panorama(L"PanoramaEnFont", L"L3D_YU7EnFont", cfg.yu7EnFont, lyrics3d::Yu7FontDefault, lyrics3d::Yu7FontParisienne);
 
     auto& style = a.lyrics3dStyle;
     io.number(L"L3D_Language", style.language, Chinese, Dual);

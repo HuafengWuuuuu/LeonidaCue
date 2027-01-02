@@ -22,7 +22,7 @@ enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Sca
     PresetsTab,PresetApplyBuiltin,PresetApplyUser,PresetSaveNew,PresetOverwrite,PresetDelete,PresetPageStep};
 enum class Page {Hidden,Levels,Editor,General,Tools,Recording,Lyrics3D,Presets};
 enum class Lyrics3DGroup {Basic,Motion,Space,Style,Skyscreen};
-inline constexpr std::array lyrics3dGroupLabels{L"基础",L"跟随",L"空间",L"外观",L"天际屏"};
+inline constexpr std::array lyrics3dGroupLabels{L"基础",L"跟随",L"空间",L"外观",L"天际全景屏"};
 inline constexpr wchar_t lyrics3dRadioRangeLabel[]=L"车内/耳机电台";
 inline constexpr wchar_t lyrics3dFallbackLabel[]=L"其余场景回退常规";
 inline constexpr const wchar_t* backdropLabel=L"背景不透明度";
@@ -659,7 +659,7 @@ struct Painter {
                 const auto yu7Color=yu7Active?muted:dim;
                 text(left,165,68,22,L"视觉样式",color);
                 segments(222,165,402,Action::Lyrics3DVisualStyle,cfg.visualStyle,
-                         {{L"经典 3D 悬浮",StyleClassic,enabled},{L"小米 YU7 天际屏",StyleYU7Skyscreen,enabled}},22);
+                         {{L"经典 3D 悬浮",StyleClassic,enabled},{L"天际全景屏",StyleYU7Skyscreen,enabled}},22);
                 text(left,190,68,22,L"氛围主题",yu7Color);
                 segments(222,190,402,Action::Lyrics3DYu7Theme,cfg.yu7Theme,
                          {{L"随机",Yu7ThemeAuto,yu7Active},{L"玫瑰",Yu7ThemeRose,yu7Active},
@@ -675,7 +675,7 @@ struct Painter {
                          {{L"默认",Yu7FontDefault,yu7Active},{L"衬线",Yu7FontPlayfair,yu7Active},
                           {L"花体",Yu7FontDancing,yu7Active},{L"手写",Yu7FontGreatVibes,yu7Active},
                           {L"手札",Yu7FontParisienne,yu7Active}},22);
-                text(left,266,164,22,L"仅使用载具时开启",color);
+                text(left,266,164,22,L"仅使用载具",color);
                 toggleAt(374-SWITCH_W,265,Action::Lyrics3DVehicleOnly,cfg.vehicleOnly,enabled);
                 text(392,266,164,22,L"底部氛围光带",yu7Color);
                 toggleAt(right-SWITCH_W,265,Action::Lyrics3DYu7AmbientBar,cfg.yu7AmbientBar,yu7Active);
@@ -689,7 +689,7 @@ struct Painter {
                 sliderW(307,346,152,Yu7WingSpread,yu7Active);
                 sliderW(472,346,152,Yu7BlurStrength,yu7Active);
                 divider(378);
-                text(left,382,276,22,L"鼠标直接拖动天际屏移动，拖四角缩放",color,T_CAPTION);
+                text(left,382,276,22,L"鼠标直接拖动天际全景屏移动，拖四角缩放",color,T_CAPTION);
                 button(426,382,80,L"居中置顶",Action::Lyrics3DYu7ResetPos,0,false,yu7Active,22,T_CAPTION);
                 button(right-112,382,112,L"重置 3D 设置",Action::Lyrics3DReset,0,false,
                        m.canResetLyrics3D,22,T_CAPTION);
