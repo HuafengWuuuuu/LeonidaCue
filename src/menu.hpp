@@ -16,9 +16,12 @@ enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Sca
     SelectStyle,ResetStyle,Lyrics3DTab,Lyrics3DGroup,Lyrics3DEnabled,Lyrics3DRange,Lyrics3DFallback,
     Lyrics3DFollowPos,Lyrics3DFollowView,
     Lyrics3DGround,Lyrics3DFacing,Lyrics3DBackside,Lyrics3DLanguage,Lyrics3DAlign,Lyrics3DShowTitle,Lyrics3DShowNotes,
-    Lyrics3DReset,Lyrics3DFont,Lyrics3DStyleTarget,Lyrics3DInk,Lyrics3DSlider};
-enum class Page {Hidden,Levels,Editor,General,Tools,Recording,Lyrics3D};
-enum class Lyrics3DGroup {Trigger,Space,Content,Style};
+    Lyrics3DReset,Lyrics3DFont,Lyrics3DStyleTarget,Lyrics3DInk,Lyrics3DSlider,
+    PresetsTab,PresetApplyBuiltin,PresetApplyUser,PresetSaveNew,PresetOverwrite,PresetDelete,PresetPageStep};
+enum class Page {Hidden,Levels,Editor,General,Tools,Recording,Lyrics3D,Presets};
+enum class Lyrics3DGroup {Basic,Motion,Space,Style};
+inline constexpr std::array lyrics3dGroupLabels{L"基础内容",L"跟随朝向",L"空间动效",L"字体外观"};
+inline constexpr const wchar_t* backdropLabel=L"背景不透明度";
 enum class Lyrics3DField {
     InitialSpeed,Decay,FadeIn,FadeOut,Distance,ExtraDistance,Spread,Height,HeightOffset,DistanceRandom,
     Scale,Opacity,Outline,Weight,Backdrop,YawTilt
@@ -44,7 +47,7 @@ inline constexpr std::array lyrics3dMetrics{
         Lyrics3DMetric{L"不透明度",L"{:.0f}%",20,100},
         Lyrics3DMetric{L"描边粗细",L"{:.1f} px",0,60,1,10.f},
         Lyrics3DMetric{L"字重",L"{:.0f}",400,800,100},
-        Lyrics3DMetric{L"底框不透明度",L"{:.0f}%",0,100},
+        Lyrics3DMetric{backdropLabel,L"{:.0f}%",0,100},
         Lyrics3DMetric{L"立体偏转角",L"{:.0f}°",0,60},
 };
 inline bool effectiveLyrics3DOriginalTarget(int language,bool preferOriginal){
@@ -120,6 +123,17 @@ inline void setSubStyle(caption::Anchor& a,StyleTarget target,const caption::Anc
 }
 inline int mode(const caption::Anchor& a){return a.custom?2:a.notification?1:0;}
 inline constexpr int minWidthBP=2000,maxWidthBP=9500;
+inline constexpr int presetRows(int kind){return kind==3?2:3;}
+inline constexpr int presetPages(int kind,int count){
+    const int rows=presetRows(kind);
+    return std::max(1,(count+rows-1)/rows);
+}
+struct PresetItem {
+    std::wstring name,summary;
+    bool applied{};
+    int index{};
+    bool operator==(const PresetItem&)const=default;
+};
 struct Model {
     Page page{};
     int selected{};
@@ -148,9 +162,12 @@ struct Model {
     Lyrics3DGroup lyrics3dGroup{};
     bool lyrics3dOriginalTarget{};
     bool canResetLyrics3D{};
+    std::vector<PresetItem> builtinPresets,userPresets;
+    int userPresetCount{},presetPage{},presetPageCount{1},maxUserPresets{};
+    unsigned presetRevision{};
     std::wstring note,diagnostics,fontLabel,hotkey;
     bool operator==(const Model&)const=default;
-    bool categoryPage()const{return page==Page::Levels||page==Page::Editor||page==Page::Lyrics3D;}
+    bool categoryPage()const{return page==Page::Levels||page==Page::Editor||page==Page::Lyrics3D||page==Page::Presets;}
     std::wstring footerHint()const{
         if(!note.empty())return note;
         if(page==Page::General)
@@ -210,6 +227,8 @@ struct Frame {
     int lyrics3dFacing=caption::lyrics3d::FacingFixedWorld;
     bool lyrics3dOriginalTarget{};
     caption::Anchor::Lyrics3DStyle lyrics3dStyle;
+    int presetPage{};
+    unsigned presetRevision{};
     Hit hit(float x,float y,int selected)const{
         if(Hit{panel}.contains(x,y)){
             for(auto& h:controls)if(h.contains(x,y))return h;
@@ -444,7 +463,7 @@ struct Painter {
         text(204,162,108,H_CTRL,m.fontLabel,white,T_BODY,1);
         button(314,164,H_COMPACT,L"›",Action::FaceStep,1,false,true,H_COMPACT);
         button(344,162,96,L"同步全部字体",Action::ApplyType);
-        metric(452,160,172,L"底框不透明度",std::format(L"{}%",a.backdrop),a.backdrop/100.f,Action::Backdrop);
+        metric(452,160,172,backdropLabel,std::format(L"{}%",a.backdrop),a.backdrop/100.f,Action::Backdrop);
         divider(198);
 
         using enum StyleTarget;
@@ -510,7 +529,8 @@ struct Painter {
         text(left,128,96,H_CTRL,L"3D 悬浮歌词",white,T_HEAD,0,true);
         toggleAt(244,130,Action::Lyrics3DEnabled,enabled,true);
         segments(298,128,326,Action::Lyrics3DGroup,int(m.lyrics3dGroup),
-                 {{L"触发运动",0},{L"空间随机",1},{L"内容排版",2},{L"字体外观",3}});
+                 {{lyrics3dGroupLabels[0],0},{lyrics3dGroupLabels[1],1},
+                  {lyrics3dGroupLabels[2],2},{lyrics3dGroupLabels[3],3}});
         divider(164);
         const auto color=enabled?muted:dim;
         const auto reset=[&](float y){
@@ -518,68 +538,66 @@ struct Painter {
                    m.canResetLyrics3D,H_COMPACT,T_CAPTION);
         };
         switch(m.lyrics3dGroup){
-            case Lyrics3DGroup::Trigger:{
+            case Lyrics3DGroup::Basic:{
                 text(left,174,68,H_CTRL,L"触发范围",color);
                 segments(222,174,402,Action::Lyrics3DRange,cfg.carRadioOnly?0:1,
                          {{L"仅车内电台",0,enabled},{L"始终触发",1,enabled}});
-                text(left,207,workWidth,H_COMPACT,cfg.carRadioOnly?(cfg.fallbackOutsideCar?
-                     L"车内听车载电台时启用 3D 悬浮，车外自动回退上方常规歌词。":
-                     L"仅车内听车载电台时显示 3D 悬浮，车外不显示歌词。"):
-                     L"不论车内车外，只要识别到音乐歌词均以 3D 悬浮显示。",color,T_CAPTION);
                 if(cfg.carRadioOnly){
-                    text(left,238,174,H_COMPACT,L"车外回退常规歌词",color);
-                    if(cfg.fallbackOutsideCar){
-                        const wchar_t* modes[]={L"原生字幕",L"原生通知",L"自定义"};
-                        text(320,238,250,H_COMPACT,modes[mode(a)],color,T_CAPTION,2);
-                    }
-                    toggleAt(right-SWITCH_W,238,Action::Lyrics3DFallback,cfg.fallbackOutsideCar,enabled);
+                    const wchar_t* modes[]={L"原生字幕",L"原生通知",L"自定义"};
+                    text(left,212,174,H_COMPACT,L"车外回退常规歌词",color);
+                    text(320,212,250,H_COMPACT,modes[mode(a)],color,T_CAPTION,2);
+                    toggleAt(right-SWITCH_W,212,Action::Lyrics3DFallback,cfg.fallbackOutsideCar,enabled);
                 }
-                const float followY=cfg.carRadioOnly?267.f:238.f;
-                text(left,followY,144,H_COMPACT,L"位置跟随",color);
-                toggleAt(374-SWITCH_W,followY,Action::Lyrics3DFollowPos,cfg.followPosition,enabled);
-                text(392,followY,144,H_COMPACT,L"视角跟随",color);
-                toggleAt(right-SWITCH_W,followY,Action::Lyrics3DFollowView,cfg.followView,enabled);
-                const float y=followY+34;
-                slider(left,y,InitialSpeed,enabled&&!cfg.followPosition);
-                slider(392,y,Decay,enabled&&!cfg.followPosition);
-                slider(left,y+46,FadeIn,enabled);slider(392,y+46,FadeOut,enabled);
-                break;
-            }
-            case Lyrics3DGroup::Space:{
-                using namespace caption::lyrics3d;
-                text(left,170,306,H_COMPACT,L"以屏幕中心为基准左右交替，同屏最多 3 句。",color,T_CAPTION);
-                text(478,170,88,H_COMPACT,L"防沉地保护",color);
-                toggleAt(right-SWITCH_W,170,Action::Lyrics3DGround,cfg.aboveGround,enabled);
-                slider(left,200,Distance,enabled);slider(392,200,ExtraDistance,enabled);
-                slider(left,238,Spread,enabled);slider(392,238,Height,enabled);
-                slider(left,276,HeightOffset,enabled);slider(392,276,DistanceRandom,enabled);
-                slider(left,314,YawTilt,enabled&&cfg.facingMode==FacingFixedWorld);
-                text(392,312,232,16,L"字幕朝向",color,T_CAPTION);
-                segments(392,330,232,Action::Lyrics3DFacing,cfg.facingMode,
-                         {{L"固定世界",FacingFixedWorld,enabled},{L"面向角色",FacingEntity,enabled},
-                          {L"面向镜头",FacingCamera,enabled}},H_COMPACT);
-                const bool backsideEnabled=enabled&&cfg.facingMode!=FacingCamera;
-                text(left,368,68,H_CTRL,L"背面显示",backsideEnabled?muted:dim);
-                segments(222,368,402,Action::Lyrics3DBackside,cfg.backsideMode,
-                         {{L"镜像反字",BacksideMirror,backsideEnabled},{L"正向可读",BacksideFlipReadable,backsideEnabled},
-                          {L"背面隐藏",BacksideHide,backsideEnabled}});
-                break;
-            }
-            case Lyrics3DGroup::Content:
-                text(left,174,68,H_CTRL,L"显示语言",color);
-                segments(222,174,402,Action::Lyrics3DLanguage,style.language,
+                const float y=cfg.carRadioOnly?246.f:212.f;
+                text(left,y,68,H_CTRL,L"显示语言",color);
+                segments(222,y,402,Action::Lyrics3DLanguage,style.language,
                          {{L"仅中文",caption::Chinese,enabled},{L"仅原文",caption::Original,enabled},
                           {L"双语",caption::Dual,enabled}});
-                text(left,215,68,H_CTRL,L"对齐方式",color);
-                segments(222,215,402,Action::Lyrics3DAlign,style.align,
+                text(left,y+38,68,H_CTRL,L"对齐方式",color);
+                segments(222,y+38,402,Action::Lyrics3DAlign,style.align,
                          {{L"左",0,enabled},{L"中",1,enabled},{L"右",2,enabled}});
-                text(left,257,96,H_COMPACT,L"显示歌名",color);
-                toggleAt(right-SWITCH_W,257,Action::Lyrics3DShowTitle,style.showTitle,enabled);
-                text(left,290,96,H_COMPACT,L"显示音符",color);
-                toggleAt(right-SWITCH_W,290,Action::Lyrics3DShowNotes,style.showNotes,enabled);
-                divider(326);
-                text(left,337,workWidth,H_COMPACT,L"3D 悬浮的内容与排版完全独立，不受常规歌词设置影响。",color,T_CAPTION);
+                text(left,y+76,96,H_COMPACT,L"显示歌名",color);
+                toggleAt(374-SWITCH_W,y+76,Action::Lyrics3DShowTitle,style.showTitle,enabled);
+                text(392,y+76,96,H_COMPACT,L"显示音符",color);
+                toggleAt(right-SWITCH_W,y+76,Action::Lyrics3DShowNotes,style.showNotes,enabled);
+                divider(357);
+                text(left,371,360,H_COMPACT,L"3D 悬浮使用独立的语言与排版设置。",color,T_CAPTION);
                 reset(371);
+                break;
+            }
+            case Lyrics3DGroup::Motion:{
+                using namespace caption::lyrics3d;
+                text(left,174,144,H_COMPACT,L"位置跟随",color);
+                toggleAt(374-SWITCH_W,174,Action::Lyrics3DFollowPos,cfg.followPosition,enabled);
+                text(392,174,144,H_COMPACT,L"视角跟随",color);
+                toggleAt(right-SWITCH_W,174,Action::Lyrics3DFollowView,cfg.followView,enabled);
+                text(left,210,68,H_CTRL,L"字幕朝向",color);
+                segments(222,210,402,Action::Lyrics3DFacing,cfg.facingMode,
+                         {{L"固定世界",FacingFixedWorld,enabled},{L"面向角色",FacingEntity,enabled},
+                          {L"面向镜头",FacingCamera,enabled}});
+                const bool backsideEnabled=enabled&&cfg.facingMode!=FacingCamera;
+                text(left,248,68,H_CTRL,L"背面显示",backsideEnabled?muted:dim);
+                segments(222,248,402,Action::Lyrics3DBackside,cfg.backsideMode,
+                         {{L"镜像反字",BacksideMirror,backsideEnabled},{L"正向可读",BacksideFlipReadable,backsideEnabled},
+                          {L"背面隐藏",BacksideHide,backsideEnabled}});
+                slider(left,290,InitialSpeed,enabled&&!cfg.followPosition);
+                slider(392,290,Decay,enabled&&!cfg.followPosition);
+                slider(left,334,YawTilt,enabled&&cfg.facingMode==FacingFixedWorld);
+                if(cfg.followPosition)
+                    text(392,334,232,20,L"位置跟随时速度与衰减不生效",color,T_CAPTION);
+                if(cfg.facingMode!=FacingFixedWorld)
+                    text(392,cfg.followPosition?354.f:334.f,232,20,cfg.facingMode==FacingCamera?
+                         L"面向镜头时背面与偏转角不生效":L"立体偏转角仅在固定世界时生效",color,T_CAPTION);
+                break;
+            }
+            case Lyrics3DGroup::Space:
+                text(left,174,306,H_COMPACT,L"以屏幕中心为基准左右交替，同屏最多 3 句。",color,T_CAPTION);
+                text(478,174,88,H_COMPACT,L"防沉地保护",color);
+                toggleAt(right-SWITCH_W,174,Action::Lyrics3DGround,cfg.aboveGround,enabled);
+                slider(left,210,Distance,enabled);slider(392,210,ExtraDistance,enabled);
+                slider(left,251,Spread,enabled);slider(392,251,DistanceRandom,enabled);
+                slider(left,292,Height,enabled);slider(392,292,HeightOffset,enabled);
+                slider(left,333,FadeIn,enabled);slider(392,333,FadeOut,enabled);
                 break;
             case Lyrics3DGroup::Style:{
                 text(left,172,34,H_COMPACT,L"字体",color);
@@ -605,6 +623,40 @@ struct Painter {
                 break;
             }
         }
+    }
+    void presets(const Model& m){
+        constexpr float rowHeight=36;
+        const auto row=[&](const PresetItem& item,float y,bool builtin){
+            const float textWidth=builtin?390.f:286.f;
+            text(left,y,textWidth,18,item.name,white,T_BODY);
+            text(left,y+18,textWidth,16,item.summary,muted,T_CAPTION);
+            button(builtin?552.f:440.f,y+5,72,item.applied?L"已套用":L"套用",
+                   builtin?Action::PresetApplyBuiltin:Action::PresetApplyUser,item.index,
+                   item.applied,!item.applied,H_COMPACT,T_CAPTION);
+            if(!builtin){
+                button(518,y+5,50,L"覆盖",Action::PresetOverwrite,item.index,false,true,H_COMPACT,T_CAPTION);
+                button(574,y+5,50,L"删除",Action::PresetDelete,item.index,false,true,H_COMPACT,T_CAPTION);
+            }
+        };
+        text(left,124,workWidth,20,L"官方预设",white,T_HEAD,0,true);
+        float y=146;
+        for(const auto& item:m.builtinPresets){row(item,y,true);y+=rowHeight;}
+        divider(y);
+        y+=7;
+        text(left,y,158,H_COMPACT,std::format(L"我的预设（{} / {}）",m.userPresetCount,m.maxUserPresets),
+             white,T_HEAD,0,true);
+        if(m.presetPageCount>1){
+            button(306,y,24,L"‹",Action::PresetPageStep,-1,false,m.presetPage>0,H_COMPACT);
+            text(334,y,40,H_COMPACT,std::format(L"{}/{}",m.presetPage+1,m.presetPageCount),muted,T_CAPTION,1);
+            button(378,y,24,L"›",Action::PresetPageStep,1,false,m.presetPage+1<m.presetPageCount,H_COMPACT);
+        }
+        button(460,y,164,L"+ 保存当前为新预设",Action::PresetSaveNew,0,false,
+               m.userPresetCount<m.maxUserPresets,H_COMPACT,T_CAPTION);
+        y+=29;
+        if(m.userPresets.empty())
+            text(left,y,workWidth,28,L"暂无自定义预设，点击右上角保存当前设置；可在 Presets.ini 中自定义名称。",
+                 muted,T_CAPTION);
+        for(const auto& item:m.userPresets){row(item,y,false);y+=rowHeight;}
     }
     void general(const Model& m){
         text(left,52,workWidth,H_NAV,L"通用设置",white,T_TITLE,0,true);
@@ -655,19 +707,21 @@ struct Painter {
             segments(346,54,278,Action::Mode,mode(m.style),{{L"原生字幕",0},{L"原生通知",1},{L"自定义",2}});
             divider(116);
             const auto tab=[&](float x,const wchar_t* label,Action action,bool active){
-                constexpr float w=112.f;
+                constexpr float w=114.f;
                 text(x,88,w,H_CTRL,label,active?white:muted,T_HEAD,1,active);
                 if(active)rect(x,115,w,2,white,R_MINI);
                 hits.push_back({{x,88,w,H_CTRL},action});
             };
             tab(left,L"内容与触发",Action::Content,m.page==Page::Levels);
-            tab(262,L"外观与排版",Action::Layout,m.page==Page::Editor);
+            tab(264,L"外观与排版",Action::Layout,m.page==Page::Editor);
             if(m.selected==3){
-                tab(382,L"3D 悬浮",Action::Lyrics3DTab,m.page==Page::Lyrics3D);
-                if(m.style.lyrics3d.enabled)rect(474,99,6,6,green,3);
+                tab(386,L"3D 悬浮",Action::Lyrics3DTab,m.page==Page::Lyrics3D);
+                if(m.style.lyrics3d.enabled)rect(480,99,6,6,green,3);
             }
+            tab(m.selected==3?508.f:386.f,L"预设",Action::PresetsTab,m.page==Page::Presets);
             if(m.page==Page::Levels)content(m);
             else if(m.page==Page::Lyrics3D)lyrics3D(m);
+            else if(m.page==Page::Presets)presets(m);
             else appearance(m);
         }else if(m.page==Page::General)general(m);
         else if(m.testing)diagnostics(m);
@@ -755,6 +809,8 @@ struct Surface {
         frame.lyrics3dFacing=model.style.lyrics3d.facingMode;
         frame.lyrics3dOriginalTarget=model.lyrics3dOriginalTarget;
         if(model.page==Page::Lyrics3D)frame.lyrics3dStyle=model.style.lyrics3dStyle;
+        frame.presetPage=model.presetPage;
+        frame.presetRevision=model.presetRevision;
         frame.panel={x,y,w,hh};
         for(auto item:controls){
             auto [u,v,a,b]=item.area;

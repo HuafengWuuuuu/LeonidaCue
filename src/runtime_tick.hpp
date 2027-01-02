@@ -11,6 +11,8 @@ inline void Runtime::configure(){
  live.ui=std::make_unique<NativeDialogue>(live.hostApi());
  callbackDisplay=&live.ui->display;
  live.ui->display.configure(root/L"plugins/LeonidaCue/Display.ini");
+ presetsPath=root/L"plugins/LeonidaCue/Presets.ini";
+ presets.load(presetsPath);
  live.configureLevels(root/L"plugins/LeonidaCue/Levels.ini");
 }
 

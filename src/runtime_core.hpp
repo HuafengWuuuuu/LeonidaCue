@@ -1,6 +1,7 @@
 #pragma once
 #include "live.hpp"
 #include "panel.hpp"
+#include "presets.hpp"
 #include "hotkey.hpp"
 #include "bootstrap.hpp"
 #include "calibration.hpp"
@@ -97,6 +98,11 @@ struct Runtime {
  LayoutEditor layout;
  // Page selection survives temporary input release while waiting for the HUD.
  bool toolsOpen{},generalOpen{},appearanceOpen{};
+ caption::presets::PresetStore presets{};
+ std::filesystem::path presetsPath{};
+ bool presetsOpen{};
+ int presetPage{};
+ unsigned presetRevision{};
  std::optional<menu::Lyrics3DGroup> lyrics3dPage;
  bool lyrics3dOriginalTarget{};
  menu::Page panelPage()const;
@@ -113,6 +119,7 @@ struct Runtime {
  void updatePreview();
  void beginEdit();
  void finishEdit(bool discard=false);
+ caption::presets::CategoryPreset currentPresetSnapshot(int kind)const;
  bool saveContent();
  caption::Anchor resetAnchor()const;
  std::optional<decltype(live.thresholds)> levelsBefore;

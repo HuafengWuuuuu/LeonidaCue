@@ -10,12 +10,20 @@
 #endif
 
 #include "../../src/hud_lyrics3d.hpp"
+#include "../../src/menu.hpp"
 #include <cassert>
 #include <iostream>
 
 using namespace caption;
 
 namespace {
+
+static_assert(std::wstring_view(menu::backdropLabel)==L"背景不透明度");
+static_assert(std::wstring_view(menu::lyrics3dMetrics[int(menu::Lyrics3DField::Backdrop)].label)==L"背景不透明度");
+static_assert(menu::lyrics3dGroupLabels[0]==std::wstring_view(L"基础内容"));
+static_assert(menu::lyrics3dGroupLabels[1]==std::wstring_view(L"跟随朝向"));
+static_assert(menu::lyrics3dGroupLabels[2]==std::wstring_view(L"空间动效"));
+static_assert(menu::lyrics3dGroupLabels[3]==std::wstring_view(L"字体外观"));
 
 struct Ini : DisplayConfig {
     explicit Ini(const std::filesystem::path& file){path=file;}

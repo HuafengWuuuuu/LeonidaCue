@@ -239,6 +239,28 @@ void manualEdits(const std::filesystem::path& file) {
     assert(store.user == PresetStore{}.user);
 }
 
+void saveAfterFullPage(const std::filesystem::path& file) {
+    PresetStore store;
+    for(int kind=0;kind<4;++kind){
+        const auto snapshot=builtins(kind).front();
+        for(size_t i=0;i<PresetStore::maxUserPresets;++i)assert(store.add(kind,snapshot));
+        assert(!store.add(kind,snapshot));
+        const auto thirdName=store.user[kind][2].name;
+        assert(store.remove(kind,2));
+        assert(store.add(kind,snapshot));
+        assert(store.user[kind].back().name==thirdName);
+        auto replacement=snapshot;
+        replacement.anchor.backdrop=37;
+        assert(store.overwrite(kind,7,replacement));
+        assert(store.user[kind].back().name==thirdName);
+    }
+    assert(store.save(file));
+    PresetStore restored;
+    restored.load(file);
+    assert(restored.user==store.user);
+    assert(std::filesystem::remove(file));
+}
+
 }
 
 int main() {
@@ -252,6 +274,7 @@ int main() {
     editing();
     roundTrip(file);
     manualEdits(file);
+    saveAfterFullPage(file);
     assert(std::filesystem::remove(folder));
     std::cout << "Preset catalog, editing, summaries and UTF-16LE persistence passed\n";
 }
