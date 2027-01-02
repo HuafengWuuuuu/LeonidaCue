@@ -98,6 +98,9 @@ void motion(const Visit& field) {
     field(speedMaxRef, &Config::speedMaxRefMps);
     field({L"SpreadDeg", 0, 65}, &Config::spreadDeg);
     field({L"YawTiltDeg", 0, 60}, &Config::yawTiltDeg);
+    field({L"MaxPitchDeg", 0, 60}, &Config::maxPitchDeg);
+    field({L"MaxYawFollowDeg", 0, 180}, &Config::maxYawFollowDeg);
+    field({L"RollRandomDeg", 0, 30}, &Config::rollRandomDeg);
     field({L"HeightRandomTenths", 0, 100, 10}, &Config::heightRandomM);
     field({L"BaseHeightOffsetTenths", -40, 100, 10}, &Config::baseHeightOffsetM);
     field({L"DistanceRandomPct", 0, 60}, &Config::distanceRandomPct);

@@ -138,11 +138,11 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
         auto& item=frame.items[frame.count++];
         item={line.token,*text,{},line.alpha(cfg),observed,
               line.ageSec,line.durationSec,line.fading,line.fadeAgeSec,
-              line.pos,line.planeRight,line.planeUp,line.planeNormal,true};
+              line.pos,line.planeRight,line.planeUp,line.planeNormal,true,line.windingRevision};
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
         if(item.alpha>0.005f&&source!=metrics.sources.end()){
             const auto world=visibleQuadWorld(line,float(source->width),float(source->height),
-                                              style.lyrics3dStyle.scale*.01f,telemetry.camera,cfg);
+                                              style.lyrics3dStyle.scale*.01f,cfg);
             if(world)item.quad=projectQuad(api,telemetry.camera,*world,float(frame.vw),float(frame.vh));
         }
     }

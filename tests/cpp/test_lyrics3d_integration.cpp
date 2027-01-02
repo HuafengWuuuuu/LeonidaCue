@@ -277,13 +277,17 @@ void projection(){
     assert(std::abs((nearQuad.tr.x-nearQuad.tl.x)-2*(farQuad.tr.x-farQuad.tl.x))<1e-4f);
     assert(std::abs((nearQuad.bl.y-nearQuad.tl.y)-2*(farQuad.bl.y-farQuad.tl.y))<1e-4f);
     const auto behind=basisFromCamRotRad({0,30,0},{0,0,std::numbers::pi_v<float>},90);
-    const auto mirror=projectQuad(host.api,behind,*visibleQuadWorld(line,300,100,1,behind,cfg),800,400);
+    const auto view=[&]{
+        state.step(.016f,behind,0,{},cfg);
+        return visibleQuadWorld(state.lines().front(),300,100,1,cfg);
+    };
+    const auto mirror=projectQuad(host.api,behind,*view(),800,400);
     assert(mirror.valid&&mirror.tl.x>mirror.tr.x);
     cfg.backsideMode=BacksideFlipReadable;
-    const auto readable=projectQuad(host.api,behind,*visibleQuadWorld(line,300,100,1,behind,cfg),800,400);
+    const auto readable=projectQuad(host.api,behind,*view(),800,400);
     assert(readable.valid&&readable.tl.x==mirror.tr.x&&readable.tr.x==mirror.tl.x);
     cfg.backsideMode=BacksideHide;
-    assert(!visibleQuadWorld(line,300,100,1,behind,cfg));
+    assert(!view());
 }
 
 void routes(){
@@ -617,7 +621,7 @@ void renderer(){
     Anchor style;
     style.language=Dual;
     auto line=std::make_shared<const Line>(Line{.token=1,.text=L"F.\nAnother line",.originalAt=3,.music=true});
-    const ScreenQuad front{{20,30},{420,30},{420,230},{20,230},true};
+    const ScreenQuad front{{20,30},{140,30},{140,110},{20,110},true};
     Lyrics3DItem item{1,line,{},0.f};
     const std::span items{&item,size_t{1}};
     HudStats stats;
@@ -637,13 +641,14 @@ void renderer(){
     renderer.paint(api,items,style,800,600,now+=4,&stats);
     assert(canvas.updates==1&&canvas.draws==2&&stats.cacheMisses==1&&stats.uploadUs==uploadUs);
     item.quad={front.tr,front.tl,front.bl,front.br,true};
+    ++item.windingRevision;
     item.observedMs=now+4;
     renderer.paint(api,items,style,800,600,now+=4,&stats);
     assert(canvas.updates==2&&canvas.draws==3&&stats.cacheMisses==1&&canvas.pixels!=first);
     for(size_t y=0;y<canvas.height;++y)for(size_t x=0;x<canvas.width;++x){
         const auto original=(y*canvas.width+x)*4;
-        if(x<400&&y<200){
-            const auto mirror=(y*canvas.width+399-x)*4;
+        if(x<120&&y<80){
+            const auto mirror=(y*canvas.width+119-x)*4;
             for(size_t c=0;c<4;++c)assert(std::abs(int(first[original+c])-canvas.pixels[mirror+c])<=1);
         }else{
             assert(first[original+3]==0&&canvas.pixels[original+3]==0);
