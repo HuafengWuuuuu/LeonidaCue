@@ -6,11 +6,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <span>
 #include <utility>
 
 namespace caption::lyrics3d {
+
+enum FacingMode : int { FacingFixedWorld = 0, FacingEntity = 1, FacingCamera = 2 };
+enum BacksideMode : int { BacksideMirror = 0, BacksideFlipReadable = 1, BacksideHide = 2 };
 
 struct Config {
     bool enabled = false;
@@ -31,6 +35,10 @@ struct Config {
     bool aboveGround = true;
     bool followPosition = false;
     bool followView = false;
+    int facingMode = FacingFixedWorld;
+    int backsideMode = BacksideMirror;
+
+    bool operator==(const Config&) const = default;
 
     void clamp() {
         const Config defaults;
@@ -49,6 +57,8 @@ struct Config {
         heightRandomM = bounded(heightRandomM, 0.0f, 10.0f, defaults.heightRandomM);
         baseHeightOffsetM = bounded(baseHeightOffsetM, -4.0f, 10.0f, defaults.baseHeightOffsetM);
         distanceRandomPct = std::clamp(distanceRandomPct, 0, 60);
+        facingMode = std::clamp(facingMode, int(FacingFixedWorld), int(FacingCamera));
+        backsideMode = std::clamp(backsideMode, int(BacksideMirror), int(BacksideHide));
     }
 };
 
@@ -127,6 +137,18 @@ inline std::array<Vec3, 4> quadWorld(const LineInstance& line, float texW, float
             line.pos + right - up, line.pos - right - up};
 }
 
+inline std::optional<std::array<Vec3, 4>> visibleQuadWorld(const LineInstance& line, float texW,
+    float texH, float userScale, const CameraBasis& cam, const Config& cfg) {
+    const bool back = (cam.pos - line.pos).dot(line.planeNormal) < 0.0f;
+    if (back && cfg.backsideMode == BacksideHide) return std::nullopt;
+    auto quad = quadWorld(line, texW, texH, userScale);
+    if (back && cfg.backsideMode == BacksideFlipReadable) {
+        std::swap(quad[0], quad[1]);
+        std::swap(quad[2], quad[3]);
+    }
+    return quad;
+}
+
 class State {
 public:
     static constexpr std::size_t maxSlots = 3;
@@ -142,7 +164,8 @@ public:
         return cfg.baseDistanceM + cfg.speedExtraDistanceM * smoothstep(0, cfg.speedMaxRefMps, smoothSpeed_);
     }
 
-    void step(float dt, const CameraBasis& cam, float entitySpeedMps, Vec3, Config cfg) {
+    void step(float dt, const CameraBasis& cam, float entitySpeedMps, Vec3, Config cfg,
+              Vec3 entityPos = {}) {
         cfg.clamp();
         dt = std::isnan(dt) ? 0.0f : std::clamp(dt, 0.0f, 0.1f);
         const float speed = std::isfinite(entitySpeedMps) && entitySpeedMps >= speedDeadzone
@@ -160,11 +183,6 @@ public:
         };
         const bool rotates = cfg.followView && hasCamera_ && cam.pos.valid() &&
             (cam.forward != camera_.forward || cam.right != camera_.right || cam.up != camera_.up);
-        const auto rotateWithYaw = [&](Vec3 vector) {
-            constexpr Vec3 worldUp{0, 0, 1};
-            return cam.right * vector.dot(camera_.right)
-                 + worldUp.cross(cam.right) * vector.dot(worldUp.cross(camera_.right));
-        };
         const float decayFactor = std::exp(-cfg.speedDecay * dt);
         const float displacement = -std::expm1(-cfg.speedDecay * dt) / cfg.speedDecay;
 
@@ -181,8 +199,11 @@ public:
             }
             if (rotates) {
                 line.pos = cam.pos + rotateWithView(line.pos - cam.pos);
-                line.planeNormal = rotateWithYaw(line.planeNormal);
-                line.planeRight = rotateWithYaw(line.planeRight);
+                if (cfg.facingMode == FacingFixedWorld) {
+                    line.planeNormal = rotateWithView(line.planeNormal).normalized();
+                    line.planeRight = rotateWithView(line.planeRight).normalized();
+                    line.planeUp = rotateWithView(line.planeUp).normalized();
+                }
             }
 
             line.ageSec += dt;
@@ -193,6 +214,7 @@ public:
                 line.fadeAgeSec = line.ageSec - line.durationSec;
             }
             if (!line.fading || line.fadeAgeSec < cfg.fadeOutSec) {
+                updateFacing(line, cam, cfg.facingMode, entityPos);
                 slots_[survivors++] = line;
             }
         }
@@ -211,7 +233,8 @@ public:
 
     // Starts the outgoing line's fade. The returned reference is valid until the next mutation.
     const LineInstance& spawn(std::uint64_t token, float durationSec, const CameraBasis& cam,
-                              Vec3 entityVelocity, Config cfg, Vec3 facingForward = {}) {
+                              Vec3 entityVelocity, Config cfg, Vec3 facingForward = {},
+                              Vec3 entityPos = {}) {
         cfg.clamp();
         constexpr float radiansPerDegree = std::numbers::pi_v<float> / 180.0f;
         const float spread = cfg.spreadDeg * radiansPerDegree;
@@ -272,23 +295,31 @@ public:
             previous.fading = true;
         }
 
-        line.planeUp = {0, 0, 1};
-        const Vec3 horizontal{facingForward.x, facingForward.y, 0};
-        const Vec3 cameraHorizontal{cam.forward.x, cam.forward.y, 0};
-        const Vec3 forward = facingForward.valid() && horizontal.length() > 1e-6f
-            ? horizontal.normalized()
-            : cameraHorizontal.length() > 1e-6f ? cameraHorizontal.normalized()
-                                               : line.planeUp.cross(cam.right).normalized();
-        const Vec3 baseNormal = forward * -1.0f;
-        const Vec3 baseRight = line.planeUp.cross(baseNormal).normalized();
+        Vec3 baseNormal, baseRight;
+        if (cfg.facingMode == FacingFixedWorld && cfg.followView) {
+            line.planeUp = cam.up;
+            baseNormal = cam.forward * -1.0f;
+            baseRight = cam.right;
+        } else {
+            line.planeUp = {0, 0, 1};
+            const Vec3 horizontal{facingForward.x, facingForward.y, 0};
+            const Vec3 cameraHorizontal{cam.forward.x, cam.forward.y, 0};
+            const Vec3 forward = facingForward.valid() && horizontal.length() > 1e-6f
+                ? horizontal.normalized()
+                : cameraHorizontal.length() > 1e-6f ? cameraHorizontal.normalized()
+                                                   : line.planeUp.cross(cam.right).normalized();
+            baseNormal = forward * -1.0f;
+            baseRight = line.planeUp.cross(baseNormal).normalized();
+        }
         line.planeNormal = baseNormal;
-        if (angle != 0 && cfg.yawTiltDeg > 0) {
+        if (cfg.facingMode == FacingFixedWorld && angle != 0 && cfg.yawTiltDeg > 0) {
             const float tilt = cfg.yawTiltDeg * radiansPerDegree *
                 (0.5f + 0.5f * std::abs(angle) / std::max(spread, 1e-3f));
             const float inward = -std::copysign(std::sin(tilt), angle);
             line.planeNormal = (baseNormal * std::cos(tilt) + baseRight * inward).normalized();
         }
         line.planeRight = line.planeUp.cross(line.planeNormal).normalized();
+        updateFacing(line, cam, cfg.facingMode, entityPos);
         if (!count_) {
             camera_ = cam;
             hasCamera_ = cam.pos.valid();
@@ -315,6 +346,25 @@ public:
     }
 
 private:
+    static void updateFacing(LineInstance& line, const CameraBasis& cam, int mode, Vec3 entityPos) {
+        if (mode == FacingEntity) {
+            const Vec3 target = entityPos.valid() && entityPos != Vec3{} ? entityPos : cam.pos;
+            const Vec3 toTarget{target.x - line.pos.x, target.y - line.pos.y, 0};
+            if (toTarget.length() > 1e-4f) {
+                line.planeUp = {0, 0, 1};
+                line.planeNormal = toTarget.normalized();
+                line.planeRight = line.planeUp.cross(line.planeNormal).normalized();
+            }
+        } else if (mode == FacingCamera) {
+            const Vec3 toCam = cam.pos - line.pos;
+            const Vec3 normal = toCam.length() > 1e-4f ? toCam.normalized() : cam.forward * -1.0f;
+            const Vec3 right = cam.up.cross(normal);
+            line.planeNormal = normal;
+            line.planeRight = (right.length() > 1e-4f ? right : cam.right).normalized();
+            line.planeUp = normal.cross(line.planeRight).normalized();
+        }
+    }
+
     float sampleSigned() {
         // Convert the high 24 bits directly so a seed gives the same samples across libraries.
         return static_cast<float>(rng_() >> 8) * (2.0f / 16777216.0f) - 1.0f;

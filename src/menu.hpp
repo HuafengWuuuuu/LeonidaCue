@@ -15,7 +15,7 @@ enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Sca
     Overhead,OverheadDistance,OverheadScale,SmoothMotion,Content,General,WidthSlider,NativePreview,FilterCategory,Supersample,
     SelectStyle,ResetStyle,Lyrics3DTab,Lyrics3DGroup,Lyrics3DEnabled,Lyrics3DRange,Lyrics3DFallback,
     Lyrics3DFollowPos,Lyrics3DFollowView,
-    Lyrics3DGround,Lyrics3DLanguage,Lyrics3DAlign,Lyrics3DShowTitle,Lyrics3DShowNotes,
+    Lyrics3DGround,Lyrics3DFacing,Lyrics3DBackside,Lyrics3DLanguage,Lyrics3DAlign,Lyrics3DShowTitle,Lyrics3DShowNotes,
     Lyrics3DReset,Lyrics3DFont,Lyrics3DStyleTarget,Lyrics3DInk,Lyrics3DSlider};
 enum class Page {Hidden,Levels,Editor,General,Tools,Recording,Lyrics3D};
 enum class Lyrics3DGroup {Trigger,Space,Content,Style};
@@ -207,6 +207,7 @@ struct Frame {
     StyleTarget styleTarget{};
     Lyrics3DGroup lyrics3dGroup{};
     bool lyrics3dEnabled{},lyrics3dCarOnly{},lyrics3dFollowPos{},lyrics3dFollowView{};
+    int lyrics3dFacing=caption::lyrics3d::FacingFixedWorld;
     bool lyrics3dOriginalTarget{};
     caption::Anchor::Lyrics3DStyle lyrics3dStyle;
     Hit hit(float x,float y,int selected)const{
@@ -300,17 +301,18 @@ struct Painter {
         int value;
         bool enabled=true;
     };
-    void segments(float x,float y,float w,Action action,int selected,std::initializer_list<Segment> items){
-        rect(x+.5f,y+.5f,w-1,H_CTRL-1,tray,R_TRAY-.5f,trayEdge);
+    void segments(float x,float y,float w,Action action,int selected,std::initializer_list<Segment> items,
+                  float h=H_CTRL){
+        rect(x+.5f,y+.5f,w-1,h-1,tray,R_TRAY-.5f,trayEdge);
         const float inner=w-2*TRAY_PAD;
         size_t i=0;
         for(const auto& item:items){
             const float start=x+TRAY_PAD+inner*i/items.size();
             const float end=x+TRAY_PAD+inner*++i/items.size();
             const bool active=item.enabled&&item.value==selected;
-            if(active)rect(start,y+TRAY_PAD,end-start,H_CTRL-2*TRAY_PAD,white,R_PILL);
-            text(start,y,end-start,H_CTRL,item.text,active?ink:item.enabled?muted:dim,T_BODY,1,active);
-            if(item.enabled)hits.push_back({{start,y,end-start,H_CTRL},action,item.value});
+            if(active)rect(start,y+TRAY_PAD,end-start,h-2*TRAY_PAD,white,R_PILL);
+            text(start,y,end-start,h,item.text,active?ink:item.enabled?muted:dim,T_BODY,1,active);
+            if(item.enabled)hits.push_back({{start,y,end-start,h},action,item.value});
         }
     }
     void switchTrack(float x,float y,float w,float h,float knob,bool on,bool enabled=true){
@@ -543,15 +545,26 @@ struct Painter {
                 slider(left,y+46,FadeIn,enabled);slider(392,y+46,FadeOut,enabled);
                 break;
             }
-            case Lyrics3DGroup::Space:
-                text(left,174,306,H_COMPACT,L"以屏幕中心为基准左右交替，同屏最多 3 句。",color,T_CAPTION);
-                text(478,174,88,H_COMPACT,L"防沉地保护",color);
-                toggleAt(right-SWITCH_W,174,Action::Lyrics3DGround,cfg.aboveGround,enabled);
-                slider(left,208,Distance,enabled);slider(392,208,ExtraDistance,enabled);
-                slider(left,250,Spread,enabled);slider(392,250,Height,enabled);
-                slider(left,292,HeightOffset,enabled);slider(392,292,DistanceRandom,enabled);
-                slider(left,334,YawTilt,enabled);
+            case Lyrics3DGroup::Space:{
+                using namespace caption::lyrics3d;
+                text(left,170,306,H_COMPACT,L"以屏幕中心为基准左右交替，同屏最多 3 句。",color,T_CAPTION);
+                text(478,170,88,H_COMPACT,L"防沉地保护",color);
+                toggleAt(right-SWITCH_W,170,Action::Lyrics3DGround,cfg.aboveGround,enabled);
+                slider(left,200,Distance,enabled);slider(392,200,ExtraDistance,enabled);
+                slider(left,238,Spread,enabled);slider(392,238,Height,enabled);
+                slider(left,276,HeightOffset,enabled);slider(392,276,DistanceRandom,enabled);
+                slider(left,314,YawTilt,enabled&&cfg.facingMode==FacingFixedWorld);
+                text(392,312,232,16,L"字幕朝向",color,T_CAPTION);
+                segments(392,330,232,Action::Lyrics3DFacing,cfg.facingMode,
+                         {{L"固定世界",FacingFixedWorld,enabled},{L"面向角色",FacingEntity,enabled},
+                          {L"面向镜头",FacingCamera,enabled}},H_COMPACT);
+                const bool backsideEnabled=enabled&&cfg.facingMode!=FacingCamera;
+                text(left,368,68,H_CTRL,L"背面显示",backsideEnabled?muted:dim);
+                segments(222,368,402,Action::Lyrics3DBackside,cfg.backsideMode,
+                         {{L"镜像反字",BacksideMirror,backsideEnabled},{L"正向可读",BacksideFlipReadable,backsideEnabled},
+                          {L"背面隐藏",BacksideHide,backsideEnabled}});
                 break;
+            }
             case Lyrics3DGroup::Content:
                 text(left,174,68,H_CTRL,L"显示语言",color);
                 segments(222,174,402,Action::Lyrics3DLanguage,style.language,
@@ -739,6 +752,7 @@ struct Surface {
         frame.lyrics3dCarOnly=model.style.lyrics3d.carRadioOnly;
         frame.lyrics3dFollowPos=model.style.lyrics3d.followPosition;
         frame.lyrics3dFollowView=model.style.lyrics3d.followView;
+        frame.lyrics3dFacing=model.style.lyrics3d.facingMode;
         frame.lyrics3dOriginalTarget=model.lyrics3dOriginalTarget;
         if(model.page==Page::Lyrics3D)frame.lyrics3dStyle=model.style.lyrics3dStyle;
         frame.panel={x,y,w,hh};

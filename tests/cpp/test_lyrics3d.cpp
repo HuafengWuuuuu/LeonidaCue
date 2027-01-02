@@ -202,9 +202,99 @@ void lockedPoseAndQuads() {
     assert((facing.planeUp == Vec3{0, 0, 1}));
     const auto fallback = state.spawn(3, 0, pitched, {}, cfg, {0, 0, 1});
     assert(fallback.planeNormal == start.planeNormal && fallback.planeUp == start.planeUp);
+}
+
+void followViewBasis() {
+    Config cfg = centered();
     cfg.followView = true;
-    state.step(0.1f, pitched, 0, {}, cfg);
-    assert(state.lines().back().planeUp == start.planeUp);
+    for (float spread : {0.f, 55.f}) {
+        cfg.spreadDeg = spread;
+        State state, reference;
+        const auto initial = basisFromCamRotRad({}, {.3f, 0, .2f}, 60);
+        const auto start = state.spawn(1, 0, initial, {}, cfg, {1, 0, 0});
+        const auto expected = reference.spawn(1, 0, initial, {}, cfg, {0, 1, 0});
+        assert(start.planeNormal == expected.planeNormal && start.planeRight == expected.planeRight);
+        assert(start.planeUp == initial.up);
+        if (spread == 0) {
+            assert((start.planeNormal + initial.forward).length() < 1e-6f);
+        } else {
+            const auto side = (start.pos - initial.pos).dot(initial.right);
+            assert(side * start.planeNormal.dot(initial.right) < 0);
+        }
+        const auto local = [](const CameraBasis& cam, Vec3 v) {
+            return Vec3{v.dot(cam.right), v.dot(cam.up), v.dot(cam.forward)};
+        };
+        for (const Vec3 rotation : {Vec3{.8f, 0, .2f}, Vec3{-.5f, 0, .2f},
+                                    Vec3{-.5f, 0, 1.f}, Vec3{-.5f, 0, -1.f}}) {
+            const auto cam = basisFromCamRotRad({}, rotation, 60);
+            state.step(.1f, cam, 0, {}, cfg);
+            const auto& line = state.lines().front();
+            for (auto axis : {&LineInstance::planeNormal, &LineInstance::planeRight, &LineInstance::planeUp}) {
+                assert((local(cam, line.*axis) - local(initial, start.*axis)).length() < 1e-5f);
+                assert(near((line.*axis).length(), 1.f));
+            }
+            assert((local(cam, line.pos) - local(initial, start.pos)).length() < 1e-5f);
+        }
+    }
+}
+
+void targetFacingModes() {
+    Config cfg = centered();
+    cfg.facingMode = FacingEntity;
+    State state;
+    const auto leftward = basisFromCamRotRad({}, {0, 0, pi/2}, 60);
+    const Vec3 entity{2, 0, -5};
+    const auto start = state.spawn(1, 0, leftward, {}, cfg, {1, 0, 0}, entity);
+    assert(start.pos.x < entity.x);
+    assert((start.planeNormal - Vec3{1, 0, 0}).length() < 1e-6f);
+    assert((start.planeUp == Vec3{0, 0, 1}));
+    auto moved = basisFromCamRotRad({3, 8, 10}, {.5f, 0, -1.f}, 60);
+    state.step(.1f, moved, 0, {}, cfg, entity);
+    assert(state.lines().front().planeNormal == start.planeNormal);
+    const Vec3 nextEntity{start.pos.x, start.pos.y + 6, 9};
+    state.step(.1f, moved, 0, {}, cfg, nextEntity);
+    assert((state.lines().front().planeNormal == Vec3{0, 1, 0}));
+    const auto fromCamera = Vec3{moved.pos.x - start.pos.x, moved.pos.y - start.pos.y, 0}.normalized();
+    for (Vec3 invalid : {Vec3{}, Vec3{std::numeric_limits<float>::infinity(), 0, 0}}) {
+        state.step(.1f, moved, 0, {}, cfg, invalid);
+        assert((state.lines().front().planeNormal - fromCamera).length() < 1e-6f);
+    }
+
+    cfg.facingMode = FacingCamera;
+    State billboard;
+    const auto placed = billboard.spawn(1, 0, leftward, {}, cfg, {1, 0, 0}, entity);
+    assert((placed.planeNormal - (leftward.pos - placed.pos).normalized()).length() < 1e-6f);
+    for (const Vec3 offset : {Vec3{4, 8, 10}, Vec3{-4, -8, -10}, Vec3{}, Vec3{0, 0, 10}}) {
+        const auto cam = basisFromCamRotRad(placed.pos + offset,
+            offset.x == 0 ? Vec3{} : Vec3{.5f, 0, -1.f}, 60);
+        billboard.step(.1f, cam, 0, {}, cfg, entity);
+        const auto& line = billboard.lines().front();
+        const auto normal = offset == Vec3{} ? cam.forward * -1.f : offset.normalized();
+        assert((line.planeNormal - normal).length() < 1e-6f);
+        const auto right = cam.up.cross(normal);
+        assert((line.planeRight - (right == Vec3{} ? cam.right : right.normalized())).length() < 1e-6f);
+        assert((line.planeUp - normal.cross(line.planeRight)).length() < 1e-6f);
+    }
+}
+
+void backsideModes() {
+    Config cfg = centered();
+    State state;
+    const auto line = state.spawn(1, 0, camera, {}, cfg);
+    CameraBasis behind = camera;
+    behind.pos.y = line.pos.y + 1;
+    auto edge = camera;
+    edge.pos = line.pos + line.planeRight;
+    const auto front = quadWorld(line, 300, 100, 1);
+    assert(visibleQuadWorld(line, 300, 100, 1, behind, cfg) == front);
+    cfg.backsideMode = BacksideFlipReadable;
+    const std::array flipped{front[1], front[0], front[3], front[2]};
+    assert(visibleQuadWorld(line, 300, 100, 1, behind, cfg) == flipped);
+    assert(visibleQuadWorld(line, 300, 100, 1, camera, cfg) == front);
+    cfg.backsideMode = BacksideHide;
+    assert(!visibleQuadWorld(line, 300, 100, 1, behind, cfg));
+    assert(visibleQuadWorld(line, 300, 100, 1, camera, cfg) == front);
+    assert(visibleQuadWorld(line, 300, 100, 1, edge, cfg) == front);
 }
 
 void randomizedPlacement() {
@@ -490,6 +580,9 @@ int main() {
     speedAndCoast();
     followModes();
     lockedPoseAndQuads();
+    followViewBasis();
+    targetFacingModes();
+    backsideModes();
     randomizedPlacement();
     fadeAndCapacity();
     perspectiveAndBackFace();

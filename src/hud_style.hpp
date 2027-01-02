@@ -14,20 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <tuple>
 #include <utility>
-
-namespace caption::lyrics3d {
-inline bool operator==(const Config& lhs,const Config& rhs){
-    const auto fields=[](const Config& c){
-        return std::tie(c.enabled,c.carRadioOnly,c.fallbackOutsideCar,c.initSpeedPct,c.speedDecay,c.fadeInSec,
-            c.fadeOutSec,c.baseDistanceM,c.speedExtraDistanceM,c.speedMaxRefMps,c.spreadDeg,c.yawTiltDeg,
-            c.heightRandomM,
-            c.baseHeightOffsetM,c.distanceRandomPct,c.aboveGround,c.followPosition,c.followView);
-    };
-    return fields(lhs)==fields(rhs);
-}
-}
 
 namespace caption {
 inline constexpr int weightStep(int value){

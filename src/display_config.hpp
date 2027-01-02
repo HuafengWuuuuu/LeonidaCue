@@ -81,6 +81,7 @@ struct DisplayConfig {
         fixed(L"HeightRandomTenths",cfg.heightRandomM,10);fixed(L"BaseHeightOffsetTenths",cfg.baseHeightOffsetM,10);
         put(L"DistanceRandomPct",cfg.distanceRandomPct);put(L"AboveGround",cfg.aboveGround);
         put(L"FollowPosition",cfg.followPosition);put(L"FollowView",cfg.followView);
+        put(L"FacingMode",cfg.facingMode);put(L"BacksideMode",cfg.backsideMode);
         put(L"Language",std::clamp(style.language,int(Chinese),int(Dual)));
         put(L"Align",std::clamp(style.align,0,2));
         put(L"ShowTitle",style.showTitle);put(L"ShowNotes",style.showNotes);
@@ -255,6 +256,8 @@ private:
         cfg.aboveGround=get(L"AboveGround",cfg.aboveGround,0,1)!=0;
         cfg.followPosition=get(L"FollowPosition",cfg.followPosition,0,1)!=0;
         cfg.followView=get(L"FollowView",cfg.followView,0,1)!=0;
+        cfg.facingMode=get(L"FacingMode",cfg.facingMode,lyrics3d::FacingFixedWorld,lyrics3d::FacingCamera);
+        cfg.backsideMode=get(L"BacksideMode",cfg.backsideMode,lyrics3d::BacksideMirror,lyrics3d::BacksideHide);
         cfg.clamp();
         style.language=get(L"Language",style.language,Chinese,Dual);
         style.align=get(L"Align",style.align,0,2);

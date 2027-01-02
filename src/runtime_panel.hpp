@@ -177,7 +177,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      (f.lyrics3dGroup!=*lyrics3dPage||f.lyrics3dEnabled!=current.lyrics3d.enabled||
       f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dCarOnly!=current.lyrics3d.carRadioOnly||
       f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current.lyrics3dStyle.language,lyrics3dOriginalTarget)||
-      f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView))return;
+      f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView||
+      f.lyrics3dFacing!=current.lyrics3d.facingMode))return;
   mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
   auto i=mouse.drag.index;
   auto action=mouse.drag.action;
@@ -235,7 +236,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
    case FaceStep:case InkColor:case ApplyType:case Reset:case ResetStyle:
    case Lyrics3DEnabled:case Lyrics3DRange:case Lyrics3DFallback:case Lyrics3DGround:
-   case Lyrics3DFollowPos:case Lyrics3DFollowView:
+   case Lyrics3DFollowPos:case Lyrics3DFollowView:case Lyrics3DFacing:case Lyrics3DBackside:
    case Lyrics3DLanguage:case Lyrics3DAlign:case Lyrics3DShowTitle:case Lyrics3DShowNotes:
    case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:{
     if(action==Reset&&page==menu::Page::Levels){
@@ -292,6 +293,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DFollowPos:a.lyrics3d.followPosition=!a.lyrics3d.followPosition;break;
      case Lyrics3DFollowView:a.lyrics3d.followView=!a.lyrics3d.followView;break;
      case Lyrics3DGround:a.lyrics3d.aboveGround=!a.lyrics3d.aboveGround;break;
+     case Lyrics3DFacing:a.lyrics3d.facingMode=i;break;
+     case Lyrics3DBackside:a.lyrics3d.backsideMode=i;break;
      case Lyrics3DLanguage:a.lyrics3dStyle.language=i;break;
      case Lyrics3DAlign:a.lyrics3dStyle.align=i;break;
      case Lyrics3DShowTitle:a.lyrics3dStyle.showTitle=!a.lyrics3dStyle.showTitle;break;
