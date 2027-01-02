@@ -13,6 +13,10 @@
 #include <numbers>
 #include <vector>
 
+namespace lyrics3d_words_tests {
+void run();
+}
+
 namespace lyrics3d_tests {
 
 using namespace caption::lyrics3d;
@@ -992,10 +996,13 @@ void run() {
     clippingAndSampling();
     cacheInvalidation();
     referenceSampling();
+    lyrics3d_words_tests::run();
     std::cout << "lyrics3d tests passed\n";
 }
 
 } // namespace lyrics3d_tests
+
+#include "test_lyrics3d_words.cpp"
 
 #ifndef LC_LAYOUT_LYRICS3D_TESTS
 int main() { lyrics3d_tests::run(); }
