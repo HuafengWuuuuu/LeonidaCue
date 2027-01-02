@@ -33,6 +33,7 @@ struct Lyrics3DItem {
     std::optional<lyrics3d::WordBlock> block;
     float wordScale=1.f;
     bool reuseWordWarp{};
+    uint64_t layerParent{};
 };
 
 inline lyrics3d::WordLayout lyrics3DRequestedLayout(const Anchor& style){
@@ -175,8 +176,8 @@ public:
                 if(result==DrawResult::Failed)++stages->failures;
             }
             metrics.sources[count++]={slot->token,slot->source->width,slot->source->height,result==DrawResult::Drawn};
-            if(item.block&&result==DrawResult::Drawn){
-                const auto parentToken=item.block->key.lineToken;
+            const auto parentToken=item.block?item.block->key.lineToken:item.layerParent;
+            if(parentToken&&result==DrawResult::Drawn){
                 const auto parentSource=std::ranges::find(metrics.sources,parentToken,&Lyrics3DMetrics::Source::token);
                 if(parentSource!=metrics.sources.end())parentSource->drawn=true;
                 if(stages){
@@ -198,14 +199,20 @@ private:
     enum class DrawResult { Skipped, Failed, Drawn };
 
     struct WordPresentation {
+        struct WordText {
+            std::shared_ptr<const Line> line;
+            lyrics::TextRange range;
+        };
         lyrics3d::WordLine timed;
         std::optional<lyrics::LyricPlan> inlinePlan;
         lyrics3d::WordLayoutTransition transition;
         lyrics3d::WordLayout layout;
         lyrics::LyricRevealMode reveal;
         bool allowEstimate;
-        std::vector<std::shared_ptr<const Line>> text;
+        std::vector<WordText> text;
         std::shared_ptr<const Line> inlineLine;
+        std::shared_ptr<const Line> wordRevealInput,splitInput,bodyLayer,accessoryLayer;
+        uint64_t bodyToken{},accessoryToken{};
         uint64_t cameraEpoch{},lastMs{},lastInlineMs{};
 
         WordPresentation(lyrics3d::WordLine line,lyrics3d::WordLayout layout,
@@ -444,14 +451,17 @@ private:
             slot.originalStyle==style.originalStyle&&
             slot.language==style.language&&slot.styled.opacity==style.opacity;
         const bool finishPending=slot.sourcePending&&slot.input&&sameStyle&&!input->revealRuns.empty()&&
-            slot.input->text==input->text&&slot.input->originalAt==input->originalAt&&slot.input->next==input->next;
+            slot.input->text==input->text&&slot.input->originalAt==input->originalAt&&slot.input->next==input->next&&
+            slot.input->prefix==input->prefix&&slot.input->firstOriginal==input->firstOriginal&&
+            slot.input->nextFirstOriginal==input->nextFirstOriginal&&slot.input->bands==input->bands;
         if((!sameStyle||slot.input!=input)&&!finishPending){
             Line line{.text=input->text,.prefix=input->prefix,.rgb=input->rgb,.next=input->next,
                       .opacity=style.opacity,.nextScale=a.nextScale,.nextOpacity=a.nextOpacity,
                       .originalAt=input->originalAt,.nextOriginalAt=input->nextOriginalAt,
                       .music=input->music,.firstOriginal=input->firstOriginal,.nextFirstOriginal=input->nextFirstOriginal,
-                      .revealRuns=input->revealRuns};
+                      .revealRuns=input->revealRuns,.bands=input->bands};
             line.applyTrackStyles(style.originalStyle,!input->music&&style.language==Original);
+            if(item.wordBlock&&item.lockedPlane&&line.mainStyle)line.mainStyle->customInkRgb=0xffffff;
             line.titleStyle=titleStyle;
             line.paragraphGap=style.paragraphGap;
             if(slot.align!=style.align||slot.wrap!=wrap||slot.warpStyle!=warpStyle||!slot.type.sameRaster(type)||
@@ -571,9 +581,15 @@ inline std::span<const Lyrics3DItem> Lyrics3DRenderer::preparePresentation(std::
     }
     std::ranges::copy(items,output.begin());
     size_t count=items.size();
-    size_t remaining=lyrics3DWordCapacity(budget,items.size(),maxSlots);
     const auto draws=budget.maxDrawCalls-std::min(budget.maxDrawCalls,budget.drawCalls);
-    size_t fadeSlots=std::min(size_t(maxSlots),draws-std::min(items.size(),draws));
+    size_t fadeSlots=draws-std::min(items.size(),draws);
+    size_t wordSlots=maxSlots;
+    const auto newToken=[&]{
+        uint64_t token;
+        do{token=wordToken_--;}
+        while(!token||std::ranges::any_of(items,[&](const auto& item){return item.token==token;}));
+        return token;
+    };
     const auto preparedWord=[&](uint64_t token){
         const auto slot=std::ranges::find(slots_,token,&Slot::token);
         return slot!=slots_.end()&&slot->source&&slot->smoothedQuad.valid;
@@ -617,7 +633,9 @@ inline std::span<const Lyrics3DItem> Lyrics3DRenderer::preparePresentation(std::
         if(!simultaneous&&inlinePlan.units().size()<=256){
             if(!state.inlineLine||now<state.lastInlineMs||now-state.lastInlineMs>=80||
                state.inlineLine->text!=line.text||state.inlineLine->originalAt!=line.originalAt||
-               state.inlineLine->next!=line.next||state.inlineLine->prefix!=line.prefix){
+               state.inlineLine->next!=line.next||state.inlineLine->prefix!=line.prefix||
+               state.inlineLine->firstOriginal!=line.firstOriginal||state.inlineLine->nextFirstOriginal!=line.nextFirstOriginal||
+               state.inlineLine->nextOriginalAt!=line.nextOriginalAt){
                 auto styled=std::make_shared<Line>(line);
                 const auto progress=evaluateLyricProgress(inlinePlan,position);
                 styled->revealRuns.reserve(progress.size());
@@ -637,6 +655,13 @@ inline std::span<const Lyrics3DItem> Lyrics3DRenderer::preparePresentation(std::
         state.timed.lockPlacement(*parent.lockedPlane);
         const auto units=state.timed.spatialUnits();
         if(units.empty())continue;
+        const bool accessories=line.hasTitle()||!line.next.empty();
+        // Retain the full parent as a fallback while its two bands warm up.
+        const size_t extra=accessories?2:0;
+        const bool roomForLayers=extra<=fadeSlots&&extra<=output.size()-count;
+        const size_t reserved=roomForLayers?extra:0;
+        const size_t remaining=roomForLayers?std::min({wordSlots,fadeSlots-reserved,output.size()-count-reserved,
+            lyrics3DWordCapacity(budget,count+reserved,maxSlots)}):0;
         const size_t canAllocate=state.text.empty()?size_t(maxSlots)-words_.words().size():remaining;
         const auto target=chooseWordLayout(requested,units.size(),std::min(canAllocate,remaining));
         if(state.text.empty()&&target!=WordLayout::InLine&&!parent.fading){
@@ -644,31 +669,82 @@ inline std::span<const Lyrics3DItem> Lyrics3DRenderer::preparePresentation(std::
             for(const auto unit:units){
                 const auto range=plan.units()[unit].range;
                 auto piece=std::make_shared<Line>();
-                piece->text=std::wstring(plan.text().substr(range.start,range.size()));
-                const auto first=piece->text.find_first_not_of(L" \t\r\n");
-                const auto last=piece->text.find_last_not_of(L" \t\r\n");
-                if(first!=piece->text.npos)piece->text=piece->text.substr(first,last-first+1);
+                const auto text=plan.text().substr(range.start,range.size());
+                const auto first=std::min(text.find_first_not_of(L" \t\r\n"),text.size());
+                const auto last=text.find_last_not_of(L" \t\r\n");
+                const TextRange visible=first==text.size()?range:TextRange{range.start+first,range.start+last+1};
+                piece->text=plan.text().substr(visible.start,visible.size());
                 piece->music=true;
-                do{piece->token=wordToken_--;}
-                while(!piece->token||std::ranges::any_of(items,[&](const auto& item){return item.token==piece->token;}));
-                state.text.push_back(std::move(piece));
+                piece->firstOriginal=line.firstOriginal;
+                piece->token=newToken();
+                state.text.push_back({std::move(piece),visible});
             }
         }
-        const bool ready=target!=WordLayout::InLine&&!state.text.empty()&&
-            std::ranges::all_of(state.text,[&](const auto& word){return preparedWord(word->token);});
+        const bool charBlocks=state.inlinePlan&&state.inlineLine&&!state.inlineLine->revealRuns.empty();
+        const auto revealInput=charBlocks?state.inlineLine:nullptr;
+        if(!state.text.empty()&&(state.wordRevealInput!=revealInput||state.text.front().line->firstOriginal!=line.firstOriginal)){
+            for(auto& word:state.text){
+                auto piece=std::make_shared<Line>(*word.line);
+                piece->firstOriginal=line.firstOriginal;
+                piece->revealRuns.clear();
+                if(revealInput){
+                    const auto& runs=revealInput->revealRuns;
+                    auto run=std::ranges::upper_bound(runs,word.range.start,{},&Line::RevealRun::end);
+                    for(;run!=runs.end();++run){
+                        auto local=*run;
+                        local.end=std::min(run->end,word.range.end)-word.range.start;
+                        piece->revealRuns.push_back(local);
+                        if(run->end>=word.range.end)break;
+                    }
+                }
+                word.line=std::move(piece);
+            }
+            state.wordRevealInput=revealInput;
+        }
+        const bool split=accessories&&roomForLayers&&!state.text.empty()&&
+            (target!=WordLayout::InLine||state.bodyLayer);
+        if(split&&state.splitInput!=output[index].line){
+            if(!state.bodyToken){state.bodyToken=newToken();state.accessoryToken=newToken();}
+            state.splitInput=output[index].line;
+            auto bodyLayer=std::make_shared<Line>(*state.splitInput);
+            bodyLayer->bands=Line::Bands::Body;
+            state.bodyLayer=std::move(bodyLayer);
+            auto accessoryLayer=std::make_shared<Line>(*state.splitInput);
+            accessoryLayer->bands=Line::Bands::Accessories;
+            state.accessoryLayer=std::move(accessoryLayer);
+        }
+        const bool layersReady=split&&preparedWord(state.bodyToken)&&preparedWord(state.accessoryToken);
+        const bool ready=target!=WordLayout::InLine&&!state.text.empty()&&(!accessories||layersReady)&&
+            std::ranges::all_of(state.text,[&](const auto& word){return preparedWord(word.line->token);});
         const float dt=state.lastMs&&now>state.lastMs?std::min(.05f,float(now-state.lastMs)*.001f):0.f;
         state.lastMs=now;
         const auto mix=state.transition.update(units.size(),ready?remaining:0,dt);
-        if(state.text.empty()||(mix.spatialOpacity<=0.f&&target==WordLayout::InLine))continue;
+        if(state.text.empty()||(mix.spatialOpacity<=0.f&&target==WordLayout::InLine)){
+            state.bodyLayer.reset();state.splitInput.reset();state.accessoryLayer.reset();
+            continue;
+        }
         const bool outgoing=target==WordLayout::InLine;
-        const size_t drawCount=std::min({units.size(),outgoing?fadeSlots:std::min(fadeSlots,remaining),
-                                        output.size()-count});
+        size_t bodyIndex=index;
+        if(split){
+            bodyIndex=count;
+            for(bool accessory:{false,true}){
+                auto& layer=output[count++]=parent;
+                layer.token=accessory?state.accessoryToken:state.bodyToken;
+                layer.line=accessory?state.accessoryLayer:state.bodyLayer;
+                layer.layerParent=parent.token;
+                layer.alpha=layersReady?parent.alpha:0.f;
+            }
+            fadeSlots-=extra;
+            if(layersReady)output[index].alpha=0.f;
+        }
+        const size_t drawCount=accessories&&!split?0:std::min({units.size(),wordSlots,
+            outgoing?fadeSlots:remaining,output.size()-count});
         const float scale=settings.scale*.01f;
         const auto progress=state.timed.progress(position);
         size_t visibleBlocks=0;
         for(size_t word=0;word<drawCount;++word){
             const auto unit=units[word];
-            const auto& text=state.text[word];
+            const auto& text=state.text[word].line;
             auto& item=output[count++];
             item=parent;
             item.line=text;
@@ -698,11 +774,11 @@ inline std::span<const Lyrics3DItem> Lyrics3DRenderer::preparePresentation(std::
             block.plane.right=right;
             block.plane.up=up;
             block.plane.depth=parent.planeNormal*-1.f;
-            const auto effect=evaluateTriStateVisual(
+            const auto effect=charBlocks?TriStateVisual{}:evaluateTriStateVisual(
                 simultaneous?LyricUnitProgress{LyricProgressState::Passed,1.0}:progress[unit],
                 settings.triState,plan.renderHints(),plan.estimatedWordTiming());
             block.plane.anchor=block.plane.anchor+up*(effect.style.liftPx*halfMetersPerPixel*2.f*scale);
-            item.alpha=parent.alpha*mix.spatialOpacity*effect.style.opacity;
+            item.alpha=(!accessories||layersReady)?parent.alpha*mix.spatialOpacity*effect.style.opacity:0.f;
             item.block=block;
             item.wordScale=effect.style.scale;
             item.tint={float((effect.style.colorRgb>>16)&255)/255.f,float((effect.style.colorRgb>>8)&255)/255.f,
@@ -710,8 +786,8 @@ inline std::span<const Lyrics3DItem> Lyrics3DRenderer::preparePresentation(std::
             item.glowRadius=effect.style.glowStrength*8.f;
             if(slot->smoothedQuad.valid&&(!outgoing||!slot->drawnWarp.empty))++visibleBlocks;
         }
-        output[index].alpha*=1.f-mix.spatialOpacity*float(visibleBlocks)/float(units.size());
-        remaining-=std::min(remaining,drawCount);
+        output[bodyIndex].alpha*=1.f-mix.spatialOpacity*float(visibleBlocks)/float(units.size());
+        wordSlots-=drawCount;
         fadeSlots-=drawCount;
     }
     return output.first(count);

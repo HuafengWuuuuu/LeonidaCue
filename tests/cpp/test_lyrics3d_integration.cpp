@@ -483,6 +483,10 @@ struct Canvas {
     std::vector<bool> allocated{false};
     std::vector<std::pair<uint32_t,uint32_t>> dimensions{{}};
     std::vector<float> drawAlphas;
+    std::vector<uint32_t> drawIds;
+    std::vector<std::vector<uint8_t>> texturePixels{{}};
+    std::vector<std::string> bottomTexts;
+    bool captureTextures{};
     bool failUpload{},failNextDraw{};
 
     CanvasApi api(){
@@ -494,6 +498,7 @@ struct Canvas {
             canvas.width=w;canvas.height=h;
             canvas.allocated.push_back(true);
             canvas.dimensions.emplace_back(w,h);
+            if(canvas.captureTextures)canvas.texturePixels.emplace_back();
             return ++canvas.creates;
         };
         out.update=[](void* ctx,uint32_t id,const uint8_t* pixels,size_t count,uint32_t pitch){
@@ -504,6 +509,7 @@ struct Canvas {
             ++canvas.updates;
             Sleep(1);
             canvas.pixels.assign(pixels,pixels+count);
+            if(canvas.captureTextures)canvas.texturePixels[id]=canvas.pixels;
             return int(!canvas.failUpload);
         };
         out.draw=[](void* ctx,uint32_t id,float x,float,float w,float h,float,float,float,float alpha){
@@ -512,6 +518,7 @@ struct Canvas {
             if(std::exchange(canvas.failNextDraw,false))return 0;
             ++canvas.draws;
             canvas.drawAlphas.push_back(alpha);
+            if(canvas.captureTextures)canvas.drawIds.push_back(id);
             canvas.alpha=alpha;
             canvas.drawX=x;
             canvas.drawWidth=w;
@@ -521,6 +528,7 @@ struct Canvas {
             auto& canvas=*static_cast<Canvas*>(ctx);
             assert(canvas.allocated[id]);
             canvas.allocated[id]=false;
+            if(canvas.captureTextures)canvas.texturePixels[id].clear();
             ++canvas.destroys;
         };
         return out;
@@ -638,6 +646,91 @@ void revealAndFolia(){
     assert(anchor.lyricPolicy(true).primary==PrimaryTrack::ChineseFirst&&formatted().originalAt);
     assert(look.primaryTrack==PrimaryTrack::ChineseFirst&&anchor.primaryTrack==PrimaryTrack::OriginalFirst);
     renderer.clear(api);
+}
+
+void spatialRevealAndBands(){
+    using lyrics::LyricRevealMode;
+    struct Raster : Layer::RasterSource {
+        Bitmap bitmap;
+        bool originalWord{};
+        std::optional<Layer::RasterResult> get(const Line&,float,int,int,const TypefaceBinding&)override{return {};}
+        std::optional<Layer::RasterResult> getWarp(const Line& line,float px,int limit,int align,
+                const TypefaceBinding& font,Layer::WarpStyle style)override{
+            if(line.text==L"One"){
+                assert(line.firstOriginal&&line.mainStyle&&line.mainStyle->scale==125&&
+                       line.mainStyle->weight==800&&line.mainStyle->outline==4);
+                originalWord=true;
+            }
+            return Layer::rasterizeWarp(bitmap,line,px,limit,align,font,style,nullptr);
+        }
+    } raster;
+    Anchor anchor;
+    anchor.titleStyle.customInkRgb=0xff00ff;
+    auto& look=anchor.lyrics3dStyle;
+    look.opacity=100;
+    look.backdrop=0;
+    look.originalStyle={125,100,800,2,4,0x00ff00};
+    look.wordPresentation=Lyrics3DWordPresentation::Spatial;
+    look.triState.waiting.colorRgb=0x0000ff;
+    look.triState.waiting.opacity=.56f;
+    look.triState.active.colorRgb=look.triState.passed.colorRgb=0xff0000;
+    auto text=std::make_shared<Line>(Line{
+        .token=55,.text=L"Song title\nOne two three four five",.prefix=10,.next=L"Next verse",
+        .music=true,.firstOriginal=true,.nextFirstOriginal=true,.clock={100,100,3300,1000,true}});
+    const CameraBasis camera{{0,0,0},{0,1,0},{1,0,0},{0,0,1},70.f};
+    const ScreenQuad quad{{100,100},{700,100},{700,350},{100,350},true};
+    Lyrics3DItem item{text->token,text,quad,1.f,1000};
+    item.worldPos={0,9,0};
+    item.hasBasis=true;
+    item.lockedPlane=LineInstance{.token=item.token,.pos=item.worldPos,.planeRight=item.planeRight,
+        .planeUp=item.planeUp,.planeNormal=item.planeNormal,.placementLocked=true};
+    Canvas canvas;
+    canvas.captureTextures=true;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    const auto paint=[&](uint64_t now,RenderBudget budget=RenderBudget{}){
+        item.observedMs=now;
+        canvas.drawIds.clear();
+        HudStats stats;
+        const auto metrics=renderer.paint(api,std::span(&item,1),anchor,800,600,now,&stats,&camera,nullptr,&raster,budget);
+        assert(metrics.sources[0].token==item.token&&metrics.sources[0].drawn);
+        assert(stats.drawCalls3D<=budget.maxDrawCalls&&stats.warpPixels3D<=budget.maxWarpPixels&&
+               stats.uploadBytes3D<=budget.maxUploadBytes);
+    };
+    const auto hasColor=[&](uint32_t id,bool r,bool g,bool b){
+        const auto& pixels=canvas.texturePixels[id];
+        for(size_t i=0;i<pixels.size();i+=4){
+            if(pixels[i+3]>40&&(r?pixels[i]>150:pixels[i]<45)&&
+               (g?pixels[i+1]>150:pixels[i+1]<45)&&(b?pixels[i+2]>150:pixels[i+2]<45))return true;
+        }
+        return false;
+    };
+    const auto assertAccessories=[&](uint32_t id){
+        assert(hasColor(id,true,false,true)&&hasColor(id,false,true,false));
+    };
+    for(auto style:{Lyrics3DStyleId::Luminous3D,Lyrics3DStyleId::Partita3D}){
+        anchor.lyrics3d.styleId=style;
+        for(auto mode:{LyricRevealMode::Word,LyricRevealMode::Char}){
+            look.revealMode=mode;
+            raster.originalWord=false;
+            unsigned mixedFrames=0;
+            for(uint64_t now=1000;now<=1880;now+=80){
+                paint(now);
+                if(now<1320)continue;
+                assert(canvas.drawIds.size()==6&&raster.originalWord);
+                assertAccessories(canvas.drawIds.front());
+                const bool mixed=std::any_of(canvas.drawIds.begin()+1,canvas.drawIds.end(),[&](uint32_t id){
+                    return hasColor(id,true,false,false)&&hasColor(id,false,false,true);
+                });
+                mixedFrames+=mixed;
+            }
+            assert(mode==LyricRevealMode::Char?mixedFrames>=2:mixedFrames==0);
+            for(uint64_t now:{1960,2040,2120,2200})paint(now,RenderBudget{.maxDrawCalls=1});
+            assert(canvas.drawIds.size()==1);
+            assertAccessories(canvas.drawIds.front());
+            renderer.clear(api);
+        }
+    }
 }
 
 void panoramaWithoutFloatingLyrics(){
@@ -959,6 +1052,118 @@ void liveRecovery(){
     display.publish({},live.trace.now);
     paint();
 }
+
+void livePauseAndTranslationPolicy(){
+    using Playback=lc::PlaybackGate::State;
+    enum class Resume { Painted, Unpainted, Notified, Suppressed, Tail };
+    for(auto [mode,scenario]:{std::pair{0,Resume::Painted},{1,Resume::Painted},{2,Resume::Painted},
+                              {2,Resume::Unpainted},{2,Resume::Notified},{2,Resume::Suppressed},{0,Resume::Tail}}){
+        Host host;
+        Canvas canvas;
+        const auto api=canvas.api();
+        vise_draw_api_v1 draw{.size=sizeof(draw),.ctx=api.ctx,.viewport_width=800,.viewport_height=600};
+        draw.create_canvas=api.create;
+        draw.update_canvas=api.update;
+        draw.draw_canvas=api.draw;
+        draw.destroy_canvas=api.destroy;
+        draw.measure_text_px=[](void*,vise_str_view_t,float,int32_t,float* w,float* h){*w=180;*h=20;};
+        draw.draw_text_px=[](void* ctx,float,float,vise_str_view_t text,float,int32_t,float,float,float,float,int32_t){
+            static_cast<Canvas*>(ctx)->bottomTexts.emplace_back(text.data,text.len);
+        };
+        auto runtime=std::make_unique<lc::Live>(&host.api);
+        auto& live=*runtime;
+        assert(live.catalog.open("build/catalog.bin"));
+        live.ui=std::make_unique<NativeDialogue>(&host.api);
+        auto& display=live.ui->display;
+        auto& anchor=display.anchors[3];
+        anchor.mode(mode);
+        assert(display.native(3)==(mode==0)&&display.notification(3)==(mode==1)&&display.custom(3)==(mode==2));
+        anchor.lyrics3d.enabled=true;
+        anchor.lyrics3d.facingMode=FacingCamera;
+        anchor.lyrics3DAudioScope=MusicAudioScope::All;
+        lc::Frame frame{};
+        frame.id.node=1;frame.id.decoder=2;frame.id.resource=3;frame.id.clip=4;
+        frame.id.ord=1;frame.id.stream=49522517;frame.id.length=28911370;frame.id.rate=48000;
+        frame.channels=2;frame.enabled=frame.source=true;
+        lc::Live::Radio radio{4086899508u,476030366,13,46000,301160,true,5,6};
+        std::vector<NativeDialogue::Ticket*> options;
+        const auto observe=[&](uint64_t now,uint32_t position){
+            frame.ms=now;frame.sample=position*96;frame.total=frame.sample;radio.ms=position;
+            options.clear();
+            live.trace.now=now;
+            live.observe(0,frame,true,13,radio,options,255);
+        };
+        assert(live.playback.update(host.player,1,100)==Playback::waiting);
+        const bool tail=scenario==Resume::Tail;
+        const uint32_t start=tail?53450:46000;
+        observe(1000,start);
+        assert(live.playback.update(host.player,2,140)==Playback::advancing);
+        observe(1040,start+40);
+        assert(options.size()==1);
+        live.tickDialogue(options,live.trace.now);
+        const auto token=options.front()->line.token;
+        const auto oldDeadline=options.front()->deadline;
+        assert(live.lyrics3d&&live.lyrics3d->token==token&&oldDeadline>1040&&oldDeadline<20000);
+        const auto paint=[&](uint64_t offset=0){
+            canvas.bottomTexts.clear();
+            FakeUI::render(display,draw,live.lyrics3d->refreshed+offset);
+        };
+        if(scenario!=Resume::Unpainted){
+            paint();
+            const auto now=lc::us()/1000;
+            live.lyrics3d->refreshed=now-200;
+            live.refreshLyrics3D(now);
+            paint();
+            assert(display.visible(token)&&!display.visible2D(token));
+        }
+        options.front()->noticeSent=scenario==Resume::Notified;
+        live.lastActiveScan=1040;
+        live.lastGameScan=live.playback.elapsed();
+        live.suspendSources(false);
+        const uint32_t elapsed=tail?135:34;
+        assert(live.playback.update(host.player,3,140+elapsed)==Playback::advancing);
+        live.ui->setPaused(false);
+        observe(20000,start+40+elapsed);
+        assert(options.size()==1&&options.front()->line.token==token&&options.front()->resumedCue);
+        host.rendering=scenario!=Resume::Suppressed;
+        live.tickDialogue(options,live.trace.now);
+        const auto& ticket=*options.front();
+        if(scenario!=Resume::Painted&&!tail){
+            assert(ticket.done&&ticket.deadline==oldDeadline);
+            continue;
+        }
+        assert(!ticket.done&&ticket.deadline==live.trace.now+ticket.line.end-ticket.line.position);
+        assert(live.lyrics3d&&live.lyrics3d->token==token);
+        if(tail){assert(ticket.deadline-live.trace.now<uint64_t(anchor.tailMs));continue;}
+        if(mode!=0)continue;
+
+        anchor.lyrics3dStyle.language=Dual;
+        anchor.lyrics3dStyle.wordPresentation=Lyrics3DWordPresentation::InLine;
+        const auto enter=[&](NativeDialogue::Ticket& lyric,uint64_t candidate,Lyrics3DStyleId style){
+            anchor.lyrics3d.styleId=style;
+            lyric.line={.token=candidate,.kind=3,.position=100,.start=100,.end=3100,.track=42,
+                        .text="Translation",.original="Original lyric",.observedMs=live.trace.now,.playing=true};
+            options={&lyric};
+            live.trace.now+=20;
+            live.tickDialogue(options,live.trace.now);
+            assert(live.lyrics3d&&live.lyrics3d->token==candidate);
+        };
+        NativeDialogue::Ticket classic,classicNext,folia,returning;
+        enter(classic,101,Lyrics3DStyleId::Classic3D);
+        enter(classicNext,102,Lyrics3DStyleId::Classic3D);
+        assert(std::ranges::any_of(live.lyrics3d->world.lines(),[](const auto& line){return line.token==101&&line.fading;}));
+        enter(folia,103,Lyrics3DStyleId::Luminous3D);
+        assert(live.lyrics3d->world.lines().size()==1);
+        assert(std::ranges::none_of(live.lyrics3d->text,[](const auto& line){return line&&line->originalAt;}));
+        paint();paint(140);
+        assert(canvas.bottomTexts==std::vector<std::string>{"Translation"});
+        enter(returning,104,Lyrics3DStyleId::Classic3D);
+        assert(live.lyrics3d->world.lines().size()==1);
+        assert(std::ranges::any_of(live.lyrics3d->text,[](const auto& line){return line&&line->originalAt;}));
+        paint();paint(140);
+        assert(canvas.bottomTexts.empty());
+    }
+}
 #endif
 
 void renderer(){
@@ -1252,10 +1457,12 @@ void run(){
     cinematicRoutes();
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
     revealAndFolia();
+    spatialRevealAndBands();
     glowClockSampling();
     liveSampling();
     panoramaWithoutFloatingLyrics();
     liveRecovery();
+    livePauseAndTranslationPolicy();
 #endif
     projection();
     routes();
