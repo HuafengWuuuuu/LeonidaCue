@@ -1,10 +1,10 @@
 #pragma once
 
 #include "host.hpp"
-#include "lyrics3d_state.hpp"
-#include "lyrics3d_warp.hpp"
+#include "lyrics3d_placement.hpp"
 #include <bit>
 #include <initializer_list>
+#include <limits>
 
 namespace caption::lyrics3d {
 
@@ -30,6 +30,7 @@ inline constexpr uint64_t cinematicIdleRendering=0x7A1B32DF74B52D9Aull;
 inline constexpr uint64_t finalCameraPos=0x13D4BE90ACAD1FDAull;
 inline constexpr uint64_t finalCameraRot=0x7A22D9359FD97A42ull;
 inline constexpr uint64_t finalCameraFov=0xE1AF7095FB508868ull;
+inline constexpr uint64_t groundZAndNormal=0x9CE61954D5D63565ull;
 
 inline bool invoke(const vise_host_api_v1& api,uint64_t hash,std::initializer_list<uint64_t> args,
                    vise_native_ctx_v1& ctx,uint32_t count=1){
@@ -41,6 +42,20 @@ inline Vec3 vector(const vise_native_ctx_v1& ctx){
     return {std::bit_cast<float>(uint32_t(ctx.returns[0])),std::bit_cast<float>(uint32_t(ctx.returns[0]>>32)),
             std::bit_cast<float>(uint32_t(ctx.returns[1]))};
 }
+}
+
+inline std::optional<float> probeLyrics3DGround(const vise_host_api_v1& api,Vec3 pos){
+    if(!pos.valid())return std::nullopt;
+    // VISE 1.3.0 packs Vec3 into two cells and permits a null normal output.
+    // Start above the intended pose to also find ground when the pose starts below it.
+    constexpr float probeRise=8.0f;
+    const auto xy=uint64_t(std::bit_cast<uint32_t>(pos.x))|(uint64_t(std::bit_cast<uint32_t>(pos.y))<<32);
+    float ground=std::numeric_limits<float>::quiet_NaN();
+    vise_native_ctx_v1 ctx{};
+    if(!native::invoke(api,native::groundZAndNormal,
+                       {xy,std::bit_cast<uint32_t>(pos.z+probeRise),reinterpret_cast<uintptr_t>(&ground),0},ctx)
+       ||ctx.returns[0]!=1||!std::isfinite(ground)||ground>pos.z+probeRise)return std::nullopt;
+    return ground;
 }
 
 // Bit order in lyrics3d_telemetry's attempted result masks.
@@ -68,11 +83,18 @@ struct TelemetrySample {
     Vec3 velocity{},entityForward{},entityPos{};
     CameraSource cameraSource=CameraSource::None;
     CameraBasis camera{};
+    bool firstPersonKnown{}, vehicleCenterKnown{};
 
     bool protectedView() const { return fadedOut||switching||loading||cutscenePlaying; }
     bool personalRadioActive() const { return inVehicle||localPlayerRadioOn; }
     std::optional<Vec3> entityPosition() const {
         return hasEntityPos?std::optional{entityPos}:std::nullopt;
+    }
+    std::optional<Vec3> placementCenter() const {
+        return inVehicle&&!vehicleCenterKnown ? std::nullopt : entityPosition();
+    }
+    bool ordinaryThirdPerson() const {
+        return cameraSource==CameraSource::Gameplay && firstPersonKnown && !firstPerson;
     }
     std::optional<CinematicAnchor> cinematicAnchor() const {
         return cameraSource==CameraSource::CinematicFinal?
@@ -139,12 +161,15 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     if(!boolean(inVehicle,native::inVehicle,{player.a,player.b,0,0,0},sample.inVehicle)&&
        (needs.portableRadio||needs.requireVehicleState))
         return sample;
-    if(!sample.cinematicVisible)boolean(firstPerson,native::firstPerson,{1,1,1},sample.firstPerson);
+    if(!sample.cinematicVisible)
+        sample.firstPersonKnown=boolean(firstPerson,native::firstPerson,{1,1,1},sample.firstPerson);
     if(needs.portableRadio&&!sample.inVehicle)
         boolean(localPlayerRadioOn,native::localPlayerRadioOn,{},sample.localPlayerRadioOn);
     auto entity=player;
-    if(sample.inVehicle&&record(vehicle,native::invoke(api,native::vehicle,{player.a,player.b,0},ctx,2)&&ctx.returns[0]))
+    if(sample.inVehicle&&record(vehicle,native::invoke(api,native::vehicle,{player.a,player.b,0},ctx,2)&&ctx.returns[0])){
         entity={ctx.returns[0],ctx.returns[1]};
+        sample.vehicleCenterKnown=true;
+    }
     const bool hasSpeed=native::invoke(api,native::speed,{entity.a,entity.b},ctx);
     const auto speedMps=std::bit_cast<float>(uint32_t(ctx.returns[0]));
     if(record(speed,hasSpeed&&std::isfinite(speedMps)))sample.speedMps=speedMps;
@@ -168,30 +193,13 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
 
 inline ScreenQuad projectQuad(const vise_host_api_v1&,const CameraBasis& cam,
                               const std::array<Vec3,4>& worldQuad,float vw,float vh){
-    if(!(vw>0&&vh>0)||!std::isfinite(vw)||!std::isfinite(vh))return {};
-    if(!(cam.fovDeg>0&&cam.fovDeg<180))return {};
-    const float tanHalfV=std::tan(cam.fovDeg*0.5f*(std::numbers::pi_v<float>/180.0f));
-    const float tanHalfH=tanHalfV*(vw/vh);
-    std::array<Point2,4> points{};
-    for(size_t i=0;i<worldQuad.size();++i){
-        const Vec3 rel=worldQuad[i]-cam.pos;
-        const float z=rel.dot(cam.forward);
-        if(z<=0.35f||!std::isfinite(z))return {};
-        const float sx=(0.5f+0.5f*(rel.dot(cam.right)/(z*tanHalfH)))*vw;
-        const float sy=(0.5f-0.5f*(rel.dot(cam.up)/(z*tanHalfV)))*vh;
-        if(!std::isfinite(sx)||!std::isfinite(sy))return {};
-        points[i]={sx,sy};
-    }
-    const auto all=[&](auto outside){return std::ranges::all_of(points,outside);};
-    if(all([](Point2 p){return p.x<0;})||all([vw](Point2 p){return p.x>vw;})||
-       all([](Point2 p){return p.y<0;})||all([vh](Point2 p){return p.y>vh;}))return {};
-    return {points[0],points[1],points[2],points[3],true};
+    return PlacementProjection{cam,vw,vh}.quad(worldQuad);
 }
 
 enum class RouteDecision { FallbackRegular, Render3D, Suppress };
 
 inline RouteDecision decideRoute(const Config& cfg,bool nearReceiver,
-                                 const TelemetrySample& sample){
+                                 const TelemetrySample& sample,bool confirmedExternalReceiver=false){
     if(sample.protectedView())return RouteDecision::Suppress;
     if(!cfg.enabled)return RouteDecision::FallbackRegular;
     if(sample.cinematicVisible){
@@ -203,7 +211,8 @@ inline RouteDecision decideRoute(const Config& cfg,bool nearReceiver,
         if(sample.inVehicle&&(!cfg.carRadioOnly||nearReceiver))return RouteDecision::Render3D;
         return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
     }
-    if(!cfg.carRadioOnly||(sample.personalRadioActive()&&nearReceiver))return RouteDecision::Render3D;
+    const bool allowedExternal=cfg.allowExternalRadioOutsideCar&&!sample.inVehicle&&confirmedExternalReceiver;
+    if(!cfg.carRadioOnly||(nearReceiver&&(sample.personalRadioActive()||allowedExternal)))return RouteDecision::Render3D;
     return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
 }
 

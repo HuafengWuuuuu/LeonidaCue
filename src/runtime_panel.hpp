@@ -250,6 +250,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
       f.lyrics3dVehicleOnly!=current.lyrics3d.vehicleOnly||
       f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current.lyrics3dStyle.language,lyrics3dOriginalTarget)||
       f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView||
+      f.lyrics3dGround!=current.lyrics3d.aboveGround||
       f.lyrics3dFacing!=current.lyrics3d.facingMode||f.lyrics3dVisualStyle!=current.lyrics3d.visualStyle))return;
   if(page==menu::Page::Presets&&(f.presetPage!=presetPage||f.presetRevision!=presetRevision))return;
   mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
@@ -361,6 +362,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case FaceStep:case InkColor:case ApplyType:case Reset:case ResetStyle:
    case Lyrics3DEnabled:case Lyrics3DRange:case Lyrics3DFallback:case Lyrics3DGround:
    case Lyrics3DFollowPos:case Lyrics3DFollowView:case Lyrics3DFacing:case Lyrics3DBackside:
+   case Lyrics3DCinematic:case Lyrics3DExternalRadio:case Lyrics3DAvoidEntity:
+   case Lyrics3DTransition:case Lyrics3DStayOnScreen:case Lyrics3DCutFade:
    case Lyrics3DLanguage:case Lyrics3DAlign:case Lyrics3DShowTitle:case Lyrics3DShowNotes:
    case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:
    case Lyrics3DYu7Theme:case Lyrics3DYu7ZhFont:
@@ -435,6 +438,12 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DGround:a.lyrics3d.aboveGround=!a.lyrics3d.aboveGround;break;
      case Lyrics3DFacing:a.lyrics3d.facingMode=i;break;
      case Lyrics3DBackside:a.lyrics3d.backsideMode=i;break;
+     case Lyrics3DCinematic:a.lyrics3d.cinematicMode=static_cast<caption::lyrics3d::CinematicMode>(i);break;
+     case Lyrics3DExternalRadio:a.lyrics3d.allowExternalRadioOutsideCar=!a.lyrics3d.allowExternalRadioOutsideCar;break;
+     case Lyrics3DAvoidEntity:a.lyrics3d.avoidEntityOverlap=!a.lyrics3d.avoidEntityOverlap;break;
+     case Lyrics3DTransition:a.lyrics3d.transitionStyle=i;break;
+     case Lyrics3DStayOnScreen:a.lyrics3d.stayOnScreen=!a.lyrics3d.stayOnScreen;break;
+     case Lyrics3DCutFade:a.lyrics3d.cinematicCutFade=!a.lyrics3d.cinematicCutFade;break;
      case Lyrics3DYu7Theme:a.lyrics3d.yu7Theme=i;break;
      case Lyrics3DYu7ZhFont:a.lyrics3d.yu7ZhFont=i;break;
      case Lyrics3DYu7EnFont:a.lyrics3d.yu7EnFont=i;break;

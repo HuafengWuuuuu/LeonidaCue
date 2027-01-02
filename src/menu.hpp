@@ -16,6 +16,7 @@ enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Sca
     Overhead,OverheadDistance,OverheadScale,SmoothMotion,Content,General,WidthSlider,NativePreview,FilterCategory,Supersample,
     SelectStyle,ResetStyle,Lyrics3DTab,Lyrics3DGroup,Lyrics3DEnabled,Lyrics3DRange,Lyrics3DFallback,
     Lyrics3DFollowPos,Lyrics3DFollowView,
+    Lyrics3DCinematic,Lyrics3DExternalRadio,Lyrics3DAvoidEntity,Lyrics3DTransition,Lyrics3DStayOnScreen,Lyrics3DCutFade,
     Lyrics3DGround,Lyrics3DFacing,Lyrics3DBackside,Lyrics3DLanguage,Lyrics3DAlign,Lyrics3DShowTitle,Lyrics3DShowNotes,
     Lyrics3DReset,Lyrics3DFont,Lyrics3DStyleTarget,Lyrics3DInk,Lyrics3DSlider,
     Lyrics3DYu7Theme,Lyrics3DYu7ZhFont,Lyrics3DYu7EnFont,Lyrics3DYu7Sparkles,Lyrics3DYu7AmbientBar,Lyrics3DYu7Karaoke,
@@ -36,7 +37,8 @@ inline constexpr Box scrollbarTrack(Page page){
     return {bodyRight+10.f,body.y,12.f,body.h};
 }
 inline constexpr float panoramaTop=408.f,panoramaBottom=744.f;
-inline constexpr float spaceAdvancedTop=367.f,spaceAdvancedBottom=564.f;
+inline constexpr float motionAdvancedTop=460.f,motionAdvancedBottom=586.f;
+inline constexpr float spaceAdvancedTop=448.f,spaceAdvancedBottom=682.f;
 inline Box scrollThumb(Page page,int scroll,int limit){
     if(!limit)return {};
     const auto scrollbar=scrollbarTrack(page);
@@ -48,7 +50,10 @@ inline bool panoramaControls(Page page,int selected,const caption::Anchor& style
 }
 inline int scrollLimit(Page page,int selected,const caption::Anchor& style,Lyrics3DGroup group,bool advanced){
     if(panoramaControls(page,selected,style))return int(panoramaBottom-footerTop);
-    if(page==Page::Lyrics3D&&group==Lyrics3DGroup::Space&&advanced)return int(spaceAdvancedBottom-footerTop);
+    if(page==Page::Lyrics3D&&advanced){
+        if(group==Lyrics3DGroup::Motion)return int(motionAdvancedBottom-footerTop);
+        if(group==Lyrics3DGroup::Space)return int(spaceAdvancedBottom-footerTop);
+    }
     return 0;
 }
 inline constexpr wchar_t lyrics3dRadioRangeLabel[]=L"车内/耳机电台";
@@ -57,13 +62,23 @@ inline constexpr const wchar_t* backdropLabel=L"背景不透明度";
 enum class Lyrics3DField {
     InitialSpeed,Decay,FadeIn,FadeOut,Distance,ExtraDistance,Spread,Height,HeightOffset,DistanceRandom,
     Scale,Opacity,Outline,Weight,Backdrop,YawTilt,
-    Yu7WingDensity,Yu7WingSpread,Yu7BlurStrength,Yu7Scale,Yu7CenterScale,SpeedMaxRef
+    Yu7WingDensity,Yu7WingSpread,Yu7BlurStrength,Yu7Scale,Yu7CenterScale,SpeedMaxRef,
+    MaxPitch,MaxYawFollow,Roll,NearReceiver,MaxLines,MaxDistance,FarFadeStart,LineSpacing,
+    GroundClearance,CenterAvoidRatio,SpeedFilter,SpeedDeadzone
 };
 struct Lyrics3DMetric {
     const wchar_t* label;
     const wchar_t* format;
     int low,high,step=1;
     float factor=1.f;
+    float displayScale=1.f;
+
+    constexpr Lyrics3DMetric(const wchar_t* label,const wchar_t* format,int low,int high,
+                             int step=1,float factor=1.f)
+        :label(label),format(format),low(low),high(high),step(step),factor(factor){}
+    constexpr Lyrics3DMetric(const wchar_t* label,const wchar_t* format,caption::display_fields::Number field,
+                             float displayScale=1.f)
+        :label(label),format(format),low(field.min),high(field.max),factor(float(field.units)),displayScale(displayScale){}
 };
 inline constexpr std::array lyrics3dMetrics{
         Lyrics3DMetric{L"出现时的移动速度",L"{:.0f}%",0,180},
@@ -89,6 +104,18 @@ inline constexpr std::array lyrics3dMetrics{
         Lyrics3DMetric{L"主词大小",L"{:.0f}%",60,180},
         Lyrics3DMetric{L"达到最大拉远的车速",L"{:.1f} m/s",caption::display_fields::speedMaxRef.min,
                        caption::display_fields::speedMaxRef.max,1,10.f},
+        Lyrics3DMetric{L"最大上下俯仰角",L"{:.0f}°",caption::display_fields::maxPitch},
+        Lyrics3DMetric{L"最大水平跟随角",L"{:.0f}°",caption::display_fields::maxYawFollow},
+        Lyrics3DMetric{L"随机歪头（Roll）",L"±{:.0f}°",caption::display_fields::rollRandom},
+        Lyrics3DMetric{L"车外近音源距离",L"{:.1f} m",caption::display_fields::nearReceiverDistance},
+        Lyrics3DMetric{L"同时悬浮句数",L"{:.0f} 句",caption::display_fields::maxVisibleLines},
+        Lyrics3DMetric{L"最大可视距离",L"{:.0f} m",caption::display_fields::maxVisibleDistance},
+        Lyrics3DMetric{L"远处开始淡出",L"{:.0f}%",caption::display_fields::farFadeStart},
+        Lyrics3DMetric{L"句间防重叠距离",L"{:.1f} m",caption::display_fields::minLineSpacing},
+        Lyrics3DMetric{L"离地保护高度",L"{:.1f} m",caption::display_fields::groundClearance},
+        Lyrics3DMetric{L"避开画面中心比例",L"{:.0f}%",caption::display_fields::centerAvoidRatio},
+        Lyrics3DMetric{L"速度滤波时间",L"{:.0f} ms",caption::display_fields::speedFilter},
+        Lyrics3DMetric{L"速度死区",L"{:.2f} m/s",caption::display_fields::speedDeadzone,0.1f},
 };
 inline bool effectiveLyrics3DOriginalTarget(int language,bool preferOriginal){
     return language==caption::Original||(language==caption::Dual&&preferOriginal);
@@ -125,6 +152,18 @@ void withLyrics3DValue(Anchor& a,Lyrics3DField field,bool original,F&& use){
         case Yu7Scale:use(cfg.panoramaScale);break;
         case Yu7CenterScale:use(cfg.yu7CenterScale);break;
         case SpeedMaxRef:use(cfg.speedMaxRefMps);break;
+        case MaxPitch:use(cfg.maxPitchDeg);break;
+        case MaxYawFollow:use(cfg.maxYawFollowDeg);break;
+        case Roll:use(cfg.rollRandomDeg);break;
+        case NearReceiver:use(cfg.nearReceiverDistanceM);break;
+        case MaxLines:use(cfg.maxVisibleLines);break;
+        case MaxDistance:use(cfg.maxVisibleDistanceM);break;
+        case FarFadeStart:use(cfg.farFadeStartPct);break;
+        case LineSpacing:use(cfg.minLineSpacingM);break;
+        case GroundClearance:use(cfg.groundClearanceM);break;
+        case CenterAvoidRatio:use(cfg.centerAvoidRatioPct);break;
+        case SpeedFilter:use(cfg.speedFilterMs);break;
+        case SpeedDeadzone:use(cfg.speedDeadzoneTenths);break;
     }
 }
 inline void setLyrics3DValue(caption::Anchor& a,int index,float fraction,bool original){
@@ -287,7 +326,7 @@ struct Frame {
     bool captionHandles{};
     StyleTarget styleTarget{};
     Lyrics3DGroup lyrics3dGroup{};
-    bool lyrics3dEnabled{},lyrics3dCarOnly{},lyrics3dVehicleOnly{},lyrics3dFollowPos{},lyrics3dFollowView{};
+    bool lyrics3dEnabled{},lyrics3dCarOnly{},lyrics3dVehicleOnly{},lyrics3dFollowPos{},lyrics3dFollowView{},lyrics3dGround{};
     int lyrics3dFacing=caption::lyrics3d::FacingFixedWorld;
     int lyrics3dVisualStyle=caption::lyrics3d::StyleClassic;
     bool lyrics3dOriginalTarget{};
@@ -475,9 +514,10 @@ struct Painter {
                       bool enabled=true,bool original=false){
         const auto& spec=lyrics3DMetric(field,original);
         withLyrics3DValue(a,field,original,[&](auto value){
-            float shown=float(value);
+            const float stored=float(value);
+            const float shown=stored*spec.displayScale;
             metric(x,y,w,spec.label,std::vformat(spec.format,std::make_wformat_args(shown)),
-                   (shown*spec.factor-spec.low)/(spec.high-spec.low),Action::Lyrics3DSlider,int(field),enabled);
+                   (stored*spec.factor-spec.low)/(spec.high-spec.low),Action::Lyrics3DSlider,int(field),enabled);
         });
     }
     void panorama(const Model& m){
@@ -677,7 +717,14 @@ struct Painter {
                     text(320,212,right-382,H_COMPACT,modes[mode(a)],color,T_CAPTION,2);
                     toggleAt(right-SWITCH_W,212,Action::Lyrics3DFallback,cfg.fallbackOutsideCar,enabled);
                 }
-                const float y=showFallback?246.f:212.f;
+                text(left,248,124,H_CTRL,L"开启电影视角时",color);
+                segments(276,248,right-276,Action::Lyrics3DCinematic,cfg.cinematicMode,
+                         {{L"继续 3D",0,enabled},{L"改回 2D",1,enabled},{L"隐藏",2,enabled}});
+                const bool onFootRadio=enabled&&cfg.carRadioOnly&&!cfg.vehicleOnly;
+                slider(left,288,NearReceiver,onFootRadio);
+                text(second,296,180,H_COMPACT,L"车外允许非随身电台",onFootRadio?color:dim);
+                toggleAt(right-SWITCH_W,296,Action::Lyrics3DExternalRadio,cfg.allowExternalRadioOutsideCar,onFootRadio);
+                const float y=340.f;
                 text(left,y,68,H_CTRL,L"显示语言",color);
                 segments(222,y,right-222,Action::Lyrics3DLanguage,style.language,
                          {{L"仅中文",caption::Chinese,enabled},{L"仅原文",caption::Original,enabled},
@@ -689,9 +736,8 @@ struct Painter {
                 toggleAt(left+column-SWITCH_W,y+76,Action::Lyrics3DShowTitle,style.showTitle,enabled);
                 text(second,y+76,96,H_COMPACT,L"显示音符",color);
                 toggleAt(right-SWITCH_W,y+76,Action::Lyrics3DShowNotes,style.showNotes,enabled);
-                divider(357);
-                text(left,371,360,H_COMPACT,L"3D 悬浮使用独立的语言与排版设置。",color,T_CAPTION);
-                reset(371);
+                divider(454);
+                reset(468);
                 break;
             }
             case Lyrics3DGroup::Motion:{
@@ -709,30 +755,41 @@ struct Painter {
                 segments(222,248,right-222,Action::Lyrics3DBackside,cfg.backsideMode,
                          {{L"镜像反字",BacksideMirror,backsideEnabled},{L"正向可读",BacksideFlipReadable,backsideEnabled},
                           {L"背面隐藏",BacksideHide,backsideEnabled}});
-                advanced(312);
+                slider(left,286,MaxPitch,enabled&&cfg.facingMode==FacingCamera);
+                slider(second,286,MaxYawFollow,enabled&&cfg.facingMode!=FacingFixedWorld);
+                slider(left,332,YawTilt,enabled);
+                slider(second,332,Roll,enabled);
+                text(left,378,180,H_COMPACT,L"避开遮挡人物/载具",color);
+                toggleAt(left+column-SWITCH_W,378,Action::Lyrics3DAvoidEntity,cfg.avoidEntityOverlap,enabled);
+                text(second,378,110,H_COMPACT,L"回屏保持",color);
+                toggleAt(right-SWITCH_W,378,Action::Lyrics3DStayOnScreen,cfg.stayOnScreen,enabled);
+                text(left,414,88,H_CTRL,L"入退场动效",color);
+                segments(246,414,right-246,Action::Lyrics3DTransition,cfg.transitionStyle,
+                         {{L"淡入淡出",TransitionFade,enabled},{L"缩放弹出",TransitionScale,enabled},
+                          {L"上下漂移",TransitionDrift,enabled}});
+                advanced(motionAdvancedTop);
                 if(m.advanced){
-                    slider(left,354,InitialSpeed,enabled&&!cfg.followPosition);
-                    slider(second,354,Decay,enabled&&!cfg.followPosition);
-                    slider(left,402,YawTilt,enabled&&cfg.facingMode==FacingFixedWorld);
-                    if(cfg.followPosition)
-                        text(second,402,column,20,L"位置跟随时，移动速度由角色位置决定",color,T_CAPTION);
-                    if(cfg.facingMode!=FacingFixedWorld)
-                        text(second,cfg.followPosition?422.f:402.f,column,20,L"固定在世界中时可设置偏转角",color,T_CAPTION);
+                    slider(left,500,InitialSpeed,enabled&&!cfg.followPosition);
+                    slider(second,500,Decay,enabled&&!cfg.followPosition);
+                    text(left,542,170,H_COMPACT,L"切机位时旧句柔和淡出",color);
+                    toggleAt(left+column-SWITCH_W,542,Action::Lyrics3DCutFade,cfg.cinematicCutFade,enabled);
                 }
                 break;
             }
             case Lyrics3DGroup::Space:
-                text(left,174,306,H_COMPACT,L"以屏幕中心为基准左右交替，同屏最多 3 句。",color,T_CAPTION);
-                text(right-160,174,108,H_COMPACT,L"避免字幕沉入地面",color);
-                toggleAt(right-SWITCH_W,174,Action::Lyrics3DGround,cfg.aboveGround,enabled);
+                text(left,174,160,H_COMPACT,L"避免字幕沉入地面",color);
+                toggleAt(left+column-SWITCH_W,174,Action::Lyrics3DGround,cfg.aboveGround,enabled);
                 slider(left,210,Distance,enabled);slider(second,210,ExtraDistance,enabled);
                 slider(left,255,HeightOffset,enabled);slider(second,255,SpeedMaxRef,enabled);
                 slider(left,300,FadeIn,enabled);slider(second,300,FadeOut,enabled);
+                slider(left,345,MaxLines,enabled);slider(second,345,MaxDistance,enabled);
+                slider(left,390,LineSpacing,enabled);slider(second,390,FarFadeStart,enabled);
                 advanced(spaceAdvancedTop);
                 if(m.advanced){
-                    text(left,414,workWidth,H_COMPACT,L"让歌词出现在略有变化的位置",color,T_CAPTION);
-                    slider(left,458,Spread,enabled);slider(second,458,DistanceRandom,enabled);
-                    slider(left,514,Height,enabled);
+                    slider(left,502,Spread,enabled);slider(second,502,DistanceRandom,enabled);
+                    slider(left,540,Height,enabled);slider(second,540,GroundClearance,enabled&&cfg.aboveGround);
+                    slider(left,586,CenterAvoidRatio,enabled);slider(second,586,SpeedFilter,enabled);
+                    slider(left,632,SpeedDeadzone,enabled);
                 }
                 break;
             case Lyrics3DGroup::Style:{
@@ -994,6 +1051,7 @@ struct Surface {
         frame.lyrics3dVehicleOnly=model.style.lyrics3d.vehicleOnly;
         frame.lyrics3dFollowPos=model.style.lyrics3d.followPosition;
         frame.lyrics3dFollowView=model.style.lyrics3d.followView;
+        frame.lyrics3dGround=model.style.lyrics3d.aboveGround;
         frame.lyrics3dFacing=model.style.lyrics3d.facingMode;
         frame.lyrics3dVisualStyle=model.style.lyrics3d.visualStyle;
         frame.lyrics3dOriginalTarget=model.lyrics3dOriginalTarget;

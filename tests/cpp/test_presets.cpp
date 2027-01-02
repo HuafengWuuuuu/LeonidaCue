@@ -145,6 +145,30 @@ void editing() {
     assert(!store.overwrite(0, 0, music) && store.nextAutoName(4).empty());
 }
 
+void tunePlacement(lyrics3d::Config& cfg) {
+    cfg.avoidEntityOverlap = false;
+    cfg.maxVisibleLines = 6;
+    cfg.maxVisibleDistanceM = 173;
+    cfg.farFadeStartPct = 91;
+    cfg.nearReceiverDistanceM = 8.6f;
+    cfg.allowExternalRadioOutsideCar = true;
+    cfg.groundClearanceM = 3.4f;
+    cfg.minLineSpacingM = 2.9f;
+    cfg.stayOnScreen = true;
+    cfg.transitionStyle = lyrics3d::TransitionDrift;
+    cfg.centerAvoidRatioPct = 0;
+    cfg.speedFilterMs = 623;
+    cfg.speedDeadzoneTenths = 2.7f;
+}
+
+void expectPlacementDefaults(const lyrics3d::Config& cfg) {
+    assert(cfg.avoidEntityOverlap && cfg.maxVisibleLines==3 && cfg.maxVisibleDistanceM==120 &&
+           cfg.farFadeStartPct==75 && cfg.nearReceiverDistanceM==5 && !cfg.allowExternalRadioOutsideCar);
+    assert(cfg.groundClearanceM==2 && cfg.minLineSpacingM==1.2f && !cfg.stayOnScreen &&
+           cfg.transitionStyle==lyrics3d::TransitionFade);
+    assert(cfg.centerAvoidRatioPct==25 && cfg.speedFilterMs==250 && cfg.speedDeadzoneMps()==0.14f);
+}
+
 void roundTrip(const std::filesystem::path& file) {
     PresetStore source;
     auto music = builtins(3)[0];
@@ -175,6 +199,7 @@ void roundTrip(const std::filesystem::path& file) {
         .aboveGround = false, .followPosition = true, .followView = true, .facingMode = lyrics3d::FacingEntity,
         .backsideMode = lyrics3d::BacksideHide, .vehicleOnly = true,
         .cinematicMode = lyrics3d::CinematicFallback2D, .cinematicCutFade = false, .styleId = Lyrics3DStyleId::Luminous3D};
+    tunePlacement(anchor.lyrics3d);
     static_cast<lyrics3d::PanoramaConfig&>(anchor.lyrics3d) = {
         lyrics3d::Yu7ThemeAmber, false, false, false, 6, 130, 120, 42, 24, 115,
         lyrics3d::Yu7ZhWenKai, lyrics3d::Yu7FontGreatVibes, 400};
@@ -215,6 +240,7 @@ void roundTrip(const std::filesystem::path& file) {
     assert(field(L"L3D_MaxPitchDeg") == 38 && field(L"L3D_MaxYawFollowDeg") == 123 &&
            field(L"L3D_RollRandomDeg") == 21);
     assert(field(L"L3D_CinematicMode") == lyrics3d::CinematicFallback2D && field(L"L3D_CinematicCutFade") == 0);
+    assert(field(L"L3D_NearReceiverDistanceTenths")==86 && field(L"L3D_SpeedDeadzoneHundredths")==27);
     PresetStore restored;
     restored.load(file);
     assert(restored.user == source.user);
@@ -275,6 +301,7 @@ void manualEdits(const std::filesystem::path& file) {
     assert(store.user[3][0] == music);
     assert(store.user[3][0].anchor.lyrics3d.visualStyle == lyrics3d::StyleClassic);
     const auto& legacy = store.user[3][1].anchor;
+    expectPlacementDefaults(legacy.lyrics3d);
     assert(legacy.lyrics3d.cinematicMode == lyrics3d::CinematicContinue3D && legacy.lyrics3d.cinematicCutFade);
     assert(legacy.lyrics3d.maxPitchDeg == 22 && legacy.lyrics3d.maxYawFollowDeg == 90 &&
            legacy.lyrics3d.rollRandomDeg == 0);
@@ -303,6 +330,7 @@ void displayCinematicRoundTrip(const std::filesystem::path& file) {
     };
     ConfigFixture config(file);
     auto& lyrics = config.anchors[3].lyrics3d;
+    tunePlacement(lyrics);
     const auto field = [&](const wchar_t* key) {
         return GetPrivateProfileIntW(L"Lyrics3D", key, 999, file.c_str());
     };
@@ -311,6 +339,7 @@ void displayCinematicRoundTrip(const std::filesystem::path& file) {
         lyrics.cinematicCutFade = false;
         assert(config.save());
         assert(field(L"CinematicMode") == unsigned(mode) && field(L"CinematicCutFade") == 0);
+        assert(field(L"GroundClearanceTenths")==34 && field(L"MinLineSpacingTenths")==29);
         ConfigFixture restored(file);
         restored.load();
         assert(restored.anchors[3].lyrics3d == lyrics);
@@ -318,6 +347,7 @@ void displayCinematicRoundTrip(const std::filesystem::path& file) {
     assert(DisplayConfig::writeConfig(file,L"[Lyrics3D]\r\nEnabled=1\r\n"));
     config.load();
     assert(lyrics.enabled && lyrics.cinematicMode == lyrics3d::CinematicContinue3D && lyrics.cinematicCutFade);
+    expectPlacementDefaults(lyrics);
     assert(std::filesystem::remove(file));
 }
 

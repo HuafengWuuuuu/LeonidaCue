@@ -1324,6 +1324,15 @@ static void testLyrics3DPanel(const fs::path& root){
         runtime.pointer(frame,x+w*fraction,y+h/2,true);
         runtime.pointer(frame,x+w*fraction,y+h/2,false);
     };
+    const auto wheel=[&](int delta){
+        const auto frame=render();
+        {
+            std::lock_guard lock(lc::PanelMouseRoute::guard);
+            lc::PanelMouseRoute::motion.addWheel(static_cast<WORD>(delta));
+        }
+        runtime.pointer(frame,frame.body.x+8,frame.body.y+80,false);
+        return render().scroll;
+    };
     for(int regularMode:{0,1,2}){
         music.mode(regularMode);
         const auto original=music;
@@ -1333,7 +1342,12 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DEnabled)==1);
         click(Lyrics3DEnabled);
         assert(model().lyrics3dGroup==menu::Lyrics3DGroup::Basic);
-        assert(count(Lyrics3DSlider)==0&&count(Lyrics3DFallback)==1);
+        assert(count(Lyrics3DSlider)==1&&count(Lyrics3DFallback)==1);
+        click(Lyrics3DCinematic,caption::lyrics3d::CinematicFallback2D);
+        click(Lyrics3DExternalRadio);
+        click(Lyrics3DSlider,int(Lyrics3DField::NearReceiver),1.f);
+        assert(music.lyrics3d.cinematicMode==caption::lyrics3d::CinematicFallback2D&&
+               music.lyrics3d.allowExternalRadioOutsideCar&&music.lyrics3d.nearReceiverDistanceM==20.f);
         click(Lyrics3DRange,2);
         assert(music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly&&count(Lyrics3DFallback)==1);
         click(Lyrics3DRange,1);
@@ -1346,20 +1360,30 @@ static void testLyrics3DPanel(const fs::path& root){
 
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Motion));
         if(!model().advanced){
-            assert(count(Lyrics3DSlider)==0);
+            assert(count(Lyrics3DSlider)==2);
             click(Advanced);
         }
-        assert(count(Lyrics3DSlider)==3&&count(Lyrics3DRange)==0);
+        assert(count(Lyrics3DSlider)==4&&count(Lyrics3DRange)==0);
+        assert(wheel(-240)==model().maxScroll());
+        click(Lyrics3DCutFade);
+        assert(!music.lyrics3d.cinematicCutFade);
+        assert(wheel(240)==0);
         click(Lyrics3DSlider,int(Lyrics3DField::InitialSpeed),1.f);
         assert(music.lyrics3d.initSpeedPct==180);
+        click(Lyrics3DStayOnScreen);
+        click(Lyrics3DAvoidEntity);
+        click(Lyrics3DTransition,caption::lyrics3d::TransitionScale);
+        click(Lyrics3DSlider,int(Lyrics3DField::Roll),1.f);
+        assert(music.lyrics3d.stayOnScreen&&!music.lyrics3d.avoidEntityOverlap&&
+               music.lyrics3d.transitionStyle==caption::lyrics3d::TransitionScale&&music.lyrics3d.rollRandomDeg==30.f);
         click(Lyrics3DFollowView);
-        assert(music.lyrics3d.followView&&!music.lyrics3d.followPosition&&count(Lyrics3DSlider)==3);
+        assert(music.lyrics3d.followView&&!music.lyrics3d.followPosition&&count(Lyrics3DSlider)==4);
         click(Lyrics3DFollowPos);
-        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==1);
+        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==2);
         click(Undo);
-        assert(!music.lyrics3d.followPosition&&music.lyrics3d.followView&&count(Lyrics3DSlider)==3);
+        assert(!music.lyrics3d.followPosition&&music.lyrics3d.followView&&count(Lyrics3DSlider)==4);
         click(Redo);
-        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==1);
+        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==2);
         click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),0.f);
         assert(music.lyrics3d.yawTiltDeg==0.f);
         click(Undo);
@@ -1379,10 +1403,14 @@ static void testLyrics3DPanel(const fs::path& root){
         click(Redo);
         assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
         click(Lyrics3DFacing,FacingEntity);
-        assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DSlider)==0&&count(Lyrics3DBackside)==3);
+        assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DSlider)==3&&count(Lyrics3DBackside)==3);
+        click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),0.f);
+        assert(music.lyrics3d.yawTiltDeg==0.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::MaxYawFollow),1.f);
+        assert(music.lyrics3d.maxYawFollowDeg==180.f);
         const auto staleMotion=render();
         click(Lyrics3DFacing,FacingCamera);
-        assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DSlider)==0&&count(Lyrics3DBackside)==0);
+        assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DSlider)==4&&count(Lyrics3DBackside)==0);
         const auto [bx,by,bw,bh]=locate(staleMotion,Lyrics3DBackside,BacksideHide);
         runtime.pointer(staleMotion,bx+bw/2,by+bh/2,true);
         runtime.pointer(staleMotion,bx+bw/2,by+bh/2,false);
@@ -1391,20 +1419,30 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DBackside)==3);
         click(Redo);
         assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DBackside)==0);
+        click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),1.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::MaxPitch),1.f);
+        assert(music.lyrics3d.yawTiltDeg==60.f&&music.lyrics3d.maxPitchDeg==60.f);
 
 
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Space));
         if(!model().advanced){
-            assert(count(Lyrics3DSlider)==6);
+            assert(count(Lyrics3DSlider)==10);
             click(Advanced);
         }
-        assert(count(Lyrics3DSlider)==9&&count(Lyrics3DGround)==1&&count(Lyrics3DFacing)==0);
+        assert(count(Lyrics3DSlider)==12&&count(Lyrics3DGround)==1&&count(Lyrics3DFacing)==0);
+        click(Lyrics3DSlider,int(Lyrics3DField::MaxLines),1.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::MaxDistance),1.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::LineSpacing),1.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::FarFadeStart),1.f);
+        assert(music.lyrics3d.maxVisibleLines==6&&music.lyrics3d.maxVisibleDistanceM==250.f&&
+               music.lyrics3d.minLineSpacingM==3.5f&&music.lyrics3d.farFadeStartPct==95);
         click(Lyrics3DSlider,int(Lyrics3DField::SpeedMaxRef),1.f);
         assert(music.lyrics3d.speedMaxRefMps==100.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Distance),0.f);
         assert(music.lyrics3d.baseDistanceM==8.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Distance),1.f);
         assert(music.lyrics3d.baseDistanceM==50.f);
+        assert(wheel(-120)==48);
         assert(music.lyrics3d.distanceRandomPct==15);
         click(Lyrics3DSlider,int(Lyrics3DField::DistanceRandom),0.f);
         assert(music.lyrics3d.distanceRandomPct==0);
@@ -1414,6 +1452,14 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3d.heightRandomM==10.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Spread),1.f);
         assert(music.lyrics3d.spreadDeg==65.f);
+        assert(wheel(-2400)==model().maxScroll()&&wheel(-120)==model().maxScroll());
+        click(Lyrics3DSlider,int(Lyrics3DField::GroundClearance),1.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::CenterAvoidRatio),0.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::SpeedFilter),1.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::SpeedDeadzone),1.f);
+        assert(music.lyrics3d.groundClearanceM==5.f&&music.lyrics3d.centerAvoidRatioPct==0&&
+               music.lyrics3d.speedFilterMs==1000&&music.lyrics3d.speedDeadzoneMps()==1.f);
+        assert(wheel(2400)==0);
         click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),0.f);
         assert(music.lyrics3d.baseHeightOffsetM==-4.f);
         click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),1.f);
@@ -1707,9 +1753,9 @@ static void testScrollableLyrics(const fs::path& root){
     click(Advanced);
     const auto expanded=render();
     assert(expanded.maxScroll&&expanded.layoutRevision>collapsed.layoutRevision);
-    const auto clipped=control(expanded,Lyrics3DSlider,int(Lyrics3DField::Height));
+    const auto clipped=control(expanded,Lyrics3DSlider,int(Lyrics3DField::Spread));
     assert(clipped.track.h>clipped.area.h&&clipped.track.w==clipped.area.w);
-    assert(wheel(-120)==expanded.maxScroll);
+    assert(wheel(-2400)==expanded.maxScroll);
     click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Motion));
     assert(render().scroll==0);
     click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Space));
@@ -1718,9 +1764,9 @@ static void testScrollableLyrics(const fs::path& root){
     click(Advanced);
     const auto collapsedAgain=render();
     assert(!collapsedAgain.maxScroll&&!collapsedAgain.scroll);
-    const auto speed=music.lyrics3d.speedMaxRefMps;
-    press(expandedBottom,control(expandedBottom,Lyrics3DSlider,int(Lyrics3DField::SpeedMaxRef)),1.f);
-    assert(music.lyrics3d.speedMaxRefMps==speed);
+    const auto spread=music.lyrics3d.spreadDeg;
+    press(expandedBottom,control(expandedBottom,Lyrics3DSlider,int(Lyrics3DField::Spread)),1.f);
+    assert(music.lyrics3d.spreadDeg==spread);
     assert(lookup(collapsedAgain,Lyrics3DYu7Theme)==collapsedAgain.controls.end());
     click(Content);
     assert(render().scroll==top.maxScroll);
@@ -4406,17 +4452,25 @@ int main(){
     for(auto& value:r.thresholds)assert(!value.enabled);
     press(Select,1);
     press(Threshold,1,0.6f);
-    Live check;check.configureLevels(dir/L"Levels.ini");
-    assert(check.thresholds[1].db==-36);
-    for(auto& value:check.thresholds)assert(!value.enabled);
+    {
+        const auto check=std::make_unique<Live>();
+        check->configureLevels(dir/L"Levels.ini");
+        assert(check->thresholds[1].db==-36);
+        for(auto& value:check->thresholds)assert(!value.enabled);
+    }
     press(FilterCategory,1);
     assert(r.thresholds[1].enabled&&!r.thresholds[0].enabled);
     press(General);press(Filter);
     press(Select,0);press(Category,1);assert(r.selected==0&&!d.enabled(1));
     press(Select,2);press(Label,2);
-    CaptionDisplay settings;settings.configure(dir/L"Display.ini");assert(settings.showTitle==1);
-    assert(!settings.enabled(1)&&settings.enabled(0)&&!settings.speaker(2)&&settings.speaker(1)&&settings.speaker(3));
-    settings.fonts.clear();
+    {
+        // The layout executable shares one stack frame across many display fixtures.
+        const auto settings=std::make_unique<CaptionDisplay>();
+        settings->configure(dir/L"Display.ini");
+        assert(settings->showTitle==1);
+        assert(!settings->enabled(1)&&settings->enabled(0)&&!settings->speaker(2)&&settings->speaker(1)&&settings->speaker(3));
+        settings->fonts.clear();
+    }
     press(General);press(Category,1);assert(r.panelModel("ready").page==menu::Page::General&&d.enabled(1));
     press(Select,2);press(Label,2);
     auto lockFile=[&](const wchar_t* file){
