@@ -247,6 +247,16 @@ public:
 
     int stride()const{return pitch;}
     const uint32_t* pixels()const{return pixels_.data();}
+    std::vector<DWRITE_HIT_TEST_METRICS> hitRegions(UINT32 start,UINT32 length)const{
+        UINT32 count{};
+        if(!layout_||!length)return {};
+        layout_->HitTestTextRange(start,length,originX,originY,nullptr,0,&count);
+        std::vector<DWRITE_HIT_TEST_METRICS> regions(count);
+        if(count&&FAILED(layout_->HitTestTextRange(start,length,originX,originY,regions.data(),count,&count)))
+            return {};
+        regions.resize(count);
+        return regions;
+    }
     void discardLayout(){layout_.Reset();}
     void clearFontCache(){
         discardLayout();

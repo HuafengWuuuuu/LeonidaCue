@@ -365,7 +365,7 @@ public:
                     if(notification)return notifications_.presenting(c.token);
                     return native_.presenting(c.token);
                 },
-                [&]{return custom&&anchor.rolling&&!anchor.panorama2D();},
+                [&]{return custom&&anchor.rollsLyrics2D();},
                 [&]{return !slot&&notification;},
                 [&]{return notifications_.presenting(c.token);},
                 [&](uint64_t until){return notifications_.continues(c,until,events.now());},

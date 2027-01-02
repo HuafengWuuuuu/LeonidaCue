@@ -199,6 +199,13 @@ void roundTrip(const std::filesystem::path& file) {
     anchor.motion={137,223,286,41,592};anchor.tailMs=410;anchor.nativePreviewMs=5620;
     anchor.nextScale = 124;
     anchor.nextOpacity = 38;
+    anchor.lyrics2DRevealMode=lyrics::LyricRevealMode::Word;
+    anchor.lyrics2DAllowEstimatedFallback=false;
+    anchor.rollingPrevLines=4;anchor.rollingNextLines=0;
+    anchor.rollingEasing=lyrics::RollingEasing::Spring;
+    anchor.lyrics2DTriState.waiting={0x425678,.31f,.875f,-80,3.f,.25f,.34f,2.3f};
+    anchor.lyrics2DTriState.active={0xabc123,.91f,1.135f,90,6.f,.82f,.13f,.5f};
+    anchor.lyrics2DTriState.passed={0x6b88de,.73f,1.01f,20,-4.f,.05f,.25f,1.1f};
     anchor.primaryTrack = PrimaryTrack::ChineseFirst;
     anchor.lyricOffsetMs = -1960;
     anchor.filterStaffLines = anchor.fallbackNextWhenNoTranslation = true;
@@ -286,6 +293,8 @@ void manualEdits(const std::filesystem::path& file) {
         L"L3D_FadeOutMs=3\r\nL3D_SpeedDecayTenths=999\r\nL3D_SpeedMaxRefTenths=bad\r\n"
         L"L3D_FacingMode=999\r\nL3D_BacksideMode=-99\r\nL3D_OrigOpacity=5\r\n"
         L"L3D_OutlineTenths=65\r\n"
+        L"Lyrics2DRevealMode=78\r\nLyrics2DAllowEstimatedFallback=0\r\nRollingPrevLines=88\r\n"
+        L"RollingNextLines=-4\r\nRollingEasing=50\r\nPassedColorRgb=99999999\r\nPassedBlurPx=-1\r\n"
         L"L3D_VisualStyle=51\r\nL3D_Style3D=777\r\nL3D_YU7Theme=2\r\nPanoramaTheme=3\r\nL3D_YU7CenterScale=120\r\n"
         L"[Preset.Music.7]\r\nName=旧全景屏\r\nL3D_VisualStyle=1\r\nL3D_Scale=143\r\nL3D_YU7PosX=87\r\n"
         L"YU7PosY=999\r\nL3D_VehicleOnly=2\r\nL3D_SpeedMaxRefTenths=1\r\n"
@@ -322,11 +331,18 @@ void manualEdits(const std::filesystem::path& file) {
     music.anchor.lyrics3dStyle.type.outline = 6.f;
     music.anchor.lyrics3d.yu7Theme = lyrics3d::Yu7ThemeViceCyan;
     music.anchor.lyrics3d.yu7CenterScale = 120;
+    music.anchor.lyrics2DRevealMode=lyrics::LyricRevealMode::Word;
+    music.anchor.lyrics2DAllowEstimatedFallback=false;
+    music.anchor.rollingPrevLines=4;music.anchor.rollingNextLines=0;
+    music.anchor.rollingEasing=lyrics::RollingEasing::Spring;
+    music.anchor.lyrics2DTriState.passed.colorRgb=0xffffff;
     assert(store.user[3][0] == music);
     assert(store.user[3][0].anchor.lyrics3d.visualStyle == lyrics3d::StyleClassic);
     const auto& legacy = store.user[3][1].anchor;
     assert(legacy.primaryTrack==PrimaryTrack::OriginalFirst&&legacy.lyrics3dStyle.primaryTrack==PrimaryTrack::OriginalFirst&&
            legacy.lyricOffsetMs==0&&!legacy.filterStaffLines&&!legacy.fallbackNextWhenNoTranslation);
+    assert(legacy.lyrics2DRevealMode==lyrics::LyricRevealMode::Line&&legacy.lyrics2DAllowEstimatedFallback&&
+           legacy.rollingPrevLines==2&&legacy.rollingNextLines==2&&legacy.lyrics2DTriState==lyrics::TriStateStyle{});
     expectPlacementDefaults(legacy.lyrics3d);
     assert(legacy.lyrics3d.cinematicMode == lyrics3d::CinematicContinue3D && legacy.lyrics3d.cinematicCutFade);
     assert(legacy.lyrics3d.maxPitchDeg == 22 && legacy.lyrics3d.maxYawFollowDeg == 90 &&
@@ -384,6 +400,24 @@ void displayCinematicRoundTrip(const std::filesystem::path& file) {
            music.lyricOffsetMs==0&&!music.filterStaffLines&&!music.fallbackNextWhenNoTranslation);
     assert(lyrics.enabled && lyrics.cinematicMode == lyrics3d::CinematicContinue3D && lyrics.cinematicCutFade);
     expectPlacementDefaults(lyrics);
+    assert(music.lyrics2DRevealMode==lyrics::LyricRevealMode::Line&&music.lyrics2DAllowEstimatedFallback&&
+           music.rollingEasing==lyrics::RollingEasing::Smooth&&music.rollingPrevLines==2&&music.rollingNextLines==2&&
+           music.lyrics2DTriState==lyrics::TriStateStyle{});
+    assert(DisplayConfig::writeConfig(file,L"[Display]\r\nMusicLyrics2DRevealMode=99\r\n"
+        L"MusicLyrics2DAllowEstimatedFallback=0\r\nMusicRollingPrevLines=-9\r\nMusicRollingNextLines=30\r\n"
+        L"MusicRollingEasing=99\r\nMusicWaitingColorRgb=-1\r\nMusicWaitingOpacity=120\r\n"
+        L"MusicWaitingScaleTenthsPct=0\r\nMusicWaitingWeightOffset=-800\r\nMusicWaitingLiftPx=123\r\n"
+        L"MusicWaitingGlowStrength=999\r\nMusicWaitingBlurPx=100\r\nMusicWaitingSweepFeather=99\r\n"));
+    config.load();
+    assert(music.lyrics2DRevealMode==lyrics::LyricRevealMode::Word&&!music.lyrics2DAllowEstimatedFallback&&
+           music.rollingPrevLines==0&&music.rollingNextLines==4&&music.rollingEasing==lyrics::RollingEasing::Spring);
+    assert((music.lyrics2DTriState.waiting==lyrics::WordVisualStyle{0,1.f,.5f,-300,20,1.f,.99f,8.f}));
+    music.lyrics2DTriState.active.scale=1.045f;
+    const auto expected2D=music.lyrics2DTriState;
+    assert(config.save());
+    config.load();
+    assert(music.lyrics2DTriState==expected2D&&music.lyrics2DRevealMode==lyrics::LyricRevealMode::Word&&
+           !music.lyrics2DAllowEstimatedFallback&&music.rollingPrevLines==0&&music.rollingNextLines==4);
     struct LegacyCase {const wchar_t* keys;MusicAudioScope scope;};
     for(const auto& legacy:std::array{
         LegacyCase{L"",MusicAudioScope::Personal},

@@ -245,6 +245,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      f.panorama!=menu::panoramaControls(page,int(live.selected),current))return;
   if(f.modeIndex!=menu::mode(current)||
      (page==menu::Page::Editor&&current.custom&&f.styleTarget!=layout.styleTarget))return;
+  if(page==menu::Page::Levels&&live.selected==3&&f.lyricAppearanceBand!=d.lyricAppearanceBand)return;
   if(page==menu::Page::Lyrics3D&&
      (f.lyrics3dGroup!=*lyrics3dPage||f.lyrics3dEnabled!=current.lyrics3d.enabled||
       f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dAudioScope!=current.lyrics3DAudioScope||
@@ -328,6 +329,9 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Lyrics3DStyleTarget:
     if(current.lyrics3dStyle.language==caption::Dual)lyrics3dOriginalTarget=i==1;
     break;
+   case LyricAppearanceBand:
+    d.lyricAppearanceBand=std::clamp(i,0,2);
+    break;
    case SelectStyle:{
     const auto target=static_cast<menu::StyleTarget>(i);
     if(menu::styleAvailable(target,live.selected,a,layout.options.showTitle))
@@ -359,6 +363,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Capture:captureClick=testMode;break;
    case Marker:if(testMode&&probe)probe->marker=i+1;break;
    case Mode:case Align:case Bilingual:case LyricsStyle:case Overhead:case MusicScope:
+   case Lyrics2DReveal:case Lyrics2DEstimate:case RollingEasing:case LyricAppearanceReset:
    case CustomColor:case GlowNight:case RadialBackdrop:
    case PrimaryTrack:case Lyrics3DPrimaryTrack:case FilterStaffLines:case FallbackNextLine:
    case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
@@ -400,14 +405,16 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case FilterStaffLines:a.filterStaffLines=!a.filterStaffLines;break;
      case FallbackNextLine:a.fallbackNextWhenNoTranslation=!a.fallbackNextWhenNoTranslation;break;
      case LyricsStyle:{
-      using enum caption::Lyrics2DStyle;
-      const auto style=caption::Lyrics2DStyle(i);
-      if(style!=Classic2D&&style!=Rolling2D&&style!=Panorama2D)break;
-      a.usePanorama(style==Panorama2D);
-      a.monet2D=false;
-      if(style!=Panorama2D)a.rolling=style==Rolling2D;
+      a.setLyrics2DStyle(caption::display_fields::style2D(i));
       break;
      }
+     case Lyrics2DReveal:
+      a.lyrics2DRevealMode=caption::display_fields::reveal2D.decode<caption::lyrics::LyricRevealMode>(i);break;
+     case Lyrics2DEstimate:a.lyrics2DAllowEstimatedFallback=!a.lyrics2DAllowEstimatedFallback;break;
+     case RollingEasing:
+      a.rollingEasing=caption::display_fields::rollingEasing.decode<caption::lyrics::RollingEasing>(i);break;
+     case LyricAppearanceReset:
+      a.lyrics2DTriState.band(i)=caption::defaults[3].lyrics2DTriState.band(i);break;
      case Overhead:a.overhead=i;break;
      case MusicNotes:layout.options.showNotes=i;break;
      case SongTitle:layout.options.showTitle=a.custom?!layout.options.showTitle:i;break;
@@ -567,6 +574,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Text:case Corner:case Scale:case Backdrop:case Opacity:case NextScale:case NextOpacity:
    case OverheadDistance:case OverheadScale:case WidthLeft:case WidthRight:case WidthSlider:
    case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:case LyricOffset:case HudValue:case ColorChannel:break;
+   case RollingCounts:case LyricAppearanceValue:case LyricAppearanceColor:break;
    default:return;
   }
   beginEdit();
@@ -625,6 +633,27 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case LyricOffset:{
     constexpr auto offset=caption::display_fields::lyricOffsetMs;
     a.lyricOffsetMs=offset.min+int(std::round(fraction*(offset.max-offset.min)));
+    break;
+   }
+   case RollingCounts:{
+    auto& value=mouse.drag.index?a.rollingNextLines:a.rollingPrevLines;
+    value=int(std::lround(fraction*caption::display_fields::rollingNextLines.max));
+    break;
+   }
+   case LyricAppearanceValue:{
+    using Field=menu::LyricAppearanceField;
+    constexpr int count=int(Field::Count);
+    const auto index=mouse.drag.index;
+    menu::withLyricAppearance(a.lyrics2DTriState.band(index/count),Field(index%count),
+      [&](const wchar_t*,caption::display_fields::Number spec,float& value){
+        value=spec.decode<float>(spec.min+std::lround(fraction*(spec.max-spec.min)));
+      });
+    break;
+   }
+   case LyricAppearanceColor:{
+    const int index=mouse.drag.index,shift=16-8*(index%3);
+    auto& color=a.lyrics2DTriState.band(index/3).colorRgb;
+    color=(color&~(255u<<shift))|(uint32_t(std::lround(fraction*255))<<shift);
     break;
    }
    case Lyrics3DSlider:menu::setLyrics3DValue(a,mouse.drag.index,fraction,f.lyrics3dOriginalTarget);break;
@@ -756,6 +785,7 @@ inline menu::Model Runtime::panelModel(std::string_view state){
   m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;
  }
  m.style=d.anchors[live.selected];
+ m.lyricAppearanceBand=d.lyricAppearanceBand;
  m.hasOriginals=bootstrap.status==0&&live.catalog.hasOriginals();
  m.page=panelPage();
  scrollTo(m.page,scrollOffset(m.page));

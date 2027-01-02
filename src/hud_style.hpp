@@ -2,6 +2,7 @@
 #include "dwrite_raster.hpp"
 #include "lyrics3d_state.hpp"
 #include "lyric_tracks.hpp"
+#include "lyric_effects.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -112,6 +113,11 @@ struct Anchor {
     int opacity=100,nextScale=80,nextOpacity=65;
     int language=Chinese;
     bool rolling{};
+    lyrics::LyricRevealMode lyrics2DRevealMode{};
+    bool lyrics2DAllowEstimatedFallback=true;
+    int rollingPrevLines=2,rollingNextLines=2;
+    lyrics::RollingEasing rollingEasing{};
+    lyrics::TriStateStyle lyrics2DTriState;
     PrimaryTrack primaryTrack=PrimaryTrack::OriginalFirst;
     int lyricOffsetMs{};
     bool filterStaffLines{},fallbackNextWhenNoTranslation{};
@@ -147,7 +153,7 @@ struct Anchor {
         int paragraphGap=0,wrapLimit=display_fields::floatingWrapLimit.max;
         bool operator==(const Lyrics3DStyle&)const=default;
     } lyrics3dStyle{};
-    bool monet2D{}; // Reserved selection until Monet rendering is available.
+    bool monet2D{};
     LyricPolicy lyricPolicy(bool floating)const{
         if(floating){
             const bool folia=lyrics3d.styleId==Lyrics3DStyleId::Luminous3D||
@@ -161,6 +167,27 @@ struct Anchor {
     void usePanorama(bool enabled) {
         lyrics3d.visualStyle = enabled ? lyrics3d::StyleYU7Skyscreen : lyrics3d::StyleClassic;
         if (enabled) monet2D = false;
+    }
+    void setLyrics2DStyle(Lyrics2DStyle selected){
+        usePanorama(selected==Lyrics2DStyle::Panorama2D);
+        monet2D=selected==Lyrics2DStyle::Monet2D;
+        if(selected==Lyrics2DStyle::Classic2D||selected==Lyrics2DStyle::Rolling2D)
+            rolling=selected==Lyrics2DStyle::Rolling2D;
+    }
+    bool rollsLyrics2D()const{
+        const auto selected=lyrics2DStyle();
+        return selected==Lyrics2DStyle::Rolling2D||selected==Lyrics2DStyle::Monet2D;
+    }
+    lyrics::RollingWindowConfig rollingConfig()const{
+        lyrics::RollingWindowConfig config{size_t(std::clamp(rollingPrevLines,0,4)),
+                                           size_t(std::clamp(rollingNextLines,0,4)),320,rollingEasing};
+        if(monet2D){
+            config.transitionMs=420;
+            config.easing=lyrics::RollingEasing::Smooth;
+            config.scaleStep=.075f;
+            config.blurStepPx=.8f;
+        }
+        return config;
     }
     Lyrics2DStyle lyrics2DStyle() const {
         if (usesPanorama()) return Lyrics2DStyle::Panorama2D;
@@ -195,6 +222,27 @@ inline Box place(const Anchor& a,float width,float height,float w,float h){
             std::clamp(height*a.y/100.f-h/2,0.f,std::max(0.f,height-h)),w,h};
 }
 
+struct LyricDisplayCue {
+    uint32_t cue{},start{},end{};
+    std::wstring first,second;
+    LyricTrack firstTrack{},secondTrack{};
+    struct Word {
+        std::wstring text;
+        uint32_t start{},end{};
+        bool operator==(const Word&)const=default;
+    };
+    std::vector<Word> firstWords;
+};
+struct LyricPresentation {
+    std::vector<LyricDisplayCue> lines;
+    size_t current{};
+    std::string overlayPrimary,overlayTranslation;
+
+    const LyricDisplayCue* active()const{
+        return current<lines.size()?&lines[current]:nullptr;
+    }
+};
+
 struct Line {
     uint64_t token{};
     std::wstring text;
@@ -212,6 +260,8 @@ struct Line {
     int paragraphGap{};
     BackgroundStyle background;
     int radialOpacity{};
+    int softBlurTenths{};
+    std::shared_ptr<const LyricPresentation> lyricPresentation;
     static float nextSize(float size,int scale){return std::max(.25f,size*scale/100.f);}
     bool hasTitle()const{return prefix&&prefix<text.size()&&text[prefix]==L'\n';}
     void applyStyles(const Anchor& anchor){
@@ -234,12 +284,35 @@ struct Line {
             firstOriginal==other.firstOriginal&&nextFirstOriginal==other.nextFirstOriginal&&
             mainStyle==other.mainStyle&&originalStyle==other.originalStyle&&titleStyle==other.titleStyle&&
             nextMainStyle==other.nextMainStyle&&paragraphGap==other.paragraphGap&&
-            radialOpacity==other.radialOpacity&&background==other.background&&
+            radialOpacity==other.radialOpacity&&softBlurTenths==other.softBlurTenths&&background==other.background&&
             (!(originalAt||nextOriginalAt||titleStyle||radialOpacity)||opacity==other.opacity);
     }
     bool operator==(const Line& other)const{
         return token==other.token&&track==other.track&&station==other.station&&cue==other.cue&&
-            music==other.music&&opacity==other.opacity&&nextOpacity==other.nextOpacity&&samePixels(other);
+            music==other.music&&opacity==other.opacity&&nextOpacity==other.nextOpacity&&
+            lyricPresentation==other.lyricPresentation&&samePixels(other);
     }
 };
+
+inline std::wstring_view lyricBody(const Line& line){
+    const size_t start=line.hasTitle()?line.prefix+1:0;
+    const size_t end=line.originalAt>start?line.originalAt-1:line.text.size();
+    return std::wstring_view(line.text).substr(start,end-start);
+}
+
+inline lyrics::LyricPlan makeLyricPlan(const Line& line,const Anchor& style){
+    const auto* cue=line.lyricPresentation?line.lyricPresentation->active():nullptr;
+    auto text=lyricBody(line);
+    std::vector<lyrics::TimedWord> precise;
+    if(text.starts_with(L"♪ ")&&text.ends_with(L" ♪")&&text.size()>4){
+        text.remove_prefix(2);
+        text.remove_suffix(2);
+    }
+    if(cue){
+        precise.reserve(cue->firstWords.size());
+        for(const auto& word:cue->firstWords)precise.push_back({word.text,word.start,word.end});
+    }
+    return lyrics::LyricPlan::build(text,line.clock.lineStartMs,line.clock.lineEndMs,
+        {.revealMode=style.lyrics2DRevealMode,.allowEstimatedFallback=style.lyrics2DAllowEstimatedFallback},precise);
+}
 }

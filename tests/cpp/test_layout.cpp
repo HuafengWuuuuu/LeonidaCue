@@ -105,6 +105,7 @@ struct FakeUI {
         return std::array{&display.layers[0],&display.overheadLayers[0],&display.lyrics.title,
                           &display.lyrics.current,&display.lyrics.upcoming};
     }
+    static const auto& lyricEffects(const CaptionDisplay& display){return *display.lyrics.effects;}
 };
 static void drawFrame(float vw=1920,float vh=1080){
     vise_draw_api_v1 d{};
@@ -561,20 +562,24 @@ static void testSupersampleCaches(const vise_host_api_v1& host,const caption::Ca
     music.titleStyle={75,72,500,7,3.f};
     display.preview(3);
     drawFrame();
-    assert(layers[2]->cached.front().mainStyle==music.titleStyle);
-    assert(layers[3]->cached.front().originalAt&&layers[3]->cached.front().originalStyle==music.originalStyle);
-    assert(layers[4]->cached.front().originalAt&&layers[4]->cached.front().originalStyle==music.originalStyle);
-    auto oldTitle=layers[2]->rasters.front(),oldUpcoming=layers[4]->rasters.front();
-    music.originalStyle.opacity=90;
+    const auto& effects=FakeUI::lyricEffects(display);
+    const auto& current=effects.windowLayers[2];
+    const auto& upcoming=effects.windowLayers[3];
+    assert(effects.effectTitle.cached.front().mainStyle==music.titleStyle);
+    assert(current.cached.front().text.starts_with(L"South along the coast"));
+    assert(effects.companion.cached.front().text.find(L"沿着海岸一路向南")!=std::wstring::npos);
+    assert(upcoming.cached.front().originalAt&&upcoming.rendered.weight==music.originalStyle.weight);
+    auto oldTitle=effects.effectTitle.rasters.front(),oldUpcoming=upcoming.rasters.front();
+    music.originalStyle.weight=800;
     display.preview(3);
     drawFrame();
-    assert(layers[4]->rasters.front()!=oldUpcoming&&layers[2]->rasters.front()==oldTitle);
+    assert(upcoming.rasters.front()!=oldUpcoming&&effects.effectTitle.rasters.front()==oldTitle);
     music.rolling=false;
     display.preview(3);
     drawFrame();
-    const auto& preview=FakeUI::barLayer(display,3).cached.front();
-    assert(preview.titleStyle==music.titleStyle&&preview.hasTitle()&&preview.originalStyle==music.originalStyle&&
-           preview.originalAt&&preview.next.empty());
+    assert(effects.effectStyle==caption::Lyrics2DStyle::Classic2D&&
+           effects.effectTitle.rasters.front()==oldTitle&&
+           effects.companion.cached.front().text.find(L"沿着海岸一路向南")!=std::wstring::npos);
     assert(display.disconnect(&host));
     std::cout<<"PASS supersample 4x/2x/1x/4x rerasterizes and uploads bar, overhead and three lyric textures\n";
     std::cout<<"PASS edit preview updates bilingual lyrics and preserves independent title with rolling off\n";
@@ -1052,7 +1057,7 @@ static void testPanelGeometry(){
                 if(category!=3)expect(Label,category,780,166,44,24);
                 else if(mode==2)expect(SongTitle,0,780,166,44,24);
                 expect(FilterCategory,category,780,category==3?286.f:214.f,44,24);
-                assert(count(LyricsStyle)==(category==3?3:0));
+                assert(count(LyricsStyle)==(category==3?4:0));
             }
             if(page==Page::Editor){
                 assert(count(Bilingual)==0&&count(MusicNotes)==0&&count(SongTitle)==0);
@@ -1637,7 +1642,9 @@ static void testLyrics3DContent(){
     music.language=caption::Chinese;
     music.custom=true;
     music.monet2D=true;
-    assert(display.formatCurrent(lyric,1234).text=="测试歌名\n♪ Original line ♪\n测试歌词");
+    const auto monet=display.formatCurrent(lyric,1234);
+    assert(monet.text=="测试歌名\n♪ Original line ♪"&&monet.overlayTranslation=="测试歌词"&&
+           !monet.originalAt);
     auto same=lyric;
     same.original="测试歌词";
     assert(display.formatCurrent(same,1234).text=="测试歌名\n♪ 测试歌词 ♪");
@@ -1662,6 +1669,108 @@ static void testLyrics3DContent(){
     }
     music.lyrics3d.styleId=caption::Lyrics3DStyleId::Classic3D;
     assert(display.formatLyrics3D(same,1234).text.empty());
+}
+
+static void testLyrics2DEffects(){
+    using namespace caption;
+    using namespace caption::lyrics;
+    CaptionDisplay display;
+    display.showTitle=display.showNotes=0;
+    auto& anchor=display.anchors[3];
+    anchor.custom=true;anchor.y=50;
+    anchor.language=Dual;anchor.primaryTrack=PrimaryTrack::ChineseFirst;
+    anchor.setLyrics2DStyle(Lyrics2DStyle::Rolling2D);
+    auto context=std::make_shared<cue::LyricWindow>();
+    context->current=4;
+    for(uint32_t i=0;i<9;++i)
+        context->lines.push_back({i,1000*i,1000*(i+1),"第 "+std::to_string(i)+" 句","Line "+std::to_string(i)});
+    auto& active=context->lines[4];
+    active.original="Evening light";
+    active.originalWords={{L"Evening",4000,4200},{L"light",4200,5000}};
+    cue::Choice choice{.token=9,.kind=3,.cue=4,.position=4150,.start=4000,.end=5000,
+                       .station=12,.track=42,.text=active.chinese,.original=active.original,
+                       .observedMs=1000,.lyricOffsetMs=150,.playing=true,.lyricWindow=context};
+    auto makeLine=[&]{
+        auto line=toLine(display.formatCurrent(choice,2000));
+        assert(line);
+        applyTextStyle(*line,anchor);
+        return *line;
+    };
+    LyricGroup group;
+    int draws=0;
+    CanvasApi api{.size=sizeof(CanvasApi),.ctx=&draws};
+    api.create=[](void*,uint32_t,uint32_t){return 1u;};
+    api.update=[](void*,uint32_t,const uint8_t*,size_t,uint32_t){return 1;};
+    api.destroy=[](void*,uint32_t){};
+    api.draw=[](void* ctx,uint32_t,float,float,float,float,float,float,float,float){
+        ++*static_cast<int*>(ctx);return 1;
+    };
+    vise_draw_api_v1 hud{.viewport_width=1920,.viewport_height=1080};
+    Box box;
+    auto line=makeLine();
+    assert(line.lyricPresentation->lines.size()==9&&line.lyricPresentation->current==4);
+    assert(group.paintEffects(api,hud,anchor,line,false,box,nullptr,1050,nullptr,nullptr,nullptr));
+    assert(draws==6&&box.y>=0&&box.y+box.h<=1080);  // Five rows and the current companion.
+    draws=0;
+    anchor.rollingPrevLines=anchor.rollingNextLines=4;
+    assert(group.paintEffects(api,hud,anchor,line,false,box,nullptr,1050,nullptr,nullptr,nullptr)&&draws==10);
+    auto micro=line;
+    micro.clock={4050,4000,4090,1000,false};
+    draws=0;
+    assert(group.paintEffects(api,hud,anchor,micro,false,box,nullptr,1050,nullptr,nullptr,nullptr)&&draws==2);
+
+    anchor.setLyrics2DStyle(Lyrics2DStyle::Monet2D);
+    anchor.lyrics2DRevealMode=LyricRevealMode::Word;
+    anchor.lyrics2DAllowEstimatedFallback=false;
+    line=makeLine();
+    assert(line.text==L"Evening light"&&!line.originalAt&&line.next.empty());
+    const auto plan=makeLyricPlan(line,anchor);
+    assert(plan.revealMode()==LyricRevealMode::Word&&!plan.estimatedWordTiming());
+    assert(line.clock.timelineMs(1050)==4200);
+    const auto progress=evaluateLyricProgress(plan,line.clock.timelineMs(1050));
+    assert(progress.size()>=2&&progress.front().state==LyricProgressState::Passed&&
+           progress.back().state==LyricProgressState::Active);
+    assert(yu7::panoramaProgress(plan,line.clock,1050)>0.5f);
+    auto paused=line.clock;paused.playing=false;
+    assert(yu7::panoramaProgress(plan,paused,1100)<yu7::panoramaProgress(plan,line.clock,1100));
+    group.updateTranslation(anchor,&line,1000);
+    const auto& overlay=group.effects->overlay;
+    assert(overlay.snapshot(1000).suppressOrdinaryTranslation()&&!overlay.snapshot(1000).visible());
+    assert(overlay.snapshot(1085).opacity==.5f);
+    draws=0;
+    assert(group.paintEffects(api,hud,anchor,line,false,box,nullptr,1085,nullptr,nullptr,nullptr)&&draws==9);
+    assert(group.effects->sweep.mask&&!group.effects->sweep.regions.empty());
+    const auto mask=group.effects->sweep.mask;
+    assert(group.paintEffects(api,hud,anchor,line,false,box,nullptr,1110,nullptr,nullptr,nullptr)&&
+           group.effects->sweep.mask==mask);
+    anchor.originalStyle.weight=800;
+    line=makeLine();
+    assert(group.paintEffects(api,hud,anchor,line,false,box,nullptr,1130,nullptr,nullptr,nullptr)&&
+           group.effects->sweep.mask!=mask);
+    group.updateTranslation(anchor,nullptr,1200);
+    assert(overlay.snapshot(1310).opacity==.5f&&!group.translationPending(1420));
+
+    auto only=choice;only.original.clear();only.lyricWindow.reset();
+    assert(display.formatCurrent(only,2000).text==active.chinese);
+    only.original=only.text;
+    assert(display.formatCurrent(only,2000).text==active.chinese);
+    anchor.setLyrics2DStyle(Lyrics2DStyle::Classic2D);
+    assert(anchor.primaryTrack==PrimaryTrack::ChineseFirst&&anchor.language==Dual&&
+           makeLine().text==L"第 4 句\nEvening light");
+    auto fallback=makeLine();
+    assert(makeLyricPlan(fallback,anchor).revealMode()==LyricRevealMode::Line);
+    anchor.lyrics2DAllowEstimatedFallback=true;
+    assert(makeLyricPlan(fallback,anchor).estimatedWordTiming());
+    const std::wstring multilingual=L"海岸、日本語。 안녕! สวัสดี! don't stop.";
+    std::vector<std::wstring> latin,native;
+    yu7::collectTokens(multilingual,latin,native);
+    assert(std::ranges::find(latin,L"don't")!=latin.end()&&std::ranges::find(latin,L"stop.")!=latin.end());
+    assert(std::ranges::any_of(native,[](const auto& word){return word.find(L'岸')!=word.npos;}));
+    assert(std::ranges::any_of(native,[](const auto& word){return word.ends_with(L"。");}));
+    assert(std::ranges::any_of(native,[](const auto& word){return word.find(L'안')!=word.npos;}));
+    assert(std::ranges::any_of(native,[](const auto& word){return word.find(L'ส')!=word.npos;}));
+    group.clear(api);
+    std::cout<<"PASS 2D lyric window rendering, short cue, precise reveal, Monet overlay and Panorama segmentation\n";
 }
 
 static void testScrollableLyrics(const fs::path& root){
@@ -1839,6 +1948,27 @@ static void testScrollableLyrics(const fs::path& root){
     assert(lookup(rolling,Lyrics3DYu7Theme)==rolling.controls.end());
     click(Undo);
     assert(render().panorama&&!render().scroll);
+
+    click(LyricsStyle,int(Monet2D));
+    click(Mode,2);
+    assert(music.monet2D&&music.lyricPolicy(false).primary==caption::PrimaryTrack::OriginalFirst);
+    assert(wheel(-840)==336);
+    click(Lyrics2DReveal,2);
+    click(Lyrics2DEstimate);
+    click(RollingCounts,0,.98f);
+    assert(music.lyrics2DRevealMode==caption::lyrics::LyricRevealMode::Word&&
+           !music.lyrics2DAllowEstimatedFallback&&music.rollingPrevLines==4);
+    click(LyricAppearanceBand,1);
+    click(LyricAppearanceValue,int(LyricAppearanceField::Count)+int(LyricAppearanceField::Opacity),.36f);
+    assert(music.lyrics2DTriState.active.opacity==.36f);
+    click(Undo);
+    assert(music.lyrics2DTriState.active.opacity==1.f);
+    click(Redo);
+    assert(music.lyrics2DTriState.active.opacity==.36f);
+    click(LyricAppearanceReset,1);
+    assert(music.lyrics2DTriState.active==caption::lyrics::TriStateStyle{}.active);
+    click(Undo);
+    assert(music.lyrics2DTriState.active.opacity==.36f);
 
     click(Cancel);
     runtime.togglePanel();
@@ -2576,6 +2706,7 @@ int main(){
     testPresetPanel(root/L"presets-panel",resources);
     testLyrics3DPanel(root/L"lyrics3d-panel");
     testLyrics3DContent();
+    testLyrics2DEffects();
     testScrollableLyrics(root/L"scrollable-lyrics");
     lyrics3d_tests::run();
     lyrics3d_integration_tests::run();

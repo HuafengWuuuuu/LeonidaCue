@@ -22,6 +22,11 @@ struct CaptionRow {
     size_t originalAt{},nextOriginalAt{};
     bool firstOriginal{},nextFirstOriginal{};
     LyricClock clock;
+    std::shared_ptr<const cue::LyricWindow> lyricWindow;
+    std::optional<LyricPolicy> lyricPolicy;
+    int lyricNotes{};
+    bool lyricOverlay{};
+    std::string overlayPrimary,overlayTranslation;
     bool operator==(const CaptionRow&)const=default;
     bool samePresentation(const CaptionRow& other)const{
         return until==other.until&&plain==other.plain&&clock==other.clock&&sameLineSource(*this,other);
@@ -37,10 +42,22 @@ struct OverheadRow {
 
 inline bool sameLineSource(const CaptionRow& a,const CaptionRow& b){
     return std::tie(a.token,a.kind,a.text,a.prefix,a.rgb,a.next,a.track,a.station,a.cue,a.originalAt,
-                    a.nextOriginalAt,a.firstOriginal,a.nextFirstOriginal)==
+                    a.nextOriginalAt,a.firstOriginal,a.nextFirstOriginal,a.lyricWindow,a.lyricPolicy,a.lyricNotes,a.lyricOverlay,
+                    a.overlayPrimary,a.overlayTranslation)==
            std::tie(b.token,b.kind,b.text,b.prefix,b.rgb,b.next,b.track,b.station,b.cue,b.originalAt,
-                    b.nextOriginalAt,b.firstOriginal,b.nextFirstOriginal);
+                    b.nextOriginalAt,b.firstOriginal,b.nextFirstOriginal,b.lyricWindow,b.lyricPolicy,b.lyricNotes,b.lyricOverlay,
+                    b.overlayPrimary,b.overlayTranslation);
 }
+
+inline std::wstring wideLyric(std::string_view text){
+    if(text.empty())return {};
+    const auto n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),int(text.size()),nullptr,0);
+    if(n<=0)return {};
+    std::wstring result(n,L'\0');
+    if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),int(text.size()),result.data(),n))return {};
+    return result;
+}
+inline std::shared_ptr<const LyricPresentation> convertLyricPresentation(const CaptionRow& row);
 
 inline std::optional<Line> toLine(const CaptionRow& row){
     int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.text.data(),int(row.text.size()),nullptr,0);
@@ -56,6 +73,7 @@ inline std::optional<Line> toLine(const CaptionRow& row){
     line.music=row.kind==3;
     line.firstOriginal=row.firstOriginal;line.nextFirstOriginal=row.nextFirstOriginal;
     line.clock=row.clock;
+    if(row.lyricPolicy)line.lyricPresentation=convertLyricPresentation(row);
     line.track=row.track;line.station=row.station;line.cue=row.cue;
     if(row.kind==3&&!row.next.empty()){
         int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.next.data(),int(row.next.size()),nullptr,0);
@@ -140,6 +158,23 @@ inline TextLines lyricLines(std::string_view chinese,std::string_view original,L
     };
     return {decorate(tracks.first),decorate(tracks.second),tracks.first.track,tracks.second.track,tracks.hasTranslation};
 }
+inline std::shared_ptr<const LyricPresentation> convertLyricPresentation(const CaptionRow& row){
+    auto result=std::make_shared<LyricPresentation>();
+    result->overlayPrimary=row.overlayPrimary;
+    result->overlayTranslation=row.overlayTranslation;
+    if(!row.lyricWindow)return result;
+    result->current=row.lyricWindow->current;
+    for(const auto& input:row.lyricWindow->lines){
+        const auto bands=lyricLines(input.chinese,input.original,*row.lyricPolicy,row.lyricNotes);
+        LyricDisplayCue output{input.cue,input.start,input.end,wideLyric(bands.first),
+                               row.lyricOverlay?std::wstring{}:wideLyric(bands.second),
+                               bands.firstTrack,bands.secondTrack};
+        const auto& words=bands.firstTrack==LyricTrack::Original?input.originalWords:input.chineseWords;
+        for(const auto& word:words)output.firstWords.push_back({word.text,word.start,word.end});
+        result->lines.push_back(std::move(output));
+    }
+    return result;
+}
 inline int lyricTitleMask(const TextLines& lines,int title){
     if(lines.second.empty())return int(title!=0);
     const auto visible=[&](LyricTrack track){return (title&(track==LyricTrack::Original?2:1))!=0;};
@@ -194,6 +229,41 @@ inline Line editorExample(unsigned kind,bool speaker,int language,bool rolling,i
         line.text+=L"\n";
         line.text+=original[kind];
     }
+    return line;
+}
+
+inline Line editorLyricExample(const Anchor& anchor,int title,int notes,uint64_t now){
+    const auto policy=anchor.lyricPolicy(false);
+    auto line=editorExample(3,true,policy.language,anchor.rollsLyrics2D(),title,notes,policy.primary);
+    auto context=std::make_shared<LyricPresentation>();
+    const std::pair<std::string_view,std::string_view> phrases[]{
+        {"天色慢慢暗下","The evening sky grows dim"},
+        {"街角依然明亮","The corner stays bright"},
+        {"沿着海岸一路向南","South along the coast"},
+        {"沿途亮起灯光","The lights come on"},
+        {"晚风吹过车窗","The breeze drifts through"}
+    };
+    const auto elapsed=uint32_t(now%3800);
+    context->current=2;
+    for(size_t i=0;i<std::size(phrases);++i){
+        const auto [chinese,original]=phrases[i];
+        const auto bands=lyricLines(chinese,original,policy,notes);
+        const auto start=uint32_t(i)*3800;
+        context->lines.push_back({uint32_t(i),start,start+3800,wideLyric(bands.first),wideLyric(bands.second),
+                                  bands.firstTrack,bands.secondTrack});
+        if(i==context->current&&anchor.monet2D){
+            context->overlayPrimary=bands.first;
+            context->overlayTranslation=bands.second;
+        }
+    }
+    if(anchor.monet2D&&line.originalAt){
+        line.text.resize(line.originalAt-1);
+        line.originalAt=0;line.next.clear();line.nextOriginalAt=0;
+    }
+    line.token=UINT64_MAX;line.cue=uint32_t(context->current);
+    const auto& current=*context->active();
+    line.clock={current.start+elapsed,current.start,current.end,now,true};
+    line.lyricPresentation=std::move(context);
     return line;
 }
 

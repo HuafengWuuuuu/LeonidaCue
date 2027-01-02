@@ -97,15 +97,6 @@ inline bool hasAnyLatin(std::wstring_view s) {
     return false;
 }
 
-inline bool isAsciiWordChar(wchar_t c) {
-    return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
-           (c >= L'0' && c <= L'9') || c == L'\'' || c == L'-';
-}
-
-inline bool isCjkFiller(wchar_t c) {
-    return c == L'的' || c == L'了' || c == L'着' || c == L'过' || c == L'得' || c == L'地';
-}
-
 inline std::wstring stripNotes(std::wstring_view s) {
     while (!s.empty() && (s.front() == L' ' || s.front() == L'\t' || s.front() == L'\u266A' || s.front() == L'\r' || s.front() == L'\n'))
         s.remove_prefix(1);
@@ -492,41 +483,31 @@ private:
 };
 
 inline void collectTokens(std::wstring_view text, std::vector<std::wstring>& latin, std::vector<std::wstring>& cjk) {
-    size_t i = 0;
-    const size_t n = text.size();
-    while (i < n) {
-        const wchar_t ch = text[i];
-        if (isAsciiWordChar(ch)) {
-            const size_t start = i;
-            while (i < n && isAsciiWordChar(text[i])) ++i;
-            auto word = text.substr(start, i - start);
-            while (!word.empty() && (word.front() == L'\'' || word.front() == L'-')) word.remove_prefix(1);
-            while (!word.empty() && (word.back() == L'\'' || word.back() == L'-')) word.remove_suffix(1);
-            if (!word.empty() && word.size() <= 14) latin.emplace_back(word);
-            continue;
-        }
-        if (isCjk(ch)) {
-            const size_t start = i;
-            while (i < n && isCjk(text[i])) ++i;
-            const auto run = text.substr(start, i - start);
-            if (run.size() <= 3) {
-                cjk.emplace_back(run);
-            } else {
-                cjk.emplace_back(run.substr(run.size() - 2, 2));
-                size_t pos = 0;
-                const size_t limit = run.size() - 2;
-                while (pos < limit) {
-                    if (isCjkFiller(run[pos]) && pos + 1 < limit) { ++pos; continue; }
-                    const size_t rem = limit - pos;
-                    size_t take = (rem == 3) ? 3 : std::min<size_t>(2, rem);
-                    if (take >= 2) cjk.emplace_back(run.substr(pos, take));
-                    pos += take;
-                }
-            }
-            continue;
-        }
-        ++i;
+    const auto ranges=lyrics::segmentWords(text);
+    for(const auto range:lyrics::buildStickyLayoutUnits(text,ranges)){
+        auto word=stripNotes(text.substr(range.start,range.size()));
+        if(!word.empty())(hasAnyLatin(word)?latin:cjk).push_back(std::move(word));
     }
+}
+
+inline const LyricDisplayCue* panoramaNextCue(const Line& line){
+    if(!line.lyricPresentation)return nullptr;
+    const auto& snapshot=*line.lyricPresentation;
+    for(size_t i=snapshot.current+1;i<snapshot.lines.size();++i)
+        if(!snapshot.lines[i].first.empty())return &snapshot.lines[i];
+    return nullptr;
+}
+
+inline float panoramaProgress(const lyrics::LyricPlan& plan,const LyricClock& clock,uint64_t now){
+    if(clock.lineEndMs<=clock.lineStartMs)return 1.f;
+    const auto progress=lyrics::evaluateLyricProgress(plan,clock.timelineMs(now));
+    double revealed=0,total=0;
+    for(size_t i=0;i<progress.size();++i){
+        const auto length=plan.units()[i].range.size();
+        revealed+=length*progress[i].progress;
+        total+=length;
+    }
+    return total?float(revealed/total):1.f;
 }
 
 inline std::vector<std::wstring> extractWingWordsForCue(const Line& line, int desiredCount, uint64_t seedBase) {
@@ -542,9 +523,14 @@ inline std::vector<std::wstring> extractWingWordsForCue(const Line& line, int de
             collectTokens(stripNotes(full), latin, cjk);
         }
     };
-    pushLine(line.text, line.originalAt);
+    collectTokens(stripNotes(lyricBody(line)),latin,cjk);
+    if(line.originalAt&&line.originalAt<line.text.size())
+        collectTokens(stripNotes(std::wstring_view(line.text).substr(line.originalAt)),latin,cjk);
     if (latin.size() + cjk.size() < size_t(std::max(2, desiredCount / 2))) {
-        pushLine(line.next, line.nextOriginalAt);
+        if(const auto* next=panoramaNextCue(line)){
+            collectTokens(stripNotes(next->first),latin,cjk);
+            collectTokens(stripNotes(next->second),latin,cjk);
+        }else pushLine(line.next, line.nextOriginalAt);
     }
 
     std::vector<std::wstring> pool;
@@ -1277,7 +1263,8 @@ public:
         const uint64_t token = activeItem ? activeItem->token : lastActiveToken_;
         const bool newCue = token != lastActiveToken_;
         const bool textChanged = input && (!heldSlot_.input ||
-            (input != heldSlot_.input && !input->samePixels(*heldSlot_.input)));
+            (input != heldSlot_.input && (!input->samePixels(*heldSlot_.input)||
+             input->lyricPresentation!=heldSlot_.input->lyricPresentation)));
         if (input && prepareCenterSlot(token, input, style, newCue, textChanged, stats)) {
             if (newCue) {
                 const bool newSong = lastTrack_ != 0 && input->track != lastTrack_;
@@ -1317,8 +1304,7 @@ public:
         const bool isLiveSinging = activeItem && token == lastActiveToken_ && !activeItem->fading;
         if (isLiveSinging) {
             holdAgeSec_ = 0.f;
-            const float dur = activeItem->durationSec > 0.4f ? activeItem->durationSec : 4.2f;
-            heldKaraoke_ = std::clamp(activeItem->ageSec / dur, 0.f, 1.f);
+            heldKaraoke_=heldSlot_.plan?panoramaProgress(*heldSlot_.plan,activeItem->line->clock,now):1.f;
         } else {
             heldKaraoke_ = 1.f;
             holdAgeSec_ += elapsed;
@@ -1628,6 +1614,9 @@ private:
         TypefaceBinding type{Typeface{}};
         Anchor::Lyrics3DStyle style{};
         int zhFont{}, enFont{};
+        std::optional<lyrics::LyricPlan> plan;
+        lyrics::LyricRevealMode reveal{};
+        bool allowEstimated{};
 
         std::vector<uint8_t> mainSharpAlpha;
         std::vector<uint8_t> mainGlowAlpha;
@@ -1651,6 +1640,7 @@ private:
             mainW = mainH = nextW = nextH = 0;
             lastKaraokeProgress = -1.f;
             lastThemeRgb = 0;
+            plan.reset();
             input.reset();
             type = TypefaceBinding{Typeface{}};
             style = {};
@@ -1939,7 +1929,10 @@ private:
 
         if (!newCue && !textChanged && heldSlot_.type.sameRaster(type) &&
             heldSlot_.style == style && heldSlot_.zhFont == cfg.yu7ZhFont &&
-            heldSlot_.enFont == cfg.yu7EnFont) return true;
+            heldSlot_.enFont == cfg.yu7EnFont&&heldSlot_.reveal==anchor.lyrics2DRevealMode&&
+            heldSlot_.allowEstimated==anchor.lyrics2DAllowEstimatedFallback&&
+            heldSlot_.input->clock.lineStartMs==input->clock.lineStartMs&&
+            heldSlot_.input->clock.lineEndMs==input->clock.lineEndMs) return true;
 
         Slot slot;
         constexpr float heroPx = 68.f;
@@ -1959,7 +1952,7 @@ private:
         if (bilingual) {
             std::vector<uint8_t> firstRgba, secondRgba;
             int firstW = 0, firstH = 0, secondW = 0, secondH = 0;
-            const bool firstOk = renderBand(input->text.substr(0, input->originalAt - 1), input->firstOriginal,
+            const bool firstOk = renderBand(input->text.substr(0,input->originalAt-1), input->firstOriginal,
                                             firstW, firstH, firstRgba);
             const bool secondOk = renderBand(input->text.substr(input->originalAt), !input->firstOriginal,
                                              secondW, secondH, secondRgba);
@@ -2021,14 +2014,16 @@ private:
         }
         slot.inkLeft = minX < maxX ? minX : glowPad;
         slot.inkRight = minX < maxX ? maxX : std::max(glowPad + 1, slot.mainW - glowPad);
-        if (!input->next.empty()) {
-            std::wstring previewText = input->next;
+        const auto* next=panoramaNextCue(*input);
+        if (next||!input->next.empty()) {
+            std::wstring previewText = next?next->first:input->next;
             if (auto nl = previewText.find(L'\n'); nl != std::wstring::npos) previewText.resize(nl);
             previewText = stripNotes(previewText);
             if (!previewText.empty()) {
                 TypefaceBinding nextType = type;
-                nextType.weight = input->nextFirstOriginal ? style.originalStyle.weight : 600;
-                const float nextSize = input->nextFirstOriginal
+                const bool nextOriginal=next?next->firstTrack==LyricTrack::Original:input->nextFirstOriginal;
+                nextType.weight = nextOriginal ? style.originalStyle.weight : 600;
+                const float nextSize = nextOriginal
                     ? 44.f * std::clamp(style.originalStyle.scale * 0.01f, 0.55f, 0.90f) : 44.f;
                 std::vector<uint8_t> rgba;
                 int nw = 0, nh = 0;
@@ -2049,6 +2044,9 @@ private:
 
         slot.token = token;
         slot.input = input;
+        slot.plan=makeLyricPlan(*input,anchor);
+        slot.reveal=anchor.lyrics2DRevealMode;
+        slot.allowEstimated=anchor.lyrics2DAllowEstimatedFallback;
         slot.type = type;
         slot.style = style;
         slot.zhFont = cfg.yu7ZhFont;

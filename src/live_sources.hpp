@@ -164,16 +164,20 @@ inline void Live::observe(U j,const Frame& f,bool layered,U control,Radio r,std:
     const auto* anchor=ui&&e->kind<ui->display.anchors.size()?&ui->display.anchors[e->kind]:nullptr;
     const auto* style=anchor&&ui->display.custom(e->kind)?anchor:nullptr;
     const bool music=e->kind==3&&anchor;
-    const bool needOriginal=anchor&&(anchor->language!=caption::Chinese||
+    const bool context=music&&style;
+    const bool needOriginal=anchor&&(context||anchor->language!=caption::Chinese||
         (music&&(anchor->lyricPolicy(false).language!=caption::Chinese||anchor->fallbackNextWhenNoTranslation||
                  (anchor->lyrics3d.enabled&&anchor->lyricPolicy(true).language!=caption::Chinese))));
     const bool preview=music&&(anchor->panorama2D()||anchor->fallbackNextWhenNoTranslation);
-    const U cueStyle=(needOriginal?1u:0u)|(style&&style->rolling&&!style->panorama2D()?2u:0u)|(preview?4u:0u);
+    const U cueStyle=(needOriginal?1u:0u)|(style&&style->rollsLyrics2D()?2u:0u)|(preview?4u:0u)|(context?8u:0u);
     const U trackEnd=live_radio::usesStationClock(layered,*e,r)?r.duration:0;
     if(resumeMoving&&t.line.token&&s.cueStyle==cueStyle&&s.cueTrackEnd==trackEnd&&
        t.line.lyricOffsetMs==lyricOffset&&catalog.current(*e,t.line,lyricPos)){
         c=t.line;c.position=lyricPos;
-    }else if(!resolveCue(*e,pos,c,cueStyle,trackEnd))return;
+    }else{
+        if(s.cueStyle==cueStyle&&s.cueTrackEnd==trackEnd)c.lyricWindow=t.line.lyricWindow;
+        if(!resolveCue(*e,pos,c,cueStyle,trackEnd))return;
+    }
     s.cueStyle=cueStyle;s.cueTrackEnd=trackEnd;
     if(e->kind>=2){c.station=r.station;c.track=e->track;}
     // During a short decoder stall the station clock can cross a lyric
@@ -221,7 +225,7 @@ inline bool Live::resolveCue(const cue::Entry& entry,U pos,cue::Choice& c,U styl
     ++resumeResolves;
 #endif
     return catalog.resolve(entry,pos,c,style&1,style&2,trackEnd,style&4,
-                           configuredLyricOffset(ui.get(),entry.kind));
+                           configuredLyricOffset(ui.get(),entry.kind),style&8);
 }
 
 inline bool Live::mayHold(const Source& s,const Radio& r,P now){

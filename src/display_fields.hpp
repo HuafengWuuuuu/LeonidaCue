@@ -116,6 +116,18 @@ inline constexpr Number overheadFadeEnd{L"OverheadFadeEndPct", 0, 100};
 inline constexpr Number language{L"Language", Chinese, Dual};
 inline constexpr Number primaryTrack{L"PrimaryTrack", 0, 1};
 inline constexpr Number lyricOffsetMs{L"LyricOffsetMs", -2000, 2000};
+inline constexpr Number reveal2D{L"Lyrics2DRevealMode", 0, 2};
+inline constexpr Number rollingPrevLines{L"RollingPrevLines", 0, 4};
+inline constexpr Number rollingNextLines{L"RollingNextLines", 0, 4};
+inline constexpr Number rollingEasing{L"RollingEasing", 0, 1};
+inline constexpr Number lyricColor{L"ColorRgb", 0, 0xffffff};
+inline constexpr Number lyricOpacity{L"Opacity", 0, 100, 100};
+inline constexpr Number lyricScale{L"ScaleTenthsPct", 500, 1800, 1000};
+inline constexpr Number lyricWeight{L"WeightOffset", -300, 300};
+inline constexpr Number lyricLift{L"LiftPx", -20, 20};
+inline constexpr Number lyricGlow{L"GlowStrength", 0, 100, 100};
+inline constexpr Number lyricBlur{L"BlurPx", 0, 80, 10};
+inline constexpr Number lyricFeather{L"SweepFeather", 0, 100, 100};
 inline constexpr Number scale{L"Scale", 50, 200};
 inline constexpr Number floatingScale{L"Scale", 50, 400};
 // Keep the previous serialized range. The current Panorama controls go up to 220%.
@@ -348,6 +360,24 @@ void category(const IO& modeIO, const wchar_t* modeKey, const IO& io, int kind, 
         io({L"FilterStaffLines"}, a.filterStaffLines);
         io({L"FallbackNextLine"}, a.fallbackNextWhenNoTranslation);
         io({L"Rolling"}, a.rolling);
+        io(reveal2D, a.lyrics2DRevealMode);
+        io({L"Lyrics2DAllowEstimatedFallback"}, a.lyrics2DAllowEstimatedFallback);
+        io(rollingPrevLines, a.rollingPrevLines);
+        io(rollingNextLines, a.rollingNextLines);
+        io(rollingEasing, a.rollingEasing);
+        const wchar_t* states[]{L"Waiting", L"Active", L"Passed"};
+        for (int i = 0; i < 3; ++i) {
+            const auto fields = io.prefixed(states[i]);
+            auto& band = a.lyrics2DTriState.band(i);
+            fields(lyricColor, band.colorRgb);
+            fields(lyricOpacity, band.opacity);
+            fields(lyricScale, band.scale);
+            fields(lyricWeight, band.weightOffset);
+            fields(lyricLift, band.liftPx);
+            fields(lyricGlow, band.glowStrength);
+            fields(lyricBlur, band.blurPx);
+            fields(lyricFeather, band.sweepFeather);
+        }
         io({L"NextScale", 50, 150}, a.nextScale);
         io({L"NextOpacity", 0, 100}, a.nextOpacity);
         subStyle(io.prefixed(L"Title"), a.titleStyle);
@@ -388,10 +418,7 @@ void lyrics(const IO& io, const IO& panoramaIO, Anchor& anchor) {
         }
         if (const auto id = io.integer(L"Style2D")) {
             const auto selected = style2D(*id);
-            anchor.usePanorama(selected == Lyrics2DStyle::Panorama2D);
-            anchor.monet2D = selected == Lyrics2DStyle::Monet2D;
-            if (selected == Lyrics2DStyle::Classic2D || selected == Lyrics2DStyle::Rolling2D)
-                anchor.rolling = selected == Lyrics2DStyle::Rolling2D;
+            anchor.setLyrics2DStyle(selected);
         }
         cfg.styleId = style3D(io.integer(L"Style3D").value_or(0));
     } else {

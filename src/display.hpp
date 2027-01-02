@@ -22,13 +22,19 @@ public:
     using Row=caption::CaptionRow;
     caption::Fonts fonts;
     caption::SongTitles titles;
+    int lyricAppearanceBand{};
     ~CaptionDisplay(){raster.stop();}
     size_t titleCount()const{return titles.size();}
     bool titleTableLoaded()const{return titles.loaded;}
     bool hasSongTitle(uint32_t track)const{return titles.has(track);}
     caption::TextLines songLines(const cue::Choice& c,bool custom,bool nativeColor,
                                  size_t* prefix=nullptr,bool* titleApplied=nullptr)const{
-        auto lines=caption::lyricLines(c.text,c.original,anchors[3].lyricPolicy(false),showNotes);
+        const auto& anchor=anchors[3];
+        const auto policy=custom?anchor.lyricPolicy(false):
+            caption::LyricPolicy{anchor.language,anchor.primaryTrack,false,anchor.filterStaffLines};
+        auto lines=caption::lyricLines(c.text,c.original,policy,showNotes);
+        if(custom&&anchor.custom&&caption::lyrics::usesBottomTranslationOverlay(anchor.lyrics2DStyle()))
+            lines.second.clear();
         const int mask=custom?int(showTitle!=0):caption::lyricTitleMask(lines,showTitle);
         lines=addSongTitle(c.track,std::move(lines),enabled(3)?mask:0,custom,nativeColor,prefix,titleApplied);
         if(!custom&&anchors[3].fallbackNextWhenNoTranslation&&!lines.hasTranslation&&!lines.first.empty())
@@ -73,7 +79,17 @@ public:
         if(row.prefix)row.rgb=0x82f1e7;
         row.track=c.track;row.station=c.station;row.cue=c.cue;
         const auto& anchor=anchors[3];
-        if(anchor.rolling||anchor.panorama2D()||(anchor.fallbackNextWhenNoTranslation&&!body.hasTranslation))
+        row.lyricWindow=c.lyricWindow;
+        row.lyricPolicy=anchor.lyricPolicy(false);
+        row.lyricNotes=showNotes;
+        row.lyricOverlay=anchor.custom&&caption::lyrics::usesBottomTranslationOverlay(anchor.lyrics2DStyle());
+        if(row.lyricOverlay){
+            const auto bands=caption::lyricLines(c.text,c.original,*row.lyricPolicy,showNotes);
+            row.overlayPrimary=bands.first;
+            row.overlayTranslation=bands.second;
+        }
+        if(!row.lyricOverlay&&(anchor.rollsLyrics2D()||anchor.panorama2D()||
+                             (anchor.fallbackNextWhenNoTranslation&&!body.hasTranslation)))
             addLyricPreview(row,c,anchor.lyricPolicy(false),showNotes);
         return row;
     }
@@ -997,7 +1013,7 @@ private:
                 rows.push_back(&row);
                 if(smooth)rowTiming.push_back(timingFor(row));
             }
-            emptyFrame=rows.empty()&&overheadRows.empty()&&!lyrics3dFrame&&preview.edit.selected<0&&
+            emptyFrame=rows.empty()&&overheadRows.empty()&&!lyrics3dFrame&&!lyrics.translationPending(now)&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
             if(emptyFrame){
                 panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
@@ -1125,9 +1141,11 @@ private:
                     };
                 }()};
                 const size_t idx=size_t((now/3200)%demoLines.size());
-                const float age=float(now%3200)*0.001f;
+                const auto elapsed=uint32_t(now%3200);
+                auto line=std::make_shared<caption::Line>(*demoLines[idx]);
+                line->clock={elapsed,0,3200,now,true};
                 caption::Lyrics3DItem sample{
-                    demoLines[idx]->token,demoLines[idx],{},1.f,now,age,3.2f,false,0.f
+                    line->token,line,{},1.f,now,elapsed*.001f,3.2f,false,0.f
                 };
                 lyrics3dRenderer->paint(api,std::span(&sample,1),style[3],vw,vh,now,stats,nullptr);
             }
@@ -1147,8 +1165,9 @@ private:
             // Stable editing samples never count as real displayed subtitles.
             for(int i=0;i<4;++i){
                 const auto policy=style[i].lyricPolicy(false);
-                lines[i].push_back(caption::editorExample(i,i==3||(model.showSpeaker&&model.labels[i]),
-                    policy.language,style[i].rolling,model.showTitle,model.showNotes,policy.primary));
+                if(i==3)lines[i].push_back(caption::editorLyricExample(style[i],model.showTitle,model.showNotes,now));
+                else lines[i].push_back(caption::editorExample(i,model.showSpeaker&&model.labels[i],
+                    policy.language,false,model.showTitle,model.showNotes,policy.primary));
             }
         }else if(!rows.empty()){
             for(size_t i=0;i<rows.size();++i){
@@ -1161,7 +1180,10 @@ private:
                 }
             }
         }
-        if(lines[3].size()!=1||!style[3].custom||!style[3].rolling)lyrics.stop();
+        if(lines[3].size()!=1||!style[3].custom)lyrics.stop();
+        const auto* music=lines[3].size()==1?&lines[3].front():nullptr;
+        const bool lyricEnded=music&&music->clock.lineEndMs&&music->clock.timelineMs(now)>=music->clock.lineEndMs;
+        lyrics.updateTranslation(style[3],lyricEnded?nullptr:music,now);
         // Draw the selected lane last, without manufacturing any playback tickets.
         std::vector<caption::Box> occupied;
         for(size_t i=0;i<layers.size();++i){
@@ -1179,15 +1201,17 @@ private:
             for(auto& line:lines[i])caption::applyTextStyle(line,style[i]);
             bool drawn=false,waiting=false;
             auto busy=focus<0?&occupied:nullptr;
-            const bool rolling=i==3&&style[i].rolling&&lines[i].size()==1;
-            if(rolling){
-                drawn=lyrics.paint(api,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats,source,&waiting);
+            const bool effects=i==3&&lines[i].size()==1&&lines[i].front().lyricPresentation;
+            const bool legacyRolling=i==3&&!effects&&style[i].rollsLyrics2D()&&lines[i].size()==1;
+            if(effects||legacyRolling){
+                drawn=effects?lyrics.paintEffects(api,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats,source,&waiting):
+                    lyrics.paint(api,draw,style[i],lines[i].front(),i==focus,box,busy,now,stats,source,&waiting);
                 if(drawn){
                     layers[i].forgetPresentation();
                     if(focus<0&&!waiting)shown.push_back(lines[i].front().token);
                 }
             }
-            if(!drawn&&(!waiting||(rolling&&lyrics.compactLayout)))
+            if(!drawn&&(!waiting||(legacyRolling&&lyrics.compactLayout)))
                 drawn=layers[i].paint(api,draw,style[i],lines[i],i==focus,box,busy,timing[i],now,stats,source,
                                       &waiting,focus<0?&shown:nullptr);
             if(!drawn){
@@ -1233,6 +1257,7 @@ private:
             shownOverhead=paintOverhead(api,draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion,
                                        stats,source);
         }else clearOverheadLayers(activeCanvas,trackMotion);
+        lyrics.paintTranslation(api,draw,style[3],now,stats,source);
         if(model.page!=menu::Page::Hidden){
             try{
                 panelOk=panelLayer.draw(api,model,cursor,geometry);
