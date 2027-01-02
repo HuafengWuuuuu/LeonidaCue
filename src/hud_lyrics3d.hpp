@@ -142,7 +142,7 @@ private:
         Line styled;
         TypefaceBinding type{Typeface{}};
         Anchor::SubStyle originalStyle{};
-        int align{},language{};
+        int align{},language{},wrap{};
         Layer::WarpStyle warpStyle{};
         bool rasterFailed{},textureCurrent{};
         std::shared_ptr<const lyrics3d::WarpSource> source;
@@ -276,13 +276,21 @@ private:
     bool prepare(Slot& slot,const Lyrics3DItem& item,const Anchor& a,HudStats* stats,
                  Layer::RasterSource* rasters){
         constexpr float size=96.f;
-        constexpr int wrap=8192;
         const auto& style=a.lyrics3dStyle;
+        const int wrap=style.wrapLimit;
         const auto& input=item.line;
-        const Layer::WarpStyle warpStyle{style.backdrop,glowRadiusBucket(item.glowRadius)};
+        const Layer::WarpStyle warpStyle{style.backdrop,glowRadiusBucket(item.glowRadius),style.background};
         auto type=style.type;
         type.supersample=1;
-        const bool sameStyle=slot.align==style.align&&slot.warpStyle==warpStyle&&slot.type.sameRaster(type)&&
+        std::optional<Anchor::SubStyle> titleStyle;
+        if(input->hasTitle()){
+            const int rgb=a.titleStyle.customInkRgb;
+            titleStyle=Anchor::SubStyle{100,style.opacity,type.weight,type.ink,type.outline,
+                rgb<0?type.customInkRgb:rgb};
+        }
+        const bool sameTitle=slot.styled.titleStyle==titleStyle;
+        const bool sameStyle=sameTitle&&slot.align==style.align&&slot.wrap==wrap&&slot.styled.paragraphGap==style.paragraphGap&&
+            slot.warpStyle==warpStyle&&slot.type.sameRaster(type)&&
             slot.originalStyle==style.originalStyle&&
             slot.language==style.language&&slot.styled.opacity==style.opacity;
         if(!sameStyle||slot.input!=input){
@@ -291,9 +299,9 @@ private:
                       .originalAt=input->originalAt,.nextOriginalAt=input->nextOriginalAt,
                       .music=input->music,.firstOriginal=input->firstOriginal,.nextFirstOriginal=input->nextFirstOriginal};
             line.applyTrackStyles(style.originalStyle,!input->music&&style.language==Original);
-            if(line.hasTitle())
-                line.titleStyle=Anchor::SubStyle{100,style.opacity,type.weight,type.ink,type.outline};
-            if(slot.align!=style.align||slot.warpStyle!=warpStyle||!slot.type.sameRaster(type)||
+            line.titleStyle=titleStyle;
+            line.paragraphGap=style.paragraphGap;
+            if(slot.align!=style.align||slot.wrap!=wrap||slot.warpStyle!=warpStyle||!slot.type.sameRaster(type)||
                (warpStyle.backdrop&&slot.styled.opacity!=line.opacity)||!slot.styled.samePixels(line)){
                 slot.source.reset();
                 slot.rasterFailed=false;
@@ -303,6 +311,7 @@ private:
             slot.type=std::move(type);
             slot.originalStyle=style.originalStyle;
             slot.align=style.align;
+            slot.wrap=wrap;
             slot.language=style.language;
             slot.warpStyle=warpStyle;
         }

@@ -90,14 +90,14 @@ void summaries() {
     music.anchor.lyrics3d.facingMode = lyrics3d::FacingCamera;
     music.anchor.lyrics3dStyle.language = Original;
     music.anchor.lyrics3d.fallbackOutsideCar = true;
-    music.anchor.lyrics3d.carRadioOnly = false;
+    music.anchor.lyrics3DAudioScope = MusicAudioScope::All;
     assert(summarize(3, music) == L"3D 悬浮 · 面向镜头 · 仅原文");
     music.anchor.lyrics3d.enabled = false;
     assert(summarize(3, music) == L"自定义 · 双语 · 滚动下一句");
     music.anchor.rolling = false;
     assert(summarize(3, music) == L"自定义 · 双语");
     auto yu7 = builtins(3)[3];
-    assert(summarize(3, yu7) == L"天际全景屏 · 仅载具 · 每曲随机色 · 双语 · 其余回退自定义");
+    assert(summarize(3, yu7) == L"天际全景屏 · 每曲随机色 · 双语");
     yu7.anchor.lyrics3d.yu7Theme = lyrics3d::Yu7ThemeViolet;
     yu7.anchor.lyrics3d.vehicleOnly = false;
     yu7.anchor.lyrics3d.fallbackOutsideCar = false;
@@ -187,6 +187,16 @@ void roundTrip(const std::filesystem::path& file) {
     anchor.type.weight = 700;
     anchor.type.ink = 3;
     anchor.type.outline = 4.2f;
+    anchor.type.customInkRgb=0x123456;
+    anchor.type.outlineRgb=0x115599;
+    anchor.type.shadowOpacity=48;anchor.type.shadowX=-3;anchor.type.shadowY=7;
+    anchor.type.glowStrength=62;anchor.type.glowRadius=9;anchor.type.glowRgb=0xaabbcc;
+    anchor.type.glowNightOnly=true;anchor.type.lineSpacing=1.37f;
+    anchor.musicAudioScope=MusicAudioScope::HeadphonesOnly;
+    anchor.lyrics3DAudioScope=MusicAudioScope::All;
+    anchor.background={0x492634,9,5,true};
+    anchor.paragraphGap=8;anchor.wrapLimit=712;anchor.overlapGap=12;anchor.speakerRgb=0xfeedaa;
+    anchor.motion={137,223,286,41,592};anchor.tailMs=410;anchor.nativePreviewMs=5620;
     anchor.nextScale = 124;
     anchor.nextOpacity = 38;
     anchor.primaryTrack = PrimaryTrack::ChineseFirst;
@@ -194,6 +204,7 @@ void roundTrip(const std::filesystem::path& file) {
     anchor.filterStaffLines = anchor.fallbackNextWhenNoTranslation = true;
     anchor.originalStyle = {121, 72, 500, 5, 1.7f};
     anchor.titleStyle = {119, 86, 800, 1, 3.5f};
+    anchor.titleStyle.customInkRgb=0x228899;
     anchor.lyrics3d = {.enabled = true, .carRadioOnly = false, .fallbackOutsideCar = false,
         .initSpeedPct = 174, .speedDecay = 1.2f, .fadeInSec = .67f, .fadeOutSec = 1.23f,
         .baseDistanceM = 47.f, .speedExtraDistanceM = 18.f, .speedMaxRefMps = 56.7f, .spreadDeg = 62.f,
@@ -211,6 +222,8 @@ void roundTrip(const std::filesystem::path& file) {
     style = {Typeface{.slot = 8, .weight = 500, .ink = 6, .outline = 2.1f},
              372, 33, 56, VISE_TEXT_ALIGN_RIGHT, Original, true, true};
     style.originalStyle = {136, 61, 400, 4, 3.4f};
+    style.background={0x0d081e,12,8,false};
+    style.paragraphGap=6;
     style.primaryTrack = PrimaryTrack::ChineseFirst;
     music.showTitle = 2;
     music.showNotes = 0;
@@ -219,6 +232,10 @@ void roundTrip(const std::filesystem::path& file) {
     npc.anchor.overhead = 2;
     npc.anchor.overheadDistance = 37;
     npc.anchor.overheadScale = 172;
+    npc.anchor.npcTotalLimit=8;npc.anchor.npcGroupLimit=5;npc.anchor.overheadSlots=7;
+    npc.anchor.overheadZ=1.7f;npc.anchor.overheadBackdrop=63;
+    npc.anchor.overheadShrinkStart=12;npc.anchor.overheadShrinkEnd=31;
+    npc.anchor.overheadFadeStart=70;npc.anchor.overheadFadeEnd=94;
     npc.speaker = false;
     assert(source.add(1, npc, L"头顶\r\n步行"));
     assert(source.user[1][0].name == L"头顶  步行");
@@ -244,6 +261,7 @@ void roundTrip(const std::filesystem::path& file) {
     assert(field(L"L3D_MaxPitchDeg") == 38 && field(L"L3D_MaxYawFollowDeg") == 123 &&
            field(L"L3D_RollRandomDeg") == 21);
     assert(field(L"L3D_CinematicMode") == lyrics3d::CinematicFallback2D && field(L"L3D_CinematicCutFade") == 0);
+    assert(field(L"MusicAudioScope")==3&&field(L"L3D_AudioScope")==0);
     assert(field(L"L3D_NearReceiverDistanceTenths")==86 && field(L"L3D_SpeedDeadzoneHundredths")==27);
     assert(field(L"PrimaryTrack")==1 && field(L"L3D_PrimaryTrack")==1 &&
            field(L"LyricOffsetMs")==-1960 && field(L"FilterStaffLines")==1 && field(L"FallbackNextLine")==1);
@@ -366,6 +384,23 @@ void displayCinematicRoundTrip(const std::filesystem::path& file) {
            music.lyricOffsetMs==0&&!music.filterStaffLines&&!music.fallbackNextWhenNoTranslation);
     assert(lyrics.enabled && lyrics.cinematicMode == lyrics3d::CinematicContinue3D && lyrics.cinematicCutFade);
     expectPlacementDefaults(lyrics);
+    struct LegacyCase {const wchar_t* keys;MusicAudioScope scope;};
+    for(const auto& legacy:std::array{
+        LegacyCase{L"",MusicAudioScope::Personal},
+        LegacyCase{L"CarRadioOnly=0\r\n",MusicAudioScope::All},
+        LegacyCase{L"AllowExternalRadioOutsideCar=1\r\n",MusicAudioScope::All},
+        LegacyCase{L"CarRadioOnly=0\r\nVehicleOnly=1\r\n",MusicAudioScope::VehicleOnly},
+        LegacyCase{L"VehicleOnly=1\r\nAudioScope=3\r\n",MusicAudioScope::HeadphonesOnly}
+    }){
+        assert(DisplayConfig::writeConfig(file,std::wstring(L"[Display]\r\nMusicAudioScope=2\r\n"
+            L"NPCTotalLimit=2\r\nNPCOverheadSlots=12\r\n[Lyrics3D]\r\n")+legacy.keys));
+        config.load();
+        assert(music.musicAudioScope==MusicAudioScope::VehicleOnly&&music.lyrics3DAudioScope==legacy.scope);
+        assert(config.anchors[1].overheadSlots==2);
+        assert(config.save());
+        config.load();
+        assert(music.musicAudioScope==MusicAudioScope::VehicleOnly&&music.lyrics3DAudioScope==legacy.scope);
+    }
     assert(std::filesystem::remove(file));
 }
 

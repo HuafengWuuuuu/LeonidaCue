@@ -173,15 +173,12 @@ inline void Live::refreshLyrics3D(P now){
     if(lyrics3d->world.lines().empty()||now<=lyrics3d->refreshed)return;
     TelemetryNativeResults nativeResults;
     const auto telemetry=sampleTelemetry(*api,player,{
-        .portableRadio=cfg.carRadioOnly,
+        .portableRadio=needsHeadphoneState(anchor.lyrics3DAudioScope),
         .entityForward=false,.entityPosition=cfg.facingMode==FacingEntity||
             (cfg.avoidEntityOverlap&&pendingLyrics3DPlacement(lyrics3d->world)),
-        .requireVehicleState=cfg.vehicleOnly,.cinematicMode=cfg.cinematicMode
+        .requireVehicleState=anchor.lyrics3DAudioScope!=caption::MusicAudioScope::All,.cinematicMode=cfg.cinematicMode
     },lyrics3dDiagnostics?&nativeResults:nullptr);
-    // A personal source can continue with missing receiver telemetry. External radio needs
-    // the last dialogue scan's positive proximity evidence.
-    const auto route=decideRoute(cfg,lyrics3d->nearReceiver||telemetry.personalRadioActive(),
-                                 telemetry,lyrics3d->nearReceiver);
+    const auto route=decideRoute(cfg,anchor.lyrics3DAudioScope,telemetry);
     if(lyrics3dDiagnostics)logLyrics3D(lyrics3dDiagnostics->refreshTelemetry,"lyrics3d_refresh_telemetry",
         {0,lyrics3d_diagnostics::nativeMasks(nativeResults),lyrics3d_diagnostics::visibility(telemetry,nativeResults)|(U(route)<<4)},!telemetry.valid||nativeResults.failed);
     const P observed=us()/1000;
@@ -202,19 +199,23 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     auto cfg=anchor.lyrics3d;
     cfg.visualStyle=StyleClassic;
     auto* diag=lyrics3dDiagnostics.get();
+    const auto music=std::ranges::find_if(options,[](const auto* ticket){
+        return ticket->line.kind==3&&ticket->line.token&&!ticket->done&&!ticket->quiet;
+    });
+    const Ticket* candidate=music==options.end()?nullptr:*music;
+    const auto music2DAllowed=[&](const TelemetrySample* previous=nullptr){
+        return ui->display.enabled(3)&&((!candidate&&!ui->retainsLyricsNotification())||
+            allowsMusic2D(anchor.musicAudioScope,hostApi(),playback.player(),previous));
+    };
     if(!cfg.enabled||anchor.panorama2D()||!ui->display.enabled(3)){
         if(diag){
             logLyrics3D(diag->route,"lyrics3d_route",{0,U(RouteDecision::FallbackRegular),0});
             logLyrics3D(diag->selection,"lyrics3d_dialogue",{});
         }
         if(lyrics3d)clearLyrics3D();
-        ui->tick(options,trace,true,routing);
+        ui->tick(options,trace,true,routing,nullptr,music2DAllowed());
         return;
     }
-    const auto music=std::ranges::find_if(options,[](const auto* ticket){
-        return ticket->line.kind==3&&ticket->line.token&&!ticket->done&&!ticket->quiet;
-    });
-    const Ticket* candidate=music==options.end()?nullptr:*music;
     const Ticket* observedMusic=candidate;
     if(diag&&!observedMusic){
         const auto musicOption=std::ranges::find_if(options,[](const auto* ticket){return ticket->line.kind==3;});
@@ -237,10 +238,10 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         ui->tick(options,trace,true,routing,&idle);
         return;
     }
-    // Use the receiver evidence for this particular ticket, including
-    // the meter-bypass case where it is not assigned a leader index.
+    // Keep receiver evidence in the route trace, including cases where
+    // a meter bypass leaves the ticket without a leader index.
     U cm=NA;
-    if(candidate){
+    if(diag&&candidate){
         const auto leader=states.find(leaders[1]);
         if(leader!=states.end() && &leader->second.ticket==candidate)cm=receiverCm(leader->second);
         else for(const auto& [index,source]:states){
@@ -258,18 +259,18 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         !(cfg.facingMode<=FacingFixedWorld&&cfg.followView);
     TelemetryNativeResults nativeResults;
     const auto telemetry=api?sampleTelemetry(*api,player,{
-        .portableRadio=cfg.carRadioOnly&&(cm==NA||cm<=footLimitCm),
+        .portableRadio=needsHeadphoneState(anchor.lyrics3DAudioScope),
         .entityForward=maySpawn&&usesForward,
         .entityPosition=((candidate||lyrics3d)&&cfg.facingMode==FacingEntity)||(maySpawn&&cfg.aboveGround)||
             (cfg.avoidEntityOverlap&&lyrics3d&&pendingLyrics3DPlacement(lyrics3d->world)),
-        .requireVehicleState=cfg.vehicleOnly,.cinematicMode=cfg.cinematicMode
+        .requireVehicleState=anchor.lyrics3DAudioScope!=caption::MusicAudioScope::All,.cinematicMode=cfg.cinematicMode
     },diag?&nativeResults:nullptr):TelemetrySample{};
     const bool confirmedNear=candidate ? cm!=NA&&cm<=(telemetry.inVehicle?500u:footLimitCm)
                                        : lyrics3d&&lyrics3d->nearReceiver;
     const bool nearReceiver=candidate ? cm==NA||confirmedNear : confirmedNear||telemetry.personalRadioActive();
     const P observed=us()/1000;
     NativeDialogue::Lyrics3DSelection selection{
-        decideRoute(cfg,nearReceiver,telemetry,confirmedNear),
+        decideRoute(cfg,anchor.lyrics3DAudioScope,telemetry),
         candidate,lyrics3d?lyrics3d->token:0
     };
     dialogue::Admission admission{};
@@ -282,7 +283,8 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     if(selection.route!=RouteDecision::Render3D||!api){
         clearLyrics3D();
         if(diag)logLyrics3D(diag->selection,"lyrics3d_dialogue",{0,0,selection.continuing});
-        ui->tick(options,trace,true,routing,&selection);
+        ui->tick(options,trace,true,routing,&selection,
+                 selection.route==RouteDecision::FallbackRegular&&music2DAllowed(&telemetry));
         return;
     }
     ui->tick(options,trace,true,routing,&selection);
@@ -391,6 +393,7 @@ inline void Live::tick(const fs::path& root,P image,P now,bool diagnostics){
 #endif
     }
     const bool profilingEnabled=profiling();
+    ui->display.sampleGlowClock(hostApi(),now);
     if(profilingEnabled&&profileSummary!=summary){
         profile={};
         profileSummary=summary;

@@ -164,7 +164,7 @@ class DWriteRaster final : private IDWriteTextRenderer {
 public:
     bool layout(IDWriteFactory3& factory,const std::wstring& text,float px,int limit,int align,size_t prefix,
                 const wchar_t* family,int slot,const DWriteFonts* fonts,DWRITE_FONT_WEIGHT weight,int pad,
-                int& w,int& h,bool& tooWide){
+                int& w,int& h,bool& tooWide,float spacing=1.f){
         if(text.size()>UINT32_MAX)return false;
         IDWriteFontCollection* collection=nullptr;
         if(fonts&&slot>=0&&slot<int(fonts->faces.size())){
@@ -190,6 +190,14 @@ public:
         if(!fonts&&!systemFallback)systemFallback=DWriteFonts::createSystemFallback(factory);
         auto* fallback=fonts?fonts->fallback.Get():systemFallback.Get();
         if(!fallback||FAILED(settings->SetFontFallback(fallback)))return false;
+        if(spacing!=1.f){
+            ComPtr<IDWriteTextLayout3> lineLayout;
+            const DWRITE_LINE_SPACING lineSpacing{
+                DWRITE_LINE_SPACING_METHOD_PROPORTIONAL,spacing,1.f,0.5f,
+                DWRITE_FONT_LINE_GAP_USAGE_DEFAULT
+            };
+            if(FAILED(next.As(&lineLayout))||FAILED(lineLayout->SetLineSpacing(&lineSpacing)))return false;
+        }
         // The effect tags glyph runs without splitting the paragraph's shaping.
         if(prefix&&FAILED(next->SetDrawingEffect(this,{0,UINT32(prefix)})))return false;
         DWRITE_TEXT_METRICS metrics{};

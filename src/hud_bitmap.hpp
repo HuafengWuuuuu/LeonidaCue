@@ -26,7 +26,18 @@ inline int glowRadiusBucket(float radius){
 
 // Compose a static, soft halo from the glyph alpha on the worker. Draw-time
 // color and alpha can then change without shaping or filtering again.
-inline void addRasterGlow(std::vector<uint8_t>& rgba,int width,int height,int radius){
+inline void compositeBehind(uint8_t* pixel,unsigned opacity,uint32_t rgb){
+    const unsigned foreground=pixel[3]*255;
+    const unsigned background=opacity*(255-pixel[3]);
+    if(!background)return;
+    const unsigned alpha=foreground+background;
+    for(int c=0;c<3;++c)
+        pixel[c]=uint8_t((pixel[c]*foreground+((rgb>>(16-8*c))&255)*background+alpha/2)/alpha);
+    pixel[3]=uint8_t((alpha+127)/255);
+}
+
+inline void addRasterGlow(std::vector<uint8_t>& rgba,int width,int height,int radius,
+                          int strength=38,uint32_t color=0xffffff){
     std::vector<uint16_t> horizontal(size_t(width)*height);
     const int span=2*radius+1;
     for(int y=0;y<height;++y){
@@ -38,6 +49,7 @@ inline void addRasterGlow(std::vector<uint8_t>& rgba,int width,int height,int ra
             horizontal[size_t(y)*width+x]=uint16_t(sum);
         }
     }
+    const int weight=span*span*100;
     for(int x=0;x<width;++x){
         const auto at=[&](int y){return y>=0&&y<height?horizontal[size_t(y)*width+x]:0;};
         int sum=0;
@@ -45,12 +57,7 @@ inline void addRasterGlow(std::vector<uint8_t>& rgba,int width,int height,int ra
         for(int y=0;y<height;++y){
             sum+=at(y+radius)-at(y-radius-1);
             auto* pixel=rgba.data()+(size_t(y)*width+x)*4;
-            const int alpha=pixel[3];
-            const int halo=(sum*3+span*span*4)/(span*span*8)*(255-alpha)/255;
-            if(halo){
-                for(int c=0;c<3;++c)pixel[c]=uint8_t((pixel[c]*alpha+255*halo)/(alpha+halo));
-                pixel[3]=uint8_t(alpha+halo);
-            }
+            compositeBehind(pixel,(sum*strength+weight/2)/weight,color);
         }
     }
 }
@@ -149,15 +156,32 @@ struct RasterPixels {
             }
         }
         if(stats)stage.next(&stats->outlineUs);
-        outline(w,h,radius,pad,rgba,rgb,palette.at(type.ink));
+        const auto body=type.customInkRgb<0?palette.at(type.ink):uint32_t(type.customInkRgb);
+        outline(w,h,radius,pad,rgba,rgb,body,uint32_t(type.outlineRgb));
+        if(type.glowStrength||type.shadowOpacity) {
+            std::vector<uint8_t> inkAlpha;
+            if(type.shadowOpacity){
+                inkAlpha.resize(size_t(w)*h);
+                for(size_t i=0;i<inkAlpha.size();++i)inkAlpha[i]=rgba[i*4+3];
+            }
+            if(type.glowStrength)addRasterGlow(rgba,w,h,type.glowRadius,type.glowStrength,uint32_t(type.glowRgb));
+            if(type.shadowOpacity)for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+                const int sx=x-type.shadowX,sy=y-type.shadowY;
+                if(sx>=0&&sx<w&&sy>=0&&sy<h)
+                    compositeBehind(rgba.data()+(size_t(y)*w+x)*4,
+                                    (inkAlpha[size_t(sy)*w+sx]*type.shadowOpacity+50)/100,0);
+            }
+        }
     }
 
-    void outline(int w,int h,float radius,int pad,std::vector<uint8_t>& rgba,uint32_t rgb,uint32_t body){
+    void outline(int w,int h,float radius,int pad,std::vector<uint8_t>& rgba,uint32_t rgb,uint32_t body,
+                 uint32_t stroke=0){
         const int stride=w+2*pad;
         if(tapStride!=stride||tapRadius!=radius){
             taps.clear();
             tapStride=stride;tapRadius=radius;
-            if(radius>0)for(int dy=1-pad;dy<pad;++dy)for(int dx=1-pad;dx<pad;++dx){
+            const int reach=int(std::ceil(radius));
+            if(radius>0)for(int dy=-reach;dy<=reach;++dy)for(int dx=-reach;dx<=reach;++dx){
                 if(!dx&&!dy)continue;
                 float coverage=std::clamp(1+radius-std::sqrt(float(dx*dx+dy*dy)),0.f,1.f);
                 if(coverage>0)
@@ -205,7 +229,8 @@ struct RasterPixels {
                 }
                 shadow=(shadow+127)/255;
                 if(!c){
-                    out[0]=out[1]=out[2]=0;
+                    const uint32_t edge=shadow?stroke:0;
+                    out[0]=uint8_t(edge>>16);out[1]=uint8_t(edge>>8);out[2]=uint8_t(edge);
                     out[3]=uint8_t(shadow);
                     continue;
                 }
@@ -213,9 +238,10 @@ struct RasterPixels {
                 const unsigned ink=c+(c-128)*c*(255-c)/98304;
                 const unsigned alpha=ink+(255-ink)*shadow/255;
                 const unsigned value=alpha?ink*255/alpha:0;
-                out[0]=uint8_t(value*((tint>>16)&255)/255);
-                out[1]=uint8_t(value*((tint>>8)&255)/255);
-                out[2]=uint8_t(value*(tint&255)/255);
+                for(int c=0;c<3;++c){
+                    const int shift=16-8*c;
+                    out[c]=uint8_t((value*((tint>>shift)&255)+(255-value)*((stroke>>shift)&255))/255);
+                }
                 out[3]=uint8_t(alpha);
             }
             std::fill_n(out,(w-right)*4,0);
@@ -370,13 +396,13 @@ public:
         if(!dwriteFactory)return false;
         prefix=rasterPrefix(text,prefix);
         const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
-        const int pad=padding(radius);
+        const int pad=rasterPadding(radius,type);
         HudStageTimer stage{stats?&stats->layoutUs:nullptr};
         const auto* privateFonts=type.privateFonts();
         const bool nativeBold=type.slot==0&&type.weight>=700&&privateFonts&&privateFonts->faces[0].hasNativeBold;
         const auto weight=nativeBold?DWRITE_FONT_WEIGHT_BOLD:DWRITE_FONT_WEIGHT_NORMAL;
         if(!direct.layout(*dwriteFactory,text,px,limit,align,prefix,type.family.data(),type.slot,
-                          privateFonts,weight,pad,w,h,tooWide))return false;
+                          privateFonts,weight,pad,w,h,tooWide,type.lineSpacing))return false;
         int ss=normalizeSupersample(type.supersample);
         while(ss>1&&size_t(w)*h*ss*ss>maxDibBytes/sizeof(uint32_t))ss/=2;
         if(h>1024||size_t(w)*h*ss*ss>maxDibBytes/sizeof(uint32_t)){
@@ -408,7 +434,7 @@ public:
             owner=thread;family=type.family;fallback=type.fallback;supersample=requested;
         }
         const float radius=std::clamp(type.outline,0.f,6.f)*std::min(1.f,px/12.f);
-        const int pad=padding(radius);
+        const int pad=rasterPadding(radius,type);
         HudStageTimer stage{stats?&stats->layoutUs:nullptr};
         int ss=requested,lineHeight{};
         std::optional<Selection> selectedFont;
@@ -439,7 +465,7 @@ public:
             }
             w=std::max((longest+ss-1)/ss+2*pad,8);
             lineHeight=(metrics.tmHeight+ss-1)/ss;
-            h=int(runs.size())*lineHeight+2*pad;
+            h=lineHeight+int(runs.size()-1)*int(std::lround(lineHeight*type.lineSpacing))+2*pad;
             tooWide=longest>ss*limit;
             if(size_t(ss)*w*h<=maxDibBytes/sizeof(uint32_t)/ss)break;
             if(ss==1)return false;
@@ -470,7 +496,7 @@ public:
             }
             SetTextColor(dc,RGB(255,255,255));
             if(n>lead&&!TextOutW(dc,x,baseline,text.data()+at+lead,n-lead))return false;
-            baseline+=ss*lineHeight;
+            baseline+=ss*int(std::lround(lineHeight*type.lineSpacing));
         }
         GdiFlush();
         if(stats)stage.next(&stats->downsampleUs);

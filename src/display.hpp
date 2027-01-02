@@ -197,6 +197,24 @@ public:
             laneRetryAt[focus]=0;
         }
     }
+
+    void sampleGlowClock(const vise_host_api_v1* api,uint64_t now){
+        const auto enabled=[](const caption::Typeface& type){return type.glowNightOnly&&type.glowStrength>0;};
+        const auto& music=anchors[3];
+        if(!std::ranges::any_of(anchors,[&](const auto& a){return enabled(a.type);})&&
+           !enabled(music.lyrics3dStyle.type)){
+            nextGlowClock=0;
+            return;
+        }
+        if(now<nextGlowClock)return;
+        nextGlowClock=now+1000;
+        constexpr uint64_t getClockHours=0x3D4E6E6637D30DF7ull; // CLOCK::GET_CLOCK_HOURS on 1.0.2.1
+        vise_native_ctx_v1 ctx{sizeof ctx};
+        const bool valid=api&&api->invoke_native&&
+            api->invoke_native(api->ctx,getClockHours,&ctx)==VISE_OK&&ctx.return_count&&ctx.returns[0]<24;
+        const bool night=valid&&(ctx.returns[0]>=20||ctx.returns[0]<6);
+        if(glowNight.exchange(night,std::memory_order_relaxed)!=night)wakeHud();
+    }
     bool setPanel(menu::Model model){
         std::lock_guard guard(lock);
         const bool wasHidden=panel.hidden();
@@ -512,6 +530,8 @@ private:
     std::unordered_map<uint64_t,uint64_t> pendingStarts;
     std::array<unsigned,4> motionRevision{},renderedMotionRevision{};
     bool hudSmoothMotion=true;
+    uint64_t nextGlowClock{};
+    std::atomic_bool glowNight{};
     int hudSupersample=1;
     void submitEditPreview(int selected){
         caption::EditPreview edit{anchors,selected};
@@ -740,8 +760,8 @@ private:
     unsigned fontRevision{},renderedFontRevision{};
     std::array<caption::Layer,4> layers;
     static constexpr size_t overheadLimit=lc::overhead::slotLimit;
-    std::array<caption::Layer,overheadLimit> overheadLayers;
-    std::array<caption::OverheadMotion,overheadLimit> overheadMotion;
+    std::vector<caption::Layer> overheadLayers=std::vector<caption::Layer>(overheadLimit);
+    std::vector<caption::OverheadMotion> overheadMotion=std::vector<caption::OverheadMotion>(overheadLimit);
     uint64_t overheadRevision{};
     bool overheadLayersActive{};
     void flushOverheadMotion(caption::OverheadMotion& motion){
@@ -761,7 +781,7 @@ private:
         if(!overheadLayersActive)return;
         for(auto& layer:overheadLayers)layer.clear(api);
         if(trackMotion)for(auto& motion:overheadMotion)flushOverheadMotion(motion);
-        overheadMotion={};
+        std::ranges::fill(overheadMotion,caption::OverheadMotion{});
         overheadLayersActive=false;
     }
     void replaceOverhead(std::vector<caption::OverheadRow> rows){
@@ -969,7 +989,8 @@ private:
             auto timingFor=[&](const Row& row){
                 const auto start=pendingStarts.find(row.token);
                 const bool first=std::find(painted.begin(),painted.end(),row.token)==painted.end();
-                return caption::Timing{row.token,start==pendingStarts.end()?now:start->second,row.until,first};
+                return caption::Timing{row.token,start==pendingStarts.end()?now:start->second,row.until,first,
+                    preview.edit.style[row.kind].motion};
             };
             for(const auto& row:barRows){
                 if(row.kind>=4||!preview.edit.style[row.kind].custom||row.until<=now)continue;
@@ -1037,7 +1058,12 @@ private:
             if(showCanvasNotice)drawCanvasNotice(draw);
             return;
         }
-        const auto& style=preview.edit.style;
+        auto& style=preview.edit.style;
+        if(!glowNight.load(std::memory_order_relaxed)){
+            for(auto& anchor:style)if(anchor.type.glowNightOnly)anchor.type.glowStrength=0;
+            if(lyrics3dFrame&&lyrics3dFrame->style.lyrics3dStyle.type.glowNightOnly)
+                lyrics3dFrame->style.lyrics3dStyle.type.glowStrength=0;
+        }
         const auto& model=preview.model;
         const auto& cursor=preview.pointer;
         CanvasFrame canvasFrame{activeCanvas};
@@ -1173,7 +1199,14 @@ private:
             }
             misses[i]=0;
             if(retryAt)laneRetryAt[i]=0;
-            if(focus<0)occupied.push_back(box);
+            if(focus<0){
+                auto occupiedBox=box;
+                if(style[i].backdrop&&!style[i].background.radial){
+                    const float pad=float(style[i].background.padding);
+                    occupiedBox={box.x-pad,box.y-pad,box.w+2*pad,box.h+2*pad};
+                }
+                occupied.push_back(occupiedBox);
+            }
             geometry.captions[i]=box;
             if(focus==i&&draw.draw_rect)for(float x:{box.x,box.x+box.w}){
                 for(float y:{box.y,box.y+box.h})draw.draw_rect(draw.ctx,x-5,y-5,10,10,1,1,1,1,1);
@@ -1182,11 +1215,13 @@ private:
         }
         std::array<uint64_t,overheadLimit> shownOverhead{};
         if(!overheadRows.empty()&&focus<0&&style[1].overhead){
-            // Bar layout is complete. Its backdrop extends three pixels.
-            for(auto& box:occupied){box.x-=3;box.w+=6;}
             auto headStyle=style[1];
             if(!headStyle.custom){
-                headStyle.type=caption::Typeface{.supersample=headStyle.type.supersample};
+                const caption::Typeface bundled;
+                headStyle.type.slot=bundled.slot;
+                headStyle.type.weight=bundled.weight;
+                headStyle.type.ink=bundled.ink;
+                headStyle.type.outline=bundled.outline;
                 // Anchor carries the binding snapshot, so font reload on the
                 // script thread cannot change the resources used by this frame.
                 headStyle.type.family=style[1].type.fallback;
@@ -1194,7 +1229,7 @@ private:
                 headStyle.widthBP=0;
                 headStyle.opacity=100;
             }
-            headStyle.backdrop=0;
+            headStyle.backdrop=headStyle.overheadBackdrop;
             shownOverhead=paintOverhead(api,draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion,
                                        stats,source);
         }else clearOverheadLayers(activeCanvas,trackMotion);

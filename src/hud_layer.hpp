@@ -55,35 +55,37 @@ inline bool arrange(std::vector<Seat>& seats,const std::vector<Seat>& old,int ce
 
 // Only custom lanes participate. Keep a displaced line at the same offset
 // until it finishes; editing always shows the player's original anchors.
-inline int avoidOverlap(Box box,int screen,const std::vector<Box>& occupied,int preferred){
+inline int avoidOverlap(Box box,int screen,const std::vector<Box>& occupied,int preferred,int gap=4){
     int best=0,cost=INT_MAX;
     auto tryTop=[&](int top){
         if(top<0||top+box.h>screen)return;
-        for(auto b:occupied)if(box.x<b.x+b.w+6&&box.x+box.w+6>b.x&&
-            top<b.y+b.h+4&&top+box.h+4>b.y)return;
+        for(auto b:occupied)if(box.x<b.x+b.w+gap+2&&box.x+box.w+gap+2>b.x&&
+            top<b.y+b.h+gap&&top+box.h+gap>b.y)return;
         int d=std::abs(top-int(box.y)-preferred);
         if(d<cost){best=top-int(box.y);cost=d;}
     };
     tryTop(int(box.y)+preferred);tryTop(int(box.y));
     for(auto b:occupied){
-        tryTop(int(b.y-box.h)-4);
-        tryTop(int(b.y+b.h)+4);
+        tryTop(int(b.y-box.h)-gap);
+        tryTop(int(b.y+b.h)+gap);
     }
     return best;
 }
 
 struct Timing {
-    static constexpr uint64_t fadeInMs=70,fadeOutMs=100,minFadeMs=400,moveMs=180;
+    static constexpr uint64_t overheadFadeOutMs=100;
     uint64_t token{},start{},until{};
     bool firstFrame{};
+    SubtitleMotion motion;
     float alpha(uint64_t now)const{
         if(now>=until)return 0;
-        if(until<=start||until-start<minFadeMs)return 1;
+        if(until<=start||until-start<uint64_t(motion.shortLineMs))return 1;
         // Start at readable contrast, even on the first HUD frame.
-        constexpr float readable=.65f;
+        const float readable=motion.initialOpacity*.01f;
         const auto age=now>start?now-start:0;
-        if(age<fadeInMs)return std::lerp(readable,1.f,float(age)/fadeInMs);
-        return std::clamp(float(until-now)/fadeOutMs,firstFrame?readable:0.f,1.f);
+        if(age<uint64_t(motion.fadeInMs))return std::lerp(readable,1.f,float(age)/motion.fadeInMs);
+        if(!motion.fadeOutMs)return 1.f;
+        return std::clamp(float(until-now)/motion.fadeOutMs,firstFrame?readable:0.f,1.f);
     }
     float overheadAlpha(uint64_t now)const{
         if(now>=until)return 0;
@@ -92,7 +94,7 @@ struct Timing {
         const auto ease=[](float t){t=std::min(t,1.f);return t*t*(3-2*t);};
         const auto half=std::max(uint64_t{1},duration/2);
         return std::lerp(.65f,1.f,ease(float(age)/std::min(half,uint64_t{140})))*
-               ease(float(until-now)/std::min(half,fadeOutMs));
+               ease(float(until-now)/std::min(half,overheadFadeOutMs));
     }
 };
 
@@ -106,6 +108,7 @@ struct Layer : Texture {
     struct Image {int w{},h{};std::vector<uint8_t> data;int mainHeight{};};
     struct WarpStyle {
         int backdrop{},glow{};
+        BackgroundStyle background{0x05080d,5,3};
         bool operator==(const WarpStyle&)const=default;
     };
     struct RasterResult {
@@ -159,6 +162,7 @@ struct Layer : Texture {
     static RasterResult rasterize(Bitmap& bitmap,const Line& line,float size,int limit,int justify,
                                   const TypefaceBinding& type,HudStats* stats){
         std::array<Image,5> bands;
+        std::array<int,5> gaps{};
         int count=0;
         auto band=[&](const std::wstring& text,float px,size_t prefix,uint32_t rgb,
                       const std::optional<Anchor::SubStyle>& style,int opacity){
@@ -169,6 +173,7 @@ struct Layer : Texture {
                 px=Line::nextSize(px,style->scale);
                 font=type;
                 font->weight=style->weight;font->ink=style->ink;font->outline=style->outline;
+                font->customInkRgb=style->customInkRgb;
                 width-=2*std::max(0,padding(font->outline)-padding(type.outline));
                 opacity=style->opacity;
             }
@@ -184,6 +189,7 @@ struct Layer : Texture {
             if(line.originalStyle&&originalAt&&originalAt<text.size()){
                 if(originalAt>1&&!band(text.substr(0,originalAt-1),px,prefix,rgb,firstStyle,line.opacity))
                     return false;
+                if(originalAt>1)gaps[count]=line.paragraphGap;
                 return firstStyle?band(text.substr(originalAt),px,0,0xffffff,{},line.opacity):
                     band(text.substr(originalAt),px,0,0xffffff,line.originalStyle,100);
             }
@@ -206,60 +212,75 @@ struct Layer : Texture {
         if(count==1){
             fresh=std::move(bands.front());
             fresh.mainHeight=fresh.h;
+            if(line.radialOpacity&&!fresh.data.empty())
+                compositeBackdrop(fresh,line.radialOpacity,line.textAlpha(),line.background);
             return {std::move(image)};
         }
         for(int i=0;i<count;i++){
             fresh.w=std::max(fresh.w,bands[i].w);
-            fresh.h+=bands[i].h;
-            if(i<mainCount)fresh.mainHeight+=bands[i].h;
+            fresh.h+=bands[i].h+gaps[i];
+            if(i<mainCount)fresh.mainHeight+=bands[i].h+gaps[i];
         }
         if(fresh.h<=1024){
             fresh.data.resize(size_t(fresh.w)*fresh.h*4);
             int top=0;
             for(int i=0;i<count;i++){
                 const auto& part=bands[i];
+                top+=gaps[i];
                 int left=(fresh.w-part.w)*justify/2;
                 for(int y=0;y<part.h;y++)
                     std::copy_n(part.data.data()+size_t(y)*part.w*4,part.w*4,
                                 fresh.data.data()+(size_t(top+y)*fresh.w+left)*4);
                 top+=part.h;
             }
+            if(line.radialOpacity)compositeBackdrop(fresh,line.radialOpacity,line.textAlpha(),line.background);
         }
         return {std::move(image)};
     }
-    static void compositeBackdrop(Image& image,int opacity,float textAlpha){
-        constexpr int radius=5,pad=3;
-        constexpr std::array<unsigned,3> color{5,8,13};
-        const int w=image.w+2*pad,h=image.h+2*pad;
+    static void compositeBackdrop(Image& image,int opacity,float textAlpha,const BackgroundStyle& style={}){
+        const int pad=style.padding;
+        const int contentHeight=image.mainHeight?image.mainHeight:image.h;
+        const int w=image.w+2*pad,h=contentHeight+2*pad;
+        const int radius=std::min({style.radius,w/2,h/2});
         const int backgroundAlpha=(opacity*255+50)/100;
-        const std::array<uint8_t,4> backgroundPixel{
-            uint8_t(color[0]),uint8_t(color[1]),uint8_t(color[2]),uint8_t(backgroundAlpha)};
         std::array<int,256> foregroundAlpha{};
         for(size_t i=0;i<foregroundAlpha.size();++i)
             foregroundAlpha[i]=int(std::lround(float(i)*textAlpha));
-        std::vector<uint8_t> rgba(size_t(w)*h*4);
+        const int totalHeight=image.h+2*pad;
+        std::vector<uint8_t> rgba(size_t(w)*totalHeight*4);
         for(int y=0;y<h;++y){
             const int dy=std::max({0,radius-y-1,y-h+radius});
             const auto* glyphRow=y>=pad&&y<h-pad?image.data.data()+size_t(y-pad)*image.w*4:nullptr;
             auto* pixel=rgba.data()+size_t(y)*w*4;
             for(int x=0;x<w;++x,pixel+=4){
                 const int dx=std::max({0,radius-x-1,x-w+radius});
-                const int background=dx*dx+dy*dy<radius*radius?backgroundAlpha:0;
+                int background=radius==0||dx*dx+dy*dy<radius*radius?backgroundAlpha:0;
+                if(style.radial){
+                    const float nx=(2.f*x+1-w)/w,ny=(2.f*y+1-h)/h;
+                    const float edge=std::clamp(1.f-nx*nx-ny*ny,0.f,1.f);
+                    background=int(std::lround(backgroundAlpha*edge*edge));
+                }
                 const auto* glyph=glyphRow&&x>=pad&&x<w-pad?glyphRow+(x-pad)*4:nullptr;
                 const int foreground=glyph?foregroundAlpha[glyph[3]]:0;
-                if(!foreground){
-                    if(background)std::ranges::copy(backgroundPixel,pixel);
-                    continue;
-                }
-                const int uncovered=background*(255-foreground);
-                const int alpha=foreground*255+uncovered;
-                for(size_t channel=0;channel<color.size();++channel)
-                    pixel[channel]=uint8_t((glyph[channel]*foreground*255+color[channel]*uncovered+alpha/2)/alpha);
-                pixel[3]=uint8_t((alpha+127)/255);
+                if(foreground)std::copy_n(glyph,3,pixel);
+                pixel[3]=uint8_t(foreground);
+                compositeBehind(pixel,background,uint32_t(style.rgb));
             }
         }
-        image.w=w;image.h=h;
+        for(int y=contentHeight;y<image.h;++y)
+            std::copy_n(image.data.data()+size_t(y)*image.w*4,image.w*4,
+                        rgba.data()+(size_t(y+2*pad)*w+pad)*4);
+        image.w=w;image.h=totalHeight;image.mainHeight=h;
         image.data=std::move(rgba);
+    }
+
+    static void drawBackdrop(const vise_draw_api_v1& hud,Box box,const BackgroundStyle& style,
+                             float alpha,float scale=1.f){
+        if(!hud.draw_rect||alpha<=0.f)return;
+        const auto rgb=uint32_t(style.rgb);
+        hud.draw_rect(hud.ctx,box.x,box.y,box.w,box.h,
+                      ((rgb>>16)&255)/255.f,((rgb>>8)&255)/255.f,(rgb&255)/255.f,
+                      alpha,style.radius*scale);
     }
 
     static RasterResult rasterizeWarp(Bitmap& bitmap,const Line& line,float size,int limit,int justify,
@@ -268,7 +289,7 @@ struct Layer : Texture {
         // Preserve full-width sentence sources while capping premultiplied
         // texels at 8 MiB per slot, including the transparent border.
         constexpr size_t maxTexels=1024*1024;
-        const int pad=style.glow+(style.backdrop?3:0)+1;
+        const int pad=style.glow+(style.backdrop?style.background.padding:0)+1;
         for(;size>=24.f;size*=.5f){
             auto result=rasterize(bitmap,line,size,limit,justify,type,stats);
             if(result.tooWide)continue;
@@ -282,9 +303,9 @@ struct Layer : Texture {
                     std::copy_n(image->data.data()+size_t(y)*image->w*4,image->w*4,
                                 padded.data()+(size_t(y+style.glow)*w+style.glow)*4);
                 addRasterGlow(padded,w,h,style.glow);
-                image->w=w;image->h=h;image->data=std::move(padded);
+                image->w=w;image->h=h;image->mainHeight=h;image->data=std::move(padded);
             }
-            if(style.backdrop)compositeBackdrop(*image,style.backdrop,line.mainAlpha());
+            if(style.backdrop)compositeBackdrop(*image,style.backdrop,line.mainAlpha(),style.background);
             auto source=std::make_shared<lyrics3d::WarpSource>();
             source->prepare(image->data,image->w,image->h);
             return {.warp=std::move(source)};
@@ -441,17 +462,19 @@ struct Layer : Texture {
            !line.samePixels(cached.front())){
             if(!refresh()){if(!waiting)clear(api);return false;}
         }
-        const int pad=a.backdrop?3:0;
+        const int pad=a.backdrop&&!a.background.radial?a.background.padding:0;
         const int maxDistanceM=std::clamp(a.overheadDistance,5,40);
         const float effDistanceCm=motion.smoothDistanceCm>0.f?motion.smoothDistanceCm:float(distanceCm);
-        const float t=effDistanceCm>600&&maxDistanceM>6
-            ?std::clamp((effDistanceCm-600)/(maxDistanceM*100-600),0.f,1.f):0.f;
+        const float shrinkEnd=float(a.overheadShrinkEnd?a.overheadShrinkEnd:maxDistanceM);
+        const float t=a.overheadShrinkEnd||shrinkEnd>a.overheadShrinkStart?
+            rangeProgress(effDistanceCm,a.overheadShrinkStart*100.f,shrinkEnd*100.f):0.f;
         const float distScale=std::lerp(1.f,.65f,t);
-        const float distanceRatio=effDistanceCm/(maxDistanceM*100);
-        const float alpha=motionAlpha*std::lerp(1.f,.45f,std::clamp((distanceRatio-.75f)*4,0.f,1.f));
+        const float distancePct=effDistanceCm/maxDistanceM;
+        const float alpha=motionAlpha*std::lerp(1.f,.45f,
+            rangeProgress(distancePct,float(a.overheadFadeStart),float(a.overheadFadeEnd)));
         const auto [x,y]=motion.predict(now,false);
-        const float w=(width+2*pad)*distScale,h=height*distScale;
-        const OverheadPlacement placement{float(vw),float(vh),occupied};
+        const float w=(width+2*pad)*distScale,h=(height+2*pad)*distScale;
+        const OverheadPlacement placement{float(vw),float(vh),occupied,float(a.overlapGap+2)};
         if(!placement.fits(w,h))return false;
         auto ideal=placement.constrained({x-w/2,y-h-placement.gap,w,h});
         if(motion.settled()&&distScale==1.f){
@@ -460,10 +483,10 @@ struct Layer : Texture {
         }
         const auto box=trackOverheadBox(placement,ideal,motion,rdt);
         if(!box)return false;
-        if(hud.draw_rect&&pad)
-            hud.draw_rect(hud.ctx,box->x,box->y,box->w,box->h,.02f,.03f,.05f,a.backdrop*.01f*alpha,4*distScale);
+        if(a.backdrop&&!a.background.radial)
+            drawBackdrop(hud,*box,a.background,a.backdrop*.01f*alpha,distScale);
         auto draw=[&]{
-            return Texture::draw(api,width,box->x+pad*distScale,box->y,line.mainAlpha()*alpha,
+            return Texture::draw(api,width,box->x+pad*distScale,box->y+pad*distScale,line.mainAlpha()*alpha,
                                  distScale,distScale);
         };
         if(!draw()){
@@ -581,14 +604,19 @@ struct Layer : Texture {
                         return true;
                     }
                     // A language change must not bring back the previous language.
-                    if(presentedLanguage!=a.language||!hasTexture()||viewport!=int(vw)||screen!=int(vh))return false;
+                    const bool restyling=!rendered.sameRaster(a.type)||std::ranges::any_of(lines,[&](const Line& line){
+                        return std::ranges::any_of(cached,[&](const Line& old){
+                            return old.token==line.token&&old.text==line.text&&old.next==line.next&&!old.samePixels(line);
+                        });
+                    });
+                    if(restyling||presentedLanguage!=a.language||!hasTexture()||viewport!=int(vw)||screen!=int(vh))return false;
                     holding=true;
                 }
             }
         }
         if(!holding){
-            if(compact&&rasterSize==priorRasterSize){
-                moveFrom=std::move(from);moveStarted=now;moveUntil=now+Timing::moveMs;
+            if(compact&&rasterSize==priorRasterSize&&a.motion.moveMs){
+                moveFrom=std::move(from);moveStarted=now;moveUntil=now+a.motion.moveMs;
                 for(const auto& time:timing)moveUntil=std::min(moveUntil,time.until);
             }else if(timing.empty()||!sameTokens||seatGeometryChanged||needsUpload||now>=moveUntil){
                 moveFrom.clear();
@@ -606,7 +634,7 @@ struct Layer : Texture {
             bottom=std::max(bottom,y+seats[i].height);
         }
         box={float(left),float(top),float(width),float(bottom-top)};
-        shift=occupied?avoidOverlap(box,int(vh),*occupied,continuing||holding?shift:0):0;
+        shift=occupied?avoidOverlap(box,int(vh),*occupied,continuing||holding?shift:0,a.overlapGap):0;
         box.y+=shift;
         auto [x,y,w,h]=box;
         const auto& drawnLines=holding?cached:lines;
@@ -614,11 +642,14 @@ struct Layer : Texture {
         const auto motionAlpha=[&](size_t i){
             return drawnTiming.empty()?1.f:drawnTiming[i].alpha(holding?presentedAt:now);
         };
-        if(hud.draw_rect&&a.backdrop)for(size_t i=0;i<seats.size();++i){
+        if(hud.draw_rect&&a.backdrop&&!a.background.radial)for(size_t i=0;i<seats.size();++i){
             const auto& seat=seats[i];
-            int x0=std::max(0,seat.left-3),x1=std::min(int(vw),seat.left+seat.width+3);
-            hud.draw_rect(hud.ctx,float(x0),float(topAt(i,now)+shift),float(x1-x0),float(seat.height),
-                          0.02f,0.03f,0.05f,a.backdrop*.01f*motionAlpha(i),4);
+            const int pad=a.background.padding;
+            const int x0=std::max(0,seat.left-pad),x1=std::min(int(vw),seat.left+seat.width+pad);
+            const int y=topAt(i,now)+shift;
+            const int y0=std::max(0,y-pad),y1=std::min(int(vh),y+seat.height+pad);
+            drawBackdrop(hud,{float(x0),float(y0),float(x1-x0),float(y1-y0)},
+                         a.background,a.backdrop*.01f*motionAlpha(i));
         }
         // Anchor the content, not the transparent padding. Retry a lost
         // canvas once in this frame without resubmitting the subtitle.

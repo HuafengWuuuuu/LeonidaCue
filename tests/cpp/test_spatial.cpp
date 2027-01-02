@@ -1703,6 +1703,19 @@ static void checkOverheadPedLimit(P image,int mode){
 }
 
 int main(){
+    {
+        caption::Anchor style;
+        style.npcTotalLimit=2;
+        assert(style.headSlots()==2);
+        style.overheadSlots=-1;
+        assert(style.headSlots()==0);
+        overhead::Routing routing;
+        routing.totalLimit=2;
+        for(size_t i=0;i<3;++i)routing.slots[i].visible=true;
+        assert(routing.barLimit()==0);
+        routing.slots[1].visible=routing.slots[2].visible=false;
+        assert(routing.barLimit()==1);
+    }
     checkOverheadCandidateQueue();checkOverheadMotion();
     checkOverheadFairness();
     checkOverheadBudget();checkHeadAnchor();checkOverheadTransitions();checkOverheadOnly();

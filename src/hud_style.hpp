@@ -24,6 +24,11 @@ struct Typeface {
     std::array<wchar_t,LF_FACESIZE> family{};
     std::array<wchar_t,LF_FACESIZE> fallback{};
     int supersample=1;
+    int customInkRgb=-1,outlineRgb=0;
+    int shadowOpacity=0,shadowX=1,shadowY=2;
+    int glowStrength=0,glowRadius=4,glowRgb=0xffffff;
+    bool glowNightOnly{};
+    float lineSpacing=1.f;
     bool operator==(const Typeface&)const=default;
 };
 
@@ -80,6 +85,19 @@ inline constexpr std::array<uint32_t,display_fields::inkCount> palette{
     0xffffff,0xffedce,0xffd469,0xffaaa4,0xffb7dd,0xc7b6ff,0x8fdeff,0x89f4ce
 };
 inline int padding(float radius){return std::max(3,int(std::ceil(radius))+1);}
+inline int rasterPadding(float radius,const Typeface& type){
+    return padding(radius)+std::max(type.glowStrength?type.glowRadius:0,
+        type.shadowOpacity?std::max(std::abs(type.shadowX),std::abs(type.shadowY)):0);
+}
+struct BackgroundStyle {
+    int rgb=0x05080d,radius=4,padding=3;
+    bool radial{};
+    bool operator==(const BackgroundStyle&)const=default;
+};
+struct SubtitleMotion {
+    int fadeInMs=70,fadeOutMs=100,moveMs=180,initialOpacity=65,shortLineMs=400;
+    bool operator==(const SubtitleMotion&)const=default;
+};
 struct Anchor {
     bool custom{};
     int x=50,y=50,scale=100,align=VISE_TEXT_ALIGN_CENTER,backdrop=0;
@@ -97,10 +115,22 @@ struct Anchor {
     PrimaryTrack primaryTrack=PrimaryTrack::OriginalFirst;
     int lyricOffsetMs{};
     bool filterStaffLines{},fallbackNextWhenNoTranslation{};
+    MusicAudioScope musicAudioScope=MusicAudioScope::All;
+    MusicAudioScope lyrics3DAudioScope=MusicAudioScope::Personal;
     int overhead=0,overheadDistance=15,overheadScale=100;
+    int npcGroupLimit=3,npcTotalLimit=6,overheadSlots=4,overheadBackdrop=0;
+    float overheadZ=1.f;
+    int overheadShrinkStart=6,overheadShrinkEnd=0,overheadFadeStart=75,overheadFadeEnd=100;
+    size_t headSlots()const{
+        return size_t(std::clamp(overheadSlots,0,display_fields::npcTotalLimit.bounded(npcTotalLimit,6)));
+    }
+    BackgroundStyle background;
+    SubtitleMotion motion;
+    int speakerRgb=-1,paragraphGap=0,wrapLimit=1018,overlapGap=4,tailMs=200,nativePreviewMs=3000;
     struct SubStyle {
         int scale=100,opacity=100,weight=600,ink{};
         float outline=2.f;
+        int customInkRgb=-1;
         bool operator==(const SubStyle&)const=default;
     };
     SubStyle originalStyle{85,85,600,0,2.f};
@@ -113,6 +143,8 @@ struct Anchor {
         bool showTitle=false,showNotes=false;
         PrimaryTrack primaryTrack=PrimaryTrack::OriginalFirst;
         SubStyle originalStyle{85,70,700,0,0.f};
+        BackgroundStyle background{0x05080d,5,3};
+        int paragraphGap=0,wrapLimit=display_fields::floatingWrapLimit.max;
         bool operator==(const Lyrics3DStyle&)const=default;
     } lyrics3dStyle{};
     bool monet2D{}; // Reserved selection until Monet rendering is available.
@@ -141,8 +173,8 @@ struct Anchor {
         return std::clamp(int(std::round(vw*widthBP/10000.f)),48,int(vw));
     }
     int textLimit(float viewport)const{
-        if(!widthBP)return std::clamp(int(viewport*.8f),100,1018);
-        return manualWidth(viewport)-6-2*padding(type.outline);
+        if(!widthBP)return std::clamp(int(viewport*.8f),100,wrapLimit);
+        return std::max(1,manualWidth(viewport)-2*background.padding-2*rasterPadding(type.outline,type));
     }
     void resize(float left,float right,float vw){
         widthBP=int(std::round((right-left)*10000/vw));
@@ -177,6 +209,9 @@ struct Line {
     bool firstOriginal{},nextFirstOriginal{};
     std::optional<Anchor::SubStyle> mainStyle,originalStyle,titleStyle,nextMainStyle;
     LyricClock clock;
+    int paragraphGap{};
+    BackgroundStyle background;
+    int radialOpacity{};
     static float nextSize(float size,int scale){return std::max(.25f,size*scale/100.f);}
     bool hasTitle()const{return prefix&&prefix<text.size()&&text[prefix]==L'\n';}
     void applyStyles(const Anchor& anchor){
@@ -188,7 +223,8 @@ struct Line {
         if(originalAt||nextOriginalAt)originalStyle=original;
         if(nextFirstOriginal||legacyOriginal)nextMainStyle=original;
     }
-    float mainAlpha()const{return mainStyle||(originalAt&&originalStyle)||titleStyle?1.f:opacity*.01f;}
+    float textAlpha()const{return mainStyle||(originalAt&&originalStyle)||titleStyle?1.f:opacity*.01f;}
+    float mainAlpha()const{return radialOpacity?1.f:textAlpha();}
     float nextAlpha()const{
         return nextOpacity*.01f*(music&&!nextMainStyle&&!(nextOriginalAt&&originalStyle)?opacity*.01f:1.f);
     }
@@ -197,8 +233,9 @@ struct Line {
             nextScale==other.nextScale&&originalAt==other.originalAt&&nextOriginalAt==other.nextOriginalAt&&
             firstOriginal==other.firstOriginal&&nextFirstOriginal==other.nextFirstOriginal&&
             mainStyle==other.mainStyle&&originalStyle==other.originalStyle&&titleStyle==other.titleStyle&&
-            nextMainStyle==other.nextMainStyle&&
-            (!(originalAt||nextOriginalAt||titleStyle)||opacity==other.opacity);
+            nextMainStyle==other.nextMainStyle&&paragraphGap==other.paragraphGap&&
+            radialOpacity==other.radialOpacity&&background==other.background&&
+            (!(originalAt||nextOriginalAt||titleStyle||radialOpacity)||opacity==other.opacity);
     }
     bool operator==(const Line& other)const{
         return token==other.token&&track==other.track&&station==other.station&&cue==other.cue&&
