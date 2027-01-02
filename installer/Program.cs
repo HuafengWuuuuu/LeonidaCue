@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
+using System.Threading;
 
 internal sealed partial class Catalog {
 }
@@ -46,13 +47,7 @@ internal sealed partial class Runner {
             File.Exists(FileAt(manifest))||File.Exists(FileAt(manifest,true));
     }}
     internal bool Indexed(){
-        string cache=InstalledFile(9),stamp=InstalledFile(10);
-        if(!File.Exists(stamp)||!File.Exists(cache)||new FileInfo(stamp).Length>=512)return false;
-        string text=File.ReadAllText(stamp);
-        if(cache==FileAt(9))return text==Catalog.Profile+" "+Catalog.PackHash+" "+Setup.Hash(cache);
-        var fields=text.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
-        return fields.Length>=3&&fields[0].StartsWith("1.0.2.1-",StringComparison.Ordinal)&&
-            String.Equals(fields[2],Setup.Hash(cache),StringComparison.OrdinalIgnoreCase);
+        return CatalogPackage.FindReady(this,SupportsPackages(),PackageDisabled())!=null;
     }
     internal void Stopped(){
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"LeonidaCatalog","game_scarlett_master"};
@@ -126,14 +121,12 @@ internal sealed partial class Runner {
         var missing=new[]{Luau,Profile,Natives}.Where(rel=>!ComponentReady(rel)).ToArray();
         return missing.Length==0?"":"请核对 VISE 组件，缺失或不匹配可能影响运行。"+String.Join("、",missing);
     }
-    internal bool NeedsCatalog(){
-        return !Indexed();
-    }
-    internal string Check(){
+    internal string Check(out bool indexed){
         string warning=CheckHost();
         Setup.CheckState(this);
+        indexed=Indexed();
         return Requirement+Environment.NewLine+(warning==""?"":warning+Environment.NewLine)+
-               Root+(Indexed()?"  ·  已有可用映射表。":"  ·  安装包将写入预构建映射表。");
+               Root+(indexed?"  ·  字幕库已就绪。":"  ·  安装时将获取匹配的字幕库。");
     }
 }
 
@@ -153,7 +146,7 @@ internal static partial class Setup {
                 Application.Run(new InstallerForm());
                 return 0;
             }
-            string target=null,action=null,hotkey=null;
+            string target=null,action=null,hotkey=null,catalog=null;
             var fonts=new List<string>();
             for(int i=0;i<args.Length;i++){
                 string opt=args[i];
@@ -163,15 +156,18 @@ internal static partial class Setup {
                     if(hotkey==null)throw new ArgumentException("不支持的面板快捷键。");
                 }
                 else if(opt=="--font" && i+1<args.Length)fonts.Add(Path.GetFullPath(args[++i]));
+                else if(opt=="--catalog"&&i+1<args.Length&&catalog==null)catalog=Path.GetFullPath(args[++i]);
                 else if(action==null && new[]{"--list","--verify","--install","--rollback","--uninstall"}.Contains(opt))action=opt;
                 else if(opt=="--help"){
-                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|vise_core.dll] [--font file.ttf ...] [--hotkey Ctrl+F11]");
+                    Console.WriteLine("LeonidaInstaller [--list | --verify | --install | --rollback | --uninstall] [--target folder|vise_core.dll] [--font file.ttf ...] [--hotkey Ctrl+F11] [--catalog file.zip|catalog.bin]");
                     return 0;
                 }else throw new ArgumentException("参数错误 "+opt);
             }
             if(fonts.Count>8||(fonts.Count!=0&&action!="--install"&&action!="--verify"))
                 throw new ArgumentException("只可在安装或校验时指定最多 8 款自定义字体。");
             if(hotkey!=null&&action!="--install")throw new ArgumentException("仅安装或更新时可指定快捷键。");
+            if(catalog!=null&&action!="--install"&&action!="--verify")
+                throw new ArgumentException("仅安装或校验时可指定字幕库。");
             var choices=Runner.Discover(target).ToList();
             foreach(var item in choices)Console.WriteLine(item);
             if(action=="--list")return choices.Count==0?1:0;
@@ -180,11 +176,24 @@ internal static partial class Setup {
             var selected=choices[0];
             if(action=="--rollback")Change(selected,true);
             else if(action=="--uninstall")Uninstall(selected);
-            else if(action=="--install")Change(selected,false,null,fonts.ToArray(),hotkey);
+            else if(action=="--install"){
+                using(var cancel=new CancellationTokenSource()){
+                    ConsoleCancelEventHandler stop=(sender,e)=>{e.Cancel=true;cancel.Cancel();};
+                    Console.CancelKeyPress+=stop;
+                    try{
+                        Change(selected,false,null,fonts.ToArray(),hotkey,catalog,
+                            percent=>Console.WriteLine("正在下载字幕库 "+percent+"%…"),cancel.Token);
+                    }finally{Console.CancelKeyPress-=stop;}
+                }
+            }
             else{
-                Console.WriteLine(selected.Check());
+                bool indexed;
+                Console.WriteLine(selected.Check(out indexed));
                 Console.WriteLine("PanelHotkey="+(PanelHotkey.Read(selected)??"invalid (using Equals)"));
-                Console.WriteLine(selected.Indexed()?"Catalog ready":"Catalog will be installed from the release package");
+                if(catalog!=null){
+                    using(CatalogPackage.Import(catalog))Console.WriteLine("Local catalog verified");
+                }
+                Console.WriteLine(indexed?"Catalog ready":"Catalog required");
 
                 bool package=selected.SupportsPackages(),disabled=package&&selected.PackageDisabled();
                 var payload=InstallData(selected,package,disabled,fonts.ToArray(),null,new Dictionary<int,string>());

@@ -6,12 +6,41 @@ import json
 from pathlib import Path
 import re
 
-from common import PROJECT_ROOT
+from common import PROJECT_ROOT, sha256
 
 
 MANIFEST = PROJECT_ROOT / "installer/files.txt"
 PACKAGE_ROOT = "packages/leonidacue"
 PACKAGE_MANIFEST = f"{PACKAGE_ROOT}/vise.mod.json"
+CATALOG_ASSET = "LeonidaCue-catalog-zh-Hans.zip"
+CATALOG_MANIFEST = "catalog-manifest.json"
+CATALOG_FILES = {"catalog": "catalog.bin", "versionFile": "catalog.version"}
+CATALOG_SOURCES = {f"build/{name}" for name in CATALOG_FILES.values()}
+
+
+def file_metadata(path: Path) -> dict:
+    return {"size": path.stat().st_size, "sha256": sha256(path).lower()}
+
+
+def catalog_manifest(directory: Path) -> dict:
+    files = {key: file_metadata(directory / name) for key, name in CATALOG_FILES.items()}
+    fields = (directory / "catalog.version").read_text(encoding="utf-8").split()
+    if len(fields) != 3 or fields[2].lower() != files["catalog"]["sha256"]:
+        raise RuntimeError("catalog.bin does not match catalog.version")
+    if not re.fullmatch(r"[a-fA-F0-9]{64}", fields[1]):
+        raise RuntimeError("catalog.version has an invalid pack hash")
+    return {
+        "schema": "leonida.catalog.v1",
+        "language": "zh-Hans",
+        "assetName": CATALOG_ASSET,
+        "profile": fields[0],
+        "packHash": fields[1].lower(),
+        **files,
+    }
+
+
+def catalog_manifest_bytes(manifest: dict) -> bytes:
+    return (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
 
 @dataclass(frozen=True)

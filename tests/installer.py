@@ -9,10 +9,12 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from zipfile import ZipFile
 
 
 def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def exercise_packages(root, old, build, invoke, check) -> None:
@@ -29,7 +31,7 @@ def exercise_packages(root, old, build, invoke, check) -> None:
     unrelated_script = active / "scripts/diagnostic.luau"
     unrelated_script.parent.mkdir()
     unrelated_script.write_bytes(b"-- unrelated flat script")
-    output = invoke(0, "--install", active)
+    output = invoke(0, "--install", active, catalog=build / "LeonidaCue-catalog-zh-Hans.zip")
     installed = active / package_root
     manifest = installed / "vise.mod.json"
     document = json.loads(manifest.read_bytes())
@@ -55,6 +57,11 @@ def exercise_packages(root, old, build, invoke, check) -> None:
     check((disabled / "vise.mod.json").read_bytes() == (build / "vise.mod.json").read_bytes() and
           (disabled / "plugins/LeonidaAudioBridge.asi").is_file() and not installed.exists(),
           "rollback restores the disabled package in place", output)
+    disabled_bin = disabled / "LeonidaCue/catalog.bin"
+    modified = disabled_bin.stat().st_mtime_ns
+    output = invoke(0, "--install", active)
+    check(disabled_bin.stat().st_mtime_ns == modified and not installed.exists(),
+          "repair reuses the disabled package catalog without writing it", output)
 
     target = root / "flat upgrade"
     mod = target / "plugins/LeonidaCue"
@@ -72,13 +79,13 @@ def exercise_packages(root, old, build, invoke, check) -> None:
         "Display.ini": "\ufeff[Display]\r\n; 字幕\r\n".encode("utf-16-le"),
         "Levels.ini": b"[Levels]\r\nRadioDb=-40\r\n",
         "Presets.ini": b"; custom layout\r\n",
-        "catalog.bin": b"LC080v1\0custom catalog bytes",
         **{f"fonts/Custom{n}.ttf": bytes([n, 0, 255]) for n in range(1, 9)},
     }
-    personal["catalog.version"] = ("1.0.2.1-pinned local " +
-                                  hashlib.sha256(personal["catalog.bin"]).hexdigest()).encode()
     for name, data in personal.items():
         (mod / name).write_bytes(data)
+    expected_catalog = {name: digest(build / name) for name in ("catalog.bin", "catalog.version")}
+    for name in expected_catalog:
+        shutil.copy2(build / name, mod / name)
     helper = mod / "LeonidaCatalog.exe"
     helper.write_bytes(b"obsolete helper")
     notice = mod / "THIRD_PARTY_NOTICES.en.md"
@@ -87,9 +94,13 @@ def exercise_packages(root, old, build, invoke, check) -> None:
     new_mod = installed / "LeonidaCue"
     store = target / ".leonida-install"
 
+    def has_catalog(folder):
+        return all((folder / name).is_file() and digest(folder / name) == expected
+                   for name, expected in expected_catalog.items())
+
     def flat_intact():
         return asi.read_bytes() == b"legacy bridge" and script.is_file() and helper.is_file() and notice.is_file() and (
-            all((mod / name).read_bytes() == data for name, data in personal.items()))
+            all((mod / name).read_bytes() == data for name, data in personal.items())) and has_catalog(mod)
 
     script.write_bytes(b"-- third-party script")
     output = invoke(1, "--install", target)
@@ -113,7 +124,7 @@ def exercise_packages(root, old, build, invoke, check) -> None:
     (new_mod / "Levels.ini").unlink()
 
     output = invoke(0, "--install", target)
-    check(all((new_mod / name).read_bytes() == data for name, data in personal.items()) and
+    check(has_catalog(new_mod) and all((new_mod / name).read_bytes() == data for name, data in personal.items()) and
           not asi.exists() and not script.exists() and not mod.exists(),
           "packages directory selects byte-exact migration and cleans managed flat files", output)
     output = invoke(0, "--verify", target)
@@ -121,15 +132,24 @@ def exercise_packages(root, old, build, invoke, check) -> None:
           "migrated catalog and shortcut are discovered", output)
     output = invoke(0, "--uninstall", target)
     check(not (installed / "vise.mod.json").exists() and not (installed / document["plugins"][0]).exists() and
-          all((new_mod / name).read_bytes() == data for name, data in personal.items()
-              if not name.startswith("catalog.")),
+          all((new_mod / name).read_bytes() == data for name, data in personal.items()),
           "packaged uninstall keeps migrated INIs and custom fonts", output)
     output = invoke(0, "--rollback", target)
-    check(all((new_mod / name).read_bytes() == data for name, data in personal.items()),
+    check(has_catalog(new_mod) and all((new_mod / name).read_bytes() == data for name, data in personal.items()),
           "packaged uninstall rollback restores the migrated catalog", output)
     output = invoke(0, "--rollback", target)
     check(flat_intact() and not any(p.is_file() for p in installed.rglob("*")),
           "migration rollback restores the entire flat layout", output)
+
+    old_catalog = {"catalog.bin": b"older catalog", "catalog.version": b"older stamp"}
+    for name, data in old_catalog.items():
+        (mod / name).write_bytes(data)
+    output = invoke(0, "--install", target, catalog=build / "catalog.bin")
+    check(has_catalog(new_mod) and not mod.exists(),
+          "upgrade replaces an incompatible flat catalog with the validated local pair", output)
+    output = invoke(0, "--rollback", target)
+    check(all((mod / name).read_bytes() == data for name, data in old_catalog.items()),
+          "upgrade rollback restores the incompatible flat pair byte for byte", output)
 
 
 def exercise_recovery(target, invoke, check) -> None:
@@ -350,7 +370,7 @@ static class SelfUpdateProbe {
     production = repo / "installer"
     probe = root / "SelfUpdateProbe.exe"
     subprocess.run([str(compiler), "/nologo", "/platform:x64", "/codepage:65001",
-                    "/main:SelfUpdateProbe", "/r:System.Web.Extensions.dll",
+                    "/main:SelfUpdateProbe", "/r:System.Web.Extensions.dll", "/r:System.IO.Compression.dll",
                     "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
                     f"/resource:{production / 'files.txt'},install-manifest",
                     f"/out:{probe}", str(source), str(repo / "src/catalog/TextFile.cs"),
@@ -422,7 +442,7 @@ static class FontPreviewProbe {
     repo = Path(__file__).resolve().parents[1]
     probe = root / "FontPreviewProbe.exe"
     subprocess.run([str(compiler), "/nologo", "/platform:x64", "/codepage:65001",
-                    "/main:FontPreviewProbe", "/r:System.Web.Extensions.dll",
+                    "/main:FontPreviewProbe", "/r:System.Web.Extensions.dll", "/r:System.IO.Compression.dll",
                     "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
                     f"/resource:{repo / 'installer/files.txt'},install-manifest",
                     f"/resource:{repo / 'runtime/diagnostic.luau'},file1",
@@ -447,13 +467,17 @@ def main() -> None:
     target = root / "VISE fixture"
 
     def invoke(expected: int, action: str, target_path: Path = target, *,
-               key: str | None = None, fonts: tuple[Path, ...] = ()) -> str:
+               key: str | None = None, fonts: tuple[Path, ...] = (), catalog: Path | None = None) -> str:
         environment = dict(os.environ)
         environment["LEONIDA_CUE_OFFLINE"] = "1"
+        if action == "--install" and catalog is None:
+            # These cases must reuse the installed catalog. Fail locally if reuse regresses.
+            catalog = root / "unexpected-download.zip"
         result = subprocess.run(
             [str(exe), "--target", str(target_path), action, *(["--hotkey", key] if key is not None else []),
+             *(["--catalog", str(catalog)] if catalog is not None else []),
              *(arg for font in fonts for arg in ("--font", str(font)))],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, timeout=60,
         )
         output = result.stdout.decode("utf-8", errors="replace")
         if result.returncode != expected:
@@ -483,10 +507,37 @@ def main() -> None:
                 shutil.copy2(source, target_fonts / source.name)
 
         output = invoke(0, "--verify")
-        check("VISE" in output and "0.7.1" in output and "Catalog will be installed" in output,
+        check("VISE" in output and "0.7.1" in output and "Catalog required" in output,
               "DLL-first discovery without game directory", output)
 
-        output = invoke(0, "--install")
+        bad = root / "bad catalog"
+        bad.mkdir()
+        bad_bin = bad / "catalog.bin"
+        shutil.copyfile(args.build_dir / "catalog.bin", bad_bin)
+        output = invoke(1, "--install", catalog=bad_bin)
+        check("catalog.version" in output and not (target / ".leonida-install").exists(),
+              "missing version file is rejected before starting the transaction", output)
+        bad_stamp = bad / "catalog.version"
+        bad_stamp.write_text("wrong profile checksum", encoding="ascii")
+        output = invoke(1, "--install", catalog=bad_bin)
+        check("版本不匹配" in output and not (target / ".leonida-install").exists(),
+              "wrong catalog version is rejected before starting the transaction", output)
+        shutil.copyfile(args.build_dir / "catalog.version", bad_stamp)
+        with bad_bin.open("r+b") as stream:
+            original = stream.read(1)
+            stream.seek(0)
+            stream.write(bytes([original[0] ^ 1]))
+        output = invoke(1, "--install", catalog=bad_bin)
+        check("SHA-256" in output and not (target / ".leonida-install").exists(),
+              "tampered catalog.bin is rejected before starting the transaction", output)
+        bad_zip = bad / "bad.zip"
+        with ZipFile(bad_zip, "w") as archive:
+            archive.writestr("catalog.bin", b"fixture")
+        output = invoke(1, "--install", catalog=bad_zip)
+        check("catalog.version" in output and not (target / ".leonida-install").exists(),
+              "incomplete catalog ZIP is rejected before starting the transaction", output)
+
+        output = invoke(0, "--install", catalog=args.build_dir / "LeonidaCue-catalog-zh-Hans.zip")
         mod = target / "plugins/LeonidaCue"
         catalog = mod / "catalog.bin"
         stamp = mod / "catalog.version"
@@ -495,7 +546,7 @@ def main() -> None:
         script = target / "scripts/diagnostic.luau"
         check(catalog.is_file() and stamp.is_file() and titles.is_file() and
               asi.is_file() and script.is_file(),
-              "install embeds catalog and song titles", output)
+              "install imports the catalog ZIP and installs bundled song titles", output)
         repo = Path(__file__).resolve().parents[1]
         for row in (repo / "installer/files.txt").read_text(encoding="utf-8").splitlines():
             if not row or row.startswith("#"):
@@ -514,8 +565,14 @@ def main() -> None:
 
         legacy = mod / "LeonidaCatalog.exe"
         legacy.write_bytes(b"legacy helper")
+        catalog_times = catalog.stat().st_mtime_ns, stamp.stat().st_mtime_ns
         output = invoke(0, "--install")
         check(not legacy.exists(), "install removes legacy catalog helper", output)
+        check((catalog.stat().st_mtime_ns, stamp.stat().st_mtime_ns) == catalog_times and
+              all(entry["Index"] not in {9, 10} for entry in json.loads(
+                  (target / ".leonida-install" / (target / ".leonida-install/latest").read_text() /
+                   "manifest.json").read_bytes())["Items"]),
+              "matching catalog is reused without downloading, rewriting or journaling", output)
 
         old_pack = mod / "pack.zh-Hans.zip"
         old_pack.write_bytes(b"legacy subtitle pack")
@@ -571,7 +628,7 @@ def main() -> None:
         minimal.mkdir()
         core = minimal / "vise_core.dll"
         shutil.copy2(args.runner / "vise_core.dll", core)
-        output = invoke(0, "--install", core)
+        output = invoke(0, "--install", core, catalog=args.build_dir / "catalog.bin")
         check("0.7.1" in output and "vise-luau.asi" in output and "profiles/" in output
               and (minimal / "plugins/LeonidaAudioBridge.asi").is_file()
               and digest(core) == digest(args.runner / "vise_core.dll"),
@@ -632,7 +689,7 @@ def main() -> None:
         check("New plugins/LeonidaCue/fonts/Custom1.ttf" in output and not first.exists(),
               "font verify accepts a TrueType collection", output)
         shutil.copy2(font_b, picked)
-        output = invoke(0, "--install", minimal, fonts=(picked, picked))
+        output = invoke(0, "--install", minimal, fonts=(picked, picked), catalog=args.build_dir / "catalog.bin")
         check(first.read_bytes() == picked.read_bytes() and not second.exists(),
               "font install rereads and validates replacement at the verified path", output)
         output = invoke(0, "--verify", minimal, fonts=(picked,))

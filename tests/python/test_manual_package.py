@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from install_manifest import ENTRIES, MANUAL, PAYLOAD
+from install_manifest import CATALOG_ASSET, CATALOG_MANIFEST, ENTRIES, MANUAL, PAYLOAD
 import package_manual
 
 
@@ -55,7 +55,8 @@ class ManualPackage(unittest.TestCase):
                       + struct.pack("<4I", 0, 1000, 0, 4) + b"A\0\0B")
             catalog = prefix + b"C" + struct.pack("<4I8s", 0, 1, 1, 1, b"LCORG02")
             (mod / "catalog.bin").write_bytes(catalog)
-            stamp.write_text("profile version " + hashlib.sha256(catalog).hexdigest(), encoding="ascii")
+            pack_hash = "a" * 64
+            stamp.write_text(f"profile {pack_hash} " + hashlib.sha256(catalog).hexdigest(), encoding="ascii")
             result = package()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(neighbor.read_bytes(), b"existing archive")
@@ -107,6 +108,29 @@ class ManualPackage(unittest.TestCase):
                     else:
                         self.assertEqual(z.read(prefix + destination), staged.read_bytes())
                 self.assertTrue(all(name.startswith(prefix) for name in z.namelist()))
+
+            catalog_zip = Path(temp) / CATALOG_ASSET
+            result = subprocess.run([sys.executable, ROOT / "scripts/package_manual.py",
+                                     "--layout", "catalog", "--source", mod, "--output", catalog_zip],
+                                    capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            detached = json.loads(catalog_zip.with_name(CATALOG_MANIFEST).read_bytes())
+            raw_zip = catalog_zip.read_bytes()
+            self.assertEqual(detached.pop("archive"), {
+                "size": len(raw_zip), "sha256": hashlib.sha256(raw_zip).hexdigest(),
+            })
+            with zipfile.ZipFile(catalog_zip) as z:
+                self.assertEqual(set(z.namelist()), {"catalog.bin", "catalog.version", CATALOG_MANIFEST})
+                self.assertEqual(json.loads(z.read(CATALOG_MANIFEST)), detached)
+                self.assertEqual(z.read("catalog.bin"), catalog)
+                self.assertEqual(z.read("catalog.version"), stamp.read_bytes())
+            self.assertEqual(detached["schema"], "leonida.catalog.v1")
+            self.assertEqual(detached["language"], "zh-Hans")
+            self.assertEqual(detached["assetName"], CATALOG_ASSET)
+            self.assertEqual(detached["profile"], "profile")
+            self.assertEqual(detached["packHash"], pack_hash)
+            for key, data in (("catalog", catalog), ("versionFile", stamp.read_bytes())):
+                self.assertEqual(detached[key], {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
 
     def test_resource_order_keeps_existing_installer_ids(self):
         self.assertEqual([ENTRIES.index(entry) for entry in PAYLOAD if entry.kind != "package-payload"],

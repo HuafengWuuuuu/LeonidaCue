@@ -43,7 +43,7 @@ internal sealed partial class InstallerForm:Form {
     readonly List<Font> uiFonts=new List<Font>();
     readonly Label status,gameInfo,indexInfo,badge,fontCount;
     readonly Panel gameDot,indexDot,statusDot;
-    readonly Button select,browse,go,undo,remove,rescan,addFont,deleteFont,keyButton,resetKey;
+    readonly Button select,browse,go,undo,remove,rescan,addFont,deleteFont,keyButton,resetKey,localCatalogButton;
     readonly ComboBox fontList;
     readonly FontPreview preview;
     readonly ProgressBar progress;
@@ -100,7 +100,9 @@ internal sealed partial class InstallerForm:Form {
         gameDot=Dot(20,129);
         gameInfo=Caption(this,"正在查找 VISE 核心",32,121,223,22,Muted,9);
         indexDot=Dot(263,129);
-        indexInfo=Caption(this,"内置字幕与映射表 · 安装时写入",275,121,265,22,Muted,9);
+        indexInfo=Caption(this,"字幕库待检查",275,121,190,22,Muted,9);
+        indexInfo.AutoEllipsis=true;
+        localCatalogButton=TextButton(this,"本地包…",472,121,68,22,ShowCatalogChoices);
         Divider(this,20,155,520);
 
         Caption(this,"字体",20,165,40,24,Ink,10,true);
@@ -269,8 +271,9 @@ internal sealed partial class InstallerForm:Form {
         hints.SetToolTip(gameInfo,detail??text);
     }
     void IndexStatus(string state,Color color){
-        indexInfo.Text="内置字幕与映射表 · "+state;
+        indexInfo.Text=state;
         indexDot.ForeColor=color;
+        hints.SetToolTip(indexInfo,state);
     }
     void Note(string text,bool error=false){Note(text,error?Red:Muted);}
     void Note(string text,Color color){
@@ -313,6 +316,7 @@ internal sealed partial class InstallerForm:Form {
         busy=value;
         progress.Visible=value;
         select.Enabled=browse.Enabled=rescan.Enabled=updateButton.Enabled=!value;
+        localCatalogButton.Enabled=!value;
         undo.Visible=Setup.CanRestore(Target);
         remove.Visible=Target!=null&&(Target.Installed||File.Exists(Target.At(Setup.Files[0])));
         remove.Parent.Controls.SetChildIndex(remove,0);
@@ -360,6 +364,7 @@ internal sealed partial class InstallerForm:Form {
     void Choose(Runner runner){
         pendingKey=null;currentKey=PanelHotkey.Default;
         Target=runner;
+        catalogReady=false;
         ready=false;
         installedFonts.Clear();
         RefreshFonts();

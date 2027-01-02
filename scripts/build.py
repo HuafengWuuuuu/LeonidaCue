@@ -8,7 +8,8 @@ from pathlib import Path
 
 from common import BUILD_DIR, PROJECT_ROOT, configured_path, copy_atomic, find_executable, load_config, run_checked, verify_release_catalog
 from installer import build_installer
-from install_manifest import MANUAL, PACKAGE_FILES, package_manifest
+from install_manifest import CATALOG_ASSET, MANUAL, PACKAGE_FILES, package_manifest
+from package_manual import write_catalog_package
 
 
 def main() -> None:
@@ -90,7 +91,8 @@ def main() -> None:
         run_checked([cl, *options, source, *unit_objects, f"/Fo{output / (unit + '.obj')}", *flags])
     if not args.test_only:
         copy_atomic(package_manifest(), output / "vise.mod.json")
-        build_installer(output)
+        catalog = write_catalog_package(output, output / CATALOG_ASSET)
+        build_installer(output, catalog=catalog)
         for entry, source in PACKAGE_FILES:
             if source.source:
                 copy_atomic(source.input_path(output), output / entry.destination)
