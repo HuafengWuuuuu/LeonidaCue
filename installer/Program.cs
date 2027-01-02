@@ -23,7 +23,7 @@ internal sealed partial class Runner {
     internal string At(string relative){return Path.Combine(Root,relative);}
     internal string FileAt(int index,bool disabled=false){return At(InstallManifest.PathFor(index,disabled));}
     internal bool HasPackage(bool disabled){
-        return InstallManifest.Packaged.Any(i=>File.Exists(FileAt(i,disabled)));
+        return Directory.Exists(At(disabled?InstallManifest.DisabledRoot:InstallManifest.PackageRoot));
     }
     internal bool PackageDisabled(){
         bool disabled=HasPackage(true);
@@ -31,14 +31,14 @@ internal sealed partial class Runner {
         return disabled;
     }
     internal string InstalledFile(int flat){
+        string path=FileAt(flat);
         int package=InstallManifest.PackageIndex(flat);
         if(package>=0){
             bool disabled=PackageDisabled();
-            if(File.Exists(FileAt(package,disabled))||File.Exists(FileAt(InstallManifest.PackageIndex(3),disabled))||
-               File.Exists(FileAt(InstallManifest.PackageManifest,disabled)))
+            if(!File.Exists(path)&&File.Exists(FileAt(package,disabled)))
                 return FileAt(package,disabled);
         }
-        return FileAt(flat);
+        return path;
     }
     internal bool Installed {get{
         int package=InstallManifest.PackageIndex(3);
@@ -47,7 +47,7 @@ internal sealed partial class Runner {
             File.Exists(FileAt(manifest))||File.Exists(FileAt(manifest,true));
     }}
     internal bool Indexed(){
-        return CatalogPackage.FindReady(this,SupportsPackages(),PackageDisabled())!=null;
+        return CatalogPackage.FindReady(this)!=null;
     }
     internal void Stopped(){
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"LeonidaCatalog","game_scarlett_master"};
@@ -195,12 +195,13 @@ internal static partial class Setup {
                 }
                 Console.WriteLine(indexed?"Catalog ready":"Catalog required");
 
-                bool package=selected.SupportsPackages(),disabled=package&&selected.PackageDisabled();
-                var payload=InstallData(selected,package,disabled,fonts.ToArray(),null,new Dictionary<int,string>());
+                bool disabled=selected.PackageDisabled();
+                var payload=InstallData(selected,selected.HasPackage(disabled),disabled,
+                    fonts.ToArray(),null,new Dictionary<int,string>());
                 foreach(var pair in payload){
-                    string dest=selected.FileAt(pair.Key,disabled);
+                    string dest=selected.FileAt(pair.Key);
                     Console.WriteLine((File.Exists(dest)?Hash(dest)==Digest(pair.Value)?"Same ":"Update ":"New ")+
-                        InstallManifest.PathFor(pair.Key,disabled));
+                        Files[pair.Key]);
                 }
             }
             Console.WriteLine("OK "+action);

@@ -86,28 +86,8 @@ class ManualPackage(unittest.TestCase):
             self.assertEqual(list(Path(temp).glob("*.tmp")), [])
 
             result = package("--layout", "package")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            version = (ROOT / "src/runtime_status_payload.hpp").read_text().split('bridgeVersion="')[1].split('"')[0]
-            with zipfile.ZipFile(archive) as z:
-                prefix = "packages/leonidacue/"
-                self.assertEqual(json.loads(z.read(prefix + "vise.mod.json")), {
-                    "schema": "vise.mod.v1", "id": "leonidacue", "name": "Leonida Cue",
-                    "version": version, "entry": "scripts/diagnostic.luau",
-                    "plugins": ["plugins/LeonidaAudioBridge.asi"],
-                })
-                for entry in MANUAL:
-                    if entry.destination.startswith("plugins/LeonidaCue/"):
-                        destination = entry.destination.removeprefix("plugins/")
-                    elif entry.destination.startswith(("scripts/", "plugins/")):
-                        destination = entry.destination
-                    else:
-                        continue
-                    staged = source / entry.destination
-                    if destination.endswith("/THIRD_PARTY_NOTICES.en.md"):
-                        self.assertEqual(z.read(prefix + destination), (ROOT / entry.source).read_bytes())
-                    else:
-                        self.assertEqual(z.read(prefix + destination), staged.read_bytes())
-                self.assertTrue(all(name.startswith(prefix) for name in z.namelist()))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(archive.read_bytes(), previous)
 
             catalog_zip = Path(temp) / CATALOG_ASSET
             result = subprocess.run([sys.executable, ROOT / "scripts/package_manual.py",
