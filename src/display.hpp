@@ -251,19 +251,44 @@ public:
         std::array<caption::Lyrics3DItem,caption::lyrics3d::State::maxSlots> items{};
         size_t count{};
         int vw{},vh{};
-        uint64_t until{},activeToken{};
+        uint64_t until{},activeToken{},generation{};
         Anchor style;
         caption::lyrics3d::CameraBasis camera{};
         bool hasCamera{};
     };
+    struct Lyrics3DHudStatus {
+        uint64_t generation{},renderedGeneration{},wakeCount{},failureCount{};
+        uint64_t activeToken{};
+        int vw{},vh{};
+        caption::Lyrics3DDrawStages stages{};
+        bool parked{};
+    };
+    void enableLyrics3DDiagnostics(){
+        std::lock_guard guard(lock);
+        lyrics3dHud.emplace();
+    }
+    Lyrics3DHudStatus lyrics3DHudStatus()const{
+        std::lock_guard guard(lock);
+        auto status=lyrics3dHud.value_or(Lyrics3DHudStatus{});
+        status.parked=parked.load();
+        return status;
+    }
     void publishLyrics3D(Lyrics3DFrame frame){
         std::lock_guard guard(lock);
         frame.style.type.supersample=hudSupersample;
+        if(lyrics3dHud){
+            frame.generation=++lyrics3dHud->generation;
+            if(parked.load())++lyrics3dHud->wakeCount;
+        }
         pendingLyrics3D=std::move(frame);
         wakeHud();
     }
     void clearLyrics3D(){
         std::lock_guard guard(lock);
+        if(lyrics3dHud&&pendingLyrics3D){
+            ++lyrics3dHud->generation;
+            if(parked.load())++lyrics3dHud->wakeCount;
+        }
         pendingLyrics3D.reset();
         lyrics3dMetrics={};
         wakeHud();
@@ -488,6 +513,17 @@ private:
     std::vector<caption::OverheadRow> pendingOverhead;
     std::optional<Lyrics3DFrame> pendingLyrics3D;
     caption::Lyrics3DMetrics lyrics3dMetrics;
+    std::optional<Lyrics3DHudStatus> lyrics3dHud;
+
+    void recordLyrics3DHud(const Lyrics3DFrame* frame,int vw,int vh,caption::Lyrics3DDrawStages stages={}){
+        auto& status=*lyrics3dHud; // Called with lock held.
+        status.renderedGeneration=frame?frame->generation:0;
+        status.activeToken=frame?frame->activeToken:0;
+        status.vw=frame?vw:0;
+        status.vh=frame?vh:0;
+        status.stages=stages;
+        status.failureCount+=stages.failures;
+    }
     mutable std::mutex lock;
     std::vector<uint64_t> painted;
     std::array<uint64_t,lc::overhead::slotLimit> paintedHeads{};
@@ -872,6 +908,7 @@ private:
         std::vector<const Row*> rows;
         std::vector<caption::OverheadRow> overheadRows;
         std::optional<Lyrics3DFrame> lyrics3dFrame;
+        bool trackLyrics3D=false;
         caption::PreviewSnapshot preview{};
         bool panelOk=false,showCanvasNotice=false,emptyFrame=false,smooth=false,resetFonts=false,trackMotion=false;
         uint64_t pendingOverheadRevision{},rasterGeneration{};
@@ -900,12 +937,14 @@ private:
             pendingOverheadRevision=overheadRevision;
             rasterGeneration=raster.generation();
             if(pendingLyrics3D&&now<pendingLyrics3D->until)lyrics3dFrame=pendingLyrics3D;
+            trackLyrics3D=lyrics3dFrame&&lyrics3dFrame->generation;
             emptyFrame=barRows.empty()&&overheadRows.empty()&&!lyrics3dFrame&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
             if(emptyFrame){
                 panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
                 // A retrying panel is only temporarily hidden.
                 if(panel.hidden())parked=true;
+                if(lyrics3dHud&&lyrics3dHud->renderedGeneration)recordLyrics3DHud(nullptr,0,0);
             }
             // A delayed script callback is not an instruction to hide a cue.
             // Explicit clears and each cue's original deadline remain authoritative.
@@ -968,6 +1007,7 @@ private:
         std::vector<caption::Timing> timing[4];
         std::vector<uint64_t> shown;
         caption::Lyrics3DMetrics frameMetrics;
+        caption::Lyrics3DDrawStages stages;
         unsigned faults=0;
         if((lyrics3dFrame||yu7Editing)&&focus<0){
             const int vw=int(draw.viewport_width),vh=int(draw.viewport_height);
@@ -979,7 +1019,10 @@ private:
                 // When editing in the Lyrics3D panel, reflect live draft position/scale/theme immediately.
                 const Anchor& activeStyle=yu7Editing?style[3]:frame.style;
                 frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),activeStyle,vw,vh,now,stats,
-                                                     frame.hasCamera?&frame.camera:nullptr);
+                                                     frame.hasCamera?&frame.camera:nullptr,trackLyrics3D?&stages:nullptr);
+                // This is the first Canvas lane. Capture panorama failures before other lanes draw.
+                if(trackLyrics3D&&(activeStyle.lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen))
+                    stages.failures=canvasFrame.failed;
             }else if(yu7Editing){
                 // Sample panorama layout when editing without an active song.
                 static const std::array<std::shared_ptr<const caption::Line>,3> demoLines{[] {
@@ -1132,6 +1175,10 @@ private:
         }
         paintedHeads=shownOverhead;
         for(auto token:shownOverhead)if(token)shown.push_back(token);
+        if(lyrics3dHud&&(trackLyrics3D||lyrics3dHud->renderedGeneration)){
+            recordLyrics3DHud(trackLyrics3D?&*lyrics3dFrame:nullptr,
+                              int(draw.viewport_width),int(draw.viewport_height),stages);
+        }
         if(lyrics3dFrame&&pendingLyrics3D){
             for(auto& source:frameMetrics.sources)
                 if(source.token&&std::ranges::none_of(pendingLyrics3D->items,[&](const auto& item){

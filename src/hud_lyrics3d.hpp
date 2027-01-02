@@ -32,6 +32,11 @@ struct Lyrics3DMetrics {
     std::array<Source,lyrics3d::State::maxSlots> sources{};
 };
 
+struct Lyrics3DDrawStages {
+    // Masks are indexed by the published frame's item order.
+    unsigned prepared{},quad{},drawn{},failures{};
+};
+
 class Lyrics3DRenderer {
 public:
     int activeYu7RandomPalette() const { return yu7_.activeRandomPaletteIndex(); }
@@ -44,7 +49,8 @@ public:
 
     Lyrics3DMetrics paint(const CanvasApi& api,std::span<const Lyrics3DItem> items,const Anchor& style,
                           int vw,int vh,uint64_t now,HudStats* stats=nullptr,
-                          const lyrics3d::CameraBasis* camera=nullptr){
+                          const lyrics3d::CameraBasis* camera=nullptr,
+                          Lyrics3DDrawStages* stages=nullptr){
         const int visualStyle=lyrics3d::supportedVisualStyle(style.lyrics3d.visualStyle);
         if(lastVisualStyle_>=0&&lastVisualStyle_!=visualStyle){
             if(visualStyle==lyrics3d::StyleYU7Skyscreen){
@@ -55,8 +61,15 @@ public:
         }
         lastVisualStyle_=visualStyle;
         if(visualStyle==lyrics3d::StyleYU7Skyscreen){
-            return yu7_.paint<std::span<const Lyrics3DItem>,Lyrics3DMetrics>(
+            auto metrics=yu7_.paint<std::span<const Lyrics3DItem>,Lyrics3DMetrics>(
                 api,items,style,camera?*camera:lyrics3d::CameraBasis{},camera!=nullptr,vw,vh,now,stats);
+            if(stages){
+                // The screen-space panorama reports its held center lyric, without a world quad.
+                const auto& center=metrics.sources[0];
+                stages->prepared=center.token!=0;
+                stages->drawn=center.drawn;
+            }
+            return metrics;
         }
         Lyrics3DMetrics metrics{vw,vh};
         for(auto& slot:slots_){
@@ -64,15 +77,27 @@ public:
                 slot.retire(api);
         }
         size_t count=0;
-        for(const auto& item:items){
+        for(size_t i=0;i<items.size();++i){
+            const auto& item=items[i];
             if(!item.token||!item.line||count==slots_.size())continue;
             auto slot=std::ranges::find(slots_,item.token,&Slot::token);
             if(slot==slots_.end())slot=std::ranges::find(slots_,uint64_t{},&Slot::token);
             if(slot==slots_.end())break;
             slot->token=item.token;
-            if(!prepare(*slot,item.line,style,stats))continue;
+            if(!prepare(*slot,item.line,style,stats)){
+                if(stages)++stages->failures;
+                continue;
+            }
             slot->smooth(item,vh,vw,now);
-            const bool drawn=slot->smoothedQuad.valid&&item.alpha>0.005f&&draw(api,*slot,item,vw,vh,stats);
+            const bool attempt=slot->smoothedQuad.valid&&item.alpha>0.005f;
+            const bool drawn=attempt&&draw(api,*slot,item,vw,vh,stats);
+            if(stages){
+                const auto bit=1u<<i;
+                stages->prepared|=bit;
+                if(slot->smoothedQuad.valid)stages->quad|=bit;
+                if(drawn)stages->drawn|=bit;
+                if(attempt&&!drawn)++stages->failures;
+            }
             metrics.sources[count++]={slot->token,slot->source.width,slot->source.height,drawn};
         }
         return metrics;

@@ -16,6 +16,7 @@ public:
         const Ticket* candidate{};
         uint64_t continuing{};
         const Ticket* selected{};
+        dialogue::Admission* admission{};
     };
 
     static bool hasSelectedLanguage(const cue::Choice& line,int language){
@@ -326,7 +327,10 @@ public:
             if(floating&&(lyrics3d->route!=Render3D||p!=lyrics3d->candidate))continue;
             const auto& anchor=display.anchors[c.kind];
             if(floating?!caption::hasLyrics3DLanguage(c,anchor.lyrics3dStyle.language):
-                        !hasSelectedLanguage(c,anchor.language))continue;
+                        !hasSelectedLanguage(c,anchor.language)){
+                if(floating&&lyrics3d->admission)*lyrics3d->admission=dialogue::Admission::Language;
+                continue;
+            }
             const auto* slot=routing&&c.kind==1?routing->slot(c.token):nullptr;
             if(c.kind==1&&!slot&&(overheadOnly||blocksBar(c.token)))continue;
             auto titleSkip=[&](const char* event){if(c.kind==3)events.emit(event,c);};
@@ -355,7 +359,8 @@ public:
                 [&]{return custom&&display.anchors[c.kind].rolling;},
                 [&]{return !slot&&notification;},
                 [&]{return notifications_.presenting(c.token);},
-                [&](uint64_t until){return notifications_.continues(c,until,events.now());});};
+                [&](uint64_t until){return notifications_.continues(c,until,events.now());},
+                floating?lyrics3d->admission:nullptr);};
             const auto end=[&]{
                 if(!slot||!p->quiet)return admit(*p);
                 auto distanceOnly=*p;
