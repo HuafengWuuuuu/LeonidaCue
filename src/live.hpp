@@ -31,6 +31,7 @@ public:
         P token{},refreshed{},lastActiveMs{};
         Handle player{};
         bool nearReceiver{};
+        bool bottomTranslation{};
     };
     std::unique_ptr<Lyrics3DLive> lyrics3d;
     caption::lyrics3d::CameraCutTracker lyrics3dCamera;
@@ -69,6 +70,7 @@ public:
     PlaybackGate playback;
     P lastGameScan{},lastActiveScan{};
     bool sourcesSuspended{};
+    P resumeWorldToken{},requalifyWorldToken{};
     P mixInactiveAt{};
     live_radio::StationTable radio;
     std::filesystem::path levelsPath;
@@ -311,6 +313,8 @@ public:
         }
         if(!discard&&sourcesSuspended)return;
         sourcesSuspended=true;
+        resumeWorldToken=discard||!ui?0:ui->display.lastDrawnLyrics3D();
+        requalifyWorldToken=0;
         if(discard)lastGameScan=lastActiveScan=0;
         focus={};leaders={NA,NA};pedVote={};roster={};
         listenerAt=nextRange=lastOverheadRefresh=0;
@@ -334,7 +338,7 @@ public:
             saved.routeChannel=s.routeChannel;saved.resumeSpeaker=speaker;
             saved.resumePending=true;saved.resumeGameAt=s.resumePending?s.resumeGameAt:lastGameScan;
             saved.resumeHud=s.resumeHud||
-                (ui&&s.ticket.line.token&&ui->display.visible(s.ticket.line.token));
+                (ui&&s.ticket.line.token&&ui->display.visible2D(s.ticket.line.token));
             saved.cueStyle=s.cueStyle;saved.cueTrackEnd=s.cueTrackEnd;
             saved.ticket.line=std::move(s.ticket.line);
             saved.ticket.done=s.ticket.done;

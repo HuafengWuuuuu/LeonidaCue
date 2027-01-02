@@ -193,6 +193,8 @@ inline void Live::refreshLyrics3D(P now){
         clearLyrics3D();
         return;
     }
+    // A refresh has no selected cue to reformat under a new translation policy.
+    if(lyrics3d->bottomTranslation!=caption::lyrics::usesBottomTranslationOverlay(anchor.lyrics3d.styleId))return;
     const auto dt=float(observed-std::exchange(lyrics3d->refreshed,observed))*.001f;
     const auto epoch=lyrics3dCamera.observe(telemetry.cameraSource,telemetry.camera);
     lyrics3d->world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg,
@@ -206,6 +208,20 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     auto cfg=anchor.lyrics3d;
     cfg.visualStyle=StyleClassic;
     auto* diag=lyrics3dDiagnostics.get();
+    Ticket* renewed=nullptr;
+    if(const auto token=std::exchange(requalifyWorldToken,0)){
+        const auto source=std::ranges::find_if(states,[&](const auto& entry){return entry.second.ticket.line.token==token;});
+        if(source!=states.end())renewed=&source->second.ticket;
+    }
+    const auto settleResume=[&](bool render3D){
+        if(!renewed)return false;
+        if(render3D&&!renewed->done&&!renewed->noticeSent){
+            renewed->deadline=0;
+            return true;
+        }
+        if(renewed->deadline&&renewed->deadline<=now)renewed->done=true;
+        return false;
+    };
     const auto music=std::ranges::find_if(options,[](const auto* ticket){
         return ticket->line.kind==3&&ticket->line.token&&!ticket->done&&!ticket->quiet;
     });
@@ -215,6 +231,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
             allowsMusic2D(anchor.musicAudioScope,hostApi(),playback.player(),previous));
     };
     if(!cfg.enabled||anchor.panorama2D()||!ui->display.enabled(3)){
+        settleResume(false);
         if(diag){
             logLyrics3D(diag->route,"lyrics3d_route",{0,U(RouteDecision::FallbackRegular),0});
             logLyrics3D(diag->selection,"lyrics3d_dialogue",{});
@@ -236,6 +253,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         logLyrics3D(diag->route,"lyrics3d_route",{observedMusic?observedMusic->line.token:0,flags,0});
     };
     if(!candidate&&!lyrics3d&&!ui->retainsLyricsNotification()){
+        settleResume(false);
         if(diag){
             reportRoute(RouteDecision::Suppress,false,false);
             logLyrics3D(diag->selection,"lyrics3d_dialogue",{});
@@ -288,12 +306,14 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         reportRoute(selection.route,nearReceiver,true);
     }
     if(selection.route!=RouteDecision::Render3D||!api){
+        settleResume(false);
         clearLyrics3D();
         if(diag)logLyrics3D(diag->selection,"lyrics3d_dialogue",{0,0,selection.continuing});
         ui->tick(options,trace,true,routing,&selection,
                  selection.route==RouteDecision::FallbackRegular&&music2DAllowed(&telemetry));
         return;
     }
+    if(settleResume(candidate==renewed))selection.continuing=renewed->line.token;
     ui->tick(options,trace,true,routing,&selection);
     const auto* selected=selection.selected;
     if(diag)logLyrics3D(diag->selection,"lyrics3d_dialogue",
@@ -314,6 +334,11 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     active.world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg,
                            telemetry.entityPosition(),epoch,telemetry.cinematicAnchor());
     if(token!=active.token)finishLyrics3D();
+    const bool bottomTranslation=caption::lyrics::usesBottomTranslationOverlay(anchor.lyrics3d.styleId);
+    if(active.bottomTranslation!=bottomTranslation){
+        active.world.discardFading();
+        active.bottomTranslation=bottomTranslation;
+    }
     if(token&&token!=active.token){
         // A re-admitted cue may still have an outgoing fade in the world
         // after a pause or source gap. Replace it using its original deadline.

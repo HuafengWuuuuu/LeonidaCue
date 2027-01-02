@@ -31,6 +31,7 @@ struct LyricSweep {
     std::vector<Region> regions;
     std::vector<lyrics::LyricUnitProgress> lastProgress;
     std::optional<lyrics::LyricPlan> plan;
+    size_t planOffset{};
     Line input;
     TypefaceBinding type{Typeface{}};
     float size{};
@@ -66,7 +67,9 @@ struct LyricSweep {
             plan.reset();mask.reset();regions.clear();lastProgress.clear();sampled=UINT_MAX;
             input=line;size=px;limit=width;align=style.align;type=rasterType;
             reveal=style.lyrics2DRevealMode;estimated=style.lyrics2DAllowEstimatedFallback;
-            plan=makeLyricPlan(input,style);
+            const auto body=lyricPlanBody(input);
+            plan=makeLyricPlan(input,style,body);
+            planOffset=body.offset;
         }
         if(plan->revealMode()==lyrics::LyricRevealMode::Line)return false;
         if(mask)return !regions.empty();
@@ -92,11 +95,14 @@ struct LyricSweep {
         if(!layout.layout(*factory,normal.text,size,limit,align,0,type.family.data(),type.slot,fonts,
                           nativeBold?DWRITE_FONT_WEIGHT_BOLD:DWRITE_FONT_WEIGHT_NORMAL,pad,w,h,tooWide,type.lineSpacing)||
            w!=mask->w||h!=mask->h)return false;
-        const size_t offset=plan->text().data()-lyricBody(input).data();
         size_t index=0;
         for(const auto& unit:plan->units()){
-            const auto start=index==0?0:offset+unit.range.start;
-            const auto end=index+1==plan->units().size()?normal.text.size():offset+unit.range.end;
+            const auto start=index==0?0:planOffset+unit.range.start;
+            const auto end=index+1==plan->units().size()?normal.text.size():planOffset+unit.range.end;
+            if(start>end||end>normal.text.size()||end>UINT32_MAX){
+                regions.clear();
+                return false;
+            }
             for(const auto& box:layout.hitRegions(UINT32(start),UINT32(end-start))){
                 const int x=std::clamp(int(std::lround(box.left)),0,w);
                 const int y=std::clamp(int(std::lround(box.top)),0,h);

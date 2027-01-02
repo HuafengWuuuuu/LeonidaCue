@@ -12,7 +12,7 @@ inline void Live::observe(U j,const Frame& f,bool layered,U control,Radio r,std:
     // The renderer can expire a HUD row while script callbacks are absent.
     // Keep an acknowledgment with this ticket before that can happen.
     if(ui&&!s.resumeHud&&s.ticket.line.token&&s.ticket.deadline&&
-       f.ms<s.ticket.deadline&&ui->display.visible(s.ticket.line.token))
+       f.ms<s.ticket.deadline&&ui->display.visible2D(s.ticket.line.token))
         s.resumeHud=true;
     auto previous=s.clock;
     bool resuming=s.resumePending;
@@ -198,8 +198,12 @@ inline void Live::observe(U j,const Frame& f,bool layered,U control,Radio r,std:
             s.resumeBinding=(P(1)<<63)|++meterSerial;
             // Requalify an already painted HUD cue at its verified
             // audio position. Queued or notified requests keep expiry.
-            if(s.resumeHud&&style&&!t.done&&!t.noticeSent)t.deadline=0;
-            if(t.deadline&&t.deadline<=f.ms)t.done=true;
+            const bool canRenew=!t.done&&!t.noticeSent;
+            if(s.resumeHud&&style&&canRenew)t.deadline=0;
+            if(canRenew&&t.line.token==resumeWorldToken){
+                requalifyWorldToken=t.line.token;
+                resumeWorldToken=0;
+            }else if(t.deadline&&t.deadline<=f.ms)t.done=true;
             s.resumeHud=false;
         }
     }

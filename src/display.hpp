@@ -186,6 +186,14 @@ public:
         std::lock_guard guard(lock);
         return std::find(painted.begin(),painted.end(),token)!=painted.end();
     }
+    bool visible2D(uint64_t token)const{
+        std::lock_guard guard(lock);
+        return std::find(painted2D.begin(),painted2D.end(),token)!=painted2D.end();
+    }
+    uint64_t lastDrawnLyrics3D()const{
+        std::lock_guard guard(lock);
+        return drawnLyrics3D;
+    }
     bool headVisible(uint64_t token)const{
         std::lock_guard guard(lock);
         return token&&std::find(paintedHeads.begin(),paintedHeads.end(),token)!=paintedHeads.end();
@@ -435,6 +443,7 @@ public:
                 painted.push_back(token);
                 if(i<paintedHeads.size())paintedHeads[i]=token;
             }
+            painted2D=painted;
         }
 #endif
     }
@@ -589,7 +598,8 @@ private:
         status.failureCount+=stages.failures;
     }
     mutable std::mutex lock;
-    std::vector<uint64_t> painted;
+    std::vector<uint64_t> painted,painted2D;
+    uint64_t drawnLyrics3D{};
     std::array<uint64_t,lc::overhead::slotLimit> paintedHeads{};
     struct Transition {
         const char* event;
@@ -1029,7 +1039,7 @@ private:
             emptyFrame=rows.empty()&&overheadRows.empty()&&!lyrics3dFrame&&!lyrics.translationPending(now)&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
             if(emptyFrame){
-                panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
+                panel.clearGeometry();paintedHeads={};painted2D.clear();updatePainted({},rows,now,false,0);
                 // A retrying panel is only temporarily hidden.
                 if(panel.hidden())parked=true;
                 if(lyrics3dHud&&lyrics3dHud->renderedGeneration)recordLyrics3DHud(nullptr,0,0);
@@ -1316,8 +1326,11 @@ private:
                     return item.token==source.token;
                 }))source={};
             pendingLyrics3D->metrics=frameMetrics;
-            for(const auto& source:frameMetrics.sources)if(source.drawn)shown.push_back(source.token);
+            for(const auto& source:frameMetrics.sources)if(source.drawn&&source.token==pendingLyrics3D->frame.activeToken)
+                drawnLyrics3D=source.token;
         }else frameMetrics={};
+        painted2D=shown;
+        for(const auto& source:frameMetrics.sources)if(source.drawn)shown.push_back(source.token);
         updatePainted(std::move(shown),rows,now,focus>=0,faults,overheadRows,frameMetrics.sources);
         panel.completeFrame(preview.generation,std::move(geometry),panelOk,model.page);
     }

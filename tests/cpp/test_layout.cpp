@@ -8,6 +8,7 @@
 #include <iostream>
 #include <iterator>
 #include <semaphore>
+#include <set>
 #include <thread>
 using namespace lc;
 
@@ -2823,6 +2824,45 @@ static void testPreviewCommands(){
 #undef LC_LAYOUT_LYRICS3D_TESTS
 #include "test_lyric_plan.cpp"
 
+static void test2DSweepHitRegions(){
+    using namespace caption;
+    using namespace caption::lyrics;
+    Anchor style;
+    TriStateStyle colors;
+    colors.waiting.opacity=0.f;
+    colors.active.opacity=colors.passed.opacity=1.f;
+    struct Sample {const wchar_t* text;LyricRevealMode mode;size_t minUnits;bool wraps{},rtl{};};
+    for(const auto& sample:{
+        Sample{L"每一个字都应该显示",LyricRevealMode::Char,9},
+        Sample{L"Evening light",LyricRevealMode::Char,13},
+        Sample{L"♪ Evening light ♪",LyricRevealMode::Char,13},
+        Sample{L"Evening light",LyricRevealMode::Word,2},
+        Sample{L"Evening\nlight",LyricRevealMode::Word,2,true},
+        Sample{L"שלום עולם",LyricRevealMode::Char,8,false,true}
+    }){
+        style.lyrics2DRevealMode=sample.mode;
+        style.lyrics2DAllowEstimatedFallback=true;
+        Line line{.text=sample.text,.clock={100,100,3300,500,true}};
+        LyricSweep sweep;
+        assert(sweep.prepare(line,style,32,960,nullptr,nullptr,nullptr));
+        std::set<size_t> hits;
+        std::set<int> rows;
+        bool rtl=false;
+        for(const auto& region:sweep.regions){hits.insert(region.unit);rows.insert(region.y);rtl|=region.rtl;}
+        assert(hits.size()>=sample.minUnits&&hits.contains(0)&&hits.contains(sweep.plan->units().size()-1));
+        if(sample.wraps)assert(rows.size()>1);
+        if(sample.rtl)assert(rtl);
+        const auto area=[&](auto ms){
+            sweep.render(evaluateLyricProgress(*sweep.plan,ms),colors);
+            size_t pixels=0;
+            for(size_t i=3;i<sweep.rgba.size();i+=4)pixels+=sweep.rgba[i]!=0;
+            return pixels;
+        };
+        const auto waiting=area(0),partial=area(1700),complete=area(3300);
+        assert(waiting==0&&partial>0&&complete>partial);
+    }
+}
+
 int main(){
     _set_error_mode(_OUT_TO_STDERR);
     using namespace caption;
@@ -2847,6 +2887,7 @@ int main(){
     testLyrics3DPanel(root/L"lyrics3d-panel");
     testLyrics3DContent();
     testLyrics2DEffects();
+    test2DSweepHitRegions();
     testScrollableLyrics(root/L"scrollable-lyrics");
     lyrics3d_tests::run();
     lyrics3d_integration_tests::run();

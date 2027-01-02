@@ -279,7 +279,8 @@ struct Layer : Texture {
             }
             return band(text,px,prefix,rgb,firstStyle,bakeOpacity?line.opacity:100,runs);
         };
-        if(line.titleStyle){
+        const bool hasTitle=bool(line.titleStyle);
+        if(hasTitle){
             if(!band(line.text.substr(0,line.prefix),size,0,0xffffff,line.titleStyle,100))
                 return {{},bitmap.tooWide};
             const size_t start=line.prefix+1;
@@ -312,9 +313,12 @@ struct Layer : Texture {
                 const auto& part=bands[i];
                 top+=gaps[i];
                 int left=(fresh.w-part.w)*justify/2;
-                for(int y=0;y<part.h;y++)
-                    std::copy_n(part.data.data()+size_t(y)*part.w*4,part.w*4,
-                                fresh.data.data()+(size_t(top+y)*fresh.w+left)*4);
+                const bool accessory=(hasTitle&&i==0)||i>=mainCount;
+                if(line.bands==Line::Bands::All||accessory==(line.bands==Line::Bands::Accessories)){
+                    for(int y=0;y<part.h;y++)
+                        std::copy_n(part.data.data()+size_t(y)*part.w*4,part.w*4,
+                                    fresh.data.data()+(size_t(top+y)*fresh.w+left)*4);
+                }
                 top+=part.h;
             }
             if(line.radialOpacity)compositeBackdrop(fresh,line.radialOpacity,line.textAlpha(),line.background);
@@ -414,7 +418,8 @@ struct Layer : Texture {
                 addRasterGlow(padded,w,h,style.glow);
                 image->w=w;image->h=h;image->mainHeight=h;image->data=std::move(padded);
             }
-            if(style.backdrop)compositeBackdrop(*image,style.backdrop,line.mainAlpha(),style.background);
+            if(style.backdrop)compositeBackdrop(*image,line.bands==Line::Bands::Accessories?0:style.backdrop,
+                                                line.mainAlpha(),style.background);
             auto source=std::make_shared<lyrics3d::WarpSource>();
             source->prepare(image->data,image->w,image->h);
             return {.warp=std::move(source)};

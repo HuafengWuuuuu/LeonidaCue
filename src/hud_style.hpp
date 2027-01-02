@@ -254,6 +254,7 @@ struct LyricPresentation {
 };
 
 struct Line {
+    enum class Bands { All, Body, Accessories };
     struct RevealRun {
         size_t end{};
         lyrics::WordVisualStyle style;
@@ -280,6 +281,7 @@ struct Line {
     std::shared_ptr<const LyricPresentation> lyricPresentation;
     std::string bottomTranslation;
     std::vector<RevealRun> revealRuns;
+    Bands bands=Bands::All;
     static float nextSize(float size,int scale){return std::max(.25f,size*scale/100.f);}
     bool hasTitle()const{return prefix&&prefix<text.size()&&text[prefix]==L'\n';}
     void applyStyles(const Anchor& anchor){
@@ -303,7 +305,7 @@ struct Line {
             mainStyle==other.mainStyle&&originalStyle==other.originalStyle&&titleStyle==other.titleStyle&&
             nextMainStyle==other.nextMainStyle&&paragraphGap==other.paragraphGap&&
             radialOpacity==other.radialOpacity&&softBlurTenths==other.softBlurTenths&&background==other.background&&
-            revealRuns==other.revealRuns&&
+            revealRuns==other.revealRuns&&bands==other.bands&&
             (!(originalAt||nextOriginalAt||titleStyle||radialOpacity)||opacity==other.opacity);
     }
     bool operator==(const Line& other)const{
@@ -319,19 +321,33 @@ inline std::wstring_view lyricBody(const Line& line){
     return std::wstring_view(line.text).substr(start,end-start);
 }
 
-inline lyrics::LyricPlan makeLyricPlan(const Line& line,const Anchor& style){
-    const auto* cue=line.lyricPresentation?line.lyricPresentation->active():nullptr;
+struct LyricPlanBody {
+    std::wstring_view text;
+    size_t offset{};
+};
+
+inline LyricPlanBody lyricPlanBody(const Line& line){
     auto text=lyricBody(line);
-    std::vector<lyrics::TimedWord> precise;
     if(text.starts_with(L"♪ ")&&text.ends_with(L" ♪")&&text.size()>4){
         text.remove_prefix(2);
         text.remove_suffix(2);
+        return {text,2};
     }
+    return {text,0};
+}
+
+inline lyrics::LyricPlan makeLyricPlan(const Line& line,const Anchor& style,LyricPlanBody body){
+    const auto* cue=line.lyricPresentation?line.lyricPresentation->active():nullptr;
+    std::vector<lyrics::TimedWord> precise;
     if(cue){
         precise.reserve(cue->firstWords.size());
         for(const auto& word:cue->firstWords)precise.push_back({word.text,word.start,word.end});
     }
-    return lyrics::LyricPlan::build(text,line.clock.lineStartMs,line.clock.lineEndMs,
+    return lyrics::LyricPlan::build(body.text,line.clock.lineStartMs,line.clock.lineEndMs,
         {.revealMode=style.lyrics2DRevealMode,.allowEstimatedFallback=style.lyrics2DAllowEstimatedFallback},precise);
+}
+
+inline lyrics::LyricPlan makeLyricPlan(const Line& line,const Anchor& style){
+    return makeLyricPlan(line,style,lyricPlanBody(line));
 }
 }

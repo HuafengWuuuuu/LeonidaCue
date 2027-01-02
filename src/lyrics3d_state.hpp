@@ -306,6 +306,14 @@ public:
         }
     }
 
+    void discardFading() {
+        size_t survivors=0;
+        for(size_t i=0;i<count_;++i){
+            if(!slots_[i].fading)slots_[survivors++]=slots_[i];
+        }
+        count_=survivors;
+    }
+
     // Score the current pose only when a valid raster first reaches the simulation.
     // The score returns zero for immediate acceptance and nullopt for an unusable pose.
     template<class Score>
