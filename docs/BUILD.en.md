@@ -4,7 +4,7 @@
 
 Players can use the installer directly. See the [README](../README.en.md). Developers need Python 3.11 or later, Visual Studio 2022 MSVC C++20 tools, the Windows SDK, .NET Framework 4.8 and the VISE x64 SDK with `vise.h`. Run commands from the source root in the **x64 Native Tools Command Prompt for VS 2022**.
 
-The Windows x64 SDKs for VISE 0.5.0 and 0.9.5 are supported. The plugin requires only the ABI 1.5 host interface, even when built with 1.10 headers. `test_runner` covers the older interface, current SDK and undersized host tables. `test_layout` simulates HUD disabling, recovery and the first draw after idle time.
+Build with the VISE 1.3.0 Windows x64 SDK (ABI 1.11). The plugin still requires only the ABI 1.5 host interface. HUD callbacks prefer the official ABI 1.10 Canvas interface and support drawing through the legacy UI bridge as a fallback. `test_runner` covers the older interface, current SDK and undersized host tables. `test_layout` covers Canvas backend selection, HUD disabling, recovery and the first draw after idle time.
 
 ## Standalone source package
 

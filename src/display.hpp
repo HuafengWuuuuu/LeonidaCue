@@ -385,15 +385,12 @@ public:
         if(!hud.drain(HudGate::deadline())||!hud.detach([&](vise_handle_t handle){
             return host->unregister_hud(host->ctx,handle)==VISE_OK;
         }))return false;
-        for(auto& layer:layers)layer.clear(canvas);
-        lyrics.clear(canvas);
-        if(lyrics3dRenderer){
-            lyrics3dRenderer->clear(canvas);
-            lyrics3dRenderer.reset();
-        }
+        // Unregister hands official Canvas resources back to VISE. Only the
+        // legacy bridge has a context that can still be used outside a frame.
+        clearCanvases(canvasBackend==CanvasBackend::Legacy?legacyCanvas:discardCanvas);
+        deferredOfficialCanvases.clear();
+        canvasBackend=CanvasBackend::None;
         if(pendingLyrics3D)clearLyrics3D();
-        panelLayer.clear(canvas);
-        clearOverheadLayers();
         clearOverhead();
         return true;
     }
@@ -444,12 +441,17 @@ private:
             api=*supplied;
         }else{
             const auto status=probe(api);
-            if(status==caption::CanvasApi::Status::Missing)connection=Connection::Missing;
-            if(status!=caption::CanvasApi::Status::Available)return false;
+            if(status!=caption::CanvasApi::Status::Available){
+                if(host->abi_minor<10){
+                    if(status==caption::CanvasApi::Status::Missing)connection=Connection::Missing;
+                    return false;
+                }
+                api={};
+            }
         }
         return hud.attach(*this,[&](void* user,vise_handle_t* handle){
             beat=0;
-            canvas=api;
+            legacyCanvas=api;
             const auto status=host->register_hud(host->ctx,callback,user,handle);
             if(status==VISE_ERR_ABI_MISMATCH||status==VISE_ERR_NOT_SUPPORTED||status==VISE_ERR_ALREADY_REGISTERED)
                 connection=Connection::Missing;
@@ -536,7 +538,49 @@ private:
     void wakeHud(){parked=false;}
     bool hudParked(){return parked.load()&&rasterIdle.exchange(true);}
     caption::RasterWorker raster{rasterIdle};
-    caption::CanvasApi canvas{};
+    enum class CanvasBackend { None, Legacy, Official };
+    CanvasBackend canvasBackend=CanvasBackend::None;
+    caption::CanvasApi legacyCanvas{};
+    std::vector<uint32_t> deferredOfficialCanvases;
+    static constexpr caption::CanvasApi discardCanvas{.destroy=[](void*,uint32_t){}};
+
+    void clearCanvases(const caption::CanvasApi& api){
+        for(auto& layer:layers)layer.clear(api);
+        lyrics.clear(api);
+        if(lyrics3dRenderer){
+            lyrics3dRenderer->clear(api);
+            lyrics3dRenderer.reset();
+        }
+        panelLayer.clear(api);
+        clearOverheadLayers(api);
+    }
+    const caption::CanvasApi& selectCanvas(const caption::CanvasApi& official){
+        const auto backend=official.valid()?CanvasBackend::Official:
+            legacyCanvas.valid()?CanvasBackend::Legacy:CanvasBackend::None;
+        if(backend!=canvasBackend){
+            if(canvasBackend==CanvasBackend::Legacy)clearCanvases(legacyCanvas);
+            if(canvasBackend==CanvasBackend::Official){
+                // A truncated draw table may be temporary. Keep only the
+                // old IDs until a callback supplies a valid official context.
+                std::vector<uint32_t> ids;
+                caption::CanvasApi defer{};
+                defer.ctx=&ids;
+                defer.destroy=[](void* ctx,uint32_t id){
+                    static_cast<std::vector<uint32_t>*>(ctx)->push_back(id);
+                };
+                clearCanvases(defer);
+                deferredOfficialCanvases.swap(ids);
+            }
+            canvasBackend=backend;
+            failedCanvasFrames=0;
+        }
+        if(backend==CanvasBackend::Official){
+            for(auto id:deferredOfficialCanvases)official.destroy(official.ctx,id);
+            deferredOfficialCanvases.clear();
+            return official;
+        }
+        return backend==CanvasBackend::Legacy?legacyCanvas:discardCanvas;
+    }
     struct CanvasFrame {
         const caption::CanvasApi& host;
         bool failed{},drew{};
@@ -546,7 +590,7 @@ private:
             wrapped.ctx=this;
             wrapped.create=[](void* ctx,uint32_t w,uint32_t h){
                 auto& frame=*static_cast<CanvasFrame*>(ctx);
-                const auto id=frame.host.create(frame.host.ctx,w,h);
+                const auto id=frame.host.create?frame.host.create(frame.host.ctx,w,h):0;
                 frame.failed|=!id;
                 return id;
             };
@@ -578,10 +622,15 @@ private:
         constexpr unsigned warningThreshold=3;
         if(!frame.failed||failedCanvasFrames>=warningThreshold)return;
         if(++failedCanvasFrames==warningThreshold&&hudHost&&hudHost->log){
-            constexpr char reason[]="Leonida Cue: HUD callbacks are active, but the current external HUD does not support "
+            std::string reason="Leonida Cue: HUD callbacks are active, but the current external HUD does not support "
                 "working dynamic Canvas rendering. Set the affected subtitle categories to NativeSubtitle in Display.ini "
                 "as a temporary fallback.";
-            hudHost->log(hudHost->ctx,VISE_LOG_WARN,{reason,sizeof(reason)-1});
+            switch(canvasBackend){
+                case CanvasBackend::Official: reason+=" Active backend is the official ABI 1.10 Canvas.";break;
+                case CanvasBackend::Legacy: reason+=" Active backend is the legacy vise_core_get_ui_bridge.";break;
+                case CanvasBackend::None: reason+=" ABI 1.10 Canvas unavailable and legacy vise_core_get_ui_bridge unavailable.";break;
+            }
+            hudHost->log(hudHost->ctx,VISE_LOG_WARN,{reason.data(),reason.size()});
         }
     }
     std::atomic_flag rendering{};
@@ -612,9 +661,9 @@ private:
         }
         stats={};
     }
-    void clearOverheadLayers(bool trackMotion=false){
+    void clearOverheadLayers(const caption::CanvasApi& api,bool trackMotion=false){
         if(!overheadLayersActive)return;
-        for(auto& layer:overheadLayers)layer.clear(canvas);
+        for(auto& layer:overheadLayers)layer.clear(api);
         if(trackMotion)for(auto& motion:overheadMotion)flushOverheadMotion(motion);
         overheadMotion={};
         overheadLayersActive=false;
@@ -699,7 +748,7 @@ private:
             if(trackMotion&&now>=motion.stats.since+1000)flushOverheadMotion(motion);
         }
         for(size_t i=0;i<none;++i)if(!used[i]){
-            overheadLayers[i].clear(canvas);
+            overheadLayers[i].clear(api);
             if(trackMotion)flushOverheadMotion(overheadMotion[i]);
             overheadMotion[i]={};
         }
@@ -778,6 +827,8 @@ private:
         // VISE dispatches this callback even with the overlay hidden. Keep
         // the heartbeat, but skip the shared model lock and empty frame work.
         if(hudParked())return;
+        const auto officialCanvas=caption::CanvasApi::fromDraw(draw);
+        const auto& activeCanvas=selectCanvas(officialCanvas);
         std::vector<const Row*> rows;
         std::vector<caption::OverheadRow> overheadRows;
         std::optional<Lyrics3DFrame> lyrics3dFrame;
@@ -843,26 +894,26 @@ private:
         if(std::exchange(paintedEditorPreview,focus>=0)&&focus<0){
             // Only live textures may be held while waiting for another cue.
             for(auto& layer:layers){
-                layer.clearTexture(canvas);
+                layer.clearTexture(activeCanvas);
                 layer.forgetPresentation();
             }
-            lyrics.clear(canvas);
+            lyrics.clear(activeCanvas);
         }
         if((!lyrics3dFrame||focus>=0)&&lyrics3dRenderer){
-            lyrics3dRenderer->clear(canvas);
+            lyrics3dRenderer->clear(activeCanvas);
             lyrics3dRenderer.reset();
         }
         if(emptyFrame){
             misses.fill(0);
             for(auto& layer:layers)layer.forgetPresentation();
             lyrics.stop();
-            clearOverheadLayers(trackMotion);
+            clearOverheadLayers(activeCanvas,trackMotion);
             return;
         }
         const auto& style=preview.edit.style;
         const auto& model=preview.model;
         const auto& cursor=preview.pointer;
-        CanvasFrame canvasFrame{canvas};
+        CanvasFrame canvasFrame{activeCanvas};
         const auto api=canvasFrame.api();
         caption::RasterWorker::Frame rasters{raster,rasterGeneration,renderedFontRevision};
         auto* source=async?&rasters:nullptr;
@@ -963,7 +1014,7 @@ private:
             headStyle.backdrop=0;
             shownOverhead=paintOverhead(api,draw,headStyle,now,overheadRows,occupied,overheadTiming,smooth,trackMotion,
                                        stats,source);
-        }else clearOverheadLayers(trackMotion);
+        }else clearOverheadLayers(activeCanvas,trackMotion);
         if(model.page!=menu::Page::Hidden){
             try{
                 panelOk=panelLayer.draw(api,model,cursor,geometry);

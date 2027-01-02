@@ -80,6 +80,9 @@ struct FakeUI {
     static bool missing(const CaptionDisplay& display){
         return display.connection==CaptionDisplay::Connection::Missing;
     }
+    static unsigned canvasFailures(const CaptionDisplay& display){
+        return display.failedCanvasFrames;
+    }
     static void bindNative(NativeDialogue& ui,uintptr_t base){ui.native_.base_=base;}
     static void prepareNative(NativeDialogue& ui,uint8_t* image,uint8_t* manager){
         auto put=[&](auto address,auto value){std::memcpy(address,&value,sizeof value);};
@@ -2806,6 +2809,113 @@ int main(){
         return int(!failLeft||x>=200);
     };
     api.destroy=[](void*,uint32_t){++destroyed;};
+    {
+        using Status=CanvasApi::Status;
+        struct OfficialCanvas {
+            bool inCallback=false;
+            unsigned creates{},updates{},draws{},destroys{};
+            vise_draw_api_v1 frame(){
+                vise_draw_api_v1 out{};
+                out.size=offsetof(vise_draw_api_v1,destroy_canvas)+sizeof(void*);
+                out.ctx=this;
+                out.viewport_width=1920;out.viewport_height=1080;
+                out.create_canvas=[](void* ctx,uint32_t w,uint32_t h){
+                    auto& self=*static_cast<OfficialCanvas*>(ctx);
+                    assert(self.inCallback&&w&&h);
+                    ++self.creates;
+                    return 100u;
+                };
+                out.update_canvas=[](void* ctx,uint32_t id,const uint8_t*,size_t bytes,uint32_t pitch){
+                    auto& self=*static_cast<OfficialCanvas*>(ctx);
+                    assert(self.inCallback&&id==100&&bytes%pitch==0);
+                    ++self.updates;
+                    return 1;
+                };
+                out.draw_canvas=[](void* ctx,uint32_t id,float,float,float,float,float,float,float,float){
+                    auto& self=*static_cast<OfficialCanvas*>(ctx);
+                    assert(self.inCallback&&id==100);
+                    ++self.draws;
+                    return 1;
+                };
+                out.destroy_canvas=[](void* ctx,uint32_t id){
+                    auto& self=*static_cast<OfficialCanvas*>(ctx);
+                    assert(self.inCallback&&id==100);
+                    ++self.destroys;
+                };
+                return out;
+            }
+            void paint(const vise_draw_api_v1& draw){
+                inCallback=true;
+                hudCallback(hudUser,&draw);
+                inCallback=false;
+            }
+        };
+        auto modern=host;
+        modern.abi_minor=10;
+        modern.query_capability=[](void*,vise_str_view_t name,int32_t* available){
+            assert(std::string_view(name.data,name.len)=="overlay_draw");
+            *available=1;
+            return VISE_OK;
+        };
+        auto noExport=[](CanvasApi&){return Status::Missing;};
+        menu::Model model;model.page=menu::Page::General;
+        OfficialCanvas first,second;
+        auto official=first.frame(),next=second.frame(),shortDraw=official;
+        shortDraw.size=offsetof(vise_draw_api_v1,create_canvas);
+        {
+            CaptionDisplay display;
+            assert(FakeUI::connectAt(display,modern,1000,noExport));
+            display.setPanel(model);
+            first.paint(official);
+            assert(first.creates==1&&first.updates==1&&first.draws==1&&display.interactive());
+            second.paint(next);
+            assert(first.draws==1&&second.creates==0&&second.updates==0&&second.draws==1);
+            auto recording=model;
+            recording.page=menu::Page::Recording;
+            display.setPanel(recording);
+            second.paint(next);
+            assert(first.destroys==0&&second.destroys==1&&second.creates==1&&second.draws==2);
+            assert(display.disconnect(&modern)&&first.destroys==0&&second.destroys==1);
+        }
+        {
+            first={};second={};
+            CaptionDisplay display;
+            assert(display.connect(&modern,api));
+            display.setPanel(model);
+            first.paint(shortDraw);
+            assert(created==1&&uploads==1&&draws==1&&first.creates==0&&display.interactive());
+            first.paint(official);
+            assert(destroyed==1&&first.creates==1&&first.updates==1&&first.draws==1);
+            auto incomplete=next;
+            incomplete.destroy_canvas=nullptr;
+            second.paint(incomplete);
+            assert(first.destroys==0&&second.destroys==0&&created==2&&draws==2);
+            second.paint(next);
+            assert(second.destroys==1&&second.creates==1&&second.draws==1&&destroyed==2);
+            assert(display.disconnect(&modern)&&second.destroys==1);
+        }
+        uploads=draws=created=destroyed=0;
+        {
+            unsigned warnings=0;
+            modern.ctx=&warnings;
+            modern.log=[](void* ctx,vise_log_level_t level,vise_str_view_t message){
+                const std::string_view text(message.data,message.len);
+                assert(level==VISE_LOG_WARN&&text.find("dynamic Canvas")!=text.npos&&
+                       text.find("ABI 1.10 Canvas unavailable")!=text.npos&&
+                       text.find("vise_core_get_ui_bridge")!=text.npos);
+                ++*static_cast<unsigned*>(ctx);
+            };
+            CaptionDisplay display;
+            assert(FakeUI::connectAt(display,modern,1000,noExport));
+            display.setPanel(model);
+            const auto now=CaptionDisplay::clockMs();
+            for(unsigned i=0;i<4;++i)FakeUI::render(display,shortDraw,now+250*i);
+            assert(display.ready()&&!display.interactive()&&FakeUI::canvasFailures(display)==3&&warnings==1);
+            assert(!created&&!destroyed);
+            assert(display.disconnect(&modern));
+        }
+        std::cout<<"PASS official Canvas, per-frame context, legacy fallback, backend switching and missing diagnostics\n";
+    }
     {
         static unsigned warnings{};
         auto tracedHost=host;

@@ -4,7 +4,7 @@
 
 玩家可以直接用安装器，见 [README](../README.md)。开发者需要 Python 3.11 或更高版本、Visual Studio 2022 的 MSVC C++20 工具、Windows SDK、.NET Framework 4.8 和含 `vise.h` 的 VISE x64 SDK。请在 **x64 Native Tools Command Prompt for VS 2022** 中从源码根目录执行命令。
 
-支持 VISE 0.5.0 和 0.9.5 的 Windows x64 SDK。插件仅要求 ABI 1.5 的宿主接口，使用 1.10 头文件编译也保留这个最低要求。`test_runner` 覆盖旧版接口、当前 SDK 和尺寸不足的宿主表。`test_layout` 模拟 HUD 禁用、恢复和空闲后的首次绘制。
+使用 VISE 1.3.0 Windows x64 SDK（ABI 1.11）构建。插件仍以 ABI 1.5 为宿主接口最低要求。HUD 每帧优先使用 ABI 1.10 的官方 Canvas 接口，也支持通过旧版 UI bridge 绘制。`test_runner` 覆盖旧版接口、当前 SDK 和尺寸不足的宿主表。`test_layout` 覆盖 Canvas 后端选择、HUD 禁用、恢复和空闲后的首次绘制。
 
 ## 独立源码包
 
