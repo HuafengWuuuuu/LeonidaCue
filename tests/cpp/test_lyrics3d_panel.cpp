@@ -57,6 +57,7 @@ void persistence(const std::filesystem::path& file){
     music.lyrics3d={.enabled=true,.carRadioOnly=false,.fallbackOutsideCar=false,.initSpeedPct=177,
                     .speedDecay=1.9f,.fadeInSec=.67f,.fadeOutSec=1.26f,.baseDistanceM=49.f,
                     .speedExtraDistanceM=31.f,.speedMaxRefMps=63.4f,.spreadDeg=57.f,.yawTiltDeg=58.f,
+                    .maxPitchDeg=33.f,.maxYawFollowDeg=143.f,.rollRandomDeg=19.f,
                     .heightRandomM=9.8f,.baseHeightOffsetM=-3.7f,.distanceRandomPct=60,
                     .aboveGround=false,.followPosition=true};
     music.lyrics3d.facingMode=lyrics3d::FacingEntity;
@@ -87,6 +88,7 @@ void persistence(const std::filesystem::path& file){
     assert(origKey(L"OrigScale")==157&&origKey(L"OrigOpacity")==37&&origKey(L"OrigWeight")==500&&
            origKey(L"OrigInk")==4&&origKey(L"OrigOutlineTenths")==23);
     assert(origKey(L"FacingMode")==lyrics3d::FacingEntity&&origKey(L"BacksideMode")==lyrics3d::BacksideFlipReadable);
+    assert(origKey(L"MaxPitchDeg")==33&&origKey(L"MaxYawFollowDeg")==143&&origKey(L"RollRandomDeg")==19);
     assert(origKey(L"VehicleOnly")==1&&origKey(L"VisualStyle")==lyrics3d::StyleYU7Skyscreen&&
            origKey(L"PanoramaTheme")==lyrics3d::Yu7ThemeViceCyan&&origKey(L"PanoramaCenterScale")==125&&
            origKey(L"PanoramaZhFont")==lyrics3d::Yu7ZhXiaoWei&&origKey(L"PanoramaEnFont")==lyrics3d::Yu7FontDancing&&
@@ -113,6 +115,7 @@ void persistence(const std::filesystem::path& file){
     assert(actual.lyrics3d==defaultAnchor.lyrics3d&&actual.lyrics3dStyle==defaultAnchor.lyrics3dStyle);
     assert(actual.lyrics3d.baseHeightOffsetM==1.f&&actual.lyrics3d.yawTiltDeg==30.f&&
            actual.lyrics3d.distanceRandomPct==15);
+    assert(actual.lyrics3d.maxPitchDeg==22&&actual.lyrics3d.maxYawFollowDeg==90&&actual.lyrics3d.rollRandomDeg==0);
     assert(actual.lyrics3d.facingMode==lyrics3d::FacingFixedWorld&&actual.lyrics3d.backsideMode==lyrics3d::BacksideMirror);
     const auto& defaultStyle=actual.lyrics3dStyle;
     assert(defaultStyle.scale==100&&defaultStyle.opacity==70&&defaultStyle.backdrop==0);

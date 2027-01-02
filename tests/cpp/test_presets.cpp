@@ -168,7 +168,8 @@ void roundTrip(const std::filesystem::path& file) {
     anchor.lyrics3d = {.enabled = true, .carRadioOnly = false, .fallbackOutsideCar = false,
         .initSpeedPct = 174, .speedDecay = 1.2f, .fadeInSec = .67f, .fadeOutSec = 1.23f,
         .baseDistanceM = 47.f, .speedExtraDistanceM = 18.f, .speedMaxRefMps = 56.7f, .spreadDeg = 62.f,
-        .yawTiltDeg = 57.f, .heightRandomM = 9.4f, .baseHeightOffsetM = -3.7f, .distanceRandomPct = 52,
+        .yawTiltDeg = 57.f, .maxPitchDeg = 38.f, .maxYawFollowDeg = 123.f, .rollRandomDeg = 21.f,
+        .heightRandomM = 9.4f, .baseHeightOffsetM = -3.7f, .distanceRandomPct = 52,
         .aboveGround = false, .followPosition = true, .followView = true, .facingMode = lyrics3d::FacingEntity,
         .backsideMode = lyrics3d::BacksideHide, .vehicleOnly = true, .styleId = Lyrics3DStyleId::Luminous3D};
     static_cast<lyrics3d::PanoramaConfig&>(anchor.lyrics3d) = {
@@ -208,6 +209,8 @@ void roundTrip(const std::filesystem::path& file) {
            field(L"L3D_SpeedMaxRefTenths") == 567 && field(L"L3D_VehicleOnly") == 1);
     assert(field(L"L3D_Style2D") == int(Lyrics2DStyle::Panorama2D) &&
            field(L"L3D_Style3D") == int(Lyrics3DStyleId::Luminous3D));
+    assert(field(L"L3D_MaxPitchDeg") == 38 && field(L"L3D_MaxYawFollowDeg") == 123 &&
+           field(L"L3D_RollRandomDeg") == 21);
     PresetStore restored;
     restored.load(file);
     assert(restored.user == source.user);
@@ -268,6 +271,8 @@ void manualEdits(const std::filesystem::path& file) {
     assert(store.user[3][0] == music);
     assert(store.user[3][0].anchor.lyrics3d.visualStyle == lyrics3d::StyleClassic);
     const auto& legacy = store.user[3][1].anchor;
+    assert(legacy.lyrics3d.maxPitchDeg == 22 && legacy.lyrics3d.maxYawFollowDeg == 90 &&
+           legacy.lyrics3d.rollRandomDeg == 0);
     assert(legacy.lyrics2DStyle() == Lyrics2DStyle::Panorama2D && legacy.lyrics3d.panoramaScale == 143 &&
            legacy.lyrics3dStyle.scale == 143 && legacy.lyrics3d.yu7PosX == 87 && legacy.lyrics3d.yu7PosY == 95 &&
            legacy.lyrics3d.vehicleOnly && legacy.lyrics3d.speedMaxRefMps == 10.f);

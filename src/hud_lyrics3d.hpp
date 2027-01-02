@@ -20,6 +20,7 @@ struct Lyrics3DItem {
     lyrics3d::Vec3 worldPos{};
     lyrics3d::Vec3 planeRight{1,0,0},planeUp{0,0,1},planeNormal{0,-1,0};
     bool hasBasis{};
+    uint32_t windingRevision{};
 };
 
 struct Lyrics3DMetrics {
@@ -119,6 +120,7 @@ private:
         lyrics3d::ScreenQuad rawSample{},anchorQuad{},smoothedQuad{};
         std::array<lyrics3d::Point2,4> targetVel{},velQuad{};
         uint64_t sampleMs{},lastFrameMs{};
+        uint32_t windingRevision{};
         float avgSampleDt{.016f};
 
         void smooth(const Lyrics3DItem& item,int vh,int vw,uint64_t now){
@@ -131,7 +133,7 @@ private:
             }
             const auto observed=item.observedMs;
             bool snap=!smoothedQuad.valid||!sampleMs||observed<sampleMs||
-                now<lastFrameMs||now-lastFrameMs>250;
+                now<lastFrameMs||now-lastFrameMs>250||windingRevision!=item.windingRevision;
             if(snap||observed>sampleMs){
                 float maxMotionSquared=0.f;
                 for(auto corner:corners){
@@ -179,6 +181,7 @@ private:
                 }
                 rawSample=quad;
                 sampleMs=observed;
+                windingRevision=item.windingRevision;
             }
             if(!snap&&now>lastFrameMs){
                 // All corners use the same spring frequency to preserve the projected shape.
@@ -214,6 +217,7 @@ private:
             rawSample=anchorQuad=smoothedQuad={};
             targetVel=velQuad={};
             sampleMs=lastFrameMs=0;
+            windingRevision=0;
             avgSampleDt=.016f;
             input.reset();
             styled={};
