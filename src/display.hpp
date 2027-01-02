@@ -979,9 +979,9 @@ private:
             }
             lyrics.clear(activeCanvas);
         }
-        const bool yu7Editing=preview.model.page==menu::Page::Lyrics3D&&
-            preview.edit.style[3].lyrics3d.enabled&&
-            preview.edit.style[3].lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen;
+        const bool yu7Editing=preview.model.panorama()&&preview.edit.style[3].usesPanorama();
+        const bool paintLiveLyrics3D=lyrics3dFrame&&(!yu7Editing||lyrics3dFrame->style.usesPanorama());
+        trackLyrics3D=trackLyrics3D&&paintLiveLyrics3D;
         if((!lyrics3dFrame&&!yu7Editing)||focus>=0){
             if(lyrics3dRenderer){
                 lyrics3dRenderer->clear(activeCanvas);
@@ -1012,11 +1012,11 @@ private:
         if((lyrics3dFrame||yu7Editing)&&focus<0){
             const int vw=int(draw.viewport_width),vh=int(draw.viewport_height);
             if(!lyrics3dRenderer)lyrics3dRenderer=std::make_unique<caption::Lyrics3DRenderer>();
-            if(lyrics3dFrame){
+            if(paintLiveLyrics3D){
                 auto& frame=*lyrics3dFrame;
                 if(frame.vw!=vw||frame.vh!=vh)
                     for(auto& item:frame.items)item.quad.valid=false;
-                // When editing in the Lyrics3D panel, reflect live draft position/scale/theme immediately.
+                // The 2D editor reflects draft position, scale and theme immediately.
                 const Anchor& activeStyle=yu7Editing?style[3]:frame.style;
                 frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),activeStyle,vw,vh,now,stats,
                                                      frame.hasCamera?&frame.camera:nullptr,trackLyrics3D?&stages:nullptr);
@@ -1073,7 +1073,7 @@ private:
             }
             for(size_t i=0;i<rows.size();++i){
                 const auto& row=*rows[i];
-                if(row.kind==1&&style[1].overheadOnly())continue;
+                if((row.kind==1&&style[1].overheadOnly())||(row.kind==3&&yu7Editing))continue;
                 if(const auto& line=convertedLines[rows[i]-barRows.data()]){
                     lines[row.kind].push_back(*line);
                     if(smooth)timing[row.kind].push_back(rowTiming[i]);
@@ -1179,7 +1179,7 @@ private:
             recordLyrics3DHud(trackLyrics3D?&*lyrics3dFrame:nullptr,
                               int(draw.viewport_width),int(draw.viewport_height),stages);
         }
-        if(lyrics3dFrame&&pendingLyrics3D){
+        if(paintLiveLyrics3D&&pendingLyrics3D){
             for(auto& source:frameMetrics.sources)
                 if(source.token&&std::ranges::none_of(pendingLyrics3D->items,[&](const auto& item){
                     return item.token==source.token;

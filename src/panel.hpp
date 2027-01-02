@@ -41,14 +41,22 @@ struct PanelMotion {
     HWND game{},sink{};
     ULONGLONG refreshed{};
     int64_t dx{},dy{},lowDx{},lowDy{};
+    int64_t wheelDelta{};
     unsigned packets{};
     bool initialized{},relative{},clicked{},lowInitialized{},leftHeld{},pinned{},rawMoved{};
     POINT lowPoint{},lastPoint{};
     bool localButtons{};
+    bool legacyWheel{};
     bool freeCursor{};
     unsigned held{},gameHeld{},rawHeld{},gameRawHeld{};
     void start(HWND window,HWND target,ULONGLONG now){
         *this={};game=window;sink=target;refreshed=now;
+    }
+    void addWheel(WORD delta){wheelDelta+=static_cast<SHORT>(delta);}
+    int64_t takeWheel(){
+        const auto steps=wheelDelta/WHEEL_DELTA;
+        wheelDelta%=WHEEL_DELTA;
+        return steps;
     }
     bool button(UINT message,WORD xbutton,bool releaseOnly=false){
         bool up=false;
@@ -88,6 +96,7 @@ struct PanelMotion {
         if(!game||game!=foreground||sink!=target||now-refreshed>500||
            packet.header.dwType!=RIM_TYPEMOUSE)return false;
         auto& mouse=packet.data.mouse;
+        if(mouse.usButtonFlags&RI_MOUSE_WHEEL)addWheel(mouse.usButtonData);
         if(!(mouse.usFlags&MOUSE_MOVE_ABSOLUTE)){
             dx+=mouse.lLastX;dy+=mouse.lLastY;
             if(mouse.lLastX||mouse.lLastY)rawMoved=true;
@@ -151,7 +160,9 @@ struct PanelMouseRoute {
     inline static ULONGLONG lastSample{};
     static bool active(HWND foreground,ULONGLONG now){
         // Called with guard held.
-        return motion.game&&motion.game==foreground&&now-lastSample<=500;
+        if(motion.game&&motion.game==foreground&&now-lastSample<=500)return true;
+        motion.wheelDelta=0;
+        return false;
     }
     HHOOK filter{};
     HHOOK lowFilter{},buttonFilter{};
@@ -172,10 +183,17 @@ struct PanelMouseRoute {
         if(!motion.suppressPacket(raw.data.mouse.usButtonFlags,releaseOnly))return false;
         return releaseOnly||motion.accept(target,foreground,now,raw);
     }
-    // The LMB raw sink receives motion; its title window consumes button
-    // messages. Keep this route inside those two process-owned threads.
+    // The LMB title window pairs button edges. With no raw device the
+    // title queue also provides the only wheel source.
     static bool routeButton(HWND target,HWND foreground,ULONGLONG now,UINT msg,WORD xbutton=0){
-        if(!motion.localButtons||target!=motion.game||!active(foreground,now))return false;
+        if(target!=motion.game||!active(foreground,now))return false;
+        if(motion.legacyWheel){
+            if(releaseOnly||msg!=WM_MOUSEWHEEL)return false;
+            motion.addWheel(xbutton);
+            return true;
+        }
+        if(!motion.localButtons)return false;
+        // The raw receiver is the sole wheel source while registered.
         return motion.button(msg,xbutton,releaseOnly);
     }
     static LRESULT CALLBACK message(int code,WPARAM removed,LPARAM param){
@@ -284,6 +302,7 @@ struct PanelMouseRoute {
     void release(){
         {
             std::lock_guard lock(guard);
+            motion.wheelDelta=0;
             if(motion.held||motion.rawHeld){
                 releaseOnly=true;
                 motion.leftHeld=motion.clicked=false;
@@ -315,7 +334,7 @@ struct PanelMouseRoute {
         if(window==game&&now<nextCheck)return;
         DWORD lookupError{};
         HWND target=registeredMouse(game,&lookupError);
-        if(!filter||routeError||game!=window||target!=receiver){
+        if(routeError||game!=window||target!=receiver||(target&&!filter)){
             auto physical=PanelMotion::physicalButtons();
             stop();
             window=game;
@@ -350,6 +369,20 @@ struct PanelMouseRoute {
                     lastSample=now;
                 }
             }else if(target)routeError=ERROR_INVALID_WINDOW_HANDLE;
+            else if(!routeError){
+                const DWORD title=GetWindowThreadProcessId(game,&pid);
+                if(!title||pid!=GetCurrentProcessId())routeError=ERROR_INVALID_WINDOW_HANDLE;
+                else if(!(buttonFilter=SetWindowsHookExW(WH_GETMESSAGE,message,nullptr,title))){
+                    routeError=GetLastError();
+                    if(!routeError)routeError=ERROR_INVALID_HOOK_HANDLE;
+                }
+                else{
+                    std::lock_guard lock(guard);
+                    motion.start(game,nullptr,now);
+                    motion.legacyWheel=true;
+                    lastSample=now;
+                }
+            }
         }
         // The receiver may remain registered after the low-level hook fails.
         // Retry only the missing part at the existing route check interval.
@@ -382,8 +415,10 @@ struct PanelMouseRoute {
         refresh(game,now);
         std::lock_guard lock(guard);
         if(now-lastSample>500){
+            const bool legacy=motion.legacyWheel;
             motion.start(motion.game,motion.sink,now);
             motion.localButtons=scoped;
+            motion.legacyWheel=legacy;
             motion.gameHeld=motion.gameRawHeld=physical;
         }
         lastSample=motion.refreshed=now;
@@ -396,6 +431,11 @@ struct PanelMouseRoute {
         bool click=motion.clicked||motion.leftHeld;
         motion.clicked=false;
         return click;
+    }
+    int64_t takeWheel(bool discard){
+        std::lock_guard lock(guard);
+        if(discard)motion.wheelDelta=0;
+        return motion.takeWheel();
     }
     // During a short page transition keep guarding the game, discard
     // clicks on the outgoing page and wait for a fresh edge after paint.
@@ -469,6 +509,8 @@ struct MenuInput {
     menu::Pointer pos;
     menu::Hit drag;
     struct Point{float x{},y{};} start;
+    int scrollAtPress{};
+    float scrollTravel{};
     caption::Anchor original;
     bool draining{},blockFailed{};
     ULONGLONG drainUntil{};
@@ -513,7 +555,7 @@ struct MenuInput {
         for(auto action:buttons)block(action);
     }
     void release(){
-        if(route.window||route.filter||route.lowFilter)route.release();
+        if(route.window||route.filter||route.lowFilter||route.buttonFilter)route.release();
         if(owns()){capture(0);menuOpen(0);}
         state=State::Idle;pressed=false;drag={};retryAt=0;
     }

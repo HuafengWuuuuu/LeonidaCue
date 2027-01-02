@@ -1013,7 +1013,7 @@ static void testPanelGeometry(){
             model.showTitle=enabled?3:0;
             model.styleTarget=static_cast<Target>(requested);
             assert(surface.raster(model,pixels));
-            assert(pixels.size()==1024*733*4);
+            assert(pixels.size()==1024*691*4);
             const auto& hits=surface.controls;
             const auto count=[&](menu::Action action){
                 return std::count_if(hits.begin(),hits.end(),[&](const auto& hit){return hit.action==action;});
@@ -1031,15 +1031,15 @@ static void testPanelGeometry(){
                 expect(Select,i,8,56+38.f*i,70,32);
                 expect(Category,i,78,56+38.f*i,40,32);
             }
-            expect(Close,0,596,8,28,28);
-            expect(Undo,0,12,422,54,28);expect(Redo,0,72,422,54,28);
-            expect(Cancel,0,494,422,58,28);expect(Save,0,560,422,64,28);
+            expect(Close,0,816,8,28,28);
+            expect(Undo,0,12,542,54,28);expect(Redo,0,72,542,54,28);
+            expect(Cancel,0,694,542,58,28);expect(Save,0,760,542,64,28);
             if(page==Page::Levels||page==Page::Editor){
                 expect(Content,0,142,88,114,28);expect(Layout,0,264,88,114,28);
                 expect(PresetsTab,0,category==3?508.f:386.f,88,114,28);
                 if(category==3)expect(Lyrics3DTab,0,386,88,114,28);
                 else assert(count(Lyrics3DTab)==0);
-                expect(Reset,0,132,422,80,28);
+                expect(Reset,0,132,542,80,28);
             }
             if(page==Page::Levels){
                 assert(count(Bilingual)==3&&count(NativePreview)==(mode!=2));
@@ -1048,17 +1048,18 @@ static void testPanelGeometry(){
                 assert(count(OverheadDistance)==(category==1&&enabled));
                 assert(count(OverheadScale)==0&&count(NextScale)==0&&count(NextOpacity)==0);
                 assert(count(Scale)==0&&count(Backdrop)==0);
-                if(category!=3)expect(Label,category,580,166,44,24);
-                else if(mode==2)expect(SongTitle,0,580,166,44,24);
-                expect(FilterCategory,category,580,category==3?250.f:214.f,44,24);
+                if(category!=3)expect(Label,category,780,166,44,24);
+                else if(mode==2)expect(SongTitle,0,780,166,44,24);
+                expect(FilterCategory,category,780,category==3?250.f:214.f,44,24);
+                assert(count(LyricsStyle)==(category==3?3:0));
             }
             if(page==Page::Editor){
                 assert(count(Bilingual)==0&&count(MusicNotes)==0&&count(SongTitle)==0);
                 if(mode==2){
-                    expect(CenterX,0,262,126,52,28);expect(AutoWidth,0,320,126,76,28);
-                    expect(WidthSlider,0,412,141,208,14);
+                    expect(CenterX,0,262,126,52,28);expect(AutoWidth,0,385,128,44,24);
+                    expect(WidthSlider,0,452,141,368,14);
                     expect(FaceStep,-1,178,164,24,24);expect(FaceStep,1,314,164,24,24);
-                    expect(ApplyType,0,344,162,96,28);expect(ResetStyle,0,542,208,82,28);
+                    expect(ApplyType,0,344,162,96,28);expect(ResetStyle,0,742,208,82,28);
                     const auto target=menu::availableStyle(model.styleTarget,category,model.style,model.showTitle);
                     assert(count(SelectStyle)==(enabled?2+(category==3?2:category==1):1));
                     assert(count(NextScale)==(target==Target::Next)&&count(NextOpacity)==(target==Target::Next));
@@ -1071,13 +1072,13 @@ static void testPanelGeometry(){
                 }
             }
             if(page==Page::General){
-                expect(Speaker,0,580,176,44,24);expect(SmoothMotion,0,580,238,44,24);
+                expect(Speaker,0,780,199,44,24);expect(SmoothMotion,0,780,261,44,24);
                 assert(count(Supersample)==3);
             }
             if(page==Page::Tools)assert(count(Record)==1&&count(Capture)==1&&count(Marker)==9);
             for(size_t i=0;i<hits.size();++i){
                 const auto b=hits[i].area;
-                assert(b.w>0&&b.h>0&&b.x>=0&&b.y>=0&&b.x+b.w<=640&&b.y+b.h<=458);
+                assert(b.w>0&&b.h>0&&b.x>=0&&b.y>=0&&b.x+b.w<=860&&b.y+b.h<=580);
                 for(size_t j=0;j<i;++j){
                     const auto o=hits[j].area;
                     assert(b.x+b.w<=o.x||o.x+o.w<=b.x||b.y+b.h<=o.y||o.y+o.h<=b.y);
@@ -1129,14 +1130,13 @@ static void testPresetPanel(const fs::path& root,const fs::path& resources){
     const auto render=[&]{
         const auto m=model();
         assert(surface.raster(m,pixels));
-        menu::Frame frame{.vw=640,.vh=458,.panel={0,0,640,458},.page=m.page,.controls=surface.controls,
-                          .selection=m.selected,.modeIndex=mode(m.style),.styleTarget=m.styleTarget,
-                          .presetPage=m.presetPage,.presetRevision=m.presetRevision};
+        menu::Frame frame{.vw=860,.vh=580};
+        surface.setGeometry(m,frame,{0,0,860,580});
         for(size_t i=0;i<frame.controls.size();++i){
             const auto& h=frame.controls[i];
             const auto [x,y,w,height]=h.area;
             if(h.action>PresetsTab)
-                assert(x>=142&&x+w<=624&&y>=124&&y+height<=406);
+                assert(x>=142&&x+w<=824&&y>=124&&y+height<=406);
             const auto hit=frame.hit(x+w/2,y+height/2,m.selected);
             assert(hit.action==h.action&&hit.index==h.index);
             for(size_t j=0;j<i;++j){
@@ -1292,22 +1292,14 @@ static void testLyrics3DPanel(const fs::path& root){
     const auto render=[&]{
         const auto m=model();
         assert(surface.raster(m,pixels));
-        menu::Frame frame{.vw=640,.vh=458,.panel={0,0,640,458},.page=m.page,.controls=surface.controls,
-                          .selection=m.selected,.modeIndex=mode(m.style),.styleTarget=m.styleTarget,
-                          .lyrics3dGroup=m.lyrics3dGroup,.lyrics3dEnabled=m.style.lyrics3d.enabled,
-                          .lyrics3dCarOnly=m.style.lyrics3d.carRadioOnly,
-                          .lyrics3dVehicleOnly=m.style.lyrics3d.vehicleOnly,
-                          .lyrics3dFollowPos=m.style.lyrics3d.followPosition,.lyrics3dFollowView=m.style.lyrics3d.followView,
-                          .lyrics3dFacing=m.style.lyrics3d.facingMode,
-                          .lyrics3dVisualStyle=m.style.lyrics3d.visualStyle,
-                          .lyrics3dOriginalTarget=m.lyrics3dOriginalTarget,
-                          .lyrics3dStyle=m.style.lyrics3dStyle};
+        menu::Frame frame{.vw=860,.vh=580};
+        surface.setGeometry(m,frame,{0,0,860,580});
         for(size_t i=0;i<frame.controls.size();++i){
             const auto& h=frame.controls[i];
             const auto [x,y,w,height]=h.area;
-            assert(x>=0&&y>=0&&w>0&&height>0&&x+w<=640&&y+height<=458);
+            assert(x>=0&&y>=0&&w>0&&height>0&&x+w<=860&&y+height<=580);
             if(h.action>=Lyrics3DGroup&&h.action<=Lyrics3DYu7ResetPos)
-                assert(x>=142&&y>=128&&x+w<=624&&y+height<=405);
+                assert(x>=142&&y>=120&&x+w<=824&&y+height<=footerTop);
             const auto hit=frame.hit(x+w/2,y+height/2,m.selected);
             assert(hit.action==h.action&&hit.index==h.index);
             for(size_t j=0;j<i;++j){
@@ -1337,48 +1329,11 @@ static void testLyrics3DPanel(const fs::path& root){
         const auto original=music;
         click(Lyrics3DTab);
         assert(model().page==Page::Lyrics3D&&count(Mode)==3);
-        assert(count(Lyrics3DGroup)==5);
+        assert(count(Lyrics3DGroup)==4&&count(Lyrics3DYu7Theme)==0);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DEnabled)==1);
         click(Lyrics3DEnabled);
         assert(model().lyrics3dGroup==menu::Lyrics3DGroup::Basic);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DFallback)==1);
-        click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Skyscreen));
-        assert(count(Lyrics3DVisualStyle)==2);
-        click(Lyrics3DVisualStyle,caption::lyrics3d::StyleYU7Skyscreen);
-        assert(music.lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen);
-        assert(count(Lyrics3DYu7Theme)==5&&count(Lyrics3DYu7ZhFont)==5&&count(Lyrics3DYu7EnFont)==5);
-        click(Lyrics3DYu7Theme,caption::lyrics3d::Yu7ThemeViolet);
-        assert(music.lyrics3d.yu7Theme==caption::lyrics3d::Yu7ThemeViolet);
-        click(Lyrics3DVehicleOnly);
-        assert(music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly);
-        click(Lyrics3DVehicleOnly);
-        assert(!music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly);
-        const auto beforeScale=music;
-        click(Lyrics3DSlider,int(Lyrics3DField::Yu7Scale),0.f);
-        assert(music.lyrics3d.panoramaScale==50&&music.lyrics3dStyle.scale==beforeScale.lyrics3dStyle.scale);
-        auto board=render();
-        board.panel={0,0,640,190};
-        board.yu7Box={200,230,100,100};
-        runtime.pointer(board,250,280,true);
-        runtime.pointer(board,314,326,true);
-        runtime.pointer(board,314,326,false);
-        assert(music.lyrics3d.yu7PosX==60&&music.lyrics3d.yu7PosY==26);
-        runtime.pointer(board,300,330,true);
-        runtime.pointer(board,325,355,true);
-        runtime.pointer(board,325,355,false);
-        assert(music.lyrics3d.panoramaScale==75&&music.lyrics3dStyle.scale==beforeScale.lyrics3dStyle.scale);
-        click(Lyrics3DSlider,int(Lyrics3DField::Yu7WingSpread),1.f);
-        click(Lyrics3DSlider,int(Lyrics3DField::Yu7CenterScale),1.f);
-        const auto skyscreen=music;
-        click(Lyrics3DReset);assert(music==original);
-        click(Undo);assert(music==skyscreen);
-        click(Redo);assert(music==original);
-        click(Undo);assert(music==skyscreen);
-        for(int i=0;i<5;++i)click(Undo);
-        assert(music==beforeScale);
-        click(Lyrics3DVisualStyle,caption::lyrics3d::StyleClassic);
-        assert(music.lyrics3d.visualStyle==caption::lyrics3d::StyleClassic);
-        click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
         click(Lyrics3DRange,2);
         assert(music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly&&count(Lyrics3DFallback)==1);
         click(Lyrics3DRange,1);
@@ -1390,6 +1345,10 @@ static void testLyrics3DPanel(const fs::path& root){
 
 
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Motion));
+        if(!model().advanced){
+            assert(count(Lyrics3DSlider)==0);
+            click(Advanced);
+        }
         assert(count(Lyrics3DSlider)==3&&count(Lyrics3DRange)==0);
         click(Lyrics3DSlider,int(Lyrics3DField::InitialSpeed),1.f);
         assert(music.lyrics3d.initSpeedPct==180);
@@ -1435,7 +1394,13 @@ static void testLyrics3DPanel(const fs::path& root){
 
 
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Space));
-        assert(count(Lyrics3DSlider)==8&&count(Lyrics3DGround)==1&&count(Lyrics3DFacing)==0);
+        if(!model().advanced){
+            assert(count(Lyrics3DSlider)==6);
+            click(Advanced);
+        }
+        assert(count(Lyrics3DSlider)==9&&count(Lyrics3DGround)==1&&count(Lyrics3DFacing)==0);
+        click(Lyrics3DSlider,int(Lyrics3DField::SpeedMaxRef),1.f);
+        assert(music.lyrics3d.speedMaxRefMps==100.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Distance),0.f);
         assert(music.lyrics3d.baseDistanceM==8.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Distance),1.f);
@@ -1607,6 +1572,171 @@ static void testLyrics3DContent(){
     ticket.line.original=lyric.original;
     assert(selected()==&ticket&&display.formatLyrics3D(ticket.line,1234).text=="测试歌名\n♪ Original line ♪");
 }
+
+static void testScrollableLyrics(const fs::path& root){
+    using namespace menu;
+    using enum Action;
+    using enum caption::Lyrics2DStyle;
+    const auto dir=root/L"plugins/LeonidaCue";
+    assert(fs::create_directories(dir));
+    layout_test::Panel runtime;
+    auto& display=runtime.configure(root);
+    auto& music=display.anchors[3];
+    runtime.selected=3;
+    runtime.togglePanel();
+    Surface surface;
+    std::vector<uint8_t> pixels;
+    const auto render=[&]{
+        const auto model=runtime.panelModel("ready");
+        assert(surface.raster(model,pixels));
+        menu::Frame frame{.vw=860,.vh=580};
+        surface.setGeometry(model,frame,{0,0,860,580});
+        for(size_t i=0;i<frame.controls.size();++i){
+            const auto& hit=frame.controls[i];
+            const auto [x,y,w,h]=hit.area;
+            assert(x>=0&&y>=0&&w>0&&h>0&&x+w<=860&&y+h<=580);
+            for(size_t j=0;j<i;++j){
+                const auto b=frame.controls[j].area;
+                assert(x+w<=b.x||b.x+b.w<=x||y+h<=b.y||b.y+b.h<=y);
+            }
+        }
+        return frame;
+    };
+    const auto lookup=[](const menu::Frame& f,Action action,int index=0){
+        return std::ranges::find_if(f.controls,[&](const auto& h){return h.action==action&&h.index==index;});
+    };
+    const auto control=[&](const menu::Frame& f,Action action,int index=0){
+        const auto hit=lookup(f,action,index);
+        assert(hit!=f.controls.end());
+        return *hit;
+    };
+    const auto press=[&](const menu::Frame& f,Hit hit,float fraction=.5f){
+        const auto [x,y,w,h]=hit.area;
+        runtime.pointer(f,x+w*fraction,y+h/2,true);
+        runtime.pointer(f,x+w*fraction,y+h/2,false);
+    };
+    const auto click=[&](Action action,int index=0,float fraction=.5f){
+        const auto f=render();
+        press(f,control(f,action,index),fraction);
+    };
+    const auto queueWheel=[](int delta){
+        std::lock_guard lock(lc::PanelMouseRoute::guard);
+        lc::PanelMouseRoute::motion.addWheel(static_cast<WORD>(delta));
+    };
+    const auto wheel=[&](int delta){
+        const auto f=render();
+        queueWheel(delta);
+        runtime.pointer(f,f.body.x+8,f.body.y+80,false);
+        return render().scroll;
+    };
+    const auto classic=render();
+    assert(!classic.panorama&&!classic.maxScroll&&lookup(classic,Lyrics3DYu7Theme)==classic.controls.end());
+    assert(!music.lyrics3d.enabled);
+    click(LyricsStyle,int(Panorama2D));
+    const auto top=render();
+    const auto topPixels=pixels;
+    assert(top.panorama&&top.maxScroll>0&&music.usesPanorama()&&!music.lyrics3d.enabled);
+    assert(lookup(top,Lyrics3DYu7Theme,caption::lyrics3d::Yu7ThemeViolet)!=top.controls.end());
+    assert(wheel(-60)==0&&wheel(-60)==48);
+    const auto offset=render();
+    assert(offset.layoutRevision>top.layoutRevision&&offset.panel.h==top.panel.h);
+    press(top,control(top,Lyrics3DYu7Theme,caption::lyrics3d::Yu7ThemeViolet));
+    assert(music.lyrics3d.yu7Theme==caption::lyrics3d::Yu7ThemeAuto);
+    assert(wheel(120)==0&&wheel(120)==0);
+    queueWheel(-120);
+    press(top,control(top,LyricsStyle,int(Classic2D)));
+    assert(render().scroll==48&&music.usesPanorama());
+    assert(wheel(-2400)==top.maxScroll);
+    const auto bottom=render();
+    const size_t stride=Surface::textureWidth*4;
+    assert(std::equal(topPixels.begin(),topPixels.begin()+stride*130,pixels.begin()));
+    assert(std::equal(topPixels.begin()+stride*640,topPixels.end(),pixels.begin()+stride*640));
+    assert(!std::equal(topPixels.begin()+stride*200,topPixels.begin()+stride*600,pixels.begin()+stride*200));
+    assert(wheel(-120)==top.maxScroll);
+    for(auto action:{Close,Content,Layout,Lyrics3DTab,Cancel,Save}){
+        const auto a=control(top,action).area,b=control(bottom,action).area;
+        assert(a.x==b.x&&a.y==b.y&&a.w==b.w&&a.h==b.h);
+    }
+    const auto partial=control(top,Lyrics3DYu7EnFont).area;
+    assert(partial.y+partial.h==footerTop&&partial.h<Painter::H_CTRL);
+    assert(top.hit(partial.x+partial.w/2,footerTop,3).action==None);
+    assert(lookup(bottom,Bilingual)==bottom.controls.end());
+
+    const auto thumb=control(bottom,ScrollThumb).area;
+    const float x=thumb.x+thumb.w/2,y=thumb.y+thumb.h/2;
+    runtime.pointer(bottom,x,y,true);
+    runtime.pointer(bottom,x,y-bottom.scrollTravel-100,true);
+    assert(render().scroll==0);
+    runtime.pointer(bottom,x,y,true);
+    runtime.pointer(bottom,x,y,false);
+    assert(render().scroll==top.maxScroll);
+
+    const auto dragFrame=render();
+    const auto scale=control(dragFrame,Lyrics3DSlider,int(Lyrics3DField::Yu7Scale));
+    const auto track=scale.track;
+    assert(track.w==scale.area.w&&track.h==scale.area.h);
+    runtime.pointer(dragFrame,track.x,track.y+track.h/2,true);
+    assert(music.lyrics3d.panoramaScale==50);
+    queueWheel(180);
+    runtime.pointer(dragFrame,track.x+track.w,track.y+track.h/2,true);
+    runtime.pointer(dragFrame,track.x+track.w,track.y+track.h/2,false);
+    assert(render().scroll==top.maxScroll&&wheel(60)==top.maxScroll);
+    assert(music.lyrics3d.panoramaScale==220&&music.lyrics3dStyle.scale==100);
+
+    // Preview shapes are outside the panel in the painted frame.
+    auto board=render();
+    board.panel={0,0,860,190};
+    board.yu7Box={200,230,100,100};
+    runtime.pointer(board,250,280,true);
+    queueWheel(120);
+    runtime.pointer(board,336,338,true);
+    runtime.pointer(board,336,338,false);
+    assert(music.lyrics3d.yu7PosX==60&&music.lyrics3d.yu7PosY==26&&render().scroll==top.maxScroll);
+    runtime.pointer(board,300,330,true);
+    runtime.pointer(board,275,305,true);
+    runtime.pointer(board,275,305,false);
+    assert(music.lyrics3d.panoramaScale==110&&music.lyrics3dStyle.scale==100);
+    click(Lyrics3DYu7ResetPos);
+    assert(music.lyrics3d.yu7PosX==50&&music.lyrics3d.yu7PosY==16);
+
+    click(Lyrics3DTab);
+    click(Lyrics3DEnabled);
+    click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Space));
+    const auto collapsed=render();
+    assert(!collapsed.maxScroll&&lookup(collapsed,Lyrics3DSlider,int(Lyrics3DField::SpeedMaxRef))!=collapsed.controls.end());
+    click(Advanced);
+    const auto expanded=render();
+    assert(expanded.maxScroll&&expanded.layoutRevision>collapsed.layoutRevision);
+    const auto clipped=control(expanded,Lyrics3DSlider,int(Lyrics3DField::Height));
+    assert(clipped.track.h>clipped.area.h&&clipped.track.w==clipped.area.w);
+    assert(wheel(-120)==expanded.maxScroll);
+    click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Motion));
+    assert(render().scroll==0);
+    click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Space));
+    const auto expandedBottom=render();
+    assert(expandedBottom.scroll==expanded.maxScroll);
+    click(Advanced);
+    const auto collapsedAgain=render();
+    assert(!collapsedAgain.maxScroll&&!collapsedAgain.scroll);
+    const auto speed=music.lyrics3d.speedMaxRefMps;
+    press(expandedBottom,control(expandedBottom,Lyrics3DSlider,int(Lyrics3DField::SpeedMaxRef)),1.f);
+    assert(music.lyrics3d.speedMaxRefMps==speed);
+    assert(lookup(collapsedAgain,Lyrics3DYu7Theme)==collapsedAgain.controls.end());
+    click(Content);
+    assert(render().scroll==top.maxScroll);
+    click(LyricsStyle,int(Rolling2D));
+    const auto rolling=render();
+    assert(!rolling.panorama&&!rolling.maxScroll&&!rolling.scroll&&music.lyrics2DStyle()==Rolling2D);
+    assert(lookup(rolling,Lyrics3DYu7Theme)==rolling.controls.end());
+    click(Undo);
+    assert(render().panorama&&!render().scroll);
+
+    click(Cancel);
+    runtime.togglePanel();
+    surface.clear({});
+    assert(fs::remove(dir)&&fs::remove(dir.parent_path())&&fs::remove(root));
+    std::cout<<"PASS scroll geometry, wheel ordering and clamping, drag, advanced and 2D panorama navigation\n";
+}
 static void testPanelTextureCache(){
     using namespace menu;
     struct Canvas {
@@ -1617,7 +1747,7 @@ static void testPanelTextureCache(){
             out.ctx=this;
             out.create=[](void* ctx,uint32_t w,uint32_t h){
                 assert(w==1024&&h<=1024);
-                assert(h==733||h==87);
+                assert(h==691||h==65);
                 ++static_cast<Canvas*>(ctx)->creates;return 1u;
             };
             out.update=[](void* ctx,uint32_t,const uint8_t* data,size_t bytes,uint32_t){
@@ -1723,6 +1853,28 @@ static void testPanelTextureCache(){
     model.capturing=true;repaint(0);
     model.recording=true;repaint(0);
     model.note=L"Tools";repaint(0);
+    model.page=Page::Levels;
+    model.style.usePanorama(true);
+    repaint(0);
+    model.scroll=48;
+    repaint(0);
+    ++model.layoutRevision;
+    cursor.x=.58f;cursor.y=.41f;
+    const int priorUploads=canvas.updates;
+    for(auto [width,height]:{std::pair{1280.f,720.f},std::pair{3440.f,1440.f}}){
+        vw=width;vh=height;
+        const auto f=draw(surface,canvas);
+        assert(canvas.updates==priorUploads&&f.layoutRevision==model.layoutRevision);
+        assert(f.panel.x>=0&&f.panel.y>=0&&f.panel.x+f.panel.w<=vw&&f.panel.y+f.panel.h<=vh);
+        assert(std::abs(f.panel.w/860-f.panel.h/580)<.00001f&&f.panel.w>700);
+        assert(f.scroll==48&&f.scrollTravel>0);
+    }
+    model.page=Page::Lyrics3D;
+    model.lyrics3dGroup=Lyrics3DGroup::Space;
+    model.scroll=0;
+    repaint(0);
+    model.advanced=true;
+    repaint(0);
     model.page=Page::Recording;repaint(1);
     model.note=L"Recording";repaint(0);
     surface.clear(canvas.api());
@@ -2188,7 +2340,35 @@ static void testPreviewCommands(){
     panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
     panel.completeFrame(restored.generation,frame,true,restored.model.page);
     assert(!panel.painted()&&!panel.deadline()); // Same page reopened at a new generation.
-    std::cout<<"PASS ordered preview snapshots, page deadline and stale paint rejection\n";
+
+    model.page=Levels;model.selected=3;model.style.usePanorama(true);
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    const auto beforeScroll=panel.snapshot(now);
+    frame.page=Levels;
+    frame.controls={{{0,0,20,20},menu::Action::Lyrics3DYu7Theme}};
+    panel.completeFrame(beforeScroll.generation,frame,true,Levels);
+    assert(panel.geometry().controls.size()==1);
+    model.scroll=48;
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    assert(panel.painted()&&panel.geometry().controls.empty());
+    panel.completeFrame(beforeScroll.generation,frame,true,Levels);
+    assert(panel.geometry().controls.empty());
+    const auto afterScroll=panel.snapshot(now);
+    frame.scroll=48;
+    panel.completeFrame(afterScroll.generation,frame,true,Levels);
+    assert(panel.geometry().scroll==48&&panel.geometry().controls.size()==1);
+    model.page=Lyrics3D;model.scroll=0;model.lyrics3dGroup=menu::Lyrics3DGroup::Space;
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    const auto beforeExpand=panel.snapshot(now);
+    frame.page=Lyrics3D;
+    panel.completeFrame(beforeExpand.generation,frame,true,Lyrics3D);
+    model.advanced=true;
+    panel.submit(PreviewCommand{panel.nextGeneration(),model},clock);
+    panel.completeFrame(beforeExpand.generation,frame,true,Lyrics3D);
+    assert(panel.geometry().controls.empty());
+    panel.completeFrame(panel.snapshot(now).generation,frame,true,Lyrics3D);
+    assert(panel.geometry().controls.size()==1);
+    std::cout<<"PASS ordered preview snapshots, page deadline and same-page stale paint rejection\n";
 }
 #define LC_LAYOUT_LYRICS3D_TESTS
 #include "test_lyrics3d.cpp"
@@ -2217,6 +2397,7 @@ int main(){
     testPresetPanel(root/L"presets-panel",resources);
     testLyrics3DPanel(root/L"lyrics3d-panel");
     testLyrics3DContent();
+    testScrollableLyrics(root/L"scrollable-lyrics");
     lyrics3d_tests::run();
     lyrics3d_integration_tests::run();
     lyric_plan_tests::run();
@@ -2531,6 +2712,24 @@ int main(){
         assert(!route.routeButton(game,localSink,stamp,WM_LBUTTONDOWN));
         assert(!route.routeButton(game,game,stamp+501,WM_LBUTTONDOWN));
         RAWINPUT raw{};raw.header.dwType=RIM_TYPEMOUSE;
+        raw.data.mouse.usButtonFlags=RI_MOUSE_WHEEL;
+        raw.data.mouse.usButtonData=static_cast<USHORT>(-70);
+        assert(route.routeButton(game,game,stamp,WM_MOUSEWHEEL,raw.data.mouse.usButtonData));
+        assert(route.motion.wheelDelta==0);
+        assert(route.routeRaw(localSink,game,stamp,raw));
+        assert(route.takeWheel(false)==0&&route.motion.wheelDelta==-70);
+        assert(route.routeRaw(localSink,game,stamp,raw));
+        assert(route.takeWheel(false)==-1&&route.motion.wheelDelta==-20);
+        raw.data.mouse.usButtonData=30;
+        assert(route.routeRaw(localSink,game,stamp,raw)&&route.motion.wheelDelta==10);
+        assert(!route.routeRaw(localSink,localSink,stamp,raw)&&route.motion.wheelDelta==0);
+        raw.data.mouse.usButtonFlags=RI_MOUSE_HWHEEL;
+        assert(route.routeRaw(localSink,game,stamp,raw)&&route.motion.wheelDelta==0);
+        raw.data.mouse.usButtonFlags=RI_MOUSE_WHEEL;
+        assert(route.routeRaw(localSink,game,stamp,raw)&&route.motion.wheelDelta==30);
+        route.release();
+        assert(route.motion.wheelDelta==0);
+        route.refresh(game,stamp);
         raw.data.mouse.usButtonFlags=RI_MOUSE_LEFT_BUTTON_DOWN;
         raw.data.mouse.lLastX=70;
         route.motion.clicked=false;
@@ -2570,6 +2769,11 @@ int main(){
         for(int i=0;i<120;++i){
             route.refresh(game,GetTickCount64());
             assert(route.scoped&&route.buttonFilter&&route.filter&&!route.lowFilter);
+            {
+                // The queued edges below describe a synthetic, initially released button.
+                std::lock_guard lock(route.guard);
+                route.motion.gameHeld&=~1u;
+            }
             assert(queued(WM_LBUTTONDOWN)==WM_NULL);
             assert(queued(WM_LBUTTONUP)==WM_NULL);
             assert(queued(WM_LBUTTONUP)==WM_LBUTTONUP);
@@ -2863,8 +3067,13 @@ int main(){
         return VISE_OK;
     };
     CanvasApi api{};api.size=sizeof api;
+    static bool panoramaPreview,panoramaCenterPainted;
+    static uint32_t panoramaAmbient;
     api.create=[](void*,uint32_t w,uint32_t h){
-        assert(w&&h&&w<=1024&&h<=1024);canvasW=w;canvasH=h;return uint32_t(++created);
+        assert(w&&h&&w<=1024&&h<=1024);canvasW=w;canvasH=h;
+        const auto id=uint32_t(++created);
+        if(panoramaPreview&&w==256&&h==32)panoramaAmbient=id;
+        return id;
     };
     api.update=[](void*,uint32_t,const uint8_t* pixels,size_t bytes,uint32_t pitch){
         assert(bytes%pitch==0);
@@ -2875,10 +3084,15 @@ int main(){
         const bool panelSurface=pitch==menu::Surface::textureWidth*4&&
             (bytes/pitch==size_t(menu::Surface::textureHeight(menu::height(menu::Page::Levels)))||
              bytes/pitch==size_t(menu::Surface::textureHeight(menu::height(menu::Page::Recording))));
-        assert(ink>20&&(panelSurface?ink==bytes/4:ink<bytes/4));++uploads;return 1;
+        using PanoramaRenderer=caption::yu7::Renderer;
+        const bool panoramaCenter=panoramaPreview&&pitch==PanoramaRenderer::kCenterW*4&&
+                                  bytes/pitch==PanoramaRenderer::kCenterH;
+        if(panoramaCenter&&ink>20)panoramaCenterPainted=true;
+        // The panorama preview starts with a transparent center as the lyric fades in.
+        assert((ink>20||panoramaCenter)&&(panelSurface?ink==bytes/4:ink<bytes/4));++uploads;return 1;
     };
-    api.draw=[](void*,uint32_t,float x,float y,float w,float h,float r,float g,float b,float alpha){
-        assert(r==1&&g==1&&b==1);
+    api.draw=[](void*,uint32_t id,float x,float y,float w,float h,float r,float g,float b,float alpha){
+        assert((panoramaPreview&&id==panoramaAmbient)||(r==1&&g==1&&b==1));
         drawnAlpha.push_back(alpha);
         ++draws;lastBox={x,y,w,h};
         if(std::exchange(reenterDraw,false)){
@@ -3930,7 +4144,7 @@ int main(){
         for(const auto& hit:f.controls){
             if(hit.action!=Select&&hit.action!=General&&hit.action!=Diagnostics)continue;
             const auto b=hit.area;
-            assert(b.x>=f.panel.x&&b.x+b.w<f.panel.x+f.panel.w*126/640);
+            assert(b.x>=f.panel.x&&b.x+b.w<f.panel.x+f.panel.w*126/menu::panelWidth);
             assert(f.hit(b.x+b.w/2,b.y+b.h/2,0).action==hit.action);
             ++count;
         }
@@ -4456,9 +4670,24 @@ int main(){
     }
     {
         auto original=d.anchors;
+        press(Select,3);press(Content);
+        panoramaPreview=true;
+        press(LyricsStyle,int(caption::Lyrics2DStyle::Panorama2D));
+        const auto panorama=refresh();
+        assert(panorama.panorama&&panorama.yu7Box.w>0&&panorama.yu7Box.h>0);
+        const vise_draw_api_v1 previewViewport{.size=sizeof(vise_draw_api_v1),.viewport_width=1920,.viewport_height=1080};
+        const auto previewStart=(CaptionDisplay::clockMs()/3200+1)*3200;
+        for(uint64_t elapsed=0;elapsed<=320;elapsed+=80)FakeUI::render(d,previewViewport,previewStart+elapsed);
+        assert(panoramaCenterPainted);
+        press(Lyrics3DTab);
+        const auto world=refresh();
+        assert(!world.panorama&&world.yu7Box.w==0);
+        panoramaPreview=false;
+        press(Cancel);
+        assert(d.anchors==original);
         press(Layout);press(Select,3);press(Mode,2);
         press(Opacity,0,.35f);press(Backdrop,0,.8f);
-        press(Content);press(Bilingual,caption::Original);press(Rolling);
+        press(Content);press(Bilingual,caption::Original);press(LyricsStyle,int(caption::Lyrics2DStyle::Rolling2D));
         press(Layout);press(SelectStyle,int(menu::StyleTarget::Next));
         press(NextScale,0,.25f);press(NextOpacity,0,.55f);
         auto style=d.anchors[3];
@@ -4468,7 +4697,7 @@ int main(){
         press(ResetStyle);
         assert(d.anchors[3].nextScale==80&&d.anchors[3].nextOpacity==65&&d.anchors[3].rolling);
         press(Undo);assert(d.anchors[3]==style);
-        press(Content);press(Rolling);press(Layout);
+        press(Content);press(LyricsStyle,int(caption::Lyrics2DStyle::Classic2D));press(Layout);
         assert(r.panelModel("ready").styleTarget==menu::StyleTarget::Original);
         press(Undo);assert(d.anchors[3]==style);
         press(Save);
@@ -4878,12 +5107,18 @@ int main(){
     press(Layout);press(Select,2);press(Mode,2);press(Align,2);press(Scale);press(Backdrop,0,.25f);
     auto& style=d.anchors[2];
     assert(style.custom&&style.align==2&&style.scale==125&&style.backdrop==25);
+    const auto originalPanelPosition=r.mouse.pos;
+    // Keep the radio preview exposed beside the wider settings panel.
+    r.mouse.pos.dx=1;r.mouse.pos.dy=0;
+    d.geometry(r.mouse.pos);
     auto board=refresh();auto b=board.captions[2];assert(b.w>0);
     auto drag=[&](float x,float y,float dx,float dy){
         r.pointer(board,x,y,true);r.pointer(board,x+dx,y+dy,true);r.pointer(board,x+dx,y+dy,false);
     };
+    assert(board.hit(b.x+b.w/2,b.y+b.h/2,2).action==Text);
     drag(b.x+b.w/2,b.y+b.h/2,192,108);assert(style.x==60&&style.y==71);
     board=refresh();b=board.captions[2];
+    assert(board.hit(b.x+b.w,b.y+b.h,2).action==Corner);
     drag(b.x+b.w,b.y+b.h,40,10);assert(style.scale>125);
     auto enlarged=style;
     press(Undo);assert(style.scale==125&&style.x==60);
@@ -4962,6 +5197,8 @@ int main(){
         r.handleMouse(true,false);togglePanel();refresh();
     }
     std::cout<<"PASS locked layout releases input on hotkey, close, blur, escape and save; draft retry and discard\n";
+    r.mouse.pos=originalPanelPosition;
+    d.geometry(r.mouse.pos);
     r.testMode=true;r.audioError=12;
     press(Diagnostics);assert(r.panelModel("ready").note.find(L"录音错误 12")!=std::wstring::npos);
     press(Select,0);

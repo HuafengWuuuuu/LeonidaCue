@@ -109,6 +109,13 @@ struct Runtime {
  unsigned presetRevision{};
  std::optional<menu::Lyrics3DGroup> lyrics3dPage;
  bool lyrics3dOriginalTarget{};
+ std::array<std::array<int,4>,int(menu::Page::Presets)+1> panelScroll{};
+ std::array<bool,menu::lyrics3dGroupLabels.size()> panelAdvanced{};
+ uint64_t panelLayoutRevision{};
+ int& scrollOffset(menu::Page page);
+ bool advancedOpen(menu::Page page)const;
+ int panelScrollLimit(menu::Page page)const;
+ bool scrollTo(menu::Page page,int64_t offset);
  menu::Page panelPage()const;
  bool editingLayout()const{return layout.active&&!generalOpen;}
  template<class T>
