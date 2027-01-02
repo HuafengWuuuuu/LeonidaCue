@@ -12,14 +12,15 @@
 #include <numbers>
 #include <vector>
 
-using namespace caption::lyrics3d;
+namespace lyrics3d_tests {
 
-namespace {
+using namespace caption::lyrics3d;
+using caption::lyrics3d::State;
 
 constexpr float pi = std::numbers::pi_v<float>;
 constexpr CameraBasis camera{};
 
-bool near(float a, float b, float tolerance = 1e-5f) {
+bool withinTolerance(float a, float b, float tolerance = 1e-5f) {
     return std::abs(a - b) <= tolerance;
 }
 
@@ -73,13 +74,13 @@ void configurationAndBasis() {
 
     const auto turned = basisFromCamRotRad({1, 2, 3}, {pi / 6, 1, pi / 2}, 75);
     assert((turned.pos == Vec3{1, 2, 3}) && turned.fovDeg == 75);
-    assert(near(turned.forward.x, -std::sqrt(0.75f)) && near(turned.forward.z, 0.5f));
+    assert(withinTolerance(turned.forward.x, -std::sqrt(0.75f)) && withinTolerance(turned.forward.z, 0.5f));
     for (float pitch : {0.4f, pi / 2, -pi / 2}) {
         const auto cam = basisFromCamRotRad({}, {pitch, 0, 0.7f}, 60);
         assert(cam.forward.valid() && cam.right.valid() && cam.up.valid());
-        assert(near(cam.forward.length(), 1) && near(cam.right.length(), 1) && near(cam.up.length(), 1));
-        assert(near(cam.forward.dot(cam.right), 0) && near(cam.forward.dot(cam.up), 0));
-        assert(near(cam.right.dot(cam.up), 0));
+        assert(withinTolerance(cam.forward.length(), 1) && withinTolerance(cam.right.length(), 1) && withinTolerance(cam.up.length(), 1));
+        assert(withinTolerance(cam.forward.dot(cam.right), 0) && withinTolerance(cam.forward.dot(cam.up), 0));
+        assert(withinTolerance(cam.right.dot(cam.up), 0));
     }
 }
 
@@ -96,11 +97,11 @@ void speedAndCoast() {
     const Config cfg = centered();
     assert(distanceAt(0) == cfg.baseDistanceM && distanceAt(0.139f) == distanceAt(0));
     assert(distanceAt(12) > distanceAt(0) && distanceAt(12) < distanceAt(55));
-    assert(near(distanceAt(90), cfg.baseDistanceM + cfg.speedExtraDistanceM));
+    assert(withinTolerance(distanceAt(90), cfg.baseDistanceM + cfg.speedExtraDistanceM));
 
     State filtered;
     filtered.step(10, camera, 50, {}, cfg);
-    assert(near(filtered.smoothSpeed(), 50.0f * (1.0f - std::exp(-0.4f))));
+    assert(withinTolerance(filtered.smoothSpeed(), 50.0f * (1.0f - std::exp(-0.4f))));
     const float accelerating = filtered.smoothSpeed();
     filtered.step(-1, camera, 50, {}, cfg);
     assert(filtered.smoothSpeed() == accelerating);
@@ -183,16 +184,16 @@ void lockedPoseAndQuads() {
     const auto [tl, tr, br, bl] = quadWorld(line, 300, 100, 1);
     assert((tr - tl).dot(camera.right) > 0 && (bl - tl).dot(camera.up) < 0);
     assert((tl + br) * 0.5f == line.pos);
-    assert(near((tr - tl).length() / (bl - tl).length(), 3));
-    assert(near((bl - tl).length(), 0.703125f));
+    assert(withinTolerance((tr - tl).length() / (bl - tl).length(), 3));
+    assert(withinTolerance((bl - tl).length(), 0.703125f));
     const auto scaled = quadWorld(line, 300, 100, 2);
-    assert(near((scaled[1] - scaled[0]).length(), (tr - tl).length() * 2));
-    auto far = line;
-    far.spawnDistance = 20;
-    far.pos.y += 10;
-    const auto farther = quadWorld(far, 300, 100, 1);
-    assert(near((farther[1] - farther[0]).length(), (tr - tl).length()));
-    assert(near((farther[3] - farther[0]).length(), (bl - tl).length()));
+    assert(withinTolerance((scaled[1] - scaled[0]).length(), (tr - tl).length() * 2));
+    auto distantLine = line;
+    distantLine.spawnDistance = 20;
+    distantLine.pos.y += 10;
+    const auto farther = quadWorld(distantLine, 300, 100, 1);
+    assert(withinTolerance((farther[1] - farther[0]).length(), (tr - tl).length()));
+    assert(withinTolerance((farther[3] - farther[0]).length(), (bl - tl).length()));
     assert(quadWorld(line, 300, 0, 1)[0] == line.pos);
 
     const auto pitched = basisFromCamRotRad({}, {.5f, 0, 0}, 60);
@@ -231,7 +232,7 @@ void followViewBasis() {
             const auto& line = state.lines().front();
             for (auto axis : {&LineInstance::planeNormal, &LineInstance::planeRight, &LineInstance::planeUp}) {
                 assert((local(cam, line.*axis) - local(initial, start.*axis)).length() < 1e-5f);
-                assert(near((line.*axis).length(), 1.f));
+                assert(withinTolerance((line.*axis).length(), 1.f));
             }
             assert((local(cam, line.pos) - local(initial, start.pos)).length() < 1e-5f);
         }
@@ -311,7 +312,7 @@ void randomizedPlacement() {
         const float height = offset.z - cfg.baseHeightOffsetM;
         assert(std::abs(angle) <= cfg.spreadDeg + 1e-5f && std::abs(height) <= cfg.heightRandomM + 1e-5f);
         assert(line.spawnDistance >= 17.f && line.spawnDistance <= 23.f);
-        assert(near(std::hypot(offset.x, offset.y), line.spawnDistance));
+        assert(withinTolerance(std::hypot(offset.x, offset.y), line.spawnDistance));
         assert(std::abs(angle) >= cfg.spreadDeg * .25f - 1e-5f);
         if (i) {
             assert(angle * previousAngle < 0);
@@ -319,9 +320,9 @@ void randomizedPlacement() {
         }
         const float inward = line.planeNormal.dot(cam.right);
         const float tilt = cfg.yawTiltDeg * pi / 180 * (.5f + .5f * std::abs(angle) / cfg.spreadDeg);
-        assert(inward * angle < 0 && near(std::abs(inward), std::sin(tilt)));
-        assert(near(line.planeNormal.length(), 1) && near(line.planeRight.length(), 1));
-        assert((line.planeUp == Vec3{0, 0, 1}) && near(line.planeRight.dot(line.planeNormal), 0));
+        assert(inward * angle < 0 && withinTolerance(std::abs(inward), std::sin(tilt)));
+        assert(withinTolerance(line.planeNormal.length(), 1) && withinTolerance(line.planeRight.length(), 1));
+        assert((line.planeUp == Vec3{0, 0, 1}) && withinTolerance(line.planeRight.dot(line.planeNormal), 0));
         previousAngle = angle;
         previousHeight = height;
     }
@@ -330,7 +331,7 @@ void randomizedPlacement() {
     State ground;
     cfg = centered();
     assert(ground.spawn(1, 0, downward, {}, cfg).pos.z == downward.pos.z - 2.0f);
-    assert(ground.lines().front().planeRight.valid() && near(ground.lines().front().planeRight.length(), 1));
+    assert(ground.lines().front().planeRight.valid() && withinTolerance(ground.lines().front().planeRight.length(), 1));
     cfg.aboveGround = false;
     assert(ground.spawn(2, 0, downward, {}, cfg).pos.z < downward.pos.z - 2.0f);
 
@@ -379,9 +380,9 @@ void fadeAndCapacity() {
     assert(state.lines().front().alpha(cfg) == 0);
     state.step(0.1f, camera, 0, {}, cfg);
     state.step(0.1f, camera, 0, {}, cfg);
-    assert(near(state.lines().front().alpha(cfg), 0.5f) && !state.lines().front().fading);
+    assert(withinTolerance(state.lines().front().alpha(cfg), 0.5f) && !state.lines().front().fading);
     state.step(0.1f, camera, 0, {}, cfg);
-    assert(state.lines().front().fading && near(state.lines().front().fadeAgeSec, 0.05f));
+    assert(state.lines().front().fading && withinTolerance(state.lines().front().fadeAgeSec, 0.05f));
     for (int i = 0; i < 4; ++i) {
         state.step(0.1f, camera, 0, {}, cfg);
     }
@@ -400,7 +401,7 @@ void fadeAndCapacity() {
     assert(state.lines()[2].fading);
     state.step(0.1f, camera, 0, {}, cfg);
     state.finish(5);
-    assert(near(state.lines()[2].fadeAgeSec, 0.1f));
+    assert(withinTolerance(state.lines()[2].fadeAgeSec, 0.1f));
 }
 
 using Color = std::array<std::uint8_t, 4>;
@@ -408,22 +409,101 @@ constexpr Color red{255, 0, 0, 255}, green{0, 255, 0, 255};
 constexpr Color blue{0, 0, 255, 255}, white{255, 255, 255, 255}, clear{};
 constexpr int side = 8;
 
-std::vector<std::uint8_t> markers() {
+WarpSource prepareSource(std::span<const std::uint8_t> rgba, int w, int h) {
+    WarpSource source;
+    source.prepare(rgba, w, h);
+    return source;
+}
+
+WarpSource markers(int width = side) {
     std::vector<std::uint8_t> source;
     for (int y = 0; y < side; ++y) {
-        for (int x = 0; x < side; ++x) {
-            const Color& color = y < side / 2 ? (x < side / 2 ? red : green)
-                                             : (x < side / 2 ? blue : white);
+        for (int x = 0; x < width; ++x) {
+            const Color& color = y < side / 2 ? (x < width / 2 ? red : green)
+                                             : (x < width / 2 ? blue : white);
             source.insert(source.end(), color.begin(), color.end());
         }
     }
-    return source;
+    return prepareSource(source, width, side);
 }
 
 Color pixelAt(const std::vector<std::uint8_t>& pixels, const WarpOutput& output, int x, int y) {
     assert(x >= 0 && x < output.texW && y >= 0 && y < output.texH);
-    const std::size_t i = (static_cast<std::size_t>(y) * output.texW + x) * 4;
+    const std::size_t i = (static_cast<std::size_t>(y) * output.canvasW + x) * 4;
     return {pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]};
+}
+
+Color referenceSample(std::span<const std::uint8_t> rgba, int w, int h, double u, double v) {
+    constexpr double edgeTolerance = 1e-12;
+    if (u < -edgeTolerance || u > 1 + edgeTolerance || v < -edgeTolerance || v > 1 + edgeTolerance)
+        return {};
+    const double x = std::clamp(u, 0.0, 1.0) * w - 0.5;
+    const double y = std::clamp(v, 0.0, 1.0) * h - 0.5;
+    const int ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y));
+    std::array<double, 4> channels{};
+    for (int dy = 0; dy <= 1; ++dy) for (int dx = 0; dx <= 1; ++dx) {
+        const int sx = ix + dx, sy = iy + dy;
+        if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+        const auto* px = rgba.data() + (static_cast<std::size_t>(sy) * w + sx) * 4;
+        const double weight = (1 - std::abs(x - sx)) * (1 - std::abs(y - sy)) * px[3];
+        for (int c = 0; c < 3; ++c) channels[c] += weight * px[c];
+        channels[3] += weight;
+    }
+    const auto rounded = [](double x) { return static_cast<std::uint8_t>(x + 0.5000000001); };
+    const auto alpha = rounded(channels[3]);
+    if (!alpha) return {};
+    return {rounded(channels[0] / channels[3]), rounded(channels[1] / channels[3]),
+            rounded(channels[2] / channels[3]), alpha};
+}
+
+void referenceSampling() {
+    constexpr int w = 113, h = 31;
+    std::vector<std::uint8_t> rgba(w * h * 4);
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        auto* px = rgba.data() + (y * w + x) * 4;
+        px[0] = static_cast<std::uint8_t>((x * 19 + y * 31) % 256);
+        px[1] = static_cast<std::uint8_t>((x * 13 + y * 19) % 256);
+        px[2] = static_cast<std::uint8_t>((x * 11 + y * 37) % 256);
+        px[3] = static_cast<std::uint8_t>((x / 5 + y / 3) % 3 ? (x * 7 + y * 11) % 256 : 0);
+    }
+    const auto source = prepareSource(rgba, w, h);
+    const ScreenQuad skew{{31.25f, 29.75f}, {931.5f, 5.25f}, {1029.125f, 241.25f}, {83.5f, 198.5f}, true};
+    const std::array quads{
+        skew,
+        ScreenQuad{skew.tr, skew.tl, skew.bl, skew.br, true},
+        ScreenQuad{{-63.f, -26.f}, {1067.f, 28.f}, {920.f, 277.f}, {47.f, 175.f}, true},
+        ScreenQuad{{0, 0}, {w, 0}, {w, h}, {0, h}, true},
+        ScreenQuad{{12, 12.5f}, {52, 12.5f}, {62, 32.5f}, {2, 32.5f}, true}
+    };
+    int maxError = 0;
+    for (const auto& quad : quads) {
+        WarpCache cache;
+        std::vector<std::uint8_t> pixels;
+        const auto out = cache.warp(source, 1, quad, 1024, 256, pixels, 1024, 128, 64);
+        assert(!out.empty && out.canvasW % 128 == 0 && out.canvasH % 64 == 0);
+        const auto [tl, tr, br, bl, valid] = quad;
+        // Solve the projective equations in screen coordinates for each pixel.
+        const double sx = tr.x - br.x, sy = tr.y - br.y;
+        const double tx = bl.x - br.x, ty = bl.y - br.y;
+        const double dx = double(tl.x) - tr.x + br.x - bl.x;
+        const double dy = double(tl.y) - tr.y + br.y - bl.y;
+        const double det = sx * ty - sy * tx;
+        const double g = (dx * ty - dy * tx) / det, k = (sx * dy - sy * dx) / det;
+        for (int row = 0; row < out.texH; ++row) for (int col = 0; col < out.texW; ++col) {
+            const double x = out.drawX + (col + 0.5) * out.drawW / out.texW;
+            const double y = out.drawY + (row + 0.5) * out.drawH / out.texH;
+            const double a = tr.x - tl.x + (tr.x - x) * g, b = bl.x - tl.x + (bl.x - x) * k;
+            const double c = tr.y - tl.y + (tr.y - y) * g, d = bl.y - tl.y + (bl.y - y) * k;
+            const double u = ((x - tl.x) * d - (y - tl.y) * b) / (a * d - c * b);
+            const double v = ((y - tl.y) * a - (x - tl.x) * c) / (a * d - c * b);
+            const auto expected = referenceSample(rgba, w, h, u, v);
+            const auto actual = pixelAt(pixels, out, col, row);
+            for (std::size_t channel = 0; channel < actual.size(); ++channel)
+                maxError = std::max(maxError, std::abs(int(actual[channel]) - expected[channel]));
+        }
+    }
+    std::cout << "3D warp reference maximum channel error: " << maxError << std::endl;
+    assert(maxError <= 1);
 }
 
 void perspectiveAndBackFace() {
@@ -431,7 +511,7 @@ void perspectiveAndBackFace() {
     std::vector<std::uint8_t> pixels;
     WarpCache cache;
     const ScreenQuad front{{30, 10}, {90, 10}, {110, 90}, {10, 90}, true};
-    const auto out = cache.warp(source, side, side, 1, front, 120, 100, pixels);
+    const auto out = cache.warp(source, 1, front, 120, 100, pixels);
     assert(!out.empty && !out.reused && out.texW == 100 && out.texH == 80);
     assert(out.drawX == 10 && out.drawY == 10 && out.drawW == 100 && out.drawH == 80);
     // The upper quarter maps to y=23.33 and the lower quarter to y=61.43.
@@ -448,18 +528,21 @@ void perspectiveAndBackFace() {
     }
     const auto frontPixels = pixels;
     const ScreenQuad back{front.tr, front.tl, front.bl, front.br, true};
-    const auto mirror = cache.warp(source, side, side, 1, back, 120, 100, pixels);
+    const auto mirror = cache.warp(source, 1, back, 120, 100, pixels);
     assert(!mirror.empty && !mirror.reused && mirror.texW == out.texW && mirror.texH == out.texH);
     for (int y = 0; y < out.texH; ++y) {
         for (int x = 0; x < out.texW; ++x) {
-            assert(pixelAt(pixels, mirror, x, y) == pixelAt(frontPixels, out, out.texW - 1 - x, y));
+            const auto mirrored = pixelAt(pixels, mirror, x, y);
+            const auto expected = pixelAt(frontPixels, out, out.texW - 1 - x, y);
+            for (std::size_t c = 0; c < mirrored.size(); ++c)
+                assert(std::abs(int(mirrored[c]) - expected[c]) <= 1);
         }
     }
 
     // A skewed quad exercises both projective coefficients. These locations are
     // the forward projections of the centers of the four source quadrants.
     const ScreenQuad skew{{20, 10}, {100, 20}, {134, 93}, {8, 106}, true};
-    const auto skewed = cache.warp(source, side, side, 1, skew, 150, 120, pixels);
+    const auto skewed = cache.warp(source, 1, skew, 150, 120, pixels);
     assert(!skewed.empty);
     assert(pixelAt(pixels, skewed, 34, 18) == red);
     assert(pixelAt(pixels, skewed, 78, 21) == green);
@@ -472,19 +555,20 @@ void clippingAndSampling() {
     std::vector<std::uint8_t> pixels;
     WarpCache cache;
     const ScreenQuad huge{{-1300, -1000}, {3000, -1000}, {3000, 2900}, {-1300, 2900}, true};
-    const auto large = cache.warp(source, side, side, 1, huge, 2500, 1200, pixels, 5000);
+    const auto large = cache.warp(source, 1, huge, 2500, 1200, pixels, 5000);
     assert(!large.empty && large.drawX == 0 && large.drawY == 0 && large.drawW == 2500 && large.drawH == 1200);
     assert(large.texW == 1024 && large.texH == 492 && pixels.size() == 1024u * 492u * 4u);
-    const auto limited = cache.warp(source, side, side, 1, huge, 2500, 1200, pixels);
+    const auto limited = cache.warp(source, 1, huge, 2500, 1200, pixels);
     assert(limited.texW == 1024 && limited.texH == 492);
 
     const ScreenQuad square{{0, 0}, {4, 0}, {4, 4}, {0, 4}, true};
-    const std::array<std::uint8_t, 8> alphaSource{255, 0, 0, 255, 0, 255, 0, 0};
-    const auto blended = cache.warp(alphaSource, 2, 1, 2, square, 6, 6, pixels);
+    const std::array<std::uint8_t, 8> alphaPixels{255, 0, 0, 255, 0, 255, 0, 0};
+    const auto alphaSource = prepareSource(alphaPixels, 2, 1);
+    const auto blended = cache.warp(alphaSource, 2, square, 6, 6, pixels);
     assert((pixelAt(pixels, blended, 1, 1) == Color{255, 0, 0, 167}));
     assert(pixelAt(pixels, blended, 3, 1) == clear);
     const ScreenQuad cropped{{-2, 0}, {2, 0}, {2, 4}, {-2, 4}, true};
-    const auto clipped = cache.warp(alphaSource, 2, 1, 2, cropped, 6, 6, pixels);
+    const auto clipped = cache.warp(alphaSource, 2, cropped, 6, 6, pixels);
     assert(clipped.drawX == 0 && clipped.drawW == 2);
     assert((pixelAt(pixels, clipped, 0, 1) == Color{255, 0, 0, 56}));
 
@@ -501,23 +585,24 @@ void clippingAndSampling() {
         {{-6, 0}, {-4, 0}, {-4, 4}, {-6, 4}, true}
     }};
     for (const auto& quad : invalid) {
-        assert(cache.warp(source, side, side, 1, quad, 16, 16, pixels).empty && pixels.empty());
+        assert(cache.warp(source, 1, quad, 16, 16, pixels).empty && pixels.empty());
     }
     // The whole quad has sufficient area, but the three corners near the origin
     // make the projective solve singular to within its normalized tolerance.
     const ScreenQuad nearSingular{{1000, 1000}, {0, 1}, {0, 0}, {1e-14f, 0}, true};
-    assert(cache.warp(source, side, side, 1, nearSingular, 16, 16, pixels).empty && pixels.empty());
-    assert(cache.warp(alphaSource, 2, 2, 2, square, 6, 6, pixels).empty);
+    assert(cache.warp(source, 1, nearSingular, 16, 16, pixels).empty && pixels.empty());
+    assert(cache.warp(prepareSource(alphaPixels, 2, 2), 2, square, 6, 6, pixels).empty);
 }
 
 void cacheInvalidation() {
     const auto source = markers();
+    const auto smaller = markers(4);
     std::vector<std::uint8_t> pixels, replacement;
     WarpCache cache;
     const ScreenQuad quad{{10, 10}, {30, 10}, {30, 30}, {10, 30}, true};
     const auto render = [&](const ScreenQuad& target, std::uint64_t version = 1, int vw = 100,
-                            int limit = 512, int width = side, int height = side) {
-        return cache.warp(source, width, height, version, target, vw, 100, pixels, limit);
+                            int limit = 512, int width = side) {
+        return cache.warp(width == side ? source : smaller, version, target, vw, 100, pixels, limit);
     };
     assert(!render(quad).reused);
     const auto original = pixels;
@@ -530,10 +615,10 @@ void cacheInvalidation() {
     assert(!render(moved, 2).reused);
     assert(!render(moved, 2, 20).reused);
     assert(!render(moved, 2, 20, 16).reused);
-    assert(!render(moved, 2, 20, 16, 4, side).reused);
-    assert(!cache.warp(source, 4, side, 2, moved, 20, 100, replacement, 16).reused);
-    assert(render({}, 2, 20, 16, 4, side).empty);
-    assert(!render(moved, 2, 20, 16, 4, side).reused);
+    assert(!render(moved, 2, 20, 16, 4).reused);
+    assert(!cache.warp(smaller, 2, moved, 20, 100, replacement, 16).reused);
+    assert(render({}, 2, 20, 16, 4).empty);
+    assert(!render(moved, 2, 20, 16, 4).reused);
 }
 
 void translationReuse() {
@@ -542,7 +627,7 @@ void translationReuse() {
     WarpCache cache;
     const ScreenQuad quad{{10, 12}, {34, 10}, {32, 30}, {12, 28}, true};
     const auto render = [&](const ScreenQuad& target) {
-        return cache.warp(source, side, side, 1, target, 100, 100, pixels);
+        return cache.warp(source, 1, target, 100, 100, pixels);
     };
     const auto first = render(quad);
     const auto original = pixels;
@@ -557,11 +642,27 @@ void translationReuse() {
                translated.drawY == first.drawY + 8.25f);
         assert(translated.texW == first.texW && translated.texH == first.texH && pixels == original);
     }
+    const auto scaled = [&](float scale) {
+        auto target = quad;
+        for (auto* corner : {&target.tl, &target.tr, &target.br, &target.bl}) {
+            corner->x = corner->x * scale + 9;
+            corner->y = corner->y * scale + 11;
+        }
+        return target;
+    };
+    for (float ratio : {0.9f, 1.1f}) {
+        const auto zoom = render(scaled(ratio));
+        assert(zoom.reused && pixels == original);
+        assert(withinTolerance(zoom.drawX, first.drawX * ratio + 9) && withinTolerance(zoom.drawY, first.drawY * ratio + 11));
+        assert(withinTolerance(zoom.drawW, first.drawW * ratio) && withinTolerance(zoom.drawH, first.drawH * ratio));
+    }
     auto deformed = quad;
     deformed.tr.x += .125f;
     assert(render(deformed).reused);
     deformed.tr.x += .125f;
     assert(!render(deformed).reused); // The last rasterized shape stays the reference.
+    assert(!render(scaled(1.25f)).reused);
+    assert(!render(scaled(.75f)).reused);
 
     ScreenQuad crossing = quad;
     crossing.tl.x = 0.03125f;
@@ -572,9 +673,7 @@ void translationReuse() {
     assert(!render(crossing).reused);
 }
 
-} // namespace
-
-int main() {
+void run() {
     translationReuse();
     configurationAndBasis();
     speedAndCoast();
@@ -588,5 +687,12 @@ int main() {
     perspectiveAndBackFace();
     clippingAndSampling();
     cacheInvalidation();
+    referenceSampling();
     std::cout << "lyrics3d tests passed\n";
 }
+
+} // namespace lyrics3d_tests
+
+#ifndef LC_LAYOUT_LYRICS3D_TESTS
+int main() { lyrics3d_tests::run(); }
+#endif

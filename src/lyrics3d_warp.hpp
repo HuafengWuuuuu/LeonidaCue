@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace caption::lyrics3d {
@@ -22,35 +24,60 @@ struct ScreenQuad {
 struct WarpOutput {
     float drawX{}, drawY{}, drawW{}, drawH{};
     int texW{}, texH{};
+    int canvasW{}, canvasH{};
     bool reused{};
     bool empty = true;
 };
 
+struct WarpSource {
+    // RGB is multiplied by the byte alpha without quantization; the border is transparent.
+    using Texel = std::array<std::uint16_t, 4>;
+    std::vector<Texel> texels;
+    int width{}, height{};
+
+    void prepare(std::span<const std::uint8_t> rgba, int w, int h) {
+        if (w <= 0 || h <= 0 || static_cast<std::size_t>(w) > rgba.size() / 4 / h) {
+            width = height = 0;
+            texels.clear();
+            return;
+        }
+        width = w;
+        height = h;
+        const auto stride = static_cast<std::size_t>(w) + 2;
+        texels.assign(stride * (static_cast<std::size_t>(h) + 2), Texel{});
+        for (int row = 0; row < h; ++row) {
+            auto* dst = texels.data() + (row + 1) * stride + 1;
+            for (int col = 0; col < w; ++col, rgba = rgba.subspan(4)) {
+                const auto alpha = rgba[3];
+                dst[col] = {static_cast<std::uint16_t>(rgba[0] * alpha),
+                            static_cast<std::uint16_t>(rgba[1] * alpha),
+                            static_cast<std::uint16_t>(rgba[2] * alpha), alpha};
+            }
+        }
+    }
+};
+
 class WarpCache {
 public:
-    // Source and output are separate straight-alpha RGBA8 buffers.
-    // Keep the output buffer with this cache and change sourceVersion when source pixels change.
-    WarpOutput warp(std::span<const std::uint8_t> source, int srcW, int srcH,
+    // Keep the straight-alpha RGBA8 output buffer with this cache. Change the
+    // source version when re-preparing the source, whose texels are premultiplied.
+    WarpOutput warp(const WarpSource& source,
                     std::uint64_t sourceVersion, const ScreenQuad& quad, int vw, int vh,
-                    std::vector<std::uint8_t>& pixels, int maxCanvasDim = 1024) {
+                    std::vector<std::uint8_t>& pixels, int maxCanvasDim = 1024,
+                    int bucketW = 1, int bucketH = 1) {
         const auto empty = [&] {
             output_ = {};
             pixels.clear();
             return output_;
         };
+        const int srcW = source.width, srcH = source.height;
         if (!quad.valid || vw <= 0 || vh <= 0 || srcW <= 0 || srcH <= 0) {
-            return empty();
-        }
-        const auto width = static_cast<std::size_t>(srcW);
-        const auto height = static_cast<std::size_t>(srcH);
-        if (width > source.size() / 4 / height) {
             return empty();
         }
         const std::array<Point2, 4> corners{quad.tl, quad.tr, quad.br, quad.bl};
         double minX = corners[0].x, maxX = minX;
         double minY = corners[0].y, maxY = minY;
-        double maxMotionSquared = 0, maxShapeMotionSquared = 0;
-        const double shiftX = minX - corners_[0].x, shiftY = minY - corners_[0].y;
+        double maxMotionSquared = 0;
         for (std::size_t i = 0; i < corners.size(); ++i) {
             const double x = corners[i].x, y = corners[i].y;
             if (!std::isfinite(x) || !std::isfinite(y)) {
@@ -62,8 +89,6 @@ public:
             maxY = std::max(maxY, y);
             const double dx = x - corners_[i].x, dy = y - corners_[i].y;
             maxMotionSquared = std::max(maxMotionSquared, dx * dx + dy * dy);
-            const double sx = dx - shiftX, sy = dy - shiftY;
-            maxShapeMotionSquared = std::max(maxShapeMotionSquared, sx * sx + sy * sy);
         }
 
         const double boxW = maxX - minX, boxH = maxY - minY;
@@ -109,13 +134,16 @@ public:
 
         maxCanvasDim = std::clamp(maxCanvasDim, 1, 1024);
         const bool inside = minX >= 0 && maxX <= vw && minY >= 0 && maxY <= vh;
-        if (!output_.empty && sourceVersion == version_ && srcW == srcW_ && srcH == srcH_ &&
+        const bool sameBuffer = !output_.empty && buffer_ == &pixels && data_ == pixels.data() &&
+            pixels.size() == outputBytes(output_);
+        if (sameBuffer && sourceVersion == version_ && srcW == srcW_ && srcH == srcH_ &&
             vw == viewW_ && vh == viewH_ && maxCanvasDim == limit_ &&
-            buffer_ == &pixels && data_ == pixels.data() && pixels.size() == outputBytes(output_)) {
-            if (inside && inside_ && maxShapeMotionSquared < 0.25 * 0.25) {
-                // Keep the rasterized corners as the shape reference across translations.
+            bucketW == bucketW_ && bucketH == bucketH_) {
+            if (inside && inside_ && sameShape(corners, boxW, boxH)) {
                 output_.drawX = static_cast<float>(clipX);
                 output_.drawY = static_cast<float>(clipY);
+                output_.drawW = static_cast<float>(clipW);
+                output_.drawH = static_cast<float>(clipH);
                 output_.reused = true;
                 return output_;
             }
@@ -138,9 +166,38 @@ public:
         const double scale = std::min(1.0, maxCanvasDim / std::max(clipW, clipH));
         const int texW = std::clamp(static_cast<int>(std::ceil(clipW * scale)), 1, maxCanvasDim);
         const int texH = std::clamp(static_cast<int>(std::ceil(clipH * scale)), 1, maxCanvasDim);
+        const bool sameBuckets = sameBuffer && bucketW == bucketW_ && bucketH == bucketH_;
+        const auto bucket = [sameBuckets](int extent, int capacity, int step) {
+            step = std::clamp(step, 1, 1024);
+            if (step == 1) return extent;
+            if (sameBuckets && extent <= capacity && (capacity <= 2 * step || extent > capacity - 2 * step))
+                return capacity;
+            return std::min(1024, (extent + step - 1) / step * step);
+        };
+        const int canvasW = bucket(texW, output_.canvasW, bucketW);
+        const int canvasH = bucket(texH, output_.canvasH, bucketH);
+        if (!sameBuffer || canvasW != output_.canvasW || canvasH != output_.canvasH) {
+            const bool hasOldPixels = !pixels.empty();
+            pixels.resize(static_cast<std::size_t>(canvasW) * canvasH * 4);
+            if (hasOldPixels) {
+                for (int row = 0; row < texH; ++row)
+                    std::fill_n(pixels.data() + (static_cast<std::size_t>(row) * canvasW + texW) * 4,
+                                (canvasW - texW) * 4, std::uint8_t{});
+                std::fill_n(pixels.data() + static_cast<std::size_t>(texH) * canvasW * 4,
+                            static_cast<std::size_t>(canvasH - texH) * canvasW * 4, std::uint8_t{});
+            }
+        } else if (texW < output_.texW || texH < output_.texH) {
+            // The active rectangle is fully overwritten below. Clear only the padding it exposes.
+            for (int row = 0; row < output_.texH; ++row) {
+                const int left = row < texH ? texW : 0;
+                if (left < output_.texW)
+                    std::fill_n(pixels.data() + (static_cast<std::size_t>(row) * canvasW + left) * 4,
+                                (output_.texW - left) * 4, std::uint8_t{});
+            }
+        }
         output_ = {static_cast<float>(clipX), static_cast<float>(clipY),
-                   static_cast<float>(clipW), static_cast<float>(clipH), texW, texH, false, false};
-        pixels.resize(outputBytes(output_));
+                   static_cast<float>(clipW), static_cast<float>(clipH),
+                   texW, texH, canvasW, canvasH, false, false};
         const double dx = (clipW / texW) / boxW;
         const double dy = (clipH / texH) / boxH;
         const double startX = (clipX - minX) / boxW + 0.5 * dx;
@@ -148,23 +205,33 @@ public:
         const double du = coefficients[0].x * dx;
         const double dv = coefficients[1].x * dx;
         const double dw = coefficients[2].x * dx;
-        auto* pixel = pixels.data();
         for (int row = 0; row < texH; ++row) {
             const double y = startY + row * dy;
-            const double u0 = coefficients[0].x * startX + coefficients[0].y * y + constants[0];
-            const double v0 = coefficients[1].x * startX + coefficients[1].y * y + constants[1];
-            const double w0 = coefficients[2].x * startX + coefficients[2].y * y + constants[2];
-            for (int col = 0; col < texW; ++col, pixel += 4) {
-                const double w = w0 + col * dw;
-                const double u = (u0 + col * du) / w, v = (v0 + col * dv) / w;
-                if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
-                    sample(source.data(), srcW, srcH, u * srcW - 0.5, v * srcH - 0.5, pixel);
-                } else {
-                    std::fill_n(pixel, 4, std::uint8_t{0});
-                }
+            auto* pixel = pixels.data() + static_cast<std::size_t>(row) * canvasW * 4;
+            const auto [first, last] = scanSpan(p, y, startX, dx, texW);
+            std::fill_n(pixel, first * 4, std::uint8_t{});
+            std::fill_n(pixel + last * 4, (texW - last) * 4, std::uint8_t{});
+            if (first == last) continue;
+            const double x = startX + first * dx;
+            const auto atStart = [&](int i) {
+                return coefficients[i].x * x + coefficients[i].y * y + constants[i];
+            };
+            const double u0 = atStart(0), v0 = atStart(1), w0 = atStart(2);
+            // For a severely foreshortened row, cancellation at the far end
+            // can overwhelm float precision. Keep the homogeneous solve in double there.
+            const double wEnd = w0 + (last - first - 1) * dw;
+            if (std::min(std::abs(w0), std::abs(wEnd)) <
+                0.125 * std::max(std::abs(w0), std::abs(wEnd))) {
+                sampleSpan(source, pixel + first * 4, last - first, u0, v0, w0, du, dv, dw);
+            } else {
+                sampleSpan(source, pixel + first * 4, last - first, static_cast<float>(u0),
+                           static_cast<float>(v0), static_cast<float>(w0),
+                           static_cast<float>(du), static_cast<float>(dv), static_cast<float>(dw));
             }
         }
         corners_ = corners;
+        boxW_ = boxW;
+        boxH_ = boxH;
         inside_ = inside;
         version_ = sourceVersion;
         srcW_ = srcW;
@@ -172,6 +239,8 @@ public:
         viewW_ = vw;
         viewH_ = vh;
         limit_ = maxCanvasDim;
+        bucketW_ = bucketW;
+        bucketH_ = bucketH;
         buffer_ = &pixels;
         data_ = pixels.data();
         return output_;
@@ -186,47 +255,109 @@ private:
 
     static double cross(XY a, XY b) { return a.x * b.y - a.y * b.x; }
 
-    static std::size_t outputBytes(const WarpOutput& output) {
-        return static_cast<std::size_t>(output.texW) * output.texH * 4;
-    }
-
-    static std::uint8_t roundChannel(double value) {
-        // Treat roundoff around half-integers identically in both windings.
-        return static_cast<std::uint8_t>(value + 0.5000000001);
-    }
-
-    static void sample(const std::uint8_t* source, int width, int height, double x, double y,
-                       std::uint8_t* pixel) {
-        const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
-        const double fx = x - x0, fy = y - y0;
-        const std::array<double, 2> weightsX{1 - fx, fx}, weightsY{1 - fy, fy};
-        double alpha = 0;
-        std::array<double, 3> rgb{};
-        for (int row = 0; row < 2; ++row) {
-            for (int col = 0; col < 2; ++col) {
-                const int sx = x0 + col, sy = y0 + row;
-                if (sx >= 0 && sx < width && sy >= 0 && sy < height) {
-                    const auto* texel = source + (static_cast<std::size_t>(sy) * width + sx) * 4;
-                    const double contribution = weightsX[col] * weightsY[row] * texel[3];
-                    alpha += contribution;
-                    for (std::size_t channel = 0; channel < rgb.size(); ++channel) {
-                        rgb[channel] += texel[channel] * contribution;
-                    }
-                }
-            }
+    bool sameShape(const std::array<Point2, 4>& corners, double w, double h) const {
+        // Measure residual shape change in screen pixels against the last raster.
+        constexpr double tolerance = 0.25;
+        constexpr double minScale = 0.875, maxScale = 1.125;
+        const double scale = boxW_ >= boxH_ ? w / boxW_ : h / boxH_;
+        if (scale < minScale || scale > maxScale ||
+            std::abs(w - boxW_ * scale) >= tolerance || std::abs(h - boxH_ * scale) >= tolerance)
+            return false;
+        for (std::size_t i = 1; i < corners.size(); ++i) {
+            const double dx = (double(corners[i].x) - corners[0].x) -
+                              (double(corners_[i].x) - corners_[0].x) * scale;
+            const double dy = (double(corners[i].y) - corners[0].y) -
+                              (double(corners_[i].y) - corners_[0].y) * scale;
+            if (dx * dx + dy * dy >= tolerance * tolerance) return false;
         }
-        pixel[3] = roundChannel(alpha);
-        for (std::size_t channel = 0; channel < rgb.size(); ++channel) {
-            pixel[channel] = pixel[3] == 0 ? std::uint8_t{0}
-                : roundChannel(rgb[channel] / alpha);
+        return true;
+    }
+
+    static std::size_t outputBytes(const WarpOutput& output) {
+        return static_cast<std::size_t>(output.canvasW) * output.canvasH * 4;
+    }
+
+    // Return a half-open span of destination pixel centers inside the convex quad.
+    static std::pair<int, int> scanSpan(const std::array<XY, 4>& p, double y,
+                                        double startX, double dx, int width) {
+        double left = 1, right = 0;
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            // Canonicalize each edge's direction so flipping the quad preserves coverage.
+            XY a = p[i], b = p[(i + 1) % p.size()];
+            if (a.y > b.y) std::swap(a, b);
+            if (y < a.y || y > b.y || a.y == b.y) continue;
+            const double x = std::lerp(a.x, b.x, (y - a.y) / (b.y - a.y));
+            left = std::min(left, x);
+            right = std::max(right, x);
+        }
+        if (left > right) return {0, 0};
+        const auto clampColumn = [width](double col) {
+            return static_cast<int>(std::clamp(col, 0.0, double(width)));
+        };
+        // Include a pixel center on a polygon edge despite roundoff in the intersection.
+        constexpr double edgeTolerance = 1e-9;
+        const int first = clampColumn(std::ceil((left - startX) / dx - edgeTolerance));
+        const int last = clampColumn(std::floor((right - startX) / dx + edgeTolerance) + 1);
+        return {first, std::max(first, last)};
+    }
+
+    static float inverseAlpha(float alpha) {
+        static constexpr auto reciprocal = [] {
+            std::array<float, 256> table{};
+            for (std::size_t i = 0; i < table.size(); ++i)
+                table[i] = 1.f / (1.f + (static_cast<float>(i) + 0.5f) / 256.f);
+            return table;
+        }();
+        // Index the normalized mantissa so sub-byte coverage keeps its precision.
+        const auto bits = std::bit_cast<std::uint32_t>(alpha);
+        const float power = std::bit_cast<float>(0x7f000000u - (bits & 0x7f800000u));
+        const float estimate = reciprocal[(bits >> 15) & 255u] * power;
+        return estimate * (2.f - alpha * estimate);
+    }
+
+    template<typename Number>
+    static void sampleSpan(const WarpSource& source, std::uint8_t* pixel, int length,
+                           Number u0, Number v0, Number w0, Number du, Number dv, Number dw) {
+        const auto stride = static_cast<std::size_t>(source.width) + 2;
+        const Number width = static_cast<Number>(source.width), height = static_cast<Number>(source.height);
+        for (int col = 0; col < length; ++col, pixel += 4) {
+            const Number t = static_cast<Number>(col);
+            const Number inverseW = Number{1} / (w0 + t * dw);
+            const Number u = std::clamp((u0 + t * du) * inverseW, Number{0}, Number{1});
+            const Number v = std::clamp((v0 + t * dv) * inverseW, Number{0}, Number{1});
+            const Number x = u * width + Number{0.5}, y = v * height + Number{0.5};
+            const int ix = static_cast<int>(x), iy = static_cast<int>(y);
+            const auto* top = source.texels.data() + static_cast<std::size_t>(iy) * stride + ix;
+            const auto* bottom = top + stride;
+            if (!(top[0][3] | top[1][3] | bottom[0][3] | bottom[1][3])) {
+                std::fill_n(pixel, 4, std::uint8_t{});
+                continue;
+            }
+            const float fx = static_cast<float>(x - static_cast<Number>(ix));
+            const float fy = static_cast<float>(y - static_cast<Number>(iy));
+            const float w00 = (1.f - fx) * (1.f - fy), w10 = fx * (1.f - fy);
+            const float w01 = (1.f - fx) * fy, w11 = fx * fy;
+            const auto blend = [&](int c) {
+                return (w00 * top[0][c] + w10 * top[1][c]) + (w01 * bottom[0][c] + w11 * bottom[1][c]);
+            };
+            const float alpha = blend(3);
+            pixel[3] = static_cast<std::uint8_t>(alpha + 0.50001f);
+            if (!pixel[3]) {
+                std::fill_n(pixel, 3, std::uint8_t{});
+                continue;
+            }
+            const float scale = inverseAlpha(alpha);
+            for (int c = 0; c < 3; ++c)
+                pixel[c] = static_cast<std::uint8_t>(blend(c) * scale + 0.50001f);
         }
     }
 
     WarpOutput output_{};
     std::array<Point2, 4> corners_{};
+    double boxW_{}, boxH_{};
     bool inside_{};
     std::uint64_t version_{};
-    int srcW_{}, srcH_{}, viewW_{}, viewH_{}, limit_{};
+    int srcW_{}, srcH_{}, viewW_{}, viewH_{}, limit_{}, bucketW_{}, bucketH_{};
     const std::vector<std::uint8_t>* buffer_{};
     const std::uint8_t* data_{};
 };

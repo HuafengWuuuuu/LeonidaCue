@@ -60,7 +60,10 @@ inline void Live::refreshLyrics3D(P now){
         return;
     }
     if(lyrics3d->world.lines().empty()||now<=lyrics3d->refreshed)return;
-    const auto telemetry=sampleTelemetry(*api,player);
+    const auto telemetry=sampleTelemetry(*api,player,{
+        .portableRadio=cfg.carRadioOnly&&lyrics3d->nearReceiver,
+        .entityForward=false,.entityPosition=cfg.facingMode==FacingEntity
+    });
     const P observed=us()/1000;
     if(!telemetry.valid||decideRoute(cfg,telemetry.personalRadioActive(),lyrics3d->nearReceiver,
                                     telemetry.gameplayVisible)!=RouteDecision::Render3D){
@@ -84,6 +87,12 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         return ticket->line.kind==3&&ticket->line.token&&!ticket->done&&!ticket->quiet;
     });
     const Ticket* candidate=music==options.end()?nullptr:*music;
+    if(!candidate&&!lyrics3d&&!ui->retainsLyricsNotification()){
+        // Keep the 3D route closed while advancing the other dialogue lanes.
+        NativeDialogue::Lyrics3DSelection idle{RouteDecision::Suppress};
+        ui->tick(options,trace,true,routing,&idle);
+        return;
+    }
     // Use the receiver evidence for this particular ticket, including
     // the meter-bypass case where it is not assigned a leader index.
     bool nearReceiver=lyrics3d&&lyrics3d->nearReceiver;
@@ -100,7 +109,14 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     }
     const auto* api=hostApi();
     const auto player=playback.player();
-    const auto telemetry=api?sampleTelemetry(*api,player):TelemetrySample{};
+    const bool maySpawn=candidate&&(!lyrics3d||candidate->line.token!=lyrics3d->token);
+    const bool usesForward=cfg.facingMode<FacingCamera&&
+        !(cfg.facingMode<=FacingFixedWorld&&cfg.followView);
+    const auto telemetry=api?sampleTelemetry(*api,player,{
+        .portableRadio=cfg.carRadioOnly&&nearReceiver,
+        .entityForward=maySpawn&&usesForward,
+        .entityPosition=(candidate||lyrics3d)&&cfg.facingMode==FacingEntity
+    }):TelemetrySample{};
     const P observed=us()/1000;
     NativeDialogue::Lyrics3DSelection selection{
         decideRoute(cfg,telemetry.personalRadioActive(),nearReceiver,telemetry.valid&&telemetry.gameplayVisible),

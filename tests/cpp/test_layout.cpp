@@ -2118,6 +2118,11 @@ static void testPreviewCommands(){
     assert(!panel.painted()&&!panel.deadline()); // Same page reopened at a new generation.
     std::cout<<"PASS ordered preview snapshots, page deadline and stale paint rejection\n";
 }
+#define LC_LAYOUT_LYRICS3D_TESTS
+#include "test_lyrics3d.cpp"
+#include "test_lyrics3d_integration.cpp"
+#undef LC_LAYOUT_LYRICS3D_TESTS
+
 int main(){
     _set_error_mode(_OUT_TO_STDERR);
     using namespace caption;
@@ -2139,6 +2144,8 @@ int main(){
     testPresetPanel(root/L"presets-panel",resources);
     testLyrics3DPanel(root/L"lyrics3d-panel");
     testLyrics3DContent();
+    lyrics3d_tests::run();
+    lyrics3d_integration_tests::run();
     testNativePreviews();
     {
         // An up event must follow the owner of its down event, including
