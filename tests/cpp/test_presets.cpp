@@ -75,7 +75,7 @@ void summaries() {
     assert(summarize(0, police) == L"原生通知 · 双语");
 
     auto music = builtins(3)[0];
-    assert(summarize(3, music) == L"3D 悬浮 · 固定世界 · 双语 · 车外回退自定义");
+    assert(summarize(3, music) == L"3D 悬浮 · 固定世界 · 双语 · 其余回退自定义");
     music.anchor.lyrics3d.facingMode = lyrics3d::FacingEntity;
     music.anchor.lyrics3dStyle.language = Chinese;
     music.anchor.lyrics3d.fallbackOutsideCar = false;

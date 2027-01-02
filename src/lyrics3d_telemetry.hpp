@@ -10,6 +10,7 @@ namespace caption::lyrics3d {
 
 namespace native {
 inline constexpr uint64_t inVehicle=0xE2DA35F466854298ull;
+inline constexpr uint64_t localPlayerRadioOn=0x5B3F2FC4B516FABCull; // AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON
 inline constexpr uint64_t vehicle=0xE5D157829F6B52FEull;
 inline constexpr uint64_t speed=0x5ACC207E04945AEFull;
 inline constexpr uint64_t velocity=0x27306B56B7FA2D4Eull;
@@ -38,9 +39,12 @@ inline Vec3 vector(const vise_native_ctx_v1& ctx){
 
 struct TelemetrySample {
     bool valid{},gameplayVisible{},inVehicle{},firstPerson{};
+    bool localPlayerRadioOn{};
     float speedMps{};
     Vec3 velocity{},entityForward{},entityPos{};
     CameraBasis camera{};
+
+    bool personalRadioActive() const { return inVehicle||localPlayerRadioOn; }
 };
 
 inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle player){
@@ -59,6 +63,7 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     if(!sample.gameplayVisible){sample.valid=true;return sample;}
     if(!boolean(native::inVehicle,{player.a,player.b,0,0,0},sample.inVehicle)||
        !boolean(native::firstPerson,{1,1,1},sample.firstPerson))return sample;
+    boolean(native::localPlayerRadioOn,{},sample.localPlayerRadioOn);
     auto entity=player;
     if(sample.inVehicle&&native::invoke(api,native::vehicle,{player.a,player.b,0},ctx,2)&&ctx.returns[0])
         entity={ctx.returns[0],ctx.returns[1]};
@@ -107,10 +112,10 @@ inline ScreenQuad projectQuad(const vise_host_api_v1&,const CameraBasis& cam,
 
 enum class RouteDecision { FallbackRegular, Render3D, Suppress };
 
-inline RouteDecision decideRoute(const Config& cfg,bool inVehicle,bool isCarRadio,bool gameplayVisible){
+inline RouteDecision decideRoute(const Config& cfg,bool personalRadioActive,bool nearReceiver,bool gameplayVisible){
     if(!cfg.enabled)return RouteDecision::FallbackRegular;
     if(!gameplayVisible)return RouteDecision::Suppress;
-    if(!cfg.carRadioOnly||(inVehicle&&isCarRadio))return RouteDecision::Render3D;
+    if(!cfg.carRadioOnly||(personalRadioActive&&nearReceiver))return RouteDecision::Render3D;
     return cfg.fallbackOutsideCar?RouteDecision::FallbackRegular:RouteDecision::Suppress;
 }
 

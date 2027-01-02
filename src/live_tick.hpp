@@ -62,8 +62,8 @@ inline void Live::refreshLyrics3D(P now){
     if(lyrics3d->world.lines().empty()||now<=lyrics3d->refreshed)return;
     const auto telemetry=sampleTelemetry(*api,player);
     const P observed=us()/1000;
-    if(!telemetry.valid||decideRoute(cfg,telemetry.inVehicle,lyrics3d->nearReceiver,telemetry.gameplayVisible)
-                            !=RouteDecision::Render3D){
+    if(!telemetry.valid||decideRoute(cfg,telemetry.personalRadioActive(),lyrics3d->nearReceiver,
+                                    telemetry.gameplayVisible)!=RouteDecision::Render3D){
         clearLyrics3D();
         return;
     }
@@ -103,7 +103,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     const auto telemetry=api?sampleTelemetry(*api,player):TelemetrySample{};
     const P observed=us()/1000;
     NativeDialogue::Lyrics3DSelection selection{
-        decideRoute(cfg,telemetry.inVehicle,nearReceiver,telemetry.valid&&telemetry.gameplayVisible),
+        decideRoute(cfg,telemetry.personalRadioActive(),nearReceiver,telemetry.valid&&telemetry.gameplayVisible),
         candidate,lyrics3d?lyrics3d->token:0
     };
     if(selection.route!=RouteDecision::Render3D||!api){

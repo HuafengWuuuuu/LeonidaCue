@@ -1243,6 +1243,8 @@ static void testPresetPanel(const fs::path& root,const fs::path& resources){
 static void testLyrics3DPanel(const fs::path& root){
     using namespace menu;
     using enum Action;
+    static_assert(std::wstring_view(lyrics3dRadioRangeLabel)==L"车内/耳机电台");
+    static_assert(std::wstring_view(lyrics3dFallbackLabel)==L"其余场景回退常规");
     const auto dir=root/L"plugins/LeonidaCue";
     assert(fs::create_directories(dir));
     layout_test::Panel runtime;
