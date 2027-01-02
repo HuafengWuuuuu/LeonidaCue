@@ -783,6 +783,8 @@ private:
     std::vector<Row> barRows;
     std::vector<std::optional<caption::Line>> convertedLines;
     std::shared_ptr<const caption::Line> panoramaLine;
+    enum class PanoramaSource {None,Preview,Playback};
+    PanoramaSource panoramaSource{};
     bool barLinesDirty{};
     unsigned fontRevision{},renderedFontRevision{};
     std::array<caption::Layer,4> layers;
@@ -1069,6 +1071,10 @@ private:
             if(music!=rows.end())panoramaRow=*music;
         }
         const bool paintLiveLyrics3D=lyrics3dFrame&&!preview.edit.style[3].panorama2D()&&!yu7Editing;
+        const auto nextPanoramaSource=panoramaRow?PanoramaSource::Playback:
+            yu7Editing&&focus<0?PanoramaSource::Preview:PanoramaSource::None;
+        if(std::exchange(panoramaSource,nextPanoramaSource)!=nextPanoramaSource&&lyrics3dRenderer)
+            lyrics3dRenderer->clear(activeCanvas);
         if(!panoramaRow)panoramaLine.reset();
         trackLyrics3D=trackLyrics3D&&paintLiveLyrics3D;
         if((!lyrics3dFrame&&!yu7Editing&&!panoramaRow)||focus>=0){
@@ -1108,11 +1114,7 @@ private:
             if(!lyrics3dRenderer)lyrics3dRenderer=std::make_unique<caption::Lyrics3DRenderer>();
             if(panoramaRow){
                 if(const auto& line=convertedLines[panoramaRow-barRows.data()]){
-                    auto panoramaStyle=style[3];
-                    panoramaStyle.lyrics3dStyle.type=panoramaStyle.type;
-                    panoramaStyle.lyrics3dStyle.language=panoramaStyle.lyricPolicy(false).language;
-                    panoramaStyle.lyrics3dStyle.opacity=panoramaStyle.opacity;
-                    panoramaStyle.lyrics3dStyle.originalStyle=panoramaStyle.originalStyle;
+                    const auto panoramaStyle=caption::yu7::screenStyle(style[3]);
                     const auto clock=panoramaRow->clock;
                     const float age=clock.elapsedMs(now)*.001f;
                     const float duration=clock.lineEndMs>clock.lineStartMs?(clock.lineEndMs-clock.lineStartMs)*.001f:0.f;
@@ -1159,11 +1161,12 @@ private:
                 caption::Lyrics3DItem sample{
                     line->token,line,{},1.f,now,elapsed*.001f,3.2f,false,0.f
                 };
-                lyrics3dRenderer->paint(api,std::span(&sample,1),style[3],vw,vh,now,stats,nullptr);
+                lyrics3dRenderer->paint(api,std::span(&sample,1),caption::yu7::screenStyle(style[3]),vw,vh,now,stats);
             }
             if(yu7Editing){
                 const auto geom=caption::yu7::computeLayout(style[3],vw,vh);
                 geometry.yu7Box=geom.bounds;
+                geometry.yu7Center={geom.cx,geom.cy};
                 if(draw.draw_rect_outline)
                     draw.draw_rect_outline(draw.ctx,geom.bounds.x,geom.bounds.y,geom.bounds.w,geom.bounds.h,1,1,1,.92f,2,2);
                 if(draw.draw_rect){

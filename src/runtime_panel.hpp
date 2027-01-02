@@ -194,6 +194,17 @@ inline caption::Anchor Runtime::resetAnchor()const{
  return a;
 }
 
+inline caption::Anchor resetLyrics3DSettings(caption::Anchor current,const caption::Anchor& defaults){
+ const caption::lyrics3d::PanoramaConfig panorama=current.lyrics3d;
+ const auto visualStyle=current.lyrics3d.visualStyle;
+ current.lyrics3d=defaults.lyrics3d;
+ static_cast<caption::lyrics3d::PanoramaConfig&>(current.lyrics3d)=panorama;
+ current.lyrics3d.visualStyle=visualStyle;
+ current.lyrics3dStyle=defaults.lyrics3dStyle;
+ current.lyrics3DAudioScope=defaults.lyrics3DAudioScope;
+ return current;
+}
+
 inline void Runtime::flushLevels(){
  if(!levelsBefore)return;
  if(!live.saveLevels()){
@@ -244,12 +255,13 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
   if(f.layoutRevision!=panelLayoutRevision||
      f.panorama!=menu::panoramaControls(page,int(live.selected),current))return;
   if(f.modeIndex!=menu::mode(current)||
-     (page==menu::Page::Editor&&current.custom&&f.styleTarget!=layout.styleTarget))return;
+     (page==menu::Page::Editor&&current.custom&&f.styleTarget!=
+      menu::availableStyle(layout.styleTarget,live.selected,current,layout.options.showTitle)))return;
   if(page==menu::Page::Levels&&live.selected==3&&f.lyricAppearanceBand!=d.lyricAppearanceBand)return;
   if(page==menu::Page::Lyrics3D&&
      (f.lyrics3dGroup!=*lyrics3dPage||f.lyrics3dEnabled!=current.lyrics3d.enabled||
       f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dAudioScope!=current.lyrics3DAudioScope||
-      f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current.lyrics3dStyle.language,lyrics3dOriginalTarget)||
+      f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current,lyrics3dOriginalTarget)||
       f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView||
       f.lyrics3dGround!=current.lyrics3d.aboveGround||
       f.lyrics3dFacing!=current.lyrics3d.facingMode||f.lyrics3dVisualStyle!=current.lyrics3d.visualStyle||
@@ -330,7 +342,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Lyrics3DGroup:*lyrics3dPage=static_cast<menu::Lyrics3DGroup>(i);break;
    case Lyrics3DState:*lyrics3dPage=menu::Lyrics3DGroup(int(menu::Lyrics3DGroup::Style)+i);break;
    case Lyrics3DStyleTarget:
-    if(current.lyrics3dStyle.language==caption::Dual)lyrics3dOriginalTarget=i==1;
+    if(current.lyricPolicy(true).language==caption::Dual)lyrics3dOriginalTarget=i==1;
     break;
    case LyricAppearanceBand:
     d.lyricAppearanceBand=std::clamp(i,0,2);
@@ -510,16 +522,9 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
        a.lyrics3dStyle.type.ink=i;a.lyrics3dStyle.type.customInkRgb=-1;
       }
       break;
-     case Lyrics3DReset:{
-      auto defaults=resetAnchor();
-      using caption::lyrics3d::PanoramaConfig;
-      static_cast<PanoramaConfig&>(defaults.lyrics3d)=a.lyrics3d;
-      defaults.lyrics3d.visualStyle=a.lyrics3d.visualStyle;
-      a.lyrics3DAudioScope=defaults.lyrics3DAudioScope;
-      a.lyrics3d=defaults.lyrics3d;
-      a.lyrics3dStyle=defaults.lyrics3dStyle;
+     case Lyrics3DReset:
+      a=resetLyrics3DSettings(a,resetAnchor());
       break;
-     }
      case Reset:
       a=resetAnchor();
       if(a.custom)layout.options.smoothMotion=true;
@@ -639,6 +644,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
         (layout.styleTarget==menu::StyleTarget::Title||layout.styleTarget==menu::StyleTarget::Original?
          layout.styleTarget:menu::StyleTarget::Chinese);
     auto& rgb=menu::hudColor(a,menu::HudColor(mouse.drag.index/3),floating,target);
+    if(rgb<0)break;
     const int shift=16-8*(mouse.drag.index%3);
     rgb=(rgb&~(255<<shift))|(int(std::lround(fraction*255))<<shift);
     break;
@@ -694,7 +700,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
         mouse.original.lyrics3d.yu7PosY+int(std::round(dy*100/f.vh)));
     break;
    case Yu7Corner:{
-    float cx=area.x+area.w/2,cy=area.y+area.h/2;
+    const auto [cx,cy]=mouse.drag.scaleCenter;
     float dist=std::max(1.f,std::hypot(mouse.start.x-cx,mouse.start.y-cy));
     a.lyrics3d.panoramaScale=std::clamp(
         int(std::round(mouse.original.lyrics3d.panoramaScale*std::hypot(x-cx,y-cy)/dist)),
@@ -827,13 +833,10 @@ inline menu::Model Runtime::panelModel(std::string_view state){
  }
  if(m.page==menu::Page::Lyrics3D){
   m.lyrics3dGroup=*lyrics3dPage;
-  m.lyrics3dOriginalTarget=menu::effectiveLyrics3DOriginalTarget(m.style.lyrics3dStyle.language,lyrics3dOriginalTarget);
+  m.lyrics3dOriginalTarget=menu::effectiveLyrics3DOriginalTarget(m.style,lyrics3dOriginalTarget);
   m.fontLabel=d.fonts.faces[m.style.lyrics3dStyle.type.slot].label;
   if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
-  auto defaults=resetAnchor();
-  static_cast<caption::lyrics3d::PanoramaConfig&>(defaults.lyrics3d)=m.style.lyrics3d;
-  defaults.lyrics3d.visualStyle=m.style.lyrics3d.visualStyle;
-  m.canResetLyrics3D=m.style.lyrics3d!=defaults.lyrics3d||m.style.lyrics3dStyle!=defaults.lyrics3dStyle;
+  m.canResetLyrics3D=m.style!=resetLyrics3DSettings(m.style,resetAnchor());
  }
  if(m.page==menu::Page::Presets){
   const int kind=m.selected;

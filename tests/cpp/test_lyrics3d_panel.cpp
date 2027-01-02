@@ -178,11 +178,11 @@ void persistence(const std::filesystem::path& file){
            origKey(L"PanoramaCenterScale")==130&&origKey(L"YU7CenterScale")==999);
 
     assert(DisplayConfig::writeConfig(file,
-        L"[Display]\r\nMusicRolling=1\r\n[Lyrics3D]\r\nEnabled=1\r\nVisualStyle=1\r\nScale=172\r\n"
+        L"[Display]\r\nMusic=NativeSubtitle\r\nMusicRolling=1\r\n[Lyrics3D]\r\nEnabled=1\r\nVisualStyle=1\r\nScale=172\r\n"
         L"Style3D=999999999999999999999\r\nVehicleOnly=4\r\nSpeedMaxRefTenths=99999\r\n"
         L"YU7PosX=-2\r\nYU7PosY=80\r\nYU7WingSpread=500\r\nYU7CenterScale=130\r\nPanoramaCenterScale=broken\r\n"));
     loaded.readConfig(fonts);
-    assert(actual.rolling&&actual.lyrics2DStyle()==Lyrics2DStyle::Panorama2D&&actual.lyrics3d.enabled);
+    assert(actual.rolling&&actual.panorama2D()&&actual.lyrics3d.enabled);
     assert(actual.lyrics3d.styleId==Lyrics3DStyleId::Classic3D&&actual.lyrics3d.vehicleOnly&&actual.lyrics3d.speedMaxRefMps==100.f);
     assert(actual.lyrics3d.yu7PosX==5&&actual.lyrics3d.yu7PosY==80&&actual.lyrics3d.yu7WingSpread==160&&
            actual.lyrics3d.yu7CenterScale==130);
@@ -191,6 +191,16 @@ void persistence(const std::filesystem::path& file){
     assert(loaded.save());
     loaded.readConfig(fonts);
     assert(actual==migrated&&origKey(L"YU7PosX")==999&&origKey(L"PanoramaPosX")==5);
+
+    for(const auto* keys:{L"Enabled=0\r\nVisualStyle=1\r\n",L"Enabled=1\r\nVisualStyle=1\r\nStyle2D=3\r\n"}){
+        assert(DisplayConfig::writeConfig(file,std::wstring(L"[Display]\r\nMusic=NativeSubtitle\r\n[Lyrics3D]\r\n")+keys));
+        loaded.readConfig(fonts);
+        assert(actual.usesPanorama()&&!actual.panorama2D()&&!actual.custom);
+    }
+    assert(DisplayConfig::writeConfig(file,
+        L"[Display]\r\nMusic=NativeSubtitle\r\n[Lyrics3D]\r\nEnabled=1\r\nVisualStyle=1\r\nStyle2D=invalid\r\n"));
+    loaded.readConfig(fonts);
+    assert(!actual.custom&&!actual.usesPanorama());
 
     assert(DisplayConfig::writeConfig(file,
         L"[Lyrics3D]\r\nVisualStyle=1\r\nStyle2D=74\r\nStyle3D=-9\r\nPanoramaScale=99999\r\n"));
@@ -503,6 +513,7 @@ void panoramaChangesAndRecovery(){
         const auto items=active?std::span<const Lyrics3DItem>{&item,1}:std::span<const Lyrics3DItem>{};
         return renderer.paint(api,items,style,360,640,now).sources[0];
     };
+    assert(!paint().drawn);
     const auto dual=paint();
     assert(dual.drawn);
     const auto badBar=canvas.ambientId;
@@ -542,6 +553,7 @@ void panoramaChangesAndRecovery(){
     assert(allocationsUntilFailure==0);
     assert(failed.drawn&&failed.token==1);
     assert(paint(false).token==1);
+    assert(!paint().drawn);
     const auto retried=paint();
     assert(retried.drawn&&retried.token==2);
 
@@ -550,6 +562,7 @@ void panoramaChangesAndRecovery(){
     assert(canvas.wingDraws>0&&canvas.peakLive<=4);
     for(int i=0;i<170;++i)paint(false);
     assert(!paint(false).token);
+    assert(!paint().drawn);
     const auto returned=paint();
     assert(returned.drawn&&returned.token==2);
     renderer.clear(api);
@@ -574,6 +587,57 @@ void panoramaSmallViewports(){
     assert(yu7::computeLayout(style,1920,1080).centerW>normal.centerW);
 }
 
+void panorama2DAppearance(){
+    Anchor style;
+    style.usePanorama(true);
+    style.lyrics3d.yu7Theme=lyrics3d::Yu7ThemeRose;
+    style.lyrics3d.yu7ZhFont=style.lyrics3d.yu7EnFont=0;
+    style.lyrics3d.yu7WingDensity=0;
+    style.lyrics3d.yu7AmbientBar=style.lyrics3d.yu7Sparkles=style.lyrics3d.yu7Karaoke=false;
+    const auto first=std::make_shared<const Line>(Line{.token=1,.text=L"First line",.music=true});
+    const auto second=std::make_shared<const Line>(Line{.token=2,.text=L"Second line",.music=true});
+    const Lyrics3DItem oldCue{1,first,{},1.f,1000,0.f,3.f};
+    const Lyrics3DItem newCue{2,second,{},1.f,1300,0.f,3.f};
+
+    for(int opacity:{0,10,20,100})for(bool enabled:{false,true}){
+        style.opacity=opacity;
+        style.lyrics3d.enabled=enabled;
+        MultiCanvas canvas;
+        Lyrics3DRenderer renderer;
+        const auto api=canvas.api();
+        const auto screen=yu7::screenStyle(style);
+        assert(!renderer.paint(api,std::span(&oldCue,1),screen,1920,1080,1000).sources[0].drawn);
+        const auto shown=renderer.paint(api,std::span(&oldCue,1),screen,1920,1080,1080).sources[0];
+        assert(shown.drawn==(opacity>0));
+        if(opacity>0)assert(std::abs(canvas.alpha-opacity*.01f)<.001f);
+        else assert(!canvas.drawCalls&&!canvas.centerUploads);
+        renderer.clear(api);
+    }
+
+    const auto transition=[&](bool enabled,float fade3D,int fade2D){
+        style.opacity=100;
+        style.lyrics3d.enabled=enabled;
+        style.lyrics3d.fadeInSec=style.lyrics3d.fadeOutSec=fade3D;
+        style.motion.fadeInMs=style.motion.fadeOutMs=fade2D;
+        MultiCanvas canvas;
+        Lyrics3DRenderer renderer;
+        const auto api=canvas.api();
+        const auto screen=yu7::screenStyle(style);
+        renderer.paint(api,std::span(&oldCue,1),screen,1920,1080,1000);
+        for(uint64_t now:{1100,1200,1290})
+            renderer.paint(api,std::span(&oldCue,1),screen,1920,1080,now);
+        const auto start=renderer.paint(api,std::span(&newCue,1),screen,1920,1080,1300).sources[0];
+        assert(start.drawn==(fade2D==0));
+        if(fade2D>0)assert(canvas.centerUploads>0); // Outgoing pixels cannot acknowledge the new cue.
+        assert(renderer.paint(api,std::span(&newCue,1),screen,1920,1080,1380).sources[0].drawn);
+        renderer.clear(api);
+        return canvas.centerPixels;
+    };
+    const auto timed=transition(false,.2f,250);
+    assert(timed==transition(true,1.f,250));
+    assert(timed!=transition(true,1.f,0));
+}
+
 }
 
 int main(){
@@ -587,5 +651,6 @@ int main(){
     wordBlockBudget();
     yu7Skyscreen();
     panoramaChangesAndRecovery();
+    panorama2DAppearance();
     std::cout<<"lyrics3d persistence, appearance, panorama layout and recovery passed\n";
 }
