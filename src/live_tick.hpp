@@ -30,9 +30,12 @@ inline void Live::logLyrics3DWorld(){
 inline void Live::logLyrics3DHud(){
     auto& diag=*lyrics3dDiagnostics;
     const auto hud=ui->display.lyrics3DHudStatus();
-    // The low three nibbles are prepare, quad and drawn masks in slot order.
-    const U stages=hud.stages.prepared|(hud.stages.quad<<4)|(hud.stages.drawn<<8)|(U(hud.parked)<<12)|
-        (U(hud.renderedGeneration!=0)<<13)|(U(hud.stages.failures!=0)<<14);
+    // Keep the original nibbles and encode slots 5–6 above the existing flags.
+    const auto mask=[](U slots,unsigned stage){
+        return ((slots&15u)<<(4*stage))|((slots>>4)<<(16+2*stage));
+    };
+    const U stages=mask(hud.stages.prepared,0)|mask(hud.stages.quad,1)|mask(hud.stages.drawn,2)|
+        (U(hud.parked)<<12)|(U(hud.renderedGeneration!=0)<<13)|(U(hud.stages.failures!=0)<<14);
     const P size=P(U(hud.vw))<<32|U(hud.vh);
     const bool wake=diag.hud.previous&&diag.hud.previous->detail!=hud.wakeCount;
     const bool resize=diag.hudSize!=size;
@@ -71,6 +74,10 @@ inline void Live::finishLyrics3D(){
         lyrics3d->world.finish(std::exchange(lyrics3d->token,0));
         if(lyrics3dDiagnostics)logLyrics3DWorld();
     }
+}
+
+inline bool pendingLyrics3DPlacement(const caption::lyrics3d::State& state){
+    return std::ranges::any_of(state.lines(),[](const auto& line){return !line.placementLocked;});
 }
 
 inline void Live::clearLyrics3D(){
@@ -137,18 +144,30 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
     frame.camera=telemetry.camera;
     frame.hasCamera=true;
     if(cinematic)frame.style.lyrics3d.visualStyle=StyleClassic;
-    for(const auto& line:lines){
+    const bool worldSpace=frame.style.lyrics3d.visualStyle!=StyleYU7Skyscreen;
+    const PlacementProjection projection{telemetry.camera,float(frame.vw),float(frame.vh)};
+    const float scale=style.lyrics3dStyle.scale*.01f;
+    for(std::size_t index=0;index<lines.size();++index){
+        const auto& line=lines[index];
         auto text=std::ranges::find_if(active.text,[&](const auto& entry){return entry&&entry->token==line.token;});
         if(text==active.text.end())continue;
-        auto& item=frame.items[frame.count++];
-        item={line.token,*text,{},line.alpha(cfg),observed,
-              line.ageSec,line.durationSec,line.fading,line.fadeAgeSec,
-              line.pos,line.planeRight,line.planeUp,line.planeNormal,true,line.windingRevision,active.world.cameraEpoch()};
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
-        if(item.alpha>0.005f&&source!=metrics.sources.end()){
-            const auto world=visibleQuadWorld(line,float(source->width),float(source->height),
-                                              style.lyrics3dStyle.scale*.01f,cfg);
-            if(world)item.quad=projectQuad(api,telemetry.camera,*world,float(frame.vw),float(frame.vh));
+        const bool validSource=source!=metrics.sources.end()&&source->width>0&&source->height>0;
+        if(worldSpace&&validSource&&!line.placementLocked){
+            const auto groundZ=cfg.aboveGround&&!source->drawn?probeLyrics3DGround(api,line.pos):std::nullopt;
+            placeFirstLyrics3D(active.world,index,projection,cfg,telemetry.placementCenter(),
+                               telemetry.inVehicle,telemetry.ordinaryThirdPerson(),
+                               float(source->width),float(source->height),scale,source->drawn,groundZ);
+        }
+        const auto pose=worldSpace?line.animatedPose(cfg):line;
+        auto& item=frame.items[frame.count++];
+        const float rangeAlpha=worldSpace?pose.distanceAlpha(telemetry.camera,cfg):1.0f;
+        item={line.token,*text,{},line.alpha(cfg)*rangeAlpha,observed,
+              line.ageSec,line.durationSec,line.fading,line.fadeAgeSec,
+              pose.pos,pose.planeRight,pose.planeUp,pose.planeNormal,true,line.windingRevision,active.world.cameraEpoch()};
+        if(worldSpace&&item.alpha>0.005f&&validSource){
+            const auto world=visibleQuadWorld(pose,float(source->width),float(source->height),scale,cfg);
+            if(world)item.quad=projection.quad(*world,cfg.stayOnScreen);
         }
     }
     if(lyrics3dDiagnostics){
@@ -174,11 +193,15 @@ inline void Live::refreshLyrics3D(P now){
     if((lyrics3d->world.lines().empty()&&cfg.visualStyle!=StyleYU7Skyscreen)||now<=lyrics3d->refreshed)return;
     TelemetryNativeResults nativeResults;
     const auto telemetry=sampleTelemetry(*api,player,{
-        .portableRadio=cfg.carRadioOnly&&lyrics3d->nearReceiver,
-        .entityForward=false,.entityPosition=cfg.facingMode==FacingEntity,
+        .portableRadio=cfg.carRadioOnly,
+        .entityForward=false,.entityPosition=cfg.facingMode==FacingEntity||
+            (cfg.avoidEntityOverlap&&cfg.visualStyle!=StyleYU7Skyscreen&&pendingLyrics3DPlacement(lyrics3d->world)),
         .requireVehicleState=cfg.vehicleOnly,.cinematicMode=cfg.cinematicMode
     },lyrics3dDiagnostics?&nativeResults:nullptr);
-    const auto route=decideRoute(cfg,lyrics3d->nearReceiver,telemetry);
+    // A personal source can continue with missing receiver telemetry. External radio needs
+    // the last dialogue scan's positive proximity evidence.
+    const auto route=decideRoute(cfg,lyrics3d->nearReceiver||telemetry.personalRadioActive(),
+                                 telemetry,lyrics3d->nearReceiver);
     if(lyrics3dDiagnostics)logLyrics3D(lyrics3dDiagnostics->refreshTelemetry,"lyrics3d_refresh_telemetry",
         {0,lyrics3d_diagnostics::nativeMasks(nativeResults),lyrics3d_diagnostics::visibility(telemetry,nativeResults)|(U(route)<<4)},!telemetry.valid||nativeResults.failed);
     const P observed=us()/1000;
@@ -234,9 +257,8 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     }
     // Use the receiver evidence for this particular ticket, including
     // the meter-bypass case where it is not assigned a leader index.
-    bool nearReceiver=lyrics3d&&lyrics3d->nearReceiver;
+    U cm=NA;
     if(candidate){
-        U cm=NA;
         const auto leader=states.find(leaders[1]);
         if(leader!=states.end() && &leader->second.ticket==candidate)cm=receiverCm(leader->second);
         else for(const auto& [index,source]:states){
@@ -244,8 +266,9 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
             cm=receiverCm(source);
             break;
         }
-        nearReceiver=cm==NA||cm<=500;
     }
+    const auto receiverDistance=caption::display_fields::nearReceiverDistance;
+    const U footLimitCm=10u*receiverDistance.encode(receiverDistance.bounded(cfg.nearReceiverDistanceM,5.0f));
     const auto* api=hostApi();
     const auto player=playback.player();
     const bool maySpawn=candidate&&(!lyrics3d||candidate->line.token!=lyrics3d->token);
@@ -253,14 +276,18 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         !(cfg.facingMode<=FacingFixedWorld&&cfg.followView);
     TelemetryNativeResults nativeResults;
     const auto telemetry=api?sampleTelemetry(*api,player,{
-        .portableRadio=cfg.carRadioOnly&&nearReceiver,
+        .portableRadio=cfg.carRadioOnly&&(cm==NA||cm<=footLimitCm),
         .entityForward=maySpawn&&usesForward,
-        .entityPosition=(candidate||lyrics3d)&&cfg.facingMode==FacingEntity,
+        .entityPosition=((candidate||lyrics3d)&&cfg.facingMode==FacingEntity)||(maySpawn&&cfg.aboveGround)||
+            (cfg.avoidEntityOverlap&&cfg.visualStyle!=StyleYU7Skyscreen&&lyrics3d&&pendingLyrics3DPlacement(lyrics3d->world)),
         .requireVehicleState=cfg.vehicleOnly,.cinematicMode=cfg.cinematicMode
     },diag?&nativeResults:nullptr):TelemetrySample{};
+    const bool confirmedNear=candidate ? cm!=NA&&cm<=(telemetry.inVehicle?500u:footLimitCm)
+                                       : lyrics3d&&lyrics3d->nearReceiver;
+    const bool nearReceiver=candidate ? cm==NA||confirmedNear : confirmedNear||telemetry.personalRadioActive();
     const P observed=us()/1000;
     NativeDialogue::Lyrics3DSelection selection{
-        decideRoute(cfg,nearReceiver,telemetry),
+        decideRoute(cfg,nearReceiver,telemetry,confirmedNear),
         candidate,lyrics3d?lyrics3d->token:0
     };
     dialogue::Admission admission{};
@@ -321,7 +348,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
                 *text=std::make_shared<const caption::Line>(std::move(*line));
         }
     }
-    active.nearReceiver=nearReceiver;
+    active.nearReceiver=confirmedNear;
     publishLyrics3D(observed,*api,telemetry);
 }
 

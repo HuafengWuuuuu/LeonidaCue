@@ -18,6 +18,7 @@ namespace caption::lyrics3d {
 enum CinematicMode : int { CinematicContinue3D = 0, CinematicFallback2D = 1, CinematicHide = 2 };
 enum FacingMode : int { FacingFixedWorld = 0, FacingEntity = 1, FacingCamera = 2 };
 enum BacksideMode : int { BacksideMirror = 0, BacksideFlipReadable = 1, BacksideHide = 2 };
+enum TransitionStyle : int { TransitionFade = 0, TransitionScale = 1, TransitionDrift = 2 };
 enum VisualStyle : int { StyleClassic = 0, StyleYU7Skyscreen = 1 };
 inline constexpr VisualStyle supportedVisualStyle(int style) {
     switch (style) {
@@ -97,8 +98,22 @@ struct Config : PanoramaConfig {
     bool cinematicCutFade = true;
     int visualStyle = StyleClassic;
     Lyrics3DStyleId styleId = Lyrics3DStyleId::Classic3D;
+    bool avoidEntityOverlap = true;
+    int maxVisibleLines = 3;
+    float maxVisibleDistanceM = 120.0f;
+    int farFadeStartPct = 75;
+    float nearReceiverDistanceM = 5.0f;
+    bool allowExternalRadioOutsideCar = false;
+    float groundClearanceM = 2.0f;
+    float minLineSpacingM = 1.2f;
+    bool stayOnScreen = false;
+    int transitionStyle = TransitionFade;
+    int centerAvoidRatioPct = 25;
+    int speedFilterMs = 250;
+    float speedDeadzoneTenths = 1.4f;
 
     bool operator==(const Config&) const = default;
+    float speedDeadzoneMps() const { return speedDeadzoneTenths / 10.0f; }
 
     void clamp() {
         const Config defaults;
@@ -130,6 +145,7 @@ struct LineInstance {
     // Odd revisions use readable back-face winding. Every change invalidates interpolation.
     std::uint32_t windingRevision{};
     float spawnDistance{}, spawnAngle{}, spawnHeight{};
+    bool placementLocked{};
     bool detached{};
     float ageSec{};
     float durationSec{};
@@ -139,6 +155,26 @@ struct LineInstance {
     float alpha(const Config& cfg) const {
         const float entrance = smoothstep(0, cfg.fadeInSec, ageSec);
         return fading ? entrance * (1.0f - smoothstep(0, cfg.fadeOutSec, fadeAgeSec)) : entrance;
+    }
+
+    float distanceAlpha(const CameraBasis& cam, const Config& cfg) const {
+        const float limit = cfg.maxVisibleDistanceM;
+        return 1.0f - smoothstep(limit * cfg.farFadeStartPct * 0.01f, limit, (pos - cam.pos).length());
+    }
+
+    LineInstance animatedPose(const Config& cfg) const {
+        auto pose = *this;
+        const float visibility = alpha(cfg);
+        if (cfg.transitionStyle == TransitionScale) {
+            const float scale = std::lerp(0.78f, 1.0f, visibility);
+            pose.planeRight = planeRight * scale;
+            pose.planeUp = planeUp * scale;
+        } else if (cfg.transitionStyle == TransitionDrift) {
+            pose.pos.z += fading
+                ? 0.55f * smoothstep(0, cfg.fadeOutSec, fadeAgeSec)
+                : -0.55f * (1.0f - visibility);
+        }
+        return pose;
     }
 };
 
@@ -174,8 +210,7 @@ struct CinematicAnchor {
 
 class State {
 public:
-    static constexpr std::size_t maxSlots = 3;
-    static constexpr float speedDeadzone = 0.14f;
+    static constexpr std::size_t maxSlots = display_fields::maxVisibleLines.max;
 
     explicit State(std::mt19937::result_type seed = std::mt19937::default_seed) : rng_(seed) {}
 
@@ -195,10 +230,9 @@ public:
         const bool cut = hasCamera_ && cameraEpoch != cameraEpoch_;
         const bool changedPlacement = bool(cinematic) != bool(cinematic_);
         dt = std::isnan(dt) ? 0.0f : std::clamp(dt, 0.0f, 0.1f);
-        const float speed = std::isfinite(entitySpeedMps) && entitySpeedMps >= speedDeadzone
+        const float speed = std::isfinite(entitySpeedMps) && entitySpeedMps >= cfg.speedDeadzoneMps()
             ? entitySpeedMps : 0.0f;
-        // A 0.25 s time constant keeps the filter consistent across frame rates.
-        smoothSpeed_ += (speed - smoothSpeed_) * -std::expm1(-4.0f * dt);
+        smoothSpeed_ += (speed - smoothSpeed_) * -std::expm1(-1000.0f * dt / cfg.speedFilterMs);
         Vec3 translation;
         if (cfg.followPosition && hasCamera_ && !cut && !changedPlacement && cam.pos.valid()) {
             const Vec3 delta = cinematic ? cinematic->pos - cinematic_->pos : cam.pos - camera_.pos;
@@ -225,7 +259,7 @@ public:
                 }
             }
             if (changedPlacement && !line.fading && i + 1 == count_) {
-                line.pos = placement(line, cam, cfg, cinematic);
+                line.pos = placement(line, cam, cfg, cinematic, entityPos);
             }
             if (cfg.followPosition && !line.detached) {
                 line.pos = line.pos + translation;
@@ -257,6 +291,7 @@ public:
             }
         }
         count_ = survivors;
+        trimSlots(cfg.maxVisibleLines);
         camera_ = cam;
         cameraEpoch_ = cameraEpoch;
         cinematic_ = cinematic;
@@ -269,6 +304,53 @@ public:
                 slots_[i].fading = true;
             }
         }
+    }
+
+    // Score the current pose only when a valid raster first reaches the simulation.
+    // The score returns zero for immediate acceptance and nullopt for an unusable pose.
+    template<class Score>
+    void lockInitialPlacement(std::size_t index, const CameraBasis& cam, const Config& cfg,
+                              std::optional<Vec3> entityPos, bool alreadyDrawn,
+                              std::optional<float> groundZ, bool hasProtection, const Score& score) {
+        auto& line = slots_[index];
+        if (line.placementLocked) return;
+        line.placementLocked = true;
+        if (alreadyDrawn) return;
+        if (cfg.aboveGround && groundZ && std::isfinite(*groundZ) && line.pos.z < *groundZ+cfg.groundClearanceM) {
+            line.pos.z = *groundZ+cfg.groundClearanceM;
+            updateFacing(line, cam, cfg, entityPos, 1.0f, false, bool(cinematic_));
+        }
+        if (!cfg.avoidEntityOverlap || !hasProtection) return;
+
+        const LineInstance* previous = index == 0 ? nullptr : &slots_[index - 1];
+        auto best = line;
+        auto bestCost = score(line, previous, 0.0f);
+        if (bestCost == 0.0f) return;
+        constexpr float nudge = 5.0f * radiansPerDegree;
+        constexpr float lift = 0.65f;
+        constexpr std::array offsets{std::pair{-nudge, 0.0f}, std::pair{nudge, 0.0f},
+                                     std::pair{0.0f, 2.0f * lift}, std::pair{0.0f, lift}};
+        const Vec3 forward = cinematic_ ? cinematic_->forward : cam.forward;
+        const Vec3 right = cinematic_ ? forward.cross({0, 0, 1}).normalized() : cam.right;
+        const float distance = placementDistance(line, cinematic_);
+        for (const auto& [angle, height] : offsets) {
+            auto candidate = line;
+            const float before = line.spawnAngle;
+            const float after = before + angle;
+            candidate.pos = line.pos + (forward * (std::cos(after) - std::cos(before)) +
+                right * (std::sin(after) - std::sin(before))) * distance + Vec3{0, 0, height};
+            if (cfg.aboveGround) candidate.pos.z = std::max(candidate.pos.z, line.pos.z);
+            candidate.spawnAngle = after;
+            candidate.spawnHeight += height;
+            updateFacing(candidate, cam, cfg, entityPos, 1.0f, false, bool(cinematic_));
+            const float offset = std::abs(angle) / nudge + height / (2.0f * lift);
+            if (const auto cost = score(candidate, previous, offset); cost && (!bestCost || *cost < *bestCost)) {
+                best = candidate;
+                bestCost = cost;
+                if (*cost == 0.0f) break;
+            }
+        }
+        line = best;
     }
 
     // Starts the outgoing line's fade. The returned reference is valid until the next mutation.
@@ -284,13 +366,14 @@ public:
         line.durationSec = durationSec;
         const float sample = sampleSigned();
         const int side = spread == 0 ? 0 : lastSide_ ? -lastSide_ : sample < 0 ? -1 : 1;
-        const float minAngle = 0.25f * spread;
+        const float centerRatio = cfg.centerAvoidRatioPct * 0.01f;
+        const float minAngle = centerRatio * spread;
         float angle = static_cast<float>(side) * std::lerp(minAngle, spread, std::abs(sample));
         lastSide_ = side;
         const float heightSample = sampleSigned();
         const int heightSide = cfg.heightRandomM == 0 ? 0 : lastHeightSide_ ? -lastHeightSide_
                                                         : heightSample < 0 ? -1 : 1;
-        const float minHeight = lastHeightSide_ ? 0.25f * cfg.heightRandomM : 0.0f;
+        const float minHeight = centerRatio * cfg.heightRandomM;
         const float height = static_cast<float>(heightSide) *
             std::lerp(minHeight, cfg.heightRandomM, std::abs(heightSample));
         const float lowHeight = heightSide < 0 ? -cfg.heightRandomM : minHeight;
@@ -300,14 +383,15 @@ public:
 
         line.spawnAngle = angle;
         line.spawnHeight = height;
-        line.pos = placement(line, cam, cfg, cinematic);
+        line.pos = placement(line, cam, cfg, cinematic, entityPos);
         if (count_ != 0) {
             LineInstance& previous = slots_[count_ - 1];
             if (cinematic || cfg.visualStyle != StyleYU7Skyscreen) {
-                constexpr float separation = 1.2f;
+                const float separation = cfg.minLineSpacingM;
                 float bestDistance = (line.pos - previous.pos).length();
                 if (bestDistance < separation) {
-                    const float angleNudge = separation / placementDistance(line, cinematic);
+                    const float radius = placementDistance(line, cinematic);
+                    const float angleNudge = 2.0f * std::asin(std::min(1.0f, separation / (2.0f * radius)));
                     const float lo = side < 0 ? -spread : minAngle;
                     const float hi = side < 0 ? -minAngle : spread;
                     const std::array alternatives{
@@ -320,7 +404,7 @@ public:
                         auto alternative = line;
                         alternative.spawnAngle = offset;
                         alternative.spawnHeight = elevation;
-                        const Vec3 pos = placement(alternative, cam, cfg, cinematic);
+                        const Vec3 pos = placement(alternative, cam, cfg, cinematic, entityPos);
                         const float distance = (pos - previous.pos).length();
                         if (distance > bestDistance) {
                             line.pos = pos;
@@ -362,11 +446,18 @@ public:
             cameraEpoch_ = cameraEpoch;
             hasCamera_ = cam.pos.valid();
         }
-        if (!cfg.followPosition && entityVelocity.valid() && entityVelocity.length() >= speedDeadzone) {
+        if (!cfg.followPosition && entityVelocity.valid() && entityVelocity.length() >= cfg.speedDeadzoneMps()) {
             line.vel = entityVelocity * (static_cast<float>(cfg.initSpeedPct) / 100.0f);
         }
 
-        if (count_ == maxSlots) {
+        trimSlots(cfg.maxVisibleLines - 1);
+        slots_[count_] = line;
+        return slots_[count_++];
+    }
+
+private:
+    void trimSlots(std::size_t limit) {
+        while (count_ > limit) {
             std::size_t oldest = 0;
             for (std::size_t i = 1; i < count_; ++i) {
                 if (slots_[i].fading && (!slots_[oldest].fading ||
@@ -379,11 +470,8 @@ public:
             }
             --count_;
         }
-        slots_[count_] = line;
-        return slots_[count_++];
     }
 
-private:
     static constexpr float radiansPerDegree = std::numbers::pi_v<float> / 180.0f;
     static constexpr float fullTurn = 2 * std::numbers::pi_v<float>;
 
@@ -392,14 +480,19 @@ private:
     }
 
     static Vec3 placement(const LineInstance& line, const CameraBasis& cam, const Config& cfg,
-                          const std::optional<CinematicAnchor>& cinematic) {
+                          const std::optional<CinematicAnchor>& cinematic, std::optional<Vec3> entityPos) {
         const Vec3 origin = cinematic ? cinematic->pos : cam.pos;
         const Vec3 forward = cinematic ? cinematic->forward : cam.forward;
         const Vec3 right = cinematic ? forward.cross({0, 0, 1}).normalized() : cam.right;
         const Vec3 ray = forward * std::cos(line.spawnAngle) + right * std::sin(line.spawnAngle);
         Vec3 pos = origin + ray * placementDistance(line, cinematic);
         pos.z += cfg.baseHeightOffsetM + line.spawnHeight;
-        if (cfg.aboveGround) pos.z = std::max(pos.z, origin.z - 2.0f);
+        // Use the subject's approximate footing when available. The camera-relative
+        // estimate retains the legacy floor at the default clearance.
+        if (cfg.aboveGround) {
+            const float estimatedGround = entityPos && !cinematic ? entityPos->z - 1.0f : origin.z - 4.0f;
+            pos.z = std::max(pos.z, estimatedGround + cfg.groundClearanceM);
+        }
         return pos;
     }
 

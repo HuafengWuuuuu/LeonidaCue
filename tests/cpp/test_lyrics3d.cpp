@@ -1,4 +1,5 @@
 #include "../../src/lyrics3d_state.hpp"
+#include "../../src/lyrics3d_placement.hpp"
 #include "../../src/lyrics3d_warp.hpp"
 
 #include <algorithm>
@@ -510,7 +511,7 @@ void fadeAndCapacity() {
 
     for (std::uint64_t token = 1; token <= 5; ++token) {
         state.spawn(token, 0, camera, {}, cfg);
-        assert(state.lines().size() == std::min<std::size_t>(static_cast<std::size_t>(token), State::maxSlots));
+        assert(state.lines().size() == std::min<std::size_t>(token, cfg.maxVisibleLines));
     }
     assert(state.lines()[0].token == 3 && state.lines()[0].fading);
     assert(state.lines()[1].token == 4 && state.lines()[1].fading);
@@ -520,6 +521,116 @@ void fadeAndCapacity() {
     state.step(0.1f, camera, 0, {}, cfg);
     state.finish(5);
     assert(withinTolerance(state.lines()[2].fadeAgeSec, 0.1f));
+
+    cfg.maxVisibleLines = 100;
+    for (std::uint64_t token = 6; token <= 15; ++token) state.spawn(token, 0, camera, {}, cfg);
+    assert(State::maxSlots == 6 && state.lines().size() == State::maxSlots);
+    assert(state.lines().front().token == 10 && state.lines().back().token == 15);
+    cfg.maxVisibleLines = 1;
+    state.step(0, camera, 0, {}, cfg);
+    assert(state.lines().size() == 1 && state.lines().front().token == 15);
+}
+
+void firstRasterPlacement() {
+    Config cfg = centered();
+    State state;
+    const Vec3 center{0,10,0};
+    const Vec3 initial = state.spawn(1,0,camera,{},cfg).pos;
+    const PlacementProjection projection{camera,1200,600};
+    const auto protect = projection.protection(center,false,true);
+    const auto original = projection.quad(quadWorld(state.lines().front(),140,40,1));
+    assert(protect && withinTolerance(clippedQuadArea(original,*protect),clippedQuadArea(original)));
+
+    placeFirstLyrics3D(state,0,projection,cfg,center,false,true,0,40,1,false);
+    assert(!state.lines().front().placementLocked && state.lines().front().pos==initial);
+    placeFirstLyrics3D(state,0,projection,cfg,center,false,true,140,40,1,false);
+    const auto accepted = state.lines().front();
+    assert(accepted.placementLocked && accepted.pos!=initial);
+    const auto placed = projection.quad(quadWorld(accepted,140,40,1));
+    assert(clippedQuadArea(placed,*protect)<0.2f*clippedQuadArea(placed));
+    assert(clippedQuadArea(placed,*protect)<0.2f*protect->area());
+
+    const Vec3 movedSubject = accepted.pos*0.5f;
+    state.step(0.1f,camera,0,{},cfg,movedSubject);
+    placeFirstLyrics3D(state,0,projection,cfg,movedSubject,true,true,140,40,1,false);
+    assert(state.lines().front().pos==accepted.pos && state.lines().front().spawnAngle==accepted.spawnAngle);
+
+    State failed;
+    failed.spawn(2,0,camera,{},cfg);
+    const auto reverse = basisFromCamRotRad({}, {0,0,pi},60);
+    placeFirstLyrics3D(failed,0,{reverse,1200,600},cfg,std::nullopt,false,true,140,40,1,false);
+    assert(failed.lines().front().placementLocked && failed.lines().front().pos==initial);
+    assert(projection.quad(quadWorld(failed.lines().front(),140,40,1)).valid);
+
+    for (const bool drawn : {false,true}) {
+        State unchanged;
+        cfg.avoidEntityOverlap = drawn;
+        unchanged.spawn(3,0,camera,{},cfg);
+        placeFirstLyrics3D(unchanged,0,projection,cfg,center,false,true,140,40,1,drawn);
+        assert(unchanged.lines().front().placementLocked && unchanged.lines().front().pos==initial);
+    }
+
+    assert(!projection.protection(std::nullopt,false,false));
+    assert(projection.protection(std::nullopt,false,true));
+    assert(projection.protection(center,true,true)->area()>protect->area());
+    const ScreenQuad diamond{{0,-1},{1,0},{0,1},{-1,0},true};
+    assert(clippedQuadArea(diamond)==2 && clippedQuadArea(diamond,PlacementRect{0,0,1,1})==0.5f);
+}
+
+void spaceTuning() {
+    auto cfg = centered();
+    cfg.speedFilterMs = 1000;
+    cfg.speedDeadzoneTenths = 5.0f;
+    State filtered;
+    filtered.step(0.1f,camera,0.49f,{},cfg);
+    assert(filtered.smoothSpeed()==0);
+    filtered.step(0.1f,camera,10,{},cfg);
+    assert(withinTolerance(filtered.smoothSpeed(),10*(1-std::exp(-0.1f))));
+    assert(filtered.spawn(1,0,camera,{0.49f,0,0},cfg).vel==Vec3{});
+
+    cfg.maxVisibleDistanceM = 80.0f;
+    cfg.farFadeStartPct = 50;
+    LineInstance line;
+    line.pos = {0,40,0};
+    assert(line.distanceAlpha(camera,cfg)==1);
+    line.pos.y = 60;
+    assert(line.distanceAlpha(camera,cfg)==0.5f);
+    line.pos.y = 80;
+    assert(line.distanceAlpha(camera,cfg)==0);
+
+    cfg.groundClearanceM = 4.0f;
+    cfg.baseHeightOffsetM = -4.0f;
+    State ground;
+    assert(ground.spawn(1,0,camera,{},cfg,{},Vec3{0,10,1}).pos.z==4.0f);
+
+    cfg = centered();
+    cfg.spreadDeg = 40;
+    cfg.heightRandomM = 4;
+    State avoidCenter, unrestricted;
+    const auto noCenter = avoidCenter.spawn(1,0,camera,{},cfg);
+    cfg.centerAvoidRatioPct = 0;
+    const auto withCenter = unrestricted.spawn(1,0,camera,{},cfg);
+    assert(std::abs(withCenter.spawnAngle)<std::abs(noCenter.spawnAngle));
+    assert(std::abs(withCenter.spawnHeight)<std::abs(noCenter.spawnHeight));
+
+    line.planeRight = {1,0,0};
+    line.planeUp = {0,0,1};
+    cfg.transitionStyle = TransitionScale;
+    assert(line.animatedPose(cfg).planeRight.length()<1);
+    cfg.transitionStyle = TransitionDrift;
+    assert(line.animatedPose(cfg).pos.z<line.pos.z);
+    line.ageSec = cfg.fadeInSec;
+    assert(line.animatedPose(cfg).pos==line.pos);
+    line.fading = true;
+    line.fadeAgeSec = cfg.fadeOutSec*0.5f;
+    assert(line.animatedPose(cfg).pos.z>line.pos.z);
+
+    line.pos = {100,20,0};
+    const PlacementProjection projection{camera,1200,600};
+    const auto world = quadWorld(line,140,40,1);
+    assert(!projection.quad(world).valid);
+    const auto onScreen = projection.quad(world,true);
+    assert(onScreen.valid && clippedQuadArea(onScreen,projection.viewport())==clippedQuadArea(onScreen));
 }
 
 using Color = std::array<std::uint8_t, 4>;
@@ -875,6 +986,8 @@ void run() {
     backsideModes();
     randomizedPlacement();
     fadeAndCapacity();
+    firstRasterPlacement();
+    spaceTuning();
     perspectiveAndBackFace();
     clippingAndSampling();
     cacheInvalidation();

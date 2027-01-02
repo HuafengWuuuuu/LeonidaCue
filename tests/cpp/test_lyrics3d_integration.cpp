@@ -32,6 +32,8 @@ struct Host {
     bool faded{},switching{},loading{},missingVehicle{},brokenCamera{},missingFirstPerson{};
     bool missingForward{},nanForward{},missingCoords{},nanCoords{},zeroCoords{};
     bool cutscene{},cinematic{},cinematicIdle{};
+    std::optional<float> groundZ;
+    unsigned groundProbes{};
     uint64_t failingNative{};
     unsigned calls{};
     vise_host_api_v1 api{};
@@ -131,6 +133,13 @@ struct Host {
             arguments({2});vector(0.f,.5f,0.f);break;
         case 0xE1AF7095FB508868ull:
             arguments({});scalar(std::bit_cast<uint32_t>(52.f));break;
+        case native::groundZAndNormal: {
+            assert(call->arg_count==4&&call->args[2]&&call->args[3]==0);
+            ++host.groundProbes;
+            if(host.groundZ)*reinterpret_cast<float*>(uintptr_t(call->args[2]))=*host.groundZ;
+            scalar(host.groundZ.has_value());
+            break;
+        }
         default:assert(false);return VISE_ERR_UNAVAILABLE;
         }
         return VISE_OK;
@@ -425,6 +434,15 @@ void personalRadioRoutes(){
     sample=sampleTelemetry(host.api,host.player);
     assert(sample.valid&&!sample.localPlayerRadioOn);
     assert(route(sample,true)==FallbackRegular);
+    assert(decideRoute(cfg,true,sample,true)==FallbackRegular);
+    cfg.allowExternalRadioOutsideCar=true;
+    assert(decideRoute(cfg,true,sample,true)==Render3D);
+    assert(decideRoute(cfg,true,sample,false)==FallbackRegular);
+    assert(decideRoute(cfg,false,sample,true)==FallbackRegular);
+    cfg.vehicleOnly=true;
+    assert(decideRoute(cfg,true,sample,true)==FallbackRegular);
+    cfg.vehicleOnly=false;
+    cfg.allowExternalRadioOutsideCar=false;
     cfg.fallbackOutsideCar=false;
     assert(route(sample,true)==Suppress);
 
@@ -579,21 +597,28 @@ void liveRecovery(){
     assert(display.lyrics3DHudStatus().parked);
     tick();
     assertActive(42);
+    assert(!live.lyrics3d->world.lines().front().placementLocked);
     assert(display.lyrics3DFeedback().vw==0);
     paint();
     const auto prepared=display.lyrics3DFeedback();
     assert(prepared.vw==800&&prepared.vh==600&&prepared.sources[0].token==42&&prepared.sources[0].width>0);
     assert(!prepared.sources[0].drawn);
+    assert(!live.lyrics3d->world.lines().front().placementLocked);
     assert(display.lyrics3DHudStatus().stages.prepared==1&&display.lyrics3DHudStatus().stages.quad==0);
     assert(journal.count("lyrics3d_wake_hud")==1);
     const auto prepareGeneration=display.lyrics3DHudStatus().renderedGeneration;
     assert(prepareGeneration>0);
+    assert(host.groundProbes==0);
+    host.groundZ=10.0f;
     refresh();
+    assert(live.lyrics3d->world.lines().front().placementLocked);
+    assert(live.lyrics3d->world.lines().front().pos.z>=12.0f&&host.groundProbes==1);
     paint();
     assertDrawn(42);
     assert(display.lyrics3DHudStatus().renderedGeneration>prepareGeneration);
     const auto terminal=first.deadline;
     const auto gameplayEpoch=live.lyrics3d->world.cameraEpoch();
+    host.groundZ.reset();
 
     host.rendering=false;
     host.cinematicIdle=true;
@@ -601,6 +626,7 @@ void liveRecovery(){
     paint();
     assertActive(42);
     assertDrawn(42);
+    assert(host.groundProbes==1);
     assert(live.lyrics3d->world.cameraEpoch()==gameplayEpoch+1&&first.deadline==terminal);
     host.cinematicIdle=false;
     host.rendering=true;
@@ -682,10 +708,15 @@ void liveRecovery(){
     assertDrawn(43);
 
     cue::Choice regular{.token=77,.kind=0,.text="Regular subtitle"};
-    display.publish({CaptionDisplay::format(regular,live.trace.now+3000)},live.trace.now);
+    const auto frameTime=live.lyrics3d->refreshed;
+    display.publish({CaptionDisplay::format(regular,frameTime+3000)},frameTime);
+    paint();
+    assert(display.visible(77));
+    assertDrawn(43);
     canvas.failNextDraw=true; // 3D is drawn first, then the regular subtitle.
     paint();
-    assert(display.visible(77)&&!display.visible(43));
+    assert(display.visible(77));
+    assert(!display.visible(43));
     assert(display.lyrics3DHudStatus().failureCount==1);
     assert(journal.last("lyrics3d_draw_failure").value==1);
     canvas.failNextDraw=true;

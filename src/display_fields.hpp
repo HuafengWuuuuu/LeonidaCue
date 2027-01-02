@@ -81,6 +81,19 @@ inline constexpr Number smoothMotion{L"SmoothMotion"};
 inline constexpr Number supersample{L"Supersample", 1, 4, 1, Number::Supersample};
 inline constexpr Number vehicleOnly{L"VehicleOnly"};
 inline constexpr Number speedMaxRef{L"SpeedMaxRefTenths", 100, 1000, 10};
+inline constexpr Number maxPitch{L"MaxPitchDeg", 0, 60};
+inline constexpr Number maxYawFollow{L"MaxYawFollowDeg", 0, 180};
+inline constexpr Number rollRandom{L"RollRandomDeg", 0, 30};
+inline constexpr Number maxVisibleLines{L"MaxVisibleLines", 1, 6};
+inline constexpr Number maxVisibleDistance{L"MaxVisibleDistanceM", 30, 250};
+inline constexpr Number farFadeStart{L"FarFadeStartPct", 40, 95};
+inline constexpr Number nearReceiverDistance{L"NearReceiverDistanceTenths", 20, 200, 10};
+inline constexpr Number groundClearance{L"GroundClearanceTenths", 5, 50, 10};
+inline constexpr Number minLineSpacing{L"MinLineSpacingTenths", 4, 35, 10};
+inline constexpr Number centerAvoidRatio{L"CenterAvoidRatioPct", 0, 50};
+inline constexpr Number speedFilter{L"SpeedFilterMs", 50, 1000};
+// The runtime value is in tenths of m/s. Store another decimal place for the 0.14 m/s default.
+inline constexpr Number speedDeadzone{L"SpeedDeadzoneHundredths", 0, 100, 10};
 inline constexpr int panoramaDragMax = 220;
 
 template<class Config, class Visit>
@@ -100,9 +113,9 @@ void motion(const Visit& field) {
     field(speedMaxRef, &Config::speedMaxRefMps);
     field({L"SpreadDeg", 0, 65}, &Config::spreadDeg);
     field({L"YawTiltDeg", 0, 60}, &Config::yawTiltDeg);
-    field({L"MaxPitchDeg", 0, 60}, &Config::maxPitchDeg);
-    field({L"MaxYawFollowDeg", 0, 180}, &Config::maxYawFollowDeg);
-    field({L"RollRandomDeg", 0, 30}, &Config::rollRandomDeg);
+    field(maxPitch, &Config::maxPitchDeg);
+    field(maxYawFollow, &Config::maxYawFollowDeg);
+    field(rollRandom, &Config::rollRandomDeg);
     field({L"HeightRandomTenths", 0, 100, 10}, &Config::heightRandomM);
     field({L"BaseHeightOffsetTenths", -40, 100, 10}, &Config::baseHeightOffsetM);
     field({L"DistanceRandomPct", 0, 60}, &Config::distanceRandomPct);
@@ -111,6 +124,19 @@ void motion(const Visit& field) {
     field({L"FollowView"}, &Config::followView);
     field({L"FacingMode", 0, 2}, &Config::facingMode);
     field({L"BacksideMode", 0, 2}, &Config::backsideMode);
+    field({L"AvoidEntityOverlap"}, &Config::avoidEntityOverlap);
+    field(maxVisibleLines, &Config::maxVisibleLines);
+    field(maxVisibleDistance, &Config::maxVisibleDistanceM);
+    field(farFadeStart, &Config::farFadeStartPct);
+    field(nearReceiverDistance, &Config::nearReceiverDistanceM);
+    field({L"AllowExternalRadioOutsideCar"}, &Config::allowExternalRadioOutsideCar);
+    field(groundClearance, &Config::groundClearanceM);
+    field(minLineSpacing, &Config::minLineSpacingM);
+    field({L"StayOnScreen"}, &Config::stayOnScreen);
+    field({L"TransitionStyle", 0, 2}, &Config::transitionStyle);
+    field(centerAvoidRatio, &Config::centerAvoidRatioPct);
+    field(speedFilter, &Config::speedFilterMs);
+    field(speedDeadzone, &Config::speedDeadzoneTenths);
 }
 
 inline constexpr Number panoramaPosX{L"PanoramaPosX", 5, 95};
