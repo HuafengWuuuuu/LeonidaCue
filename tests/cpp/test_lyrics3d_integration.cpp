@@ -256,7 +256,7 @@ void renderer(){
     item={1,line,front,.75f,now+4};
     metrics=renderer.paint(api,items,style,800,600,now+=4,&stats);
     assert(metrics.sources[0].token==1&&metrics.sources[0].drawn&&metrics.sources[0].height>192);
-    assert(canvas.creates==1&&canvas.updates==1&&canvas.draws==1&&canvas.alpha==.75f*(70*.01f));
+    assert(canvas.creates==1&&canvas.updates==1&&canvas.draws==1&&canvas.alpha==.75f);
     assert(stats.cacheMisses==1&&stats.warpUs>0&&stats.uploadUs>0);
     const auto first=canvas.pixels;
     const auto uploadUs=stats.uploadUs;
@@ -438,6 +438,73 @@ void longLine(){
     assert(false);
 }
 
+void originalAppearance(){
+    Canvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    Anchor anchor;
+    auto& style=anchor.lyrics3dStyle;
+    style.type.ink=3;
+    style.opacity=40;
+    style.originalStyle.ink=5;
+    constexpr std::wstring_view chinese=L"MMMM";
+    constexpr std::wstring_view original=L"Original";
+    const ScreenQuad quad{{40,55},{410,55},{410,245},{40,245},true};
+    const auto maxAlpha=[&](uint32_t color){
+        int alpha=0;
+        for(size_t i=0;i<canvas.pixels.size();i+=4){
+            const auto rgb=uint32_t(canvas.pixels[i])<<16|uint32_t(canvas.pixels[i+1])<<8|canvas.pixels[i+2];
+            if(rgb==color)alpha=std::max(alpha,int(canvas.pixels[i+3]));
+        }
+        return alpha;
+    };
+    for(int language:{Dual,Original}){
+        style.language=language;
+        const bool dual=language==Dual;
+        const auto text=dual?std::wstring(chinese)+L"\n"+std::wstring(original):std::wstring(original);
+        const auto line=std::make_shared<const Line>(Line{.token=1,.text=text,
+            .originalAt=dual?chinese.size()+1:0,.music=true});
+        const Lyrics3DItem item{1,line,quad,.75f,1000};
+        HudStats stats;
+        const auto paint=[&]{
+            auto metrics=renderer.paint(api,std::span{&item,1},anchor,640,460,1000,&stats);
+            assert(metrics.sources[0].drawn&&canvas.alpha==.75f);
+        };
+        const auto regular=anchor.originalStyle;
+        const auto originalBaseline=style.originalStyle;
+        paint();
+        const auto baseline=canvas.pixels;
+        assert(maxAlpha(palette[3])==(dual?102:0)&&maxAlpha(palette[5])==179);
+        const auto uploads=canvas.updates;
+        const auto misses=stats.cacheMisses;
+        paint();
+        assert(canvas.updates==uploads&&stats.cacheMisses==misses);
+        const auto changed=[&](auto member,auto value){
+            style.originalStyle.*member=value;
+            const auto beforeUpload=canvas.updates;
+            const auto beforeMiss=stats.cacheMisses;
+            paint();
+            assert(canvas.updates==beforeUpload+1&&stats.cacheMisses==beforeMiss+1&&canvas.pixels!=baseline);
+            assert(anchor.originalStyle==regular);
+            style.originalStyle=originalBaseline;
+        };
+        changed(&Anchor::SubStyle::scale,142);
+        changed(&Anchor::SubStyle::opacity,25);
+        assert(maxAlpha(palette[5])==64);
+        changed(&Anchor::SubStyle::weight,400);
+        changed(&Anchor::SubStyle::ink,6);
+        assert(maxAlpha(palette[5])==0&&maxAlpha(palette[6])==179);
+        changed(&Anchor::SubStyle::outline,4.f);
+        paint();
+        assert(canvas.pixels==baseline);
+        anchor.originalStyle.ink=7;
+        paint();
+        assert(canvas.pixels==baseline);
+        anchor.originalStyle=regular;
+    }
+    renderer.clear(api);
+}
+
 }
 
 int main(){
@@ -450,5 +517,6 @@ int main(){
     rendererMotion();
     rendererSampleCadence();
     longLine();
+    originalAppearance();
     std::cout<<"lyrics3d integration passed\n";
 }

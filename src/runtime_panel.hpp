@@ -176,6 +176,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
   if(page==menu::Page::Lyrics3D&&
      (f.lyrics3dGroup!=*lyrics3dPage||f.lyrics3dEnabled!=current.lyrics3d.enabled||
       f.lyrics3dStyle!=current.lyrics3dStyle||f.lyrics3dCarOnly!=current.lyrics3d.carRadioOnly||
+      f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current.lyrics3dStyle.language,lyrics3dOriginalTarget)||
       f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView))return;
   mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
   auto i=mouse.drag.index;
@@ -198,6 +199,9 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     if(!lyrics3dPage)lyrics3dPage=menu::Lyrics3DGroup::Trigger;
     break;
    case Lyrics3DGroup:*lyrics3dPage=static_cast<menu::Lyrics3DGroup>(i);break;
+   case Lyrics3DStyleTarget:
+    if(current.lyrics3dStyle.language==caption::Dual)lyrics3dOriginalTarget=i==1;
+    break;
    case SelectStyle:{
     const auto target=static_cast<menu::StyleTarget>(i);
     if(menu::styleAvailable(target,live.selected,a,layout.options.showTitle))
@@ -293,7 +297,10 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DShowTitle:a.lyrics3dStyle.showTitle=!a.lyrics3dStyle.showTitle;break;
      case Lyrics3DShowNotes:a.lyrics3dStyle.showNotes=!a.lyrics3dStyle.showNotes;break;
      case Lyrics3DFont:d.fonts.cycle(a.lyrics3dStyle.type,i);break;
-     case Lyrics3DInk:a.lyrics3dStyle.type.ink=i;break;
+     case Lyrics3DInk:
+      if(f.lyrics3dOriginalTarget)a.lyrics3dStyle.originalStyle.ink=i;
+      else a.lyrics3dStyle.type.ink=i;
+      break;
      case Lyrics3DReset:{
       const auto defaults=resetAnchor();
       a.lyrics3d=defaults.lyrics3d;
@@ -374,7 +381,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     break;
    }
    case Backdrop:a.backdrop=int(std::round(fraction*100));break;
-   case Lyrics3DSlider:menu::setLyrics3DValue(a,mouse.drag.index,fraction);break;
+   case Lyrics3DSlider:menu::setLyrics3DValue(a,mouse.drag.index,fraction,f.lyrics3dOriginalTarget);break;
    case NextScale:a.nextScale=50+int(std::round(fraction*100));break;
    case NextOpacity:a.nextOpacity=int(std::round(fraction*100));break;
    case OverheadDistance:
@@ -496,6 +503,7 @@ inline menu::Model Runtime::panelModel(std::string_view state){
  }
  if(m.page==menu::Page::Lyrics3D){
   m.lyrics3dGroup=*lyrics3dPage;
+  m.lyrics3dOriginalTarget=menu::effectiveLyrics3DOriginalTarget(m.style.lyrics3dStyle.language,lyrics3dOriginalTarget);
   m.fontLabel=d.fonts.faces[m.style.lyrics3dStyle.type.slot].label;
   if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
   const auto defaults=resetAnchor();

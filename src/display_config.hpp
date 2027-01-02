@@ -90,6 +90,13 @@ struct DisplayConfig {
         put(L"Ink",std::clamp(style.type.ink,0,int(palette.size())-1));
         fixed(L"OutlineTenths",std::isnan(style.type.outline)?Anchor::Lyrics3DStyle{}.type.outline:
               std::clamp(style.type.outline,0.f,6.f),10);
+        const auto& original=style.originalStyle;
+        put(L"OrigScale",std::clamp(original.scale,50,200));
+        put(L"OrigOpacity",std::clamp(original.opacity,20,100));
+        put(L"OrigWeight",weightStep(original.weight));
+        put(L"OrigInk",std::clamp(original.ink,0,int(palette.size())-1));
+        fixed(L"OrigOutlineTenths",std::isnan(original.outline)?Anchor::Lyrics3DStyle{}.originalStyle.outline:
+              std::clamp(original.outline,0.f,6.f),10);
         return writeConfig(path,text);
     }
     static bool writeConfig(const std::filesystem::path& path,const std::wstring& text){
@@ -260,6 +267,12 @@ private:
         style.type.outline=get(L"OutlineTenths",int(style.type.outline*10),0,60)/10.f;
         style.backdrop=get(L"Backdrop",style.backdrop,0,100);
         style.type.ink=get(L"Ink",style.type.ink,0,int(palette.size())-1);
+        auto& original=style.originalStyle;
+        original.scale=get(L"OrigScale",original.scale,50,200);
+        original.opacity=get(L"OrigOpacity",original.opacity,20,100);
+        original.weight=weightStep(get(L"OrigWeight",original.weight,400,800));
+        original.ink=get(L"OrigInk",original.ink,0,int(palette.size())-1);
+        original.outline=get(L"OrigOutlineTenths",int(std::lround(original.outline*10.f)),0,60)/10.f;
     }
     static constexpr const wchar_t* names[]={L"Police",L"NPC",L"Radio",L"Music"};
 };
