@@ -1,4 +1,4 @@
-Leonida Cue 0.8.83 · 手动安装说明
+Leonida Cue 0.8.84 · 手动安装说明
 
 Hosted 启动器需要 VISE 0.7.1 或更新版本。VODKA 和 LMB 0.8.1 已实机验证三种
 显示模式，其余 Hosted 启动器尚未逐一详测。

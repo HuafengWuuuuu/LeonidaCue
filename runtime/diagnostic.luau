@@ -98,7 +98,7 @@ end
 vise.events.on("leonida.caption.notification", update_native_notifications)
 
 vise.events.on("leonida.bridge.status", function(e)
-    if e.version == "0.8.83" then last = e end
+    if e.version == "0.8.84" then last = e end
 end)
 vise.ui.on_hud(function()
     local s = last
