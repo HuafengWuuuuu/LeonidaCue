@@ -85,5 +85,5 @@ class ManualPackage(unittest.TestCase):
 
     def test_resource_order_keeps_existing_installer_ids(self):
         self.assertEqual([ENTRIES.index(entry) for entry in PAYLOAD],
-                         [1, 2, 3, 4, 5, 6, 9, 10, 26, 27, 28])
+                         [1, 2, 3, 4, 5, 6, 9, 10, 26, 27, 28, 32])
         self.assertTrue(set(PAYLOAD).issubset(MANUAL))
