@@ -102,13 +102,20 @@ struct Layer : Texture {
     float pixels{};
     int center{},screen{},anchorX{},viewport{};
     std::vector<Line> cached;
+    static constexpr size_t maxRasterText=8192;
     struct Image {int w{},h{};std::vector<uint8_t> data;int mainHeight{};};
+    struct WarpStyle {
+        int backdrop{},glow{};
+        bool operator==(const WarpStyle&)const=default;
+    };
     struct RasterResult {
         std::shared_ptr<Image> image;
         bool tooWide{};
+        std::shared_ptr<const lyrics3d::WarpSource> warp;
     };
     struct RasterSource {
         virtual std::optional<RasterResult> get(const Line&,float,int,int,const TypefaceBinding&)=0;
+        virtual std::optional<RasterResult> getWarp(const Line&,float,int,int,const TypefaceBinding&,WarpStyle){return {};}
         virtual ~RasterSource()=default;
     };
     struct RowTexture {
@@ -218,6 +225,71 @@ struct Layer : Texture {
         }
         return {std::move(image)};
     }
+    static void compositeBackdrop(Image& image,int opacity,float textAlpha){
+        constexpr int radius=5,pad=3;
+        constexpr std::array<unsigned,3> color{5,8,13};
+        const int w=image.w+2*pad,h=image.h+2*pad;
+        const int backgroundAlpha=(opacity*255+50)/100;
+        const std::array<uint8_t,4> backgroundPixel{
+            uint8_t(color[0]),uint8_t(color[1]),uint8_t(color[2]),uint8_t(backgroundAlpha)};
+        std::array<int,256> foregroundAlpha{};
+        for(size_t i=0;i<foregroundAlpha.size();++i)
+            foregroundAlpha[i]=int(std::lround(float(i)*textAlpha));
+        std::vector<uint8_t> rgba(size_t(w)*h*4);
+        for(int y=0;y<h;++y){
+            const int dy=std::max({0,radius-y-1,y-h+radius});
+            const auto* glyphRow=y>=pad&&y<h-pad?image.data.data()+size_t(y-pad)*image.w*4:nullptr;
+            auto* pixel=rgba.data()+size_t(y)*w*4;
+            for(int x=0;x<w;++x,pixel+=4){
+                const int dx=std::max({0,radius-x-1,x-w+radius});
+                const int background=dx*dx+dy*dy<radius*radius?backgroundAlpha:0;
+                const auto* glyph=glyphRow&&x>=pad&&x<w-pad?glyphRow+(x-pad)*4:nullptr;
+                const int foreground=glyph?foregroundAlpha[glyph[3]]:0;
+                if(!foreground){
+                    if(background)std::ranges::copy(backgroundPixel,pixel);
+                    continue;
+                }
+                const int uncovered=background*(255-foreground);
+                const int alpha=foreground*255+uncovered;
+                for(size_t channel=0;channel<color.size();++channel)
+                    pixel[channel]=uint8_t((glyph[channel]*foreground*255+color[channel]*uncovered+alpha/2)/alpha);
+                pixel[3]=uint8_t((alpha+127)/255);
+            }
+        }
+        image.w=w;image.h=h;
+        image.data=std::move(rgba);
+    }
+
+    static RasterResult rasterizeWarp(Bitmap& bitmap,const Line& line,float size,int limit,int justify,
+                                      const TypefaceBinding& type,WarpStyle style,HudStats* stats){
+        if(line.text.size()>maxRasterText)return {.tooWide=true};
+        // Preserve full-width sentence sources while capping premultiplied
+        // texels at 8 MiB per slot, including the transparent border.
+        constexpr size_t maxTexels=1024*1024;
+        const int pad=style.glow+(style.backdrop?3:0)+1;
+        for(;size>=24.f;size*=.5f){
+            auto result=rasterize(bitmap,line,size,limit,justify,type,stats);
+            if(result.tooWide)continue;
+            auto& image=result.image;
+            if(!image)return {};
+            if(image->data.empty()||size_t(image->w+2*pad)*(image->h+2*pad)>maxTexels)continue;
+            if(style.glow){
+                const int w=image->w+2*style.glow,h=image->h+2*style.glow;
+                std::vector<uint8_t> padded(size_t(w)*h*4);
+                for(int y=0;y<image->h;++y)
+                    std::copy_n(image->data.data()+size_t(y)*image->w*4,image->w*4,
+                                padded.data()+(size_t(y+style.glow)*w+style.glow)*4);
+                addRasterGlow(padded,w,h,style.glow);
+                image->w=w;image->h=h;image->data=std::move(padded);
+            }
+            if(style.backdrop)compositeBackdrop(*image,style.backdrop,line.mainAlpha());
+            auto source=std::make_shared<lyrics3d::WarpSource>();
+            source->prepare(image->data,image->w,image->h);
+            return {.warp=std::move(source)};
+        }
+        return {.tooWide=true};
+    }
+
     // Only retain active rows of the last successful upload. A new NPC or
     // a layout drag can reuse unchanged glyphs without rerasterizing them.
     std::vector<std::shared_ptr<Image>> rasters;

@@ -17,6 +17,44 @@
 namespace caption {
 using lc::perf::HudStats;
 
+inline int glowRadiusBucket(float radius){
+    if(!std::isfinite(radius)||radius<1.f)return 0;
+    if(radius<3.f)return 2;
+    if(radius<6.f)return 4;
+    return 8;
+}
+
+// Compose a static, soft halo from the glyph alpha on the worker. Draw-time
+// color and alpha can then change without shaping or filtering again.
+inline void addRasterGlow(std::vector<uint8_t>& rgba,int width,int height,int radius){
+    std::vector<uint16_t> horizontal(size_t(width)*height);
+    const int span=2*radius+1;
+    for(int y=0;y<height;++y){
+        const auto at=[&](int x){return x>=0&&x<width?rgba[(size_t(y)*width+x)*4+3]:0;};
+        int sum=0;
+        for(int x=0;x<radius;++x)sum+=at(x);
+        for(int x=0;x<width;++x){
+            sum+=at(x+radius)-at(x-radius-1);
+            horizontal[size_t(y)*width+x]=uint16_t(sum);
+        }
+    }
+    for(int x=0;x<width;++x){
+        const auto at=[&](int y){return y>=0&&y<height?horizontal[size_t(y)*width+x]:0;};
+        int sum=0;
+        for(int y=0;y<radius;++y)sum+=at(y);
+        for(int y=0;y<height;++y){
+            sum+=at(y+radius)-at(y-radius-1);
+            auto* pixel=rgba.data()+(size_t(y)*width+x)*4;
+            const int alpha=pixel[3];
+            const int halo=(sum*3+span*span*4)/(span*span*8)*(255-alpha)/255;
+            if(halo){
+                for(int c=0;c<3;++c)pixel[c]=uint8_t((pixel[c]*alpha+255*halo)/(alpha+halo));
+                pixel[3]=uint8_t(alpha+halo);
+            }
+        }
+    }
+}
+
 // Use the same QPC-backed microsecond clock as the enclosing HUD timer.
 // A null destination bypasses both the clock and the accumulator.
 class HudStageTimer {
