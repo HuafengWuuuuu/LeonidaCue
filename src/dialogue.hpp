@@ -172,6 +172,7 @@ public:
 
     void clearPed(cue::Trace& trace){clearOutputs(dialogue::Events(trace));}
     bool notified(uint64_t token)const{return token&&notifications_.presenting(token);}
+    bool retainsLyricsNotification()const{return display.notification(3)&&notifications_.retains(3);}
     bool confirmed(uint64_t token) const {return native_.confirmed(token)||custom_.confirmed(token);}
     bool confirmedHead(const HeadTicket& head)const{
         return head.confirmed||display.headVisible(head.ticket.line.token);

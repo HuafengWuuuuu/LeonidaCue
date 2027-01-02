@@ -70,6 +70,11 @@ public:
     explicit NotificationOutput(const vise_host_api_v1* host) : host_(host) {}
 
     bool empty() const { return notifications_.empty(); }
+    bool retains(unsigned kind)const{
+        return std::ranges::any_of(notifications_,[kind](const auto& row){
+            return !row.preview&&row.line.kind==kind;
+        });
+    }
     void clear(const Events& events) { publishNotifications({},events); }
     bool presenting(uint64_t token)const{
         return std::any_of(notifications_.begin(),notifications_.end(),[&](const auto& n){return n.line.token==token;});

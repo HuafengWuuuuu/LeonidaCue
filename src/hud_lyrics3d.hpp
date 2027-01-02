@@ -47,7 +47,7 @@ public:
             if(!prepare(*slot,item.line,style,stats))continue;
             slot->smooth(item,vh,vw,now);
             const bool drawn=slot->smoothedQuad.valid&&item.alpha>0.005f&&draw(api,*slot,item,vw,vh,stats);
-            metrics.sources[count++]={slot->token,slot->image->w,slot->image->h,drawn};
+            metrics.sources[count++]={slot->token,slot->source.width,slot->source.height,drawn};
         }
         return metrics;
     }
@@ -60,10 +60,11 @@ private:
         TypefaceBinding type{Typeface{}};
         Anchor::SubStyle originalStyle{};
         int align{},language{},backdrop{};
-        std::shared_ptr<Layer::Image> image;
+        bool hasRaster{};
+        lyrics3d::WarpSource source;
         lyrics3d::WarpCache warp;
         Texture texture;
-        std::vector<uint8_t> pixels;
+        CanvasPacking packing;
         lyrics3d::ScreenQuad rawSample{},anchorQuad{},smoothedQuad{};
         std::array<lyrics3d::Point2,4> targetVel{},velQuad{};
         uint64_t sampleMs{},lastFrameMs{};
@@ -165,7 +166,8 @@ private:
             avgSampleDt=.016f;
             input.reset();
             styled={};
-            image.reset();
+            source={};
+            hasRaster=false;
             type=TypefaceBinding{Typeface{}};
             originalStyle={};
         }
@@ -175,23 +177,32 @@ private:
         constexpr int radius=5,pad=3;
         constexpr std::array<unsigned,3> color{5,8,13};
         const int w=image.w+2*pad,h=image.h+2*pad;
+        const int backgroundAlpha=(opacity*255+50)/100;
+        const std::array<uint8_t,4> backgroundPixel{
+            uint8_t(color[0]),uint8_t(color[1]),uint8_t(color[2]),uint8_t(backgroundAlpha)};
+        std::array<int,256> foregroundAlpha{};
+        for(size_t i=0;i<foregroundAlpha.size();++i)
+            foregroundAlpha[i]=int(std::lround(float(i)*textAlpha));
         std::vector<uint8_t> rgba(size_t(w)*h*4);
-        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
-            const int dx=std::max({0,radius-x-1,x-w+radius});
+        for(int y=0;y<h;++y){
             const int dy=std::max({0,radius-y-1,y-h+radius});
-            const int background=dx*dx+dy*dy<radius*radius?(opacity*255+50)/100:0;
-            const bool inside=x>=pad&&x<w-pad&&y>=pad&&y<h-pad;
-            const auto* glyph=inside?image.data.data()+(size_t(y-pad)*image.w+x-pad)*4:nullptr;
-            const int foreground=glyph?int(std::lround(glyph[3]*textAlpha)):0;
-            const int uncovered=background*(255-foreground);
-            const int alpha=foreground*255+uncovered;
-            if(!alpha)continue;
-            auto* pixel=rgba.data()+(size_t(y)*w+x)*4;
-            for(size_t channel=0;channel<color.size();++channel){
-                const unsigned text=glyph?glyph[channel]:0;
-                pixel[channel]=uint8_t((text*foreground*255+color[channel]*uncovered+alpha/2)/alpha);
+            const auto* glyphRow=y>=pad&&y<h-pad?image.data.data()+size_t(y-pad)*image.w*4:nullptr;
+            auto* pixel=rgba.data()+size_t(y)*w*4;
+            for(int x=0;x<w;++x,pixel+=4){
+                const int dx=std::max({0,radius-x-1,x-w+radius});
+                const int background=dx*dx+dy*dy<radius*radius?backgroundAlpha:0;
+                const auto* glyph=glyphRow&&x>=pad&&x<w-pad?glyphRow+(x-pad)*4:nullptr;
+                const int foreground=glyph?foregroundAlpha[glyph[3]]:0;
+                if(!foreground){
+                    if(background)std::ranges::copy(backgroundPixel,pixel);
+                    continue;
+                }
+                const int uncovered=background*(255-foreground);
+                const int alpha=foreground*255+uncovered;
+                for(size_t channel=0;channel<color.size();++channel)
+                    pixel[channel]=uint8_t((glyph[channel]*foreground*255+color[channel]*uncovered+alpha/2)/alpha);
+                pixel[3]=uint8_t((alpha+127)/255);
             }
-            pixel[3]=uint8_t((alpha+127)/255);
         }
         image.w=w;image.h=h;
         image.data=std::move(rgba);
@@ -202,18 +213,17 @@ private:
         constexpr float size=96.f;
         constexpr int wrap=8192;
         const auto& style=a.lyrics3dStyle;
-        const auto& selectedType=style.type;
-        std::optional<TypefaceBinding> sampledType;
-        if(selectedType.supersample!=a.type.supersample){
-            sampledType=selectedType;
-            sampledType->supersample=a.type.supersample;
+        std::optional<TypefaceBinding> singleSample;
+        if(style.type.supersample!=1){
+            singleSample=style.type;
+            singleSample->supersample=1;
         }
-        const auto& type=sampledType?*sampledType:selectedType;
+        const auto& type=singleSample?*singleSample:style.type;
         const int opacity=style.opacity,backdrop=style.backdrop;
-        const bool sameSourceStyle=slot.image&&slot.align==style.align&&slot.type.sameRaster(type)&&
+        const bool sameSourceStyle=slot.hasRaster&&slot.align==style.align&&slot.type.sameRaster(type)&&
             slot.originalStyle==style.originalStyle&&slot.backdrop==backdrop&&(!backdrop||slot.styled.opacity==opacity);
         if(sameSourceStyle&&slot.input==input&&slot.language==style.language&&slot.styled.opacity==opacity)
-            return !slot.image->data.empty();
+            return !slot.source.texels.empty();
         Line line=*input;
         line.opacity=opacity;
         line.prefix=0;
@@ -224,9 +234,11 @@ private:
         else if(style.language==Dual&&line.originalAt)line.originalStyle=style.originalStyle;
         if(!sameSourceStyle||!slot.styled.samePixels(line)){
             if(stats)++stats->cacheMisses;
-            slot.image=Layer::rasterize(bitmap_,line,size,wrap,style.align,type,stats).image;
-            if(backdrop&&slot.image&&!slot.image->data.empty())
-                compositeBackdrop(*slot.image,backdrop,line.mainAlpha());
+            auto image=Layer::rasterize(bitmap_,line,size,wrap,style.align,type,stats).image;
+            if(backdrop&&image&&!image->data.empty())compositeBackdrop(*image,backdrop,line.mainAlpha());
+            if(image)slot.source.prepare(image->data,image->w,image->h);
+            else slot.source.prepare({},0,0);
+            slot.hasRaster=bool(image);
             ++slot.sourceVersion;
         }
         slot.input=input;
@@ -236,29 +248,20 @@ private:
         slot.align=style.align;
         slot.language=style.language;
         slot.backdrop=backdrop;
-        return slot.image&&!slot.image->data.empty();
+        return !slot.source.texels.empty();
     }
 
     bool draw(const CanvasApi& api,Slot& slot,const Lyrics3DItem& item,int vw,int vh,HudStats* stats){
-        const auto& image=*slot.image;
         const auto warped=[&]{
             HudStageTimer timer{stats?&stats->warpUs:nullptr};
-            return slot.warp.warp(image.data,image.w,image.h,slot.sourceVersion,slot.smoothedQuad,
-                                  vw,vh,slot.pixels,1024);
+            return slot.warp.warp(slot.source,slot.sourceVersion,slot.smoothedQuad,
+                                  vw,vh,slot.packing.padded,1024,128,64);
         }();
         if(warped.empty)return false;
-        const auto bucket=[&](int extent,int capacity,int step){
-            if(!slot.texture.id||extent>capacity||(capacity>2*step&&extent<=capacity-2*step))
-                return (extent+step-1)/step*step;
-            return capacity;
-        };
-        const int cw=bucket(warped.texW,slot.texture.capacityW,128);
-        const int ch=bucket(warped.texH,slot.texture.capacityH,64);
+        const int cw=warped.canvasW,ch=warped.canvasH;
         if(!warped.reused||!slot.texture.id){
             HudStageTimer timer{stats?&stats->uploadUs:nullptr};
-            packing_.prepare(cw,ch);
-            packing_.copy(slot.pixels.data(),0,0,warped.texW,warped.texH);
-            if(!slot.texture.upload(api,packing_,cw,ch))return false;
+            if(!slot.texture.upload(api,slot.packing,cw,ch))return false;
         }
         const float alpha=item.alpha*(slot.backdrop?1.f:slot.styled.mainAlpha());
         if(slot.texture.draw(api,cw,warped.drawX,warped.drawY,alpha,
@@ -268,7 +271,6 @@ private:
     }
 
     Bitmap bitmap_;
-    CanvasPacking packing_;
     std::array<Slot,lyrics3d::State::maxSlots> slots_{};
 };
 

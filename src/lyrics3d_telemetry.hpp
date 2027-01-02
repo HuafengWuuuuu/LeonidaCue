@@ -47,7 +47,11 @@ struct TelemetrySample {
     bool personalRadioActive() const { return inVehicle||localPlayerRadioOn; }
 };
 
-inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle player){
+struct TelemetryNeeds {
+    bool portableRadio=true,entityForward=true,entityPosition=true;
+};
+
+inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle player,TelemetryNeeds needs={}){
     TelemetrySample sample;
     if(!player.a)return sample;
     vise_native_ctx_v1 ctx{};
@@ -63,7 +67,8 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     if(!sample.gameplayVisible){sample.valid=true;return sample;}
     if(!boolean(native::inVehicle,{player.a,player.b,0,0,0},sample.inVehicle)||
        !boolean(native::firstPerson,{1,1,1},sample.firstPerson))return sample;
-    boolean(native::localPlayerRadioOn,{},sample.localPlayerRadioOn);
+    if(needs.portableRadio&&!sample.inVehicle)
+        boolean(native::localPlayerRadioOn,{},sample.localPlayerRadioOn);
     auto entity=player;
     if(sample.inVehicle&&native::invoke(api,native::vehicle,{player.a,player.b,0},ctx,2)&&ctx.returns[0])
         entity={ctx.returns[0],ctx.returns[1]};
@@ -71,7 +76,7 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
     sample.speedMps=std::bit_cast<float>(uint32_t(ctx.returns[0]));
     if(!native::invoke(api,native::velocity,{entity.a,entity.b,uint64_t(uint32_t(-1))},ctx,2))return sample;
     sample.velocity=native::vector(ctx);
-    if(native::invoke(api,native::entityForward,{entity.a,entity.b},ctx,2))
+    if(needs.entityForward&&native::invoke(api,native::entityForward,{entity.a,entity.b},ctx,2))
         sample.entityForward=native::vector(ctx).normalized();
     if(!native::invoke(api,native::cameraPos,{},ctx,2))return sample;
     const auto pos=native::vector(ctx);
@@ -83,7 +88,7 @@ inline TelemetrySample sampleTelemetry(const vise_host_api_v1& api,lc::Handle pl
        !std::isfinite(sample.speedMps)||!sample.velocity.valid())return sample;
     sample.camera=basisFromCamRotRad(pos,rot,fov);
     sample.entityPos=pos;
-    if(native::invoke(api,native::entityCoords,{entity.a,entity.b,1},ctx,2)){
+    if(needs.entityPosition&&native::invoke(api,native::entityCoords,{entity.a,entity.b,1},ctx,2)){
         const auto coords=native::vector(ctx);
         if(coords.valid()&&coords!=Vec3{})sample.entityPos=coords;
     }

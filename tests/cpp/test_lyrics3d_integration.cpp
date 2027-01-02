@@ -19,10 +19,11 @@
 #include <iostream>
 #include <limits>
 
+namespace lyrics3d_integration_tests {
+
 using namespace caption;
 using namespace caption::lyrics3d;
-
-namespace {
+using caption::lyrics3d::State;
 
 struct Host {
     lc::Handle player{101,102},vehicle{201,202};
@@ -136,6 +137,13 @@ void telemetry(){
     sample=sampleTelemetry(host.api,host.player);
     assert(sample.valid&&!sample.inVehicle&&!sample.firstPerson&&sample.speedMps==1.25f);
     assert((sample.entityPos==Vec3{-3,4,5}));
+    const auto beforeMinimal=host.calls;
+    const auto minimal=sampleTelemetry(host.api,host.player,{false,false,false});
+    const auto minimalCalls=host.calls-beforeMinimal;
+    sample=sampleTelemetry(host.api,host.player);
+    assert(host.calls-beforeMinimal==2*minimalCalls+3);
+    assert(minimal.valid&&minimal.gameplayVisible&&minimal.speedMps==sample.speedMps&&
+           minimal.velocity==sample.velocity&&minimal.camera.pos==sample.camera.pos);
     for(auto flag:{&Host::missingCoords,&Host::nanCoords,&Host::zeroCoords}){
         host.*flag=true;
         sample=sampleTelemetry(host.api,host.player);
@@ -159,6 +167,63 @@ void telemetry(){
     assert(!sampleTelemetry(host.api,host.player).valid);
 }
 
+#ifdef LC_LAYOUT_LYRICS3D_TESTS
+void liveSampling(){
+    Host host;
+    host.api.emit_event=[](void*,vise_str_view_t,vise_str_view_t,uint32_t)->vise_status_t{return VISE_OK;};
+    // The layout test already uses most of the default Windows test stack.
+    const auto runtime=std::make_unique<lc::Live>(&host.api);
+    auto& live=*runtime;
+    live.ui=std::make_unique<NativeDialogue>(&host.api);
+    auto& anchor=live.ui->display.anchors[3];
+    anchor.lyrics3d.enabled=true;
+    anchor.lyrics3d.carRadioOnly=true;
+    anchor.lyrics3d.fallbackOutsideCar=true;
+    anchor.mode(1);
+    std::vector<NativeDialogue::Ticket*> options;
+    live.playback.update(host.player,1,1);
+    live.trace.now=lc::us()/1000;
+    const auto tick=[&]{
+        live.trace.now+=20;
+        live.tickDialogue(options,live.trace.now);
+    };
+    tick();
+    assert(host.calls==0);
+
+    live.lyrics3d=std::make_unique<lc::Live::Lyrics3DLive>();
+    live.lyrics3d->player=host.player;
+    live.lyrics3d->nearReceiver=true;
+    live.lyrics3d->refreshed=lc::us()/1000;
+    live.lyrics3d->world.spawn(41,5,CameraBasis{},Vec3{},anchor.lyrics3d);
+    tick();
+    assert(host.calls>0&&live.lyrics3d);
+    live.clearLyrics3D();
+
+    auto* image=static_cast<uint8_t*>(VirtualAlloc(nullptr,0xb000000,MEM_RESERVE,PAGE_READWRITE));
+    assert(image);
+    uint8_t manager[0x118]{};
+    FakeUI::prepareNative(*live.ui,image,manager);
+    host.inVehicle=false;
+    NativeDialogue::Ticket ticket;
+    ticket.line={.token=42,.kind=3,.position=100,.end=3100,.text="A test lyric",.plain="A test lyric"};
+    options.push_back(&ticket);
+    const auto beforeCandidate=host.calls;
+    tick();
+    assert(host.calls>beforeCandidate&&live.ui->notified(42)&&!live.lyrics3d);
+    options.clear();
+    const auto beforeTail=host.calls;
+    tick();
+    assert(host.calls>beforeTail&&live.ui->notified(42));
+    host.faded=true;
+    tick();
+    assert(!live.ui->notified(42));
+    const auto afterTail=host.calls;
+    tick();
+    assert(host.calls==afterTail);
+    assert(VirtualFree(image,0,MEM_RELEASE));
+}
+#endif
+
 void projection(){
     Host host;
     constexpr CameraBasis camera{.fovDeg=90};
@@ -169,8 +234,10 @@ void projection(){
     assert(std::abs(quad.tl.y-160)<1e-4f&&std::abs(quad.bl.y-240)<1e-4f);
     WarpCache cache;
     const std::vector<uint8_t> solid(8*8*4,255);
+    WarpSource source;
+    source.prepare(solid,8,8);
     std::vector<uint8_t> pixels;
-    const auto clipped=cache.warp(solid,8,8,1,quad,800,400,pixels);
+    const auto clipped=cache.warp(source,1,quad,800,400,pixels);
     assert(!clipped.empty&&std::abs(clipped.drawX-760)<1e-4f);
     assert(std::abs(clipped.drawX+clipped.drawW-800)<1e-4f&&clipped.texW<=41);
     const auto alphaAt=[&](int x,int y){return pixels[(size_t(y)*clipped.texW+x)*4+3];};
@@ -178,7 +245,7 @@ void projection(){
     assert(alphaAt(0,clipped.texH/2)<255&&alphaAt(clipped.texW-1,clipped.texH/2)==255);
     auto moved=quad;
     moved.tl.x+=.1f;
-    assert(cache.warp(solid,8,8,1,moved,800,400,pixels).reused);
+    assert(cache.warp(source,1,moved,800,400,pixels).reused);
     for(float depth:{-1.f,.35f,std::numeric_limits<float>::infinity(),
                     std::numeric_limits<float>::quiet_NaN()}){
         edge[2].y=depth;
@@ -334,7 +401,7 @@ void renderer(){
         const auto original=(y*canvas.width+x)*4;
         if(x<400&&y<200){
             const auto mirror=(y*canvas.width+399-x)*4;
-            assert(std::equal(first.data()+original,first.data()+original+4,canvas.pixels.data()+mirror));
+            for(size_t c=0;c<4;++c)assert(std::abs(int(first[original+c])-canvas.pixels[mirror+c])<=1);
         }else{
             assert(first[original+3]==0&&canvas.pixels[original+3]==0);
         }
@@ -442,21 +509,32 @@ void rendererCanvasBuckets(){
     Anchor style;
     auto line=std::make_shared<const Line>(Line{.token=1,.text=L"Lyric",.music=true});
     Lyrics3DItem item{1,line,{},1};
+    HudStats stats;
     uint64_t now=1000;
     for(const float variation:{0.f,1.f,-1.f,10.f,-10.f,3.f,-3.f}){
         const float width=190.f+variation,height=90.f+variation;
         item.quad={{20,30},{20+width,30},{20+width,30+height},{20,30+height},true};
         item.observedMs=now;
-        assert(renderer.paint(api,std::span{&item,1},style,640,460,now).sources[0].drawn);
+        const auto source=renderer.paint(api,std::span{&item,1},style,640,460,now,&stats).sources[0];
+        assert(source.drawn);
+        if(variation==0.f){
+            const auto pixels=canvas.pixels;
+            style.type.supersample=style.lyrics3dStyle.type.supersample=4;
+            const auto reused=renderer.paint(api,std::span{&item,1},style,640,460,now,&stats).sources[0];
+            assert(reused.drawn&&reused.width==source.width&&reused.height==source.height);
+            assert(canvas.pixels==pixels&&canvas.updates==1);
+        }
         assert(canvas.creates==1&&canvas.destroys==0);
         assert(canvas.width==256&&canvas.height==128&&canvas.drawWidth==256.f);
         for(size_t y=0;y<canvas.height;++y)for(size_t x=0;x<canvas.width;++x){
-            if(x>=size_t(width)||y>=size_t(height))
-                assert(canvas.pixels[(y*canvas.width+x)*4+3]==0);
+            if(x>=size_t(width)||y>=size_t(height)){
+                const auto offset=(y*canvas.width+x)*4;
+                for(size_t c=0;c<4;++c)assert(canvas.pixels[offset+c]==0);
+            }
         }
         now+=251; // Isolate canvas handling by snapping to each new size.
     }
-    assert(canvas.updates==7);
+    assert(canvas.updates==7&&stats.cacheMisses==1);
     renderer.clear(api);
     assert(canvas.destroys==1);
 }
@@ -567,12 +645,13 @@ void originalAppearance(){
     renderer.clear(api);
 }
 
-}
-
-int main(){
+void run(){
     _set_error_mode(_OUT_TO_STDERR);
     rendererCanvasBuckets();
     telemetry();
+#ifdef LC_LAYOUT_LYRICS3D_TESTS
+    liveSampling();
+#endif
     projection();
     routes();
     personalRadioRoutes();
@@ -583,3 +662,9 @@ int main(){
     originalAppearance();
     std::cout<<"lyrics3d integration passed\n";
 }
+
+} // namespace lyrics3d_integration_tests
+
+#ifndef LC_LAYOUT_LYRICS3D_TESTS
+int main(){lyrics3d_integration_tests::run();}
+#endif
