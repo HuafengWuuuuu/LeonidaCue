@@ -1,0 +1,257 @@
+#include "presets.hpp"
+
+#include <cassert>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+
+using namespace caption;
+using namespace caption::presets;
+
+namespace {
+
+void officialPresets() {
+    constexpr std::array counts{2u, 2u, 2u, 3u};
+    constexpr std::array coordinates{
+        std::array{50, 8, int(VISE_TEXT_ALIGN_CENTER)},
+        std::array{6, 50, int(VISE_TEXT_ALIGN_LEFT)},
+        std::array{50, 86, int(VISE_TEXT_ALIGN_CENTER)},
+        std::array{94, 50, int(VISE_TEXT_ALIGN_RIGHT)}
+    };
+    const std::array expectedNames{
+        std::vector<std::wstring>{L"警频顶栏双语", L"清晰原声通知"},
+        std::vector<std::wstring>{L"沉浸头顶字幕", L"经典底部对话"},
+        std::vector<std::wstring>{L"电台双语字幕", L"极简原生电台"},
+        std::vector<std::wstring>{L"兜风 3D 沉浸", L"右侧滚动歌词", L"极简原生歌词"}
+    };
+    for (int kind = 0; kind < 4; ++kind) {
+        const auto official = builtins(kind);
+        assert(official.size() == counts[kind]);
+        const auto& primary = official.front().anchor;
+        assert((std::array{primary.x, primary.y, primary.align} == coordinates[kind]));
+        assert(primary.custom && !primary.notification && primary.language == Dual);
+        for (size_t i = 0; i < official.size(); ++i) {
+            const auto& p = official[i];
+            assert(p.name == expectedNames[kind][i] && p.builtin);
+            assert(p.anchor.backdrop == 0 && p.anchor.lyrics3dStyle.backdrop == 0);
+            assert(p.speaker);
+            if (kind == 3) assert(p.showTitle == 1 && p.showNotes == 3);
+        }
+    }
+    const auto notice = builtins(0)[1].anchor;
+    assert(!notice.custom && notice.notification && notice.language == Dual);
+    const auto npc = builtins(1);
+    assert(npc[0].anchor.overhead == 1 && npc[0].anchor.overheadDistance == 15);
+    assert(!npc[1].anchor.custom && !npc[1].anchor.notification);
+    assert(npc[1].anchor.overhead == 0 && npc[1].anchor.language == Chinese);
+    const auto radio = builtins(2)[1].anchor;
+    assert(!radio.custom && !radio.notification && radio.language == Chinese);
+    const auto music = builtins(3);
+    auto config = lyrics3d::Config{};
+    config.enabled = true;
+    assert(music[0].anchor.lyrics3d == config);
+    assert(music[0].anchor.lyrics3dStyle == Anchor::Lyrics3DStyle{});
+    assert(music[0].anchor.rolling);
+    auto rolling = music[0].anchor;
+    rolling.lyrics3d.enabled = false;
+    assert(music[1].anchor == rolling);
+    const auto& native = music[2].anchor;
+    assert(!native.custom && !native.notification && native.language == Chinese && !native.lyrics3d.enabled);
+    assert(builtins(-1).empty() && builtins(4).empty());
+}
+
+void summaries() {
+    auto npc = builtins(1)[0];
+    assert(summarize(1, npc) == L"头顶+原栏 · 自定义 · 双语");
+    npc.anchor.overhead = 2;
+    npc.anchor.language = Original;
+    npc.anchor.backdrop = 73;
+    assert(summarize(1, npc) == L"仅头顶 · 自定义 · 仅原文 · 背景 73%");
+    npc.anchor.mode(0);
+    npc.anchor.overhead = 0;
+    npc.anchor.language = Chinese;
+    assert(summarize(1, npc) == L"原生字幕 · 仅中文");
+    const auto police = builtins(0)[1];
+    assert(summarize(0, police) == L"原生通知 · 双语");
+
+    auto music = builtins(3)[0];
+    assert(summarize(3, music) == L"3D 悬浮 · 固定世界 · 双语 · 车外回退自定义");
+    music.anchor.lyrics3d.facingMode = lyrics3d::FacingEntity;
+    music.anchor.lyrics3dStyle.language = Chinese;
+    music.anchor.lyrics3d.fallbackOutsideCar = false;
+    assert(summarize(3, music) == L"3D 悬浮 · 面向角色 · 仅中文");
+    music.anchor.lyrics3d.facingMode = lyrics3d::FacingCamera;
+    music.anchor.lyrics3dStyle.language = Original;
+    music.anchor.lyrics3d.fallbackOutsideCar = true;
+    music.anchor.lyrics3d.carRadioOnly = false;
+    assert(summarize(3, music) == L"3D 悬浮 · 面向镜头 · 仅原文");
+    music.anchor.lyrics3d.enabled = false;
+    assert(summarize(3, music) == L"自定义 · 双语 · 滚动下一句");
+    music.anchor.rolling = false;
+    assert(summarize(3, music) == L"自定义 · 双语");
+}
+
+void editing() {
+    PresetStore store;
+    assert(store.nextAutoName(0) == L"我的警频预设 1");
+    assert(store.nextAutoName(1) == L"我的路人预设 1");
+    assert(store.nextAutoName(2) == L"我的电台预设 1");
+    const auto music = builtins(3)[0];
+    assert(store.add(3, music) && store.add(3, music));
+    assert(store.user[3][0].name == L"我的音乐预设 1");
+    assert(store.user[3][1].name == L"我的音乐预设 2");
+    assert(!store.user[3][0].builtin && sameSettings(3, music, store.user[3][0]));
+    assert(store.remove(3, 0));
+    assert(store.nextAutoName(3) == L"我的音乐预设 1");
+    assert(store.add(3, music) && store.user[3][1].name == L"我的音乐预设 1");
+    for (size_t i = 2; i < PresetStore::maxUserPresets; ++i) assert(store.add(3, music));
+    assert(!store.add(3, music, L"第九个"));
+    assert(store.user[3].size() == PresetStore::maxUserPresets);
+
+    auto replacement = builtins(3)[1];
+    replacement.showNotes = 2;
+    assert(!sameSettings(3, replacement, music));
+    assert(store.overwrite(3, 1, replacement));
+    const auto& overwritten = store.user[3][1];
+    assert(overwritten.name == L"我的音乐预设 1" && !overwritten.builtin);
+    assert(sameSettings(3, replacement, overwritten) && replacement != overwritten);
+    auto changed = overwritten;
+    changed.speaker = !changed.speaker;
+    assert(sameSettings(3, changed, overwritten));
+    for (int kind = 0; kind < 3; ++kind) assert(!sameSettings(kind, changed, overwritten));
+    changed = overwritten;
+    changed.showTitle = 2;
+    assert(!sameSettings(3, changed, overwritten) && sameSettings(0, changed, overwritten));
+    changed = overwritten;
+    changed.showNotes = 0;
+    assert(!sameSettings(3, changed, overwritten));
+    changed = overwritten;
+    changed.anchor.originalStyle.scale++;
+    assert(!sameSettings(3, changed, overwritten));
+    assert(!store.add(-1, music) && !store.overwrite(4, 0, music) && !store.remove(3, 8));
+    assert(!store.overwrite(0, 0, music) && store.nextAutoName(4).empty());
+}
+
+void roundTrip(const std::filesystem::path& file) {
+    PresetStore source;
+    auto music = builtins(3)[0];
+    auto& anchor = music.anchor;
+    anchor.mode(1);
+    anchor.x = 58;
+    anchor.y = 48;
+    anchor.scale = 135;
+    anchor.align = VISE_TEXT_ALIGN_LEFT;
+    anchor.backdrop = 42;
+    anchor.widthBP = 4512;
+    anchor.xFine = -29;
+    anchor.opacity = 74;
+    anchor.language = Original;
+    anchor.type.slot = 4;
+    anchor.type.weight = 700;
+    anchor.type.ink = 3;
+    anchor.type.outline = 4.2f;
+    anchor.nextScale = 124;
+    anchor.nextOpacity = 38;
+    anchor.originalStyle = {121, 72, 500, 5, 1.7f};
+    anchor.titleStyle = {119, 86, 800, 1, 3.5f};
+    anchor.lyrics3d = {true, false, false, 174, 1.2f, .67f, 1.23f, 47.f, 18.f,
+                       56.7f, 62.f, 57.f, 9.4f, -3.7f, 52, false, true, true,
+                       lyrics3d::FacingEntity, lyrics3d::BacksideHide};
+    auto& style = anchor.lyrics3dStyle;
+    style = {Typeface{.slot = 8, .weight = 500, .ink = 6, .outline = 2.1f},
+             372, 33, 56, VISE_TEXT_ALIGN_RIGHT, Original, true, true};
+    style.originalStyle = {136, 61, 400, 4, 3.4f};
+    music.showTitle = 2;
+    music.showNotes = 0;
+    assert(source.add(3, music, L"夜间兜风 \"Mix\""));
+    auto npc = builtins(1)[0];
+    npc.anchor.overhead = 2;
+    npc.anchor.overheadDistance = 37;
+    npc.anchor.overheadScale = 172;
+    npc.speaker = false;
+    assert(source.add(1, npc, L"头顶\r\n步行"));
+    assert(source.user[1][0].name == L"头顶  步行");
+    const std::wstring withEmoji = std::wstring(31, L'夜') + L"\U0001F319";
+    assert(source.add(2, builtins(2)[0], withEmoji + L"尾"));
+    assert(source.user[2][0].name == withEmoji);
+    assert(source.add(0, builtins(0)[0], L" \t\n"));
+    assert(source.user[0][0].name == L"我的警频预设 1");
+    assert(source.save(file));
+    {
+        std::ifstream input(file, std::ios::binary);
+        assert(input.get() == 0xff && input.get() == 0xfe);
+        assert(input.get() == '[' && input.get() == 0);
+    }
+    PresetStore restored;
+    restored.load(file);
+    assert(restored.user == source.user);
+
+    // Replacing the file removes sections left behind by deleted entries.
+    assert(source.remove(1, 0) && source.save(file));
+    restored.load(file);
+    assert(restored.user == source.user);
+    assert(!restored.save({}));
+}
+
+void manualEdits(const std::filesystem::path& file) {
+    assert(DisplayConfig::writeConfig(file,
+        L"[Preset.Police.1]\r\nName=警频手改\r\nMode=invalid\r\nX=-100\r\nY=999999999999999999999\r\n"
+        L"Scale=120broken\r\nSpeaker=-1\r\nFont=99\r\nXFine=-1000\r\nOrigWeight=661\r\n"
+        L"[Preset.NPC.4]\r\nOverhead=99\r\nOverheadDistance=-10\r\nOverheadScale=broken\r\n"
+        L"[Preset.Radio.4]\r\n"
+        L"[Preset.Music.2]\r\nName=\r\nShowTitle=9\r\nShowNotes=-1\r\nL3D_Enabled=2\r\n"
+        L"L3D_FadeOutMs=3\r\nL3D_SpeedDecayTenths=999\r\nL3D_SpeedMaxRefTenths=bad\r\n"
+        L"L3D_FacingMode=999\r\nL3D_BacksideMode=-99\r\nL3D_OrigOpacity=5\r\n"
+        L"L3D_OutlineTenths=65\r\n"
+        L"[Preset.Music.8]\r\nName=我的音乐预设 1\r\n"
+        L"[Preset.Music.9]\r\nName=超限\r\n", true));
+    PresetStore store;
+    store.load(file);
+    assert(store.user[0].size() == 1 && store.user[1].size() == 1);
+    assert(store.user[2].size() == 1 && store.user[3].size() == 2);
+    assert((store.user[2][0] == CategoryPreset{L"我的电台预设 1", false, defaults[2]}));
+
+    auto police = CategoryPreset{L"警频手改", false, defaults[0]};
+    police.anchor.x = 1;
+    police.anchor.y = 99;
+    police.anchor.xFine = -100;
+    police.anchor.type.slot = 8;
+    police.anchor.originalStyle.weight = 700;
+    police.speaker = false;
+    assert(store.user[0][0] == police);
+    auto npc = CategoryPreset{L"我的路人预设 1", false, defaults[1]};
+    npc.anchor.overhead = 2;
+    npc.anchor.overheadDistance = 5;
+    assert(store.user[1][0] == npc);
+    auto music = CategoryPreset{L"我的音乐预设 2", false, defaults[3]};
+    music.showTitle = 3;
+    music.showNotes = 0;
+    music.anchor.lyrics3d.enabled = true;
+    music.anchor.lyrics3d.fadeOutSec = .2f;
+    music.anchor.lyrics3d.speedDecay = 3.f;
+    music.anchor.lyrics3d.facingMode = lyrics3d::FacingCamera;
+    music.anchor.lyrics3dStyle.originalStyle.opacity = 20;
+    music.anchor.lyrics3dStyle.type.outline = 6.f;
+    assert(store.user[3][0] == music);
+    assert((store.user[3][1] == CategoryPreset{L"我的音乐预设 1", false, defaults[3]}));
+    assert(std::filesystem::remove(file));
+    store.load(file);
+    assert(store.user == PresetStore{}.user);
+}
+
+}
+
+int main() {
+    _set_error_mode(_OUT_TO_STDERR);
+    const auto folder = std::filesystem::temp_directory_path() /
+        (L"lc-presets-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    assert(std::filesystem::create_directory(folder));
+    const auto file = folder / L"Presets.ini";
+    officialPresets();
+    summaries();
+    editing();
+    roundTrip(file);
+    manualEdits(file);
+    assert(std::filesystem::remove(folder));
+    std::cout << "Preset catalog, editing, summaries and UTF-16LE persistence passed\n";
+}
