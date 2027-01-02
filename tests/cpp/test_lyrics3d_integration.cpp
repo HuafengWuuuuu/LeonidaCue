@@ -481,6 +481,8 @@ struct Canvas {
     float alpha{},drawX{},drawWidth{};
     std::vector<uint8_t> pixels;
     std::vector<bool> allocated{false};
+    std::vector<std::pair<uint32_t,uint32_t>> dimensions{{}};
+    std::vector<float> drawAlphas;
     bool failUpload{},failNextDraw{};
 
     CanvasApi api(){
@@ -491,11 +493,14 @@ struct Canvas {
             auto& canvas=*static_cast<Canvas*>(ctx);
             canvas.width=w;canvas.height=h;
             canvas.allocated.push_back(true);
+            canvas.dimensions.emplace_back(w,h);
             return ++canvas.creates;
         };
         out.update=[](void* ctx,uint32_t id,const uint8_t* pixels,size_t count,uint32_t pitch){
             auto& canvas=*static_cast<Canvas*>(ctx);
-            assert(canvas.allocated[id]&&pitch==canvas.width*4&&count==size_t(pitch)*canvas.height);
+            const auto [w,h]=canvas.dimensions[id];
+            assert(canvas.allocated[id]&&pitch==w*4&&count==size_t(pitch)*h);
+            canvas.width=w;canvas.height=h;
             ++canvas.updates;
             Sleep(1);
             canvas.pixels.assign(pixels,pixels+count);
@@ -506,6 +511,7 @@ struct Canvas {
             assert(canvas.allocated[id]&&w>0&&h>0);
             if(std::exchange(canvas.failNextDraw,false))return 0;
             ++canvas.draws;
+            canvas.drawAlphas.push_back(alpha);
             canvas.alpha=alpha;
             canvas.drawX=x;
             canvas.drawWidth=w;
@@ -522,6 +528,118 @@ struct Canvas {
 };
 
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
+void revealAndFolia(){
+    using lyrics::LyricRevealMode;
+    CaptionDisplay display;
+    auto& anchor=display.anchors[3];
+    auto& look=anchor.lyrics3dStyle;
+    look.primaryTrack=PrimaryTrack::ChineseFirst;
+    look.opacity=100;
+    look.originalStyle.opacity=100;
+    look.originalStyle.ink=2;
+    look.triState.waiting.opacity=0.f;
+    look.triState.active.opacity=1.f;
+    look.triState.passed.opacity=1.f;
+    cue::Choice cue{.token=451,.kind=3,.start=100,.end=3100,.text="Alpha bravo charlie delta echo",
+                    .original="One two three four five",.observedMs=1000,.playing=true};
+    const auto formatted=[&]{return display.formatLyrics3D(cue,5000);};
+    const auto classic=formatted();
+    assert(classic.originalAt&&classic.bottomTranslation.empty()&&!classic.firstOriginal);
+
+    const CameraBasis camera{{0,0,0},{0,1,0},{1,0,0},{0,0,1},70.f};
+    const ScreenQuad quad{{120,180},{680,180},{680,335},{120,335},true};
+    Lyrics3DItem item{cue.token,std::make_shared<const Line>(*toLine(classic)),quad,1.f,1000};
+    item.worldPos={0,9,0};
+    item.hasBasis=true;
+    item.lockedPlane=LineInstance{.token=cue.token,.pos=item.worldPos,.planeRight=item.planeRight,
+        .planeUp=item.planeUp,.planeNormal=item.planeNormal,.placementLocked=true};
+    Canvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    const auto paint=[&](uint64_t now,RenderBudget budget=RenderBudget{},const vise_draw_api_v1* hud=nullptr){
+        item.observedMs=now;
+        canvas.drawAlphas.clear();
+        HudStats stats;
+        const auto metrics=renderer.paint(api,std::span(&item,1),anchor,800,600,now,&stats,&camera,nullptr,nullptr,budget,hud);
+        assert(stats.drawCalls3D<=budget.maxDrawCalls&&stats.warpPixels3D<=budget.maxWarpPixels&&
+               stats.uploadBytes3D<=budget.maxUploadBytes);
+        return metrics;
+    };
+    const auto plain=paint(1000).sources[0];
+    auto regular=canvas.pixels;
+    for(auto mode:{LyricRevealMode::Char,LyricRevealMode::Word}){
+        look.revealMode=mode;
+        const auto waiting=paint(1000).sources[0];
+        assert(waiting.token==cue.token&&waiting.drawn&&canvas.pixels!=regular);
+        const auto first=canvas.pixels;
+        const auto progressing=paint(1800).sources[0];
+        assert(progressing.drawn&&canvas.pixels!=first&&waiting.width==progressing.width&&waiting.height==progressing.height);
+        look.allowEstimatedFallback=false;
+        const auto fallback=paint(1800).sources[0];
+        assert(fallback.drawn&&fallback.height==plain.height&&canvas.pixels==regular);
+        look.allowEstimatedFallback=true;
+    }
+    struct Bottom {
+        float y{},opacity{};
+        std::string text;
+        int draws{};
+    } bottom;
+    vise_draw_api_v1 hud{};
+    hud.size=sizeof(hud);
+    hud.viewport_width=800;hud.viewport_height=600;
+    hud.ctx=&bottom;
+    hud.measure_text_px=[](void*,vise_str_view_t,float,int32_t,float* w,float* h){*w=220;*h=20;};
+    hud.draw_text_px=[](void* ctx,float x,float y,vise_str_view_t text,float,int32_t,float,float,float,float alpha,int32_t align){
+        auto& bottom=*static_cast<Bottom*>(ctx);
+        assert(x==400.f&&align==VISE_TEXT_ALIGN_CENTER);
+        bottom.text.assign(text.data,text.len);bottom.y=y;bottom.opacity=alpha;++bottom.draws;
+    };
+    look.triState.waiting.opacity=.56f;
+    for(auto style:{Lyrics3DStyleId::Luminous3D,Lyrics3DStyleId::Partita3D}){
+        renderer.clear(api);
+        anchor.lyrics3d.styleId=style;
+        look.wordPresentation=Lyrics3DWordPresentation::Spatial;
+        assert(anchor.lyricPolicy(true).primary==PrimaryTrack::OriginalFirst);
+        const auto row=formatted();
+        assert(row.firstOriginal&&!row.originalAt&&row.text==cue.original&&row.bottomTranslation==cue.text);
+        item.line=std::make_shared<const Line>(*toLine(row));
+        const int before=bottom.draws;
+        auto metrics=paint(1100,{},&hud);
+        assert(metrics.sources[0].drawn&&bottom.draws==before);
+        for(uint64_t now:{1150,1200,1250,1300})metrics=paint(now,{},&hud);
+        assert(canvas.drawAlphas.size()==5&&bottom.draws>before&&bottom.y>500.f&&bottom.opacity>.9f&&bottom.text==cue.text);
+        assert(metrics.sources[0].drawn&&metrics.sources[1].drawn);
+        RenderBudget reduced{.maxDrawCalls=3};
+        metrics=paint(1350,reduced,&hud);
+        assert(metrics.sources[0].drawn&&canvas.drawAlphas.size()==3);
+        const float mix=canvas.drawAlphas[0];
+        for(uint64_t now:{1400,1450,1500})metrics=paint(now,reduced,&hud);
+        assert(canvas.drawAlphas.size()==1&&canvas.drawAlphas[0]>mix&&metrics.sources[0].drawn);
+        item.fading=true;
+        paint(1550,reduced,&hud);
+        paint(1650,reduced,&hud);
+        assert(bottom.opacity>0&&bottom.opacity<.9f);
+        const int faded=bottom.draws;
+        paint(1800,reduced,&hud);
+        assert(bottom.draws==faded);
+        item.fading=false;
+        look.maxWordSlots=4;
+        paint(1850,{},&hud);
+        paint(1900,{},&hud);
+        assert(canvas.drawAlphas.size()==1);
+        look.maxWordSlots=12;
+    }
+    cue.original.clear();
+    assert(formatted().text==cue.text&&formatted().bottomTranslation.empty());
+    cue.original=cue.text;
+    assert(formatted().text==cue.text&&formatted().bottomTranslation.empty());
+    cue.original="Different source";
+    anchor.lyrics3d.styleId=Lyrics3DStyleId::Classic3D;
+    assert(anchor.lyricPolicy(true).primary==PrimaryTrack::ChineseFirst&&formatted().originalAt);
+    assert(look.primaryTrack==PrimaryTrack::ChineseFirst&&anchor.primaryTrack==PrimaryTrack::OriginalFirst);
+    renderer.clear(api);
+}
+
 void panoramaWithoutFloatingLyrics(){
     Host host;
     host.inVehicle=false;
@@ -1133,6 +1251,7 @@ void run(){
     telemetry();
     cinematicRoutes();
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
+    revealAndFolia();
     glowClockSampling();
     liveSampling();
     panoramaWithoutFloatingLyrics();

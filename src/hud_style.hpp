@@ -3,6 +3,7 @@
 #include "lyrics3d_state.hpp"
 #include "lyric_tracks.hpp"
 #include "lyric_effects.hpp"
+#include "lyric_overlay.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -17,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace caption {
 struct Typeface {
@@ -151,13 +153,21 @@ struct Anchor {
         SubStyle originalStyle{85,70,700,0,0.f};
         BackgroundStyle background{0x05080d,5,3};
         int paragraphGap=0,wrapLimit=display_fields::floatingWrapLimit.max;
+        lyrics::LyricRevealMode revealMode=lyrics::LyricRevealMode::Line;
+        bool allowEstimatedFallback=true;
+        Lyrics3DWordPresentation wordPresentation=Lyrics3DWordPresentation::InLine;
+        int maxWordSlots=display_fields::defaultLyrics3DWordSlots;
+        lyrics::TriStateStyle triState{
+            lyrics::TriStateStyle{}.waiting,
+            {0xffffff, 1.f, 1.05f, 60.f, 2.f, 0.65f, 0.12f, 0.f},
+            lyrics::TriStateStyle{}.passed
+        };
         bool operator==(const Lyrics3DStyle&)const=default;
     } lyrics3dStyle{};
     bool monet2D{};
     LyricPolicy lyricPolicy(bool floating)const{
         if(floating){
-            const bool folia=lyrics3d.styleId==Lyrics3DStyleId::Luminous3D||
-                lyrics3d.styleId==Lyrics3DStyleId::Partita3D;
+            const bool folia=lyrics::usesBottomTranslationOverlay(lyrics3d.styleId);
             return LyricPolicy{lyrics3dStyle.language,lyrics3dStyle.primaryTrack,true,filterStaffLines}.effective(folia);
         }
         return LyricPolicy{language,primaryTrack,false,filterStaffLines}.effective(custom&&monet2D);
@@ -244,6 +254,12 @@ struct LyricPresentation {
 };
 
 struct Line {
+    struct RevealRun {
+        size_t end{};
+        lyrics::WordVisualStyle style;
+        float sweep=1.f;
+        bool operator==(const RevealRun&)const=default;
+    };
     uint64_t token{};
     std::wstring text;
     size_t prefix{};
@@ -262,6 +278,8 @@ struct Line {
     int radialOpacity{};
     int softBlurTenths{};
     std::shared_ptr<const LyricPresentation> lyricPresentation;
+    std::string bottomTranslation;
+    std::vector<RevealRun> revealRuns;
     static float nextSize(float size,int scale){return std::max(.25f,size*scale/100.f);}
     bool hasTitle()const{return prefix&&prefix<text.size()&&text[prefix]==L'\n';}
     void applyStyles(const Anchor& anchor){
@@ -285,12 +303,13 @@ struct Line {
             mainStyle==other.mainStyle&&originalStyle==other.originalStyle&&titleStyle==other.titleStyle&&
             nextMainStyle==other.nextMainStyle&&paragraphGap==other.paragraphGap&&
             radialOpacity==other.radialOpacity&&softBlurTenths==other.softBlurTenths&&background==other.background&&
+            revealRuns==other.revealRuns&&
             (!(originalAt||nextOriginalAt||titleStyle||radialOpacity)||opacity==other.opacity);
     }
     bool operator==(const Line& other)const{
         return token==other.token&&track==other.track&&station==other.station&&cue==other.cue&&
             music==other.music&&opacity==other.opacity&&nextOpacity==other.nextOpacity&&
-            lyricPresentation==other.lyricPresentation&&samePixels(other);
+            lyricPresentation==other.lyricPresentation&&bottomTranslation==other.bottomTranslation&&samePixels(other);
     }
 };
 

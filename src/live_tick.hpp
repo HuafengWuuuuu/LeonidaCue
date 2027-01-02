@@ -125,6 +125,7 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
     frame.hasCamera=true;
     const PlacementProjection projection{telemetry.camera,float(frame.vw),float(frame.vh)};
     const float scale=style.lyrics3dStyle.scale*.01f;
+    const bool spatial=caption::lyrics3DRequestedLayout(style)!=WordLayout::InLine;
     for(std::size_t index=0;index<lines.size();++index){
         const auto& line=lines[index];
         auto text=std::ranges::find_if(active.text,[&](const auto& entry){return entry&&entry->token==line.token;});
@@ -143,6 +144,12 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
         item={line.token,*text,{},line.alpha(cfg)*rangeAlpha,observed,
               line.ageSec,line.durationSec,line.fading,line.fadeAgeSec,
               pose.pos,pose.planeRight,pose.planeUp,pose.planeNormal,true,line.windingRevision,active.world.cameraEpoch()};
+        if(spatial&&line.placementLocked){
+            item.lockedPlane=line;
+            if(cfg.avoidEntityOverlap)
+                item.protection=projection.protection(telemetry.placementCenter(),telemetry.inVehicle,
+                                                      telemetry.ordinaryThirdPerson());
+        }
         if(item.alpha>0.005f&&validSource){
             const auto world=visibleQuadWorld(pose,float(source->width),float(source->height),scale,cfg);
             if(world)item.quad=projection.quad(*world,cfg.stayOnScreen);
@@ -330,6 +337,9 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
             if(text==active.text.end())text=std::ranges::find_if(active.text,[](const auto& entry){return !entry;});
             if(text!=active.text.end()&&(!*text||**text!=*line||(*text)->clock!=line->clock))
                 *text=std::make_shared<const caption::Line>(std::move(*line));
+        }else{
+            const auto text=std::ranges::find_if(active.text,[&](const auto& entry){return entry&&entry->token==token;});
+            if(text!=active.text.end())text->reset();
         }
     }
     active.nearReceiver=confirmedNear;

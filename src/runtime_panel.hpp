@@ -22,12 +22,12 @@ inline menu::Page Runtime::panelPage()const{
 }
 
 inline int& Runtime::scrollOffset(menu::Page page){
- const int subpage=page==menu::Page::Lyrics3D?int(*lyrics3dPage):int(live.selected);
+ const int subpage=page==menu::Page::Lyrics3D?int(menu::lyrics3DTabGroup(*lyrics3dPage)):int(live.selected);
  return panelScroll[int(page)][subpage];
 }
 
 inline bool Runtime::advancedOpen(menu::Page page)const{
- if(page==menu::Page::Lyrics3D)return panelAdvanced[int(*lyrics3dPage)];
+ if(page==menu::Page::Lyrics3D)return panelAdvanced[int(menu::lyrics3DTabGroup(*lyrics3dPage))];
  return (page==menu::Page::Levels||page==menu::Page::Editor)&&panelAdvanced[int(menu::Lyrics3DGroup::Basic)];
 }
 
@@ -252,7 +252,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
       f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current.lyrics3dStyle.language,lyrics3dOriginalTarget)||
       f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView||
       f.lyrics3dGround!=current.lyrics3d.aboveGround||
-      f.lyrics3dFacing!=current.lyrics3d.facingMode||f.lyrics3dVisualStyle!=current.lyrics3d.visualStyle))return;
+      f.lyrics3dFacing!=current.lyrics3d.facingMode||f.lyrics3dVisualStyle!=current.lyrics3d.visualStyle||
+      f.lyrics3dStyleId!=current.lyrics3d.styleId))return;
   if(page==menu::Page::Presets&&(f.presetPage!=presetPage||f.presetRevision!=presetRevision))return;
   mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
   auto i=mouse.drag.index;
@@ -269,7 +270,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     break;
    case Advanced:
     if(page==menu::Page::Lyrics3D||page==menu::Page::Levels||page==menu::Page::Editor){
-     auto& expanded=panelAdvanced[page==menu::Page::Lyrics3D?int(*lyrics3dPage):int(menu::Lyrics3DGroup::Basic)];
+     auto& expanded=panelAdvanced[page==menu::Page::Lyrics3D?int(menu::lyrics3DTabGroup(*lyrics3dPage)):
+                                                          int(menu::Lyrics3DGroup::Basic)];
      expanded=!expanded;
      scrollTo(page,scrollOffset(page));
      ++panelLayoutRevision;
@@ -326,6 +328,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     break;
    }
    case Lyrics3DGroup:*lyrics3dPage=static_cast<menu::Lyrics3DGroup>(i);break;
+   case Lyrics3DState:*lyrics3dPage=menu::Lyrics3DGroup(int(menu::Lyrics3DGroup::Style)+i);break;
    case Lyrics3DStyleTarget:
     if(current.lyrics3dStyle.language==caption::Dual)lyrics3dOriginalTarget=i==1;
     break;
@@ -374,6 +377,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Lyrics3DTransition:case Lyrics3DStayOnScreen:case Lyrics3DCutFade:
    case Lyrics3DLanguage:case Lyrics3DAlign:case Lyrics3DShowTitle:case Lyrics3DShowNotes:
    case Lyrics3DReset:case Lyrics3DFont:case Lyrics3DInk:
+   case Lyrics3DSongStyle:case Lyrics3DReveal:case Lyrics3DEstimate:case Lyrics3DWordPresentation:
+   case Lyrics3DStateColor:
    case Lyrics3DYu7Theme:case Lyrics3DYu7ZhFont:
    case Lyrics3DYu7EnFont:case Lyrics3DYu7Sparkles:case Lyrics3DYu7AmbientBar:case Lyrics3DYu7Karaoke:
    case Lyrics3DYu7ResetPos:{
@@ -487,6 +492,13 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
       break;
      }
      case Lyrics3DLanguage:a.lyrics3dStyle.language=i;break;
+     case Lyrics3DSongStyle:a.lyrics3d.styleId=caption::display_fields::style3D(i);break;
+     case Lyrics3DReveal:a.lyrics3dStyle.revealMode=caption::lyrics::LyricRevealMode(i);break;
+     case Lyrics3DEstimate:a.lyrics3dStyle.allowEstimatedFallback=!a.lyrics3dStyle.allowEstimatedFallback;break;
+     case Lyrics3DWordPresentation:a.lyrics3dStyle.wordPresentation=caption::Lyrics3DWordPresentation(i);break;
+     case Lyrics3DStateColor:
+      a.lyrics3dStyle.triState.band(menu::lyrics3DStateIndex(f.lyrics3dGroup)).colorRgb=caption::palette[i];
+      break;
      case Lyrics3DAlign:a.lyrics3dStyle.align=i;break;
      case Lyrics3DShowTitle:a.lyrics3dStyle.showTitle=!a.lyrics3dStyle.showTitle;break;
      case Lyrics3DShowNotes:a.lyrics3dStyle.showNotes=!a.lyrics3dStyle.showNotes;break;
@@ -573,7 +585,8 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
   switch(mouse.drag.action){
    case Text:case Corner:case Scale:case Backdrop:case Opacity:case NextScale:case NextOpacity:
    case OverheadDistance:case OverheadScale:case WidthLeft:case WidthRight:case WidthSlider:
-   case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:case LyricOffset:case HudValue:case ColorChannel:break;
+   case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:case LyricOffset:case HudValue:
+   case ColorChannel:case Lyrics3DWordSlots:case Lyrics3DStateValue:
    case RollingCounts:case LyricAppearanceValue:case LyricAppearanceColor:break;
    default:return;
   }
@@ -657,6 +670,23 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     break;
    }
    case Lyrics3DSlider:menu::setLyrics3DValue(a,mouse.drag.index,fraction,f.lyrics3dOriginalTarget);break;
+   case Lyrics3DWordSlots:{
+    constexpr auto slots=caption::display_fields::lyrics3DMaxWordSlots;
+    a.lyrics3dStyle.maxWordSlots=slots.min+int(std::lround(fraction*(slots.max-slots.min)));
+    break;
+   }
+   case Lyrics3DStateValue:{
+    const int index=mouse.drag.index;
+    auto& look=a.lyrics3dStyle.triState.band(menu::lyrics3DStateIndex(f.lyrics3dGroup));
+    if(index<int(menu::lyrics3DStateFields.size())){
+     const auto field=menu::lyrics3DStateFields[index];
+     look.*menu::lyrics3DStateValues[index]=field.decode<float>(field.min+std::lround(fraction*(field.max-field.min)));
+    }else{
+     const int shift=16-8*(index-int(menu::lyrics3DStateFields.size()));
+     look.colorRgb=(look.colorRgb&~(255u<<shift))|(uint32_t(std::lround(fraction*255))<<shift);
+    }
+    break;
+   }
    case Yu7Drag:
     a.lyrics3d.yu7PosX=caption::display_fields::panoramaPosX.normalized(
         mouse.original.lyrics3d.yu7PosX+int(std::round(dx*100/f.vw)));

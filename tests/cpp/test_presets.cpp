@@ -232,6 +232,13 @@ void roundTrip(const std::filesystem::path& file) {
     style.background={0x0d081e,12,8,false};
     style.paragraphGap=6;
     style.primaryTrack = PrimaryTrack::ChineseFirst;
+    style.revealMode=lyrics::LyricRevealMode::Word;
+    style.allowEstimatedFallback=false;
+    style.wordPresentation=Lyrics3DWordPresentation::Spatial;
+    style.maxWordSlots=28;
+    style.triState.active.glowStrength=.84f;
+    style.triState.waiting.colorRgb=0x556677;
+    style.triState.passed.opacity=.46f;
     music.showTitle = 2;
     music.showNotes = 0;
     assert(source.add(3, music, L"夜间兜风 \"Mix\""));
@@ -265,6 +272,9 @@ void roundTrip(const std::filesystem::path& file) {
            field(L"L3D_SpeedMaxRefTenths") == 567 && field(L"L3D_VehicleOnly") == 1);
     assert(field(L"L3D_Style2D") == int(Lyrics2DStyle::Panorama2D) &&
            field(L"L3D_Style3D") == int(Lyrics3DStyleId::Luminous3D));
+    assert(field(L"L3D_RevealMode")==2&&field(L"L3D_AllowEstimatedFallback")==0&&
+           field(L"L3D_WordPresentation")==1&&field(L"L3D_MaxWordSlots")==28);
+    assert(field(L"L3D_ActiveGlow")==84&&field(L"L3D_WaitingColorRgb")==0x556677&&field(L"L3D_PassedOpacity")==46);
     assert(field(L"L3D_MaxPitchDeg") == 38 && field(L"L3D_MaxYawFollowDeg") == 123 &&
            field(L"L3D_RollRandomDeg") == 21);
     assert(field(L"L3D_CinematicMode") == lyrics3d::CinematicFallback2D && field(L"L3D_CinematicCutFade") == 0);
@@ -275,6 +285,7 @@ void roundTrip(const std::filesystem::path& file) {
     PresetStore restored;
     restored.load(file);
     assert(restored.user == source.user);
+    assert(restored.user[1][0].anchor.lyrics3dStyle==Anchor::Lyrics3DStyle{});
 
     // Replacing the file removes sections left behind by deleted entries.
     assert(source.remove(1, 0) && source.save(file));

@@ -1497,6 +1497,48 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3dStyle.showTitle&&!music.lyrics3dStyle.showNotes);
         click(Redo);
         assert(music.lyrics3dStyle.showNotes);
+        click(Lyrics3DSongStyle,1);
+        assert(music.lyrics3d.styleId==caption::Lyrics3DStyleId::Luminous3D&&count(Lyrics3DLanguage)==0);
+        assert(wheel(-2400)==model().maxScroll());
+        click(Lyrics3DReveal,2);
+        click(Lyrics3DEstimate);
+        click(Lyrics3DWordPresentation,1);
+        click(Lyrics3DWordSlots,0,1.f);
+        assert(music.lyrics3dStyle.revealMode==caption::lyrics::LyricRevealMode::Word&&
+               !music.lyrics3dStyle.allowEstimatedFallback&&
+               music.lyrics3dStyle.wordPresentation==caption::Lyrics3DWordPresentation::Spatial&&
+               music.lyrics3dStyle.maxWordSlots==32);
+        click(Undo);
+        assert(music.lyrics3dStyle.maxWordSlots==12);
+        click(Redo);
+        assert(music.lyrics3dStyle.maxWordSlots==32);
+        click(Action::Lyrics3DGroup,3);
+        assert(wheel(-2400)==model().maxScroll());
+        click(Lyrics3DState,1);
+        const auto initialStyles=music.lyrics3dStyle.triState;
+        click(Lyrics3DStateColor,6);
+        click(Lyrics3DStateValue,1,1.f);
+        click(Lyrics3DStateValue,2,0.f);
+        assert(music.lyrics3dStyle.triState.active.colorRgb==caption::palette[6]&&
+               music.lyrics3dStyle.triState.active.scale==1.5f&&music.lyrics3dStyle.triState.active.glowStrength==0.f);
+        assert(music.lyrics3dStyle.triState.waiting==initialStyles.waiting&&
+               music.lyrics3dStyle.triState.passed==initialStyles.passed);
+        click(Undo);
+        assert(music.lyrics3dStyle.triState.active.glowStrength==initialStyles.active.glowStrength);
+        click(Redo);
+        assert(music.lyrics3dStyle.triState.active.glowStrength==0.f);
+        click(Lyrics3DState,2);
+        click(Lyrics3DStateValue,0,0.f);
+        click(Lyrics3DStateValue,3,0.f);
+        assert(music.lyrics3dStyle.triState.passed.opacity==0.f&&
+               music.lyrics3dStyle.triState.passed.colorRgb==(initialStyles.passed.colorRgb&0xffff));
+        assert(wheel(2400)==0);
+        click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
+        assert(wheel(2400)==0);
+        click(Lyrics3DSongStyle,2);
+        assert(music.lyrics3d.styleId==caption::Lyrics3DStyleId::Partita3D);
+        click(Lyrics3DSongStyle,0);
+        assert(count(Lyrics3DLanguage)==3);
         click(Lyrics3DReset);
         assert(music==original);
         click(Undo);
@@ -1663,7 +1705,8 @@ static void testLyrics3DContent(){
     style.primaryTrack=ChineseFirst;
     for(auto id:{caption::Lyrics3DStyleId::Luminous3D,caption::Lyrics3DStyleId::Partita3D}){
         music.lyrics3d.styleId=id;
-        assert(display.formatLyrics3D(lyric,1234).text=="测试歌名\n♪ Original line ♪\n♪ 测试歌词 ♪");
+        const auto folia=display.formatLyrics3D(lyric,1234);
+        assert(folia.text=="测试歌名\n♪ Original line ♪"&&folia.bottomTranslation=="测试歌词"&&!folia.originalAt);
         assert(display.formatLyrics3D(same,1234).text=="测试歌名\n♪ 测试歌词 ♪");
         assert(style.language==caption::Original&&style.primaryTrack==ChineseFirst);
     }
@@ -1749,6 +1792,12 @@ static void testLyrics2DEffects(){
            group.effects->sweep.mask!=mask);
     group.updateTranslation(anchor,nullptr,1200);
     assert(overlay.snapshot(1310).opacity==.5f&&!group.translationPending(1420));
+    group.updateTranslation(anchor,&line,1430);
+    assert(overlay.snapshot(1515).opacity==.5f);
+    group.updateTranslation(anchor,&line,1515,true);
+    assert(!group.translationPending(1515));
+    group.updateTranslation(anchor,&line,1525);
+    assert(overlay.snapshot(1610).opacity==.5f);
 
     auto only=choice;only.original.clear();only.lyricWindow.reset();
     assert(display.formatCurrent(only,2000).text==active.chinese);

@@ -3,6 +3,7 @@
 #include "hud_layer.hpp"
 #include "hud_lyrics3d_yu7.hpp"
 #include "lyrics3d_state.hpp"
+#include "lyrics3d_words.hpp"
 
 namespace caption {
 
@@ -27,7 +28,32 @@ struct Lyrics3DItem {
     std::array<float,3> tint{1.f,1.f,1.f};
     float glowRadius{};
     bool wordBlock{};
+    std::optional<lyrics3d::LineInstance> lockedPlane;
+    std::optional<lyrics3d::PlacementRect> protection;
+    std::optional<lyrics3d::WordBlock> block;
+    float wordScale=1.f;
+    bool reuseWordWarp{};
 };
+
+inline lyrics3d::WordLayout lyrics3DRequestedLayout(const Anchor& style){
+    using enum lyrics3d::WordLayout;
+    if(style.lyrics3dStyle.wordPresentation==Lyrics3DWordPresentation::Spatial){
+        if(style.lyrics3d.styleId==Lyrics3DStyleId::Luminous3D)return LuminousScatter;
+        if(style.lyrics3d.styleId==Lyrics3DStyleId::Partita3D)return PartitaSteps;
+    }
+    return InLine;
+}
+
+inline size_t lyrics3DWordCapacity(const lyrics3d::RenderBudget& budget,size_t lines,int limit){
+    // Reserve one 128 × 64 staging tile per layer. The warp can downsample
+    // individual tiles further if a wide projection needs a larger surface.
+    constexpr size_t tile=128*64;
+    const auto draws=budget.maxDrawCalls-std::min(budget.maxDrawCalls,budget.drawCalls);
+    const auto pixels=budget.maxWarpPixels-std::min(budget.maxWarpPixels,budget.warpPixels);
+    const auto upload=budget.maxUploadBytes-std::min(budget.maxUploadBytes,budget.uploadBytes);
+    const auto surfaces=std::min({draws,lyrics3dItemLimit,pixels/tile,upload/(4*tile)});
+    return std::min(size_t(display_fields::lyrics3DMaxWordSlots.normalized(limit)),surfaces-std::min(lines,surfaces));
+}
 
 struct Lyrics3DMetrics {
     struct Source {
@@ -52,13 +78,16 @@ public:
         for(auto& slot:slots_)slot.retire(api);
         yu7_.clear(api);
         lastVisualStyle_=-1;
+        resetWords();
+        bottom_.clear();
+        outgoingBottom_.clear();
     }
 
     Lyrics3DMetrics paint(const CanvasApi& host,std::span<const Lyrics3DItem> items,const Anchor& style,
                           int vw,int vh,uint64_t now,HudStats* stats=nullptr,
                           const lyrics3d::CameraBasis* camera=nullptr,
                           Lyrics3DDrawStages* stages=nullptr,Layer::RasterSource* rasters=nullptr,
-                          lyrics3d::RenderBudget budget={}){
+                          lyrics3d::RenderBudget budget={},const vise_draw_api_v1* hud=nullptr){
         BudgetedCanvas canvas{host,budget};
         const auto api=canvas.api();
         const auto recordBudget=[&]{
@@ -80,6 +109,9 @@ public:
         }
         lastVisualStyle_=visualStyle;
         if(visualStyle==lyrics3d::StyleYU7Skyscreen){
+            resetWords();
+            bottom_.clear();
+            outgoingBottom_.clear();
             auto metrics=yu7_.paint<std::span<const Lyrics3DItem>,Lyrics3DMetrics>(
                 api,items,style,camera?*camera:lyrics3d::CameraBasis{},camera!=nullptr,vw,vh,now,stats);
             if(stages){
@@ -91,15 +123,24 @@ public:
             recordBudget();
             return metrics;
         }
+        std::array<Lyrics3DItem,lyrics3dItemLimit> prepared;
+        const auto parents=items;
+        if(camera&&std::ranges::any_of(items,&Lyrics3DItem::hasBasis)){
+            const lyrics3d::PlacementProjection projection{*camera,float(vw),float(vh)};
+            items=preparePresentation(items,prepared,style,projection,budget,now);
+        }
         Lyrics3DMetrics metrics{vw,vh};
         for(auto& slot:slots_){
             if(slot.token&&std::ranges::none_of(items,[&](const auto& item){return item.token==slot.token;}))
                 slot.retire(api);
         }
-        size_t count=0,remainingWords=std::ranges::count(items,true,&Lyrics3DItem::wordBlock);
+        size_t count=0,remainingLayers=items.size()-std::ranges::count(items,true,&Lyrics3DItem::reuseWordWarp);
+        const bool hasPreparedWords=items.size()>parents.size();
+        size_t remainingWords=std::ranges::count(items,true,&Lyrics3DItem::wordBlock);
         const auto paintItem=[&](size_t i){
             const auto& item=items[i];
-            const size_t sharing=item.wordBlock?remainingWords--:1;
+            const size_t sharing=hasPreparedWords?(item.reuseWordWarp?1:remainingLayers--):
+                item.wordBlock?remainingWords--:1;
             if(!item.token||!item.line)return;
             if(item.line->text.size()>Layer::maxRasterText){
                 if(stages)++stages->failures;
@@ -113,7 +154,17 @@ public:
                 if(stages&&slot->rasterFailed)++stages->failures;
                 return;
             }
-            slot->smooth(item,vh,vw,now);
+            auto projected=item;
+            if(item.block&&camera){
+                constexpr float halfMetersPerPixel=.5f*.0125f*(54.f/96.f);
+                const float scale=halfMetersPerPixel*item.wordScale*style.lyrics3dStyle.scale*.01f;
+                const lyrics3d::PlacementProjection projection{*camera,float(vw),float(vh)};
+                projected.quad=projection.quad(item.block->quad(slot->source->width*scale,slot->source->height*scale),
+                                               style.lyrics3d.stayOnScreen);
+                // Word accents update at HUD cadence even when the game pose repeats.
+                projected.observedMs=now;
+            }
+            slot->smooth(projected,vh,vw,now);
             const bool attempt=slot->smoothedQuad.valid&&item.alpha>0.005f;
             const auto result=attempt?draw(api,*slot,item,vw,vh,stats,budget,sharing):DrawResult::Skipped;
             if(stages){
@@ -124,17 +175,111 @@ public:
                 if(result==DrawResult::Failed)++stages->failures;
             }
             metrics.sources[count++]={slot->token,slot->source->width,slot->source->height,result==DrawResult::Drawn};
+            if(item.block&&result==DrawResult::Drawn){
+                const auto parentToken=item.block->key.lineToken;
+                const auto parentSource=std::ranges::find(metrics.sources,parentToken,&Lyrics3DMetrics::Source::token);
+                if(parentSource!=metrics.sources.end())parentSource->drawn=true;
+                if(stages){
+                    const auto parent=std::ranges::find(parents,parentToken,&Lyrics3DItem::token);
+                    if(parent!=parents.end())stages->drawn|=1u<<(parent-parents.begin());
+                }
+            }
         };
         // Complete lines have first use of the budget. Decorative word blocks
         // share what remains, including when a line's projection is cached.
         for(bool words:{false,true})
             for(size_t i=0;i<items.size();++i)if(items[i].wordBlock==words)paintItem(i);
+        if(hud)paintTranslation(*hud,parents,style,now);
         recordBudget();
         return metrics;
     }
 
 private:
     enum class DrawResult { Skipped, Failed, Drawn };
+
+    struct WordPresentation {
+        lyrics3d::WordLine timed;
+        std::optional<lyrics::LyricPlan> inlinePlan;
+        lyrics3d::WordLayoutTransition transition;
+        lyrics3d::WordLayout layout;
+        lyrics::LyricRevealMode reveal;
+        bool allowEstimate;
+        std::vector<std::shared_ptr<const Line>> text;
+        std::shared_ptr<const Line> inlineLine;
+        uint64_t cameraEpoch{},lastMs{},lastInlineMs{};
+
+        WordPresentation(lyrics3d::WordLine line,lyrics3d::WordLayout layout,
+                         const Anchor::Lyrics3DStyle& style,uint64_t epoch)
+            :timed(std::move(line)),transition(layout),layout(layout),reveal(style.revealMode),
+             allowEstimate(style.allowEstimatedFallback),cameraEpoch(epoch){}
+    };
+
+    void resetWords(){
+        if(!words_.words().empty())words_.clear();
+        for(auto& cue:cues_)cue.reset();
+    }
+
+    void paintTranslation(const vise_draw_api_v1& hud,std::span<const Lyrics3DItem> items,
+                          const Anchor& style,uint64_t now){
+        const auto current=std::ranges::find_if(items.rbegin(),items.rend(),[](const auto& item){
+            return item.line&&!item.fading;
+        });
+        if(!lyrics::usesBottomTranslationOverlay(style.lyrics3d.styleId)){
+            bottom_.clear();
+            outgoingBottom_.clear();
+        }else if(current==items.rend()){
+            bottom_.fadeOut(now);
+        }else{
+            const auto song=std::pair{current->line->track,current->line->station};
+            if(bottomSong_!=song){
+                bottom_.clear();
+                outgoingBottom_.clear();
+            }
+            bottomSong_=song;
+            const auto old=bottom_.snapshot(now);
+            if(old.visible()&&old.token!=current->token){
+                outgoingBottom_=std::move(bottom_);
+                outgoingBottom_.fadeOut(now);
+                bottom_.clear();
+            }
+            bottom_.updateSelectedTranslation(current->line->bottomTranslation,current->token,now);
+        }
+        drawTranslation(hud,outgoingBottom_.snapshot(now));
+        drawTranslation(hud,bottom_.snapshot(now));
+    }
+
+    static void drawTranslation(const vise_draw_api_v1& hud,const lyrics::BottomTranslationSnapshot& snapshot){
+        if(!snapshot.suppressOrdinaryTranslation()||!snapshot.visible())return;
+        const bool pixels=hud.size>=offsetof(vise_draw_api_v1,measure_text_px)+sizeof(void*)&&
+                          hud.draw_text_px&&hud.measure_text_px;
+        if(!pixels&&(!hud.draw_text||!hud.measure_text))return;
+        const float center=hud.viewport_width*.5f;
+        const float y=hud.viewport_height*.88f;
+        const auto row=snapshot.rowVisual(0);
+        const vise_str_view_t text{snapshot.text.data(),snapshot.text.size()};
+        float size=pixels?std::clamp(hud.viewport_height*.027f,16.f,42.f):1.f;
+        float w{},h{};
+        const auto measure=[&]{
+            if(pixels)hud.measure_text_px(hud.ctx,text,size,VISE_TEXT_WEIGHT_REGULAR,&w,&h);
+            else hud.measure_text(hud.ctx,text,size,&w,&h);
+        };
+        measure();
+        if(w>hud.viewport_width*.88f){
+            size*=hud.viewport_width*.88f/w;
+            measure();
+        }
+        if(row.softBackdrop&&w>0&&h>0)
+            Layer::drawBackdrop(hud,{center-w*.5f-12.f,y-4.f,w+24.f,h+8.f},
+                                {0x05080d,10,3},row.opacity*.38f);
+        const float alpha=row.opacity*.92f;
+        if(pixels)hud.draw_text_px(hud.ctx,center,y,text,size,VISE_TEXT_WEIGHT_REGULAR,1,1,1,alpha,
+                                   VISE_TEXT_ALIGN_CENTER);
+        else hud.draw_text(hud.ctx,center,y,text,size,1,1,1,alpha,VISE_TEXT_ALIGN_CENTER);
+    }
+
+    std::span<const Lyrics3DItem> preparePresentation(std::span<const Lyrics3DItem> items,
+        std::span<Lyrics3DItem> output,const Anchor& style,const lyrics3d::PlacementProjection& projection,
+        const lyrics3d::RenderBudget& budget,uint64_t now);
 
     struct Slot {
         uint64_t token{},sourceVersion{};
@@ -144,7 +289,10 @@ private:
         Anchor::SubStyle originalStyle{};
         int align{},language{},wrap{};
         Layer::WarpStyle warpStyle{};
-        bool rasterFailed{},textureCurrent{};
+        bool rasterFailed{},textureCurrent{},sourcePending{};
+        lyrics3d::WarpOutput drawnWarp;
+        int drawnVw{},drawnVh{};
+        uint32_t drawnWinding{};
         std::shared_ptr<const lyrics3d::WarpSource> source;
         lyrics3d::WarpCache warp;
         Texture texture;
@@ -264,7 +412,8 @@ private:
             input.reset();
             styled={};
             source.reset();
-            rasterFailed=textureCurrent=false;
+            rasterFailed=textureCurrent=sourcePending=false;
+            drawnWarp={};
             warpStyle={};
             warp={};
             packing={};
@@ -282,6 +431,7 @@ private:
         const Layer::WarpStyle warpStyle{style.backdrop,glowRadiusBucket(item.glowRadius),style.background};
         auto type=style.type;
         type.supersample=1;
+        if(item.wordBlock&&item.lockedPlane)type.customInkRgb=0xffffff;
         std::optional<Anchor::SubStyle> titleStyle;
         if(input->hasTitle()){
             const int rgb=a.titleStyle.customInkRgb;
@@ -293,17 +443,24 @@ private:
             slot.warpStyle==warpStyle&&slot.type.sameRaster(type)&&
             slot.originalStyle==style.originalStyle&&
             slot.language==style.language&&slot.styled.opacity==style.opacity;
-        if(!sameStyle||slot.input!=input){
+        const bool finishPending=slot.sourcePending&&slot.input&&sameStyle&&!input->revealRuns.empty()&&
+            slot.input->text==input->text&&slot.input->originalAt==input->originalAt&&slot.input->next==input->next;
+        if((!sameStyle||slot.input!=input)&&!finishPending){
             Line line{.text=input->text,.prefix=input->prefix,.rgb=input->rgb,.next=input->next,
                       .opacity=style.opacity,.nextScale=a.nextScale,.nextOpacity=a.nextOpacity,
                       .originalAt=input->originalAt,.nextOriginalAt=input->nextOriginalAt,
-                      .music=input->music,.firstOriginal=input->firstOriginal,.nextFirstOriginal=input->nextFirstOriginal};
+                      .music=input->music,.firstOriginal=input->firstOriginal,.nextFirstOriginal=input->nextFirstOriginal,
+                      .revealRuns=input->revealRuns};
             line.applyTrackStyles(style.originalStyle,!input->music&&style.language==Original);
             line.titleStyle=titleStyle;
             line.paragraphGap=style.paragraphGap;
             if(slot.align!=style.align||slot.wrap!=wrap||slot.warpStyle!=warpStyle||!slot.type.sameRaster(type)||
                (warpStyle.backdrop&&slot.styled.opacity!=line.opacity)||!slot.styled.samePixels(line)){
-                slot.source.reset();
+                const bool keepSource=slot.input&&slot.styled.text==line.text&&slot.styled.originalAt==line.originalAt&&
+                    slot.align==style.align&&slot.wrap==wrap&&slot.type.sameRaster(type)&&
+                    (item.wordBlock||!line.revealRuns.empty());
+                if(!keepSource)slot.source.reset();
+                slot.sourcePending=true;
                 slot.rasterFailed=false;
             }
             slot.input=input;
@@ -315,18 +472,19 @@ private:
             slot.language=style.language;
             slot.warpStyle=warpStyle;
         }
-        if(slot.source){
+        if(slot.source&&!slot.sourcePending){
             if(stats)++stats->cacheHits3D;
             return true;
         }
-        if(slot.rasterFailed)return false;
+        if(slot.rasterFailed)return bool(slot.source);
         if(stats&&!rasters)++stats->cacheMisses;
         const auto result=rasters?rasters->getWarp(slot.styled,size,wrap,slot.align,slot.type,slot.warpStyle):
             std::optional{Layer::rasterizeWarp(bitmap_,slot.styled,size,wrap,slot.align,slot.type,slot.warpStyle,stats)};
-        if(!result)return false;
-        slot.source=result->warp;
+        if(!result)return bool(slot.source);
+        if(result->warp)slot.source=result->warp;
+        slot.sourcePending=false;
         slot.rasterFailed=result->tooWide;
-        if(slot.source){
+        if(result->warp){
             if(rasters&&stats)++stats->cacheHits3D;
             ++slot.sourceVersion;
             slot.textureCurrent=false;
@@ -340,6 +498,20 @@ private:
             ++budget.degradations;
             return DrawResult::Skipped;
         }
+        const float alpha=item.alpha*(slot.warpStyle.backdrop?1.f:slot.styled.mainAlpha());
+        const auto drawTile=[&](const lyrics3d::WarpOutput& tile){
+            return slot.texture.draw(api,tile.canvasW,tile.drawX,tile.drawY,alpha,
+                                     tile.drawW/float(tile.texW),tile.drawH/float(tile.texH),item.tint);
+        };
+        if(item.reuseWordWarp){
+            if(slot.drawnWarp.empty||slot.drawnVw!=vw||slot.drawnVh!=vh||
+               slot.drawnWinding!=item.windingRevision)return DrawResult::Skipped;
+            if(drawTile(slot.drawnWarp))return DrawResult::Drawn;
+            slot.drawnWarp={};
+            slot.texture.clear(api);
+            slot.textureCurrent=false;
+            return DrawResult::Failed;
+        }
         const auto warped=[&]{
             HudStageTimer timer{stats?&stats->warpUs:nullptr};
             return slot.warp.warp(*slot.source,slot.sourceVersion,slot.smoothedQuad,
@@ -352,10 +524,13 @@ private:
             slot.textureCurrent=slot.texture.upload(api,slot.packing,cw,ch);
             if(!slot.textureCurrent)return DrawResult::Failed;
         }
-        const float alpha=item.alpha*(slot.warpStyle.backdrop?1.f:slot.styled.mainAlpha());
-        if(slot.texture.draw(api,cw,warped.drawX,warped.drawY,alpha,
-                             warped.drawW/float(warped.texW),warped.drawH/float(warped.texH),item.tint))
+        if(drawTile(warped)){
+            slot.drawnWarp=warped;
+            slot.drawnVw=vw;slot.drawnVh=vh;
+            slot.drawnWinding=item.windingRevision;
             return DrawResult::Drawn;
+        }
+        slot.drawnWarp={};
         slot.texture.clear(api);
         slot.textureCurrent=false;
         return DrawResult::Failed;
@@ -365,6 +540,181 @@ private:
     std::array<Slot,lyrics3dItemLimit> slots_{};
     yu7::Renderer yu7_;
     int lastVisualStyle_{-1};
+    std::array<std::optional<WordPresentation>,lyrics3d::State::maxSlots> cues_;
+    lyrics3d::WordPool words_;
+    lyrics::BottomTranslationOverlay bottom_,outgoingBottom_;
+    std::pair<uint32_t,uint32_t> bottomSong_{};
+    uint64_t generation_{},wordToken_{UINT64_MAX};
 };
+
+inline std::span<const Lyrics3DItem> Lyrics3DRenderer::preparePresentation(std::span<const Lyrics3DItem> items,
+    std::span<Lyrics3DItem> output,const Anchor& style,const lyrics3d::PlacementProjection& projection,
+    const lyrics3d::RenderBudget& budget,uint64_t now){
+    using namespace lyrics3d;
+    using namespace lyrics;
+    const auto& settings=style.lyrics3dStyle;
+    const auto requested=lyrics3DRequestedLayout(style);
+    if(requested==WordLayout::InLine&&settings.revealMode==LyricRevealMode::Line){
+        resetWords();
+        return items;
+    }
+    const int maxSlots=display_fields::lyrics3DMaxWordSlots.normalized(settings.maxWordSlots);
+    if(words_.limit()!=maxSlots){
+        resetWords();
+        words_.setLimit(maxSlots);
+    }
+    for(auto& state:cues_)if(state&&std::ranges::none_of(items,[&](const auto& item){
+        return item.line&&item.token==state->timed.id().lineToken;
+    })){
+        words_.clearLine(state->timed.id().lineToken);
+        state.reset();
+    }
+    std::ranges::copy(items,output.begin());
+    size_t count=items.size();
+    size_t remaining=lyrics3DWordCapacity(budget,items.size(),maxSlots);
+    const auto draws=budget.maxDrawCalls-std::min(budget.maxDrawCalls,budget.drawCalls);
+    size_t fadeSlots=std::min(size_t(maxSlots),draws-std::min(items.size(),draws));
+    const auto preparedWord=[&](uint64_t token){
+        const auto slot=std::ranges::find(slots_,token,&Slot::token);
+        return slot!=slots_.end()&&slot->source&&slot->smoothedQuad.valid;
+    };
+    // Existing word layouts get time to finish their line fade before their
+    // placement slots are handed to a new cue.
+    for(size_t index=0;index<items.size();++index){
+        const auto& parent=items[index];
+        if(!parent.line||parent.wordBlock||parent.line->text.size()>Layer::maxRasterText)continue;
+        const auto& line=*parent.line;
+        const auto body=lyricBody(line);
+        if(body.empty())continue;
+        const auto& clock=line.clock;
+        const bool simultaneous=settings.revealMode==LyricRevealMode::Line;
+        auto entry=std::ranges::find_if(cues_,[&](const auto& cue){
+            return cue&&cue->timed.id().lineToken==parent.token;
+        });
+        if(entry==cues_.end())entry=std::ranges::find_if(cues_,[](const auto& cue){return !cue;});
+        if(entry==cues_.end())continue;
+        if(!*entry||(*entry)->layout!=requested||(*entry)->reveal!=settings.revealMode||
+           (*entry)->allowEstimate!=settings.allowEstimatedFallback||(*entry)->cameraEpoch!=parent.cameraEpoch||
+           (*entry)->timed.plan().text()!=body||(*entry)->timed.plan().lineStartMs()!=clock.lineStartMs||
+           (*entry)->timed.plan().lineEndMs()!=clock.lineEndMs){
+            words_.clearLine(parent.token);
+            const auto planFor=[&](LyricRevealMode mode){
+                return LyricPlan::build(body,clock.lineStartMs,clock.lineEndMs,
+                    {mode,simultaneous||settings.allowEstimatedFallback});
+            };
+            const bool spatial=requested!=WordLayout::InLine;
+            auto plan=planFor(spatial?LyricRevealMode::Word:settings.revealMode);
+            entry->emplace(WordLine{{parent.cameraEpoch,parent.token,++generation_},std::move(plan),
+                                    !line.bottomTranslation.empty()},requested,settings,parent.cameraEpoch);
+            if(spatial&&settings.revealMode==LyricRevealMode::Char)
+                (*entry)->inlinePlan=planFor(LyricRevealMode::Char);
+        }
+        auto& state=**entry;
+        const auto& plan=state.timed.plan();
+        if(plan.revealMode()==LyricRevealMode::Line)continue;
+        const auto position=clock.lineStartMs+clock.elapsedMs(now);
+        const auto& inlinePlan=state.inlinePlan?*state.inlinePlan:plan;
+        if(!simultaneous&&inlinePlan.units().size()<=256){
+            if(!state.inlineLine||now<state.lastInlineMs||now-state.lastInlineMs>=80||
+               state.inlineLine->text!=line.text||state.inlineLine->originalAt!=line.originalAt||
+               state.inlineLine->next!=line.next||state.inlineLine->prefix!=line.prefix){
+                auto styled=std::make_shared<Line>(line);
+                const auto progress=evaluateLyricProgress(inlinePlan,position);
+                styled->revealRuns.reserve(progress.size());
+                for(size_t unit=0;unit<progress.size();++unit){
+                    auto value=progress[unit];
+                    value.progress=std::round(value.progress*8.0)/8.0;
+                    const auto effect=evaluateTriStateVisual(value,settings.triState,
+                        inlinePlan.renderHints(),inlinePlan.estimatedWordTiming());
+                    styled->revealRuns.push_back({inlinePlan.units()[unit].range.end,effect.style,effect.sweepProgress});
+                }
+                if(!state.inlineLine||!state.inlineLine->samePixels(*styled))state.inlineLine=std::move(styled);
+                state.lastInlineMs=now;
+            }
+            output[index].line=state.inlineLine;
+        }
+        if(requested==WordLayout::InLine||!parent.lockedPlane||!parent.quad.valid)continue;
+        state.timed.lockPlacement(*parent.lockedPlane);
+        const auto units=state.timed.spatialUnits();
+        if(units.empty())continue;
+        const size_t canAllocate=state.text.empty()?size_t(maxSlots)-words_.words().size():remaining;
+        const auto target=chooseWordLayout(requested,units.size(),std::min(canAllocate,remaining));
+        if(state.text.empty()&&target!=WordLayout::InLine&&!parent.fading){
+            state.text.reserve(units.size());
+            for(const auto unit:units){
+                const auto range=plan.units()[unit].range;
+                auto piece=std::make_shared<Line>();
+                piece->text=std::wstring(plan.text().substr(range.start,range.size()));
+                const auto first=piece->text.find_first_not_of(L" \t\r\n");
+                const auto last=piece->text.find_last_not_of(L" \t\r\n");
+                if(first!=piece->text.npos)piece->text=piece->text.substr(first,last-first+1);
+                piece->music=true;
+                do{piece->token=wordToken_--;}
+                while(!piece->token||std::ranges::any_of(items,[&](const auto& item){return item.token==piece->token;}));
+                state.text.push_back(std::move(piece));
+            }
+        }
+        const bool ready=target!=WordLayout::InLine&&!state.text.empty()&&
+            std::ranges::all_of(state.text,[&](const auto& word){return preparedWord(word->token);});
+        const float dt=state.lastMs&&now>state.lastMs?std::min(.05f,float(now-state.lastMs)*.001f):0.f;
+        state.lastMs=now;
+        const auto mix=state.transition.update(units.size(),ready?remaining:0,dt);
+        if(state.text.empty()||(mix.spatialOpacity<=0.f&&target==WordLayout::InLine))continue;
+        const bool outgoing=target==WordLayout::InLine;
+        const size_t drawCount=std::min({units.size(),outgoing?fadeSlots:std::min(fadeSlots,remaining),
+                                        output.size()-count});
+        const float scale=settings.scale*.01f;
+        const auto progress=state.timed.progress(position);
+        size_t visibleBlocks=0;
+        for(size_t word=0;word<drawCount;++word){
+            const auto unit=units[word];
+            const auto& text=state.text[word];
+            auto& item=output[count++];
+            item=parent;
+            item.line=text;
+            item.token=text->token;
+            item.wordBlock=true;
+            item.reuseWordWarp=outgoing;
+            item.alpha=0.f;
+            item.quad={};
+            const auto slot=std::ranges::find(slots_,text->token,&Slot::token);
+            if(slot==slots_.end()||!slot->source)continue;
+            constexpr float halfMetersPerPixel=.5f*.0125f*(54.f/96.f);
+            const WordFirstPlacement first{
+                halfMetersPerPixel*scale*slot->source->width,
+                halfMetersPerPixel*scale*slot->source->height,&projection,parent.protection
+            };
+            const auto* placement=words_.spawn(state.timed,unit,requested,style.lyrics3d,first);
+            if(!placement)continue;
+            auto block=*placement;
+            // Carry the locked local offset with the current readable plane.
+            const auto& fixed=*state.timed.plane();
+            const auto local=block.plane.anchor-fixed.anchor;
+            auto right=parent.planeRight;
+            if(parent.windingRevision%2)right=right*-1.f;
+            const auto up=parent.planeUp;
+            block.plane.anchor=parent.worldPos+right*local.dot(fixed.right)+up*local.dot(fixed.up)-
+                parent.planeNormal*local.dot(fixed.depth);
+            block.plane.right=right;
+            block.plane.up=up;
+            block.plane.depth=parent.planeNormal*-1.f;
+            const auto effect=evaluateTriStateVisual(
+                simultaneous?LyricUnitProgress{LyricProgressState::Passed,1.0}:progress[unit],
+                settings.triState,plan.renderHints(),plan.estimatedWordTiming());
+            block.plane.anchor=block.plane.anchor+up*(effect.style.liftPx*halfMetersPerPixel*2.f*scale);
+            item.alpha=parent.alpha*mix.spatialOpacity*effect.style.opacity;
+            item.block=block;
+            item.wordScale=effect.style.scale;
+            item.tint={float((effect.style.colorRgb>>16)&255)/255.f,float((effect.style.colorRgb>>8)&255)/255.f,
+                       float(effect.style.colorRgb&255)/255.f};
+            item.glowRadius=effect.style.glowStrength*8.f;
+            if(slot->smoothedQuad.valid&&(!outgoing||!slot->drawnWarp.empty))++visibleBlocks;
+        }
+        output[index].alpha*=1.f-mix.spatialOpacity*float(visibleBlocks)/float(units.size());
+        remaining-=std::min(remaining,drawCount);
+        fadeSlots-=drawCount;
+    }
+    return output.first(count);
+}
 
 }

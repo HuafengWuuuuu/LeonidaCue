@@ -81,11 +81,21 @@ void persistence(const std::filesystem::path& file){
     music.lyrics3d.yu7EnFont=lyrics3d::Yu7FontDancing;
     music.lyrics3dStyle={Typeface{},374,29,65,2,Dual,true,false};
     music.lyrics3dStyle.originalStyle={157,37,500,4,2.3f};
+    music.lyrics3dStyle.revealMode=lyrics::LyricRevealMode::Char;
+    music.lyrics3dStyle.allowEstimatedFallback=false;
+    music.lyrics3dStyle.wordPresentation=Lyrics3DWordPresentation::Spatial;
+    music.lyrics3dStyle.maxWordSlots=23;
+    music.lyrics3dStyle.triState.waiting.opacity=.32f;
+    music.lyrics3dStyle.triState.active.colorRgb=0x66ccff;
+    music.lyrics3dStyle.triState.passed.scale=1.32f;
     auto& style=music.lyrics3dStyle.type;
     fonts.select(style,2);
     style.weight=700;style.ink=6;style.outline=3.7f;
     assert(source.save());
     const auto origKey=[&](const wchar_t* key){return GetPrivateProfileIntW(L"Lyrics3D",key,999,file.c_str());};
+    assert(origKey(L"RevealMode")==1&&origKey(L"AllowEstimatedFallback")==0&&
+           origKey(L"WordPresentation")==1&&origKey(L"MaxWordSlots")==23);
+    assert(origKey(L"WaitingOpacity")==32&&origKey(L"ActiveColorRgb")==0x66ccff&&origKey(L"PassedScale")==132);
     assert(origKey(L"OrigScale")==157&&origKey(L"OrigOpacity")==37&&origKey(L"OrigWeight")==500&&
            origKey(L"OrigInk")==4&&origKey(L"OrigOutlineTenths")==23);
     assert(origKey(L"FacingMode")==lyrics3d::FacingEntity&&origKey(L"BacksideMode")==lyrics3d::BacksideFlipReadable);
@@ -120,6 +130,8 @@ void persistence(const std::filesystem::path& file){
     assert(actual.lyrics3d.facingMode==lyrics3d::FacingFixedWorld&&actual.lyrics3d.backsideMode==lyrics3d::BacksideMirror);
     const auto& defaultStyle=actual.lyrics3dStyle;
     assert(defaultStyle.scale==100&&defaultStyle.opacity==70&&defaultStyle.backdrop==0);
+    assert(defaultStyle.revealMode==lyrics::LyricRevealMode::Line&&defaultStyle.allowEstimatedFallback&&
+           defaultStyle.wordPresentation==Lyrics3DWordPresentation::InLine&&defaultStyle.maxWordSlots==12);
     assert(defaultStyle.type.slot==0&&defaultStyle.type.weight==800&&defaultStyle.type.outline==0.f&&defaultStyle.type.ink==0);
     assert(defaultStyle.align==VISE_TEXT_ALIGN_CENTER&&defaultStyle.language==Dual&&
            !defaultStyle.showTitle&&!defaultStyle.showNotes);
@@ -131,6 +143,8 @@ void persistence(const std::filesystem::path& file){
         L"FadeOutMs=-10\r\nBaseDistanceM=3\r\nSpeedExtraDistanceM=45\r\nSpeedMaxRefTenths=1\r\n"
         L"SpreadDeg=70\r\nYawTiltDeg=61\r\nHeightRandomTenths=101\r\nBaseHeightOffsetTenths=-99\r\n"
         L"DistanceRandomPct=61\r\nAboveGround=-1\r\nCustomStyle=8\r\nFont=99\r\n"
+        L"RevealMode=19\r\nAllowEstimatedFallback=-1\r\nWordPresentation=9\r\nMaxWordSlots=2\r\n"
+        L"WaitingOpacity=-7\r\nActiveColorRgb=99999999\r\nPassedScale=500\r\n"
         L"FollowPosition=99\r\nFollowView=-5\r\nLanguage=10\r\nAlign=-5\r\nShowTitle=2\r\nShowNotes=-1\r\n"
         L"FacingMode=99\r\nBacksideMode=-2\r\n"
         L"Scale=999\r\nWeight=100\r\nOpacity=3\r\nBackdrop=101\r\nInk=19\r\nOutlineTenths=-1\r\n"
@@ -142,6 +156,10 @@ void persistence(const std::filesystem::path& file){
         .aboveGround=false,.followPosition=true,.facingMode=lyrics3d::FacingCamera};
     assert(actual.lyrics3d==clamped);
     const auto& bounded=actual.lyrics3dStyle;
+    assert(bounded.revealMode==lyrics::LyricRevealMode::Word&&!bounded.allowEstimatedFallback&&
+           bounded.wordPresentation==Lyrics3DWordPresentation::Spatial&&bounded.maxWordSlots==4);
+    assert(bounded.triState.waiting.opacity==0.f&&bounded.triState.active.colorRgb==0xffffff&&
+           bounded.triState.passed.scale==1.5f);
     assert(bounded.scale==400&&bounded.opacity==20&&bounded.backdrop==100);
     assert(bounded.language==Dual&&bounded.align==0&&bounded.showTitle&&!bounded.showNotes);
     assert(bounded.type.slot==0&&bounded.type.weight==400&&bounded.type.ink==7&&bounded.type.outline==0.f);
