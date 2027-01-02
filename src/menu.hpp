@@ -22,7 +22,7 @@ enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Sca
     Lyrics3DYu7Theme,Lyrics3DYu7ZhFont,Lyrics3DYu7EnFont,Lyrics3DYu7Sparkles,Lyrics3DYu7AmbientBar,Lyrics3DYu7Karaoke,
     Lyrics3DYu7ResetPos,Yu7Drag,Yu7Corner,
     PresetsTab,PresetApplyBuiltin,PresetApplyUser,PresetSaveNew,PresetOverwrite,PresetDelete,PresetPageStep,
-    Advanced,ScrollThumb};
+    Advanced,ScrollThumb,PrimaryTrack,Lyrics3DPrimaryTrack,LyricOffset,FilterStaffLines,FallbackNextLine};
 enum class Page {Hidden,Levels,Editor,General,Tools,Recording,Lyrics3D,Presets};
 enum class Lyrics3DGroup {Basic,Motion,Space,Style};
 inline constexpr std::array lyrics3dGroupLabels{L"基础",L"跟随",L"空间",L"外观"};
@@ -36,7 +36,7 @@ inline constexpr Box scrollbarTrack(Page page){
     const auto body=bodyViewport(page);
     return {bodyRight+10.f,body.y,12.f,body.h};
 }
-inline constexpr float panoramaTop=408.f,panoramaBottom=744.f;
+inline constexpr float panoramaTop=408.f,panoramaBottom=840.f;
 inline constexpr float motionAdvancedTop=460.f,motionAdvancedBottom=586.f;
 inline constexpr float spaceAdvancedTop=448.f,spaceAdvancedBottom=682.f;
 inline Box scrollThumb(Page page,int scroll,int limit){
@@ -309,6 +309,7 @@ struct Hit {
                 return x>=area.x&&y>=area.y&&x<=area.x+area.w&&y<=area.y+area.h;
             case Threshold:case Scale:case Backdrop:case Weight:case Outline:case Opacity:
             case NextScale:case NextOpacity:case OverheadDistance:case OverheadScale:case WidthSlider:case Lyrics3DSlider:
+            case LyricOffset:
                 return x>=area.x&&y>=area.y&&x<=area.x+area.w&&y<area.y+area.h;
             default:
                 return x>=area.x&&y>=area.y&&x<area.x+area.w&&y<area.y+area.h;
@@ -479,6 +480,21 @@ struct Painter {
         slide(x+4,y+24,w-8,fraction,action,index,enabled);
     }
     void divider(float y){rect(left,y,workWidth,1,line);}
+    void lyricTracks(const caption::Anchor& a,float y,bool floating,bool enabled=true){
+        const auto policy=a.lyricPolicy(floating);
+        const bool priority=enabled&&policy.language==caption::Dual&&
+            (floating?a.lyrics3d.styleId==caption::Lyrics3DStyleId::Classic3D:!(a.custom&&a.monet2D));
+        text(left,y,78,H_CTRL,L"双语顺序",priority?muted:dim);
+        segments(228,y,right-228,floating?Action::Lyrics3DPrimaryTrack:Action::PrimaryTrack,int(policy.primary),
+                 {{L"原文优先",0,priority},{L"中文优先",1,priority}});
+        text(left,y+36,144,H_COMPACT,L"隐藏制作人员行",enabled?white:dim);
+        toggleAt(left+column-SWITCH_W,y+36,Action::FilterStaffLines,a.filterStaffLines,enabled);
+        text(second,y+36,176,H_COMPACT,L"无译文时预览下一句",enabled?white:dim);
+        toggleAt(right-SWITCH_W,y+36,Action::FallbackNextLine,a.fallbackNextWhenNoTranslation,enabled);
+        constexpr auto offset=caption::display_fields::lyricOffsetMs;
+        metric(left,y+66,column,L"歌词提前 / 延后",std::format(L"{:+} ms",a.lyricOffsetMs),
+               (a.lyricOffsetMs-offset.min)/float(offset.max-offset.min),Action::LyricOffset,0,enabled);
+    }
     void rail(const Model& m){
         rect(0,44,126,footer-44,railBackground);
         rect(125,44,1,footer-44,line);
@@ -601,10 +617,13 @@ struct Painter {
             segments(228,triggerY+10,right-228,Action::LyricsStyle,int(a.lyrics2DStyle()),
                      {{L"常规",int(Classic2D)},{L"滚动",int(Rolling2D)},
                       {L"天际全景屏",int(Panorama2D)},{L"莫奈 · 即将推出",int(Monet2D),false}});
-            if(m.panorama())panorama(m);
+            if(m.panorama()){
+                panorama(m);
+                lyricTracks(a,732,false);
+            }else lyricTracks(a,392,false);
         }
         if(!a.custom&&!m.panorama()){
-            const float y=music?triggerY+46:i==1?(a.overhead?380.f:356.f):triggerY+10;
+            const float y=music?500.f:i==1?(a.overhead?380.f:356.f):triggerY+10;
             text(left,y,336,H_CTRL,a.notification?L"当前使用游戏原生通知":L"当前使用游戏原生字幕",muted,T_CAPTION);
             button(right-140,y,140,previewLabel(a),Action::NativePreview);
         }
@@ -813,6 +832,7 @@ struct Painter {
                     if(enabled)hits.push_back({{x,348,38,H_COMPACT},Action::Lyrics3DInk,i});
                 }
                 text(left,382,workWidth,H_COMPACT,L"原文样式与中文独立可调，原文字号按中文字号等比缩放",dim,T_CAPTION);
+                lyricTracks(a,408,true,enabled);
                 break;
             }
         }

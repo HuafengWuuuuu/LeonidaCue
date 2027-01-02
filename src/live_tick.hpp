@@ -97,30 +97,10 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
     auto& active=*lyrics3d;
     const auto& style=ui->display.anchors[3];
     auto cfg=style.lyrics3d;
+    cfg.visualStyle=StyleClassic;
     cfg.clamp();
-    const bool cinematic=telemetry.cameraSource==CameraSource::CinematicFinal;
     const auto lines=active.world.lines();
     if(lines.empty()){
-        // In YU7 Skyscreen mode, keep both held center lyric & 3-layer wing stack alive across inter-line pauses
-        // (up to 9 seconds) even after active.token cleared during a brief song breath.
-        if(!cinematic&&cfg.visualStyle==StyleYU7Skyscreen&&active.lastActiveMs&&observed-active.lastActiveMs<9000){
-            const auto metrics=ui->display.lyrics3DFeedback();
-            CaptionDisplay::Lyrics3DFrame emptyFrame;
-            emptyFrame.vw=metrics.vw;
-            emptyFrame.vh=metrics.vh;
-            emptyFrame.until=observed+250;
-            emptyFrame.activeToken=active.token;
-            emptyFrame.style=style;
-            emptyFrame.camera=telemetry.camera;
-            emptyFrame.hasCamera=true;
-            if(lyrics3dDiagnostics){
-                logLyrics3DWorld();
-                logLyrics3D(lyrics3dDiagnostics->publication,"lyrics3d_publish",
-                            {emptyFrame.activeToken,0,P(U(emptyFrame.vw))<<32|U(emptyFrame.vh)});
-            }
-            ui->display.publishLyrics3D(std::move(emptyFrame));
-            return;
-        }
         // Keep the admitted token until selection changes, even if its
         // timed fade has already ended.
         if(!active.token)clearLyrics3D();
@@ -133,7 +113,6 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
         }
         return;
     }
-    active.lastActiveMs=observed;
     const auto metrics=ui->display.lyrics3DFeedback();
     CaptionDisplay::Lyrics3DFrame frame;
     frame.vw=metrics.vw;
@@ -141,10 +120,9 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
     frame.until=observed+250;
     frame.activeToken=active.token;
     frame.style=style;
+    frame.style.lyrics3d.visualStyle=cfg.visualStyle;
     frame.camera=telemetry.camera;
     frame.hasCamera=true;
-    if(cinematic)frame.style.lyrics3d.visualStyle=StyleClassic;
-    const bool worldSpace=frame.style.lyrics3d.visualStyle!=StyleYU7Skyscreen;
     const PlacementProjection projection{telemetry.camera,float(frame.vw),float(frame.vh)};
     const float scale=style.lyrics3dStyle.scale*.01f;
     for(std::size_t index=0;index<lines.size();++index){
@@ -153,19 +131,19 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
         if(text==active.text.end())continue;
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
         const bool validSource=source!=metrics.sources.end()&&source->width>0&&source->height>0;
-        if(worldSpace&&validSource&&!line.placementLocked){
+        if(validSource&&!line.placementLocked){
             const auto groundZ=cfg.aboveGround&&!source->drawn?probeLyrics3DGround(api,line.pos):std::nullopt;
             placeFirstLyrics3D(active.world,index,projection,cfg,telemetry.placementCenter(),
                                telemetry.inVehicle,telemetry.ordinaryThirdPerson(),
                                float(source->width),float(source->height),scale,source->drawn,groundZ);
         }
-        const auto pose=worldSpace?line.animatedPose(cfg):line;
+        const auto pose=line.animatedPose(cfg);
         auto& item=frame.items[frame.count++];
-        const float rangeAlpha=worldSpace?pose.distanceAlpha(telemetry.camera,cfg):1.0f;
+        const float rangeAlpha=pose.distanceAlpha(telemetry.camera,cfg);
         item={line.token,*text,{},line.alpha(cfg)*rangeAlpha,observed,
               line.ageSec,line.durationSec,line.fading,line.fadeAgeSec,
               pose.pos,pose.planeRight,pose.planeUp,pose.planeNormal,true,line.windingRevision,active.world.cameraEpoch()};
-        if(worldSpace&&item.alpha>0.005f&&validSource){
+        if(item.alpha>0.005f&&validSource){
             const auto world=visibleQuadWorld(pose,float(source->width),float(source->height),scale,cfg);
             if(world)item.quad=projection.quad(*world,cfg.stayOnScreen);
         }
@@ -183,19 +161,21 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
 inline void Live::refreshLyrics3D(P now){
     using namespace caption::lyrics3d;
     if(!lyrics3d)return;
-    const auto& cfg=ui->display.anchors[3].lyrics3d;
+    const auto& anchor=ui->display.anchors[3];
+    auto cfg=anchor.lyrics3d;
+    cfg.visualStyle=StyleClassic;
     const auto* api=hostApi();
     const auto player=playback.player();
-    if(!cfg.enabled||!ui->display.enabled(3)||!api||!player.a||player!=lyrics3d->player){
+    if(!cfg.enabled||anchor.panorama2D()||!ui->display.enabled(3)||!api||!player.a||player!=lyrics3d->player){
         clearLyrics3D();
         return;
     }
-    if((lyrics3d->world.lines().empty()&&cfg.visualStyle!=StyleYU7Skyscreen)||now<=lyrics3d->refreshed)return;
+    if(lyrics3d->world.lines().empty()||now<=lyrics3d->refreshed)return;
     TelemetryNativeResults nativeResults;
     const auto telemetry=sampleTelemetry(*api,player,{
         .portableRadio=cfg.carRadioOnly,
         .entityForward=false,.entityPosition=cfg.facingMode==FacingEntity||
-            (cfg.avoidEntityOverlap&&cfg.visualStyle!=StyleYU7Skyscreen&&pendingLyrics3DPlacement(lyrics3d->world)),
+            (cfg.avoidEntityOverlap&&pendingLyrics3DPlacement(lyrics3d->world)),
         .requireVehicleState=cfg.vehicleOnly,.cinematicMode=cfg.cinematicMode
     },lyrics3dDiagnostics?&nativeResults:nullptr);
     // A personal source can continue with missing receiver telemetry. External radio needs
@@ -218,9 +198,11 @@ inline void Live::refreshLyrics3D(P now){
 
 inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhead::Routing* routing){
     using namespace caption::lyrics3d;
-    const auto& cfg=ui->display.anchors[3].lyrics3d;
+    const auto& anchor=ui->display.anchors[3];
+    auto cfg=anchor.lyrics3d;
+    cfg.visualStyle=StyleClassic;
     auto* diag=lyrics3dDiagnostics.get();
-    if(!cfg.enabled||!ui->display.enabled(3)){
+    if(!cfg.enabled||anchor.panorama2D()||!ui->display.enabled(3)){
         if(diag){
             logLyrics3D(diag->route,"lyrics3d_route",{0,U(RouteDecision::FallbackRegular),0});
             logLyrics3D(diag->selection,"lyrics3d_dialogue",{});
@@ -279,7 +261,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         .portableRadio=cfg.carRadioOnly&&(cm==NA||cm<=footLimitCm),
         .entityForward=maySpawn&&usesForward,
         .entityPosition=((candidate||lyrics3d)&&cfg.facingMode==FacingEntity)||(maySpawn&&cfg.aboveGround)||
-            (cfg.avoidEntityOverlap&&cfg.visualStyle!=StyleYU7Skyscreen&&lyrics3d&&pendingLyrics3DPlacement(lyrics3d->world)),
+            (cfg.avoidEntityOverlap&&lyrics3d&&pendingLyrics3DPlacement(lyrics3d->world)),
         .requireVehicleState=cfg.vehicleOnly,.cinematicMode=cfg.cinematicMode
     },diag?&nativeResults:nullptr):TelemetrySample{};
     const bool confirmedNear=candidate ? cm!=NA&&cm<=(telemetry.inVehicle?500u:footLimitCm)
@@ -344,7 +326,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         if(auto line=caption::toLine(row)){
             auto text=std::ranges::find_if(active.text,[&](const auto& entry){return entry&&entry->token==token;});
             if(text==active.text.end())text=std::ranges::find_if(active.text,[](const auto& entry){return !entry;});
-            if(text!=active.text.end()&&(!*text||**text!=*line))
+            if(text!=active.text.end()&&(!*text||**text!=*line||(*text)->clock!=line->clock))
                 *text=std::make_shared<const caption::Line>(std::move(*line));
         }
     }

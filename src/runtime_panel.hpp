@@ -358,6 +358,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Capture:captureClick=testMode;break;
    case Marker:if(testMode&&probe)probe->marker=i+1;break;
    case Mode:case Align:case Bilingual:case LyricsStyle:case Overhead:
+   case PrimaryTrack:case Lyrics3DPrimaryTrack:case FilterStaffLines:case FallbackNextLine:
    case MusicNotes:case SongTitle:case SmoothMotion:case Supersample:case CenterX:case AutoWidth:
    case FaceStep:case InkColor:case ApplyType:case Reset:case ResetStyle:
    case Lyrics3DEnabled:case Lyrics3DRange:case Lyrics3DFallback:case Lyrics3DGround:
@@ -391,6 +392,11 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Mode:a.mode(i);break;
      case Align:a.align=i;break;
      case Bilingual:a.language=i;break;
+     case PrimaryTrack:a.primaryTrack=caption::display_fields::primaryTrack.decode<caption::PrimaryTrack>(i);break;
+     case Lyrics3DPrimaryTrack:
+      a.lyrics3dStyle.primaryTrack=caption::display_fields::primaryTrack.decode<caption::PrimaryTrack>(i);break;
+     case FilterStaffLines:a.filterStaffLines=!a.filterStaffLines;break;
+     case FallbackNextLine:a.fallbackNextWhenNoTranslation=!a.fallbackNextWhenNoTranslation;break;
      case LyricsStyle:{
       using enum caption::Lyrics2DStyle;
       const auto style=caption::Lyrics2DStyle(i);
@@ -538,7 +544,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
   switch(mouse.drag.action){
    case Text:case Corner:case Scale:case Backdrop:case Opacity:case NextScale:case NextOpacity:
    case OverheadDistance:case OverheadScale:case WidthLeft:case WidthRight:case WidthSlider:
-   case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:break;
+   case Weight:case Outline:case Lyrics3DSlider:case Yu7Drag:case Yu7Corner:case LyricOffset:break;
    default:return;
   }
   beginEdit();
@@ -568,6 +574,11 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     break;
    }
    case Backdrop:a.backdrop=int(std::round(fraction*100));break;
+   case LyricOffset:{
+    constexpr auto offset=caption::display_fields::lyricOffsetMs;
+    a.lyricOffsetMs=offset.min+int(std::round(fraction*(offset.max-offset.min)));
+    break;
+   }
    case Lyrics3DSlider:menu::setLyrics3DValue(a,mouse.drag.index,fraction,f.lyrics3dOriginalTarget);break;
    case Yu7Drag:
     a.lyrics3d.yu7PosX=caption::display_fields::panoramaPosX.normalized(

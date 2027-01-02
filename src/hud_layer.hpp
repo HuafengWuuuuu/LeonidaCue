@@ -180,24 +180,26 @@ struct Layer : Texture {
             return true;
         };
         auto body=[&](const std::wstring& text,float px,size_t prefix,uint32_t rgb,
-                      size_t originalAt,bool bakeOpacity){
+                      size_t originalAt,const std::optional<Anchor::SubStyle>& firstStyle,bool bakeOpacity){
             if(line.originalStyle&&originalAt&&originalAt<text.size()){
-                if(originalAt>1&&!band(text.substr(0,originalAt-1),px,prefix,rgb,line.mainStyle,line.opacity))
+                if(originalAt>1&&!band(text.substr(0,originalAt-1),px,prefix,rgb,firstStyle,line.opacity))
                     return false;
-                return band(text.substr(originalAt),px,0,0xffffff,line.originalStyle,100);
+                return firstStyle?band(text.substr(originalAt),px,0,0xffffff,{},line.opacity):
+                    band(text.substr(originalAt),px,0,0xffffff,line.originalStyle,100);
             }
-            return band(text,px,prefix,rgb,line.mainStyle,bakeOpacity?line.opacity:100);
+            return band(text,px,prefix,rgb,firstStyle,bakeOpacity?line.opacity:100);
         };
         if(line.titleStyle){
             if(!band(line.text.substr(0,line.prefix),size,0,0xffffff,line.titleStyle,100))
                 return {{},bitmap.tooWide};
             const size_t start=line.prefix+1;
             if(!body(line.text.substr(start),size,0,0xffffff,
-                     line.originalAt>start?line.originalAt-start:0,true))return {{},bitmap.tooWide};
-        }else if(!body(line.text,size,line.prefix,line.rgb,line.originalAt,false))
+                     line.originalAt>start?line.originalAt-start:0,line.mainStyle,true))return {{},bitmap.tooWide};
+        }else if(!body(line.text,size,line.prefix,line.rgb,line.originalAt,line.mainStyle,false))
             return {{},bitmap.tooWide};
         const int mainCount=count;
-        if(!line.next.empty()&&!body(line.next,Line::nextSize(size,line.nextScale),0,0xffffff,line.nextOriginalAt,false))
+        if(!line.next.empty()&&!body(line.next,Line::nextSize(size,line.nextScale),0,0xffffff,
+                                   line.nextOriginalAt,line.nextMainStyle,false))
             return {{},bitmap.tooWide};
         auto image=std::make_shared<Image>();
         auto& fresh=*image;

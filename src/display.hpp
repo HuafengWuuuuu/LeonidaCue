@@ -26,15 +26,14 @@ public:
     size_t titleCount()const{return titles.size();}
     bool titleTableLoaded()const{return titles.loaded;}
     bool hasSongTitle(uint32_t track)const{return titles.has(track);}
-    static int nativeSongTitleMask(int language,int title){
-        return language==caption::Dual?title:int(title!=0);
-    }
     caption::TextLines songLines(const cue::Choice& c,bool custom,bool nativeColor,
                                  size_t* prefix=nullptr,bool* titleApplied=nullptr)const{
-        auto lines=caption::lyricLines(c.text,c.original,anchors[3].language,showNotes);
-        const int mask=custom||lines.second.empty()?int(showTitle!=0):
-            nativeSongTitleMask(anchors[3].language,showTitle);
-        return addSongTitle(c.track,std::move(lines),enabled(3)?mask:0,custom,nativeColor,prefix,titleApplied);
+        auto lines=caption::lyricLines(c.text,c.original,anchors[3].lyricPolicy(false),showNotes);
+        const int mask=custom?int(showTitle!=0):caption::lyricTitleMask(lines,showTitle);
+        lines=addSongTitle(c.track,std::move(lines),enabled(3)?mask:0,custom,nativeColor,prefix,titleApplied);
+        if(!custom&&anchors[3].fallbackNextWhenNoTranslation&&!lines.hasTranslation&&!lines.first.empty())
+            lines.second=caption::lyricLines(c.next,c.nextOriginal,anchors[3].lyricPolicy(false),showNotes).first;
+        return lines;
     }
 private:
     caption::TextLines addSongTitle(uint32_t track,caption::TextLines lines,int mask,bool custom,bool nativeColor,
@@ -69,36 +68,36 @@ public:
         row.observation=observation;
         const auto body=songLines(c,true,false,&row.prefix);
         row.text=body.joined("\n");
+        row.firstOriginal=body.firstTrack==caption::LyricTrack::Original;
         if(!body.second.empty())row.originalAt=body.first.size()+1;
         if(row.prefix)row.rgb=0x82f1e7;
         row.track=c.track;row.station=c.station;row.cue=c.cue;
-        if(anchors[3].rolling){
-            const auto next=caption::lyricLines(c.next,c.nextOriginal,anchors[3].language,showNotes);
-            row.next=next.joined("\n");
-            if(!next.second.empty())row.nextOriginalAt=next.first.size()+1;
-        }
+        const auto& anchor=anchors[3];
+        if(anchor.rolling||anchor.panorama2D()||(anchor.fallbackNextWhenNoTranslation&&!body.hasTranslation))
+            addLyricPreview(row,c,anchor.lyricPolicy(false),showNotes);
         return row;
     }
     Row formatLyrics3D(const cue::Choice& line,uint64_t deadline)const{
-        const auto& style=anchors[3].lyrics3dStyle;
-        // Original-only floating lyrics require an original, even when the
-        // regular lyric channel would substitute the Chinese line.
-        const std::string_view chinese=style.language==caption::Original?std::string_view{}:line.text;
-        auto body=caption::lyricLines(chinese,line.original,style.language,style.showNotes?3:0);
-        if(body.first.empty())body.first=std::exchange(body.second,{});
-        body=addSongTitle(line.track,std::move(body),style.showTitle?1:0,true,false);
+        const auto& anchor=anchors[3];
+        const auto& style=anchor.lyrics3dStyle;
+        const auto policy=anchor.lyricPolicy(true);
+        auto body=caption::lyricLines(line.text,line.original,policy,style.showNotes?3:0);
+        size_t prefix{};
+        body=addSongTitle(line.track,std::move(body),style.showTitle?1:0,true,false,&prefix);
         auto row=caption::formatText(line,deadline,0,body.joined("\n"));
+        row.prefix=prefix;
+        row.firstOriginal=body.firstTrack==caption::LyricTrack::Original;
         if(!body.second.empty())row.originalAt=body.first.size()+1;
-        if(anchors[3].lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen&&
-           (!line.next.empty()||!line.nextOriginal.empty())){
-            const std::string_view nextChinese=style.language==caption::Original?std::string_view{}:line.next;
-            auto nextBody=caption::lyricLines(nextChinese,line.nextOriginal,style.language,style.showNotes?3:0);
-            if(nextBody.first.empty())nextBody.first=std::exchange(nextBody.second,{});
-            row.next=nextBody.joined("\n");
-            if(!nextBody.second.empty())row.nextOriginalAt=nextBody.first.size()+1;
-        }
+        if(anchor.fallbackNextWhenNoTranslation&&!body.hasTranslation)
+            addLyricPreview(row,line,policy,style.showNotes?3:0);
         row.track=line.track;row.station=line.station;row.cue=line.cue;
         return row;
+    }
+    static void addLyricPreview(Row& row,const cue::Choice& c,caption::LyricPolicy policy,int notes){
+        const auto next=caption::lyricLines(c.next,c.nextOriginal,policy,notes);
+        row.next=next.joined("\n");
+        row.nextFirstOriginal=next.firstTrack==caption::LyricTrack::Original;
+        if(!next.second.empty())row.nextOriginalAt=next.first.size()+1;
     }
     Row formatOverhead(const cue::Choice& c,uint64_t until,
                        const capture::ObservationSnapshot& observation)const{
@@ -736,6 +735,7 @@ private:
     uint64_t renderedBarRevision{};
     std::vector<Row> barRows;
     std::vector<std::optional<caption::Line>> convertedLines;
+    std::shared_ptr<const caption::Line> panoramaLine;
     bool barLinesDirty{};
     unsigned fontRevision{},renderedFontRevision{};
     std::array<caption::Layer,4> layers;
@@ -964,14 +964,6 @@ private:
             rasterGeneration=raster.generation();
             if(pendingLyrics3D&&now<pendingLyrics3D->frame.until)lyrics3dFrame=pendingLyrics3D->frame;
             trackLyrics3D=lyrics3dFrame&&lyrics3dFrame->generation;
-            emptyFrame=barRows.empty()&&overheadRows.empty()&&!lyrics3dFrame&&preview.edit.selected<0&&
-                preview.model.page==menu::Page::Hidden;
-            if(emptyFrame){
-                panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
-                // A retrying panel is only temporarily hidden.
-                if(panel.hidden())parked=true;
-                if(lyrics3dHud&&lyrics3dHud->renderedGeneration)recordLyrics3DHud(nullptr,0,0);
-            }
             // A delayed script callback is not an instruction to hide a cue.
             // Explicit clears and each cue's original deadline remain authoritative.
             auto timingFor=[&](const Row& row){
@@ -983,6 +975,14 @@ private:
                 if(row.kind>=4||!preview.edit.style[row.kind].custom||row.until<=now)continue;
                 rows.push_back(&row);
                 if(smooth)rowTiming.push_back(timingFor(row));
+            }
+            emptyFrame=rows.empty()&&overheadRows.empty()&&!lyrics3dFrame&&preview.edit.selected<0&&
+                preview.model.page==menu::Page::Hidden;
+            if(emptyFrame){
+                panel.clearGeometry();paintedHeads={};updatePainted({},rows,now,false,0);
+                // A retrying panel is only temporarily hidden.
+                if(panel.hidden())parked=true;
+                if(lyrics3dHud&&lyrics3dHud->renderedGeneration)recordLyrics3DHud(nullptr,0,0);
             }
             if(smooth)for(size_t i=0;i<std::min(overheadTiming.size(),overheadRows.size());++i)
                 overheadTiming[i]=timingFor(overheadRows[i].row);
@@ -999,6 +999,11 @@ private:
         if(barRows.empty()){
             convertedLines.clear();
             barLinesDirty=false;
+        }else if(barLinesDirty&&preview.edit.selected<0){
+            convertedLines.clear();
+            convertedLines.reserve(barRows.size());
+            for(const auto& row:barRows)convertedLines.push_back(caption::toLine(row));
+            barLinesDirty=false;
         }
         const auto focus=preview.edit.selected;
         if(std::exchange(paintedEditorPreview,focus>=0)&&focus<0){
@@ -1010,9 +1015,15 @@ private:
             lyrics.clear(activeCanvas);
         }
         const bool yu7Editing=preview.model.panorama()&&preview.edit.style[3].usesPanorama();
-        const bool paintLiveLyrics3D=lyrics3dFrame&&(!yu7Editing||lyrics3dFrame->style.usesPanorama());
+        const Row* panoramaRow=nullptr;
+        if(focus<0&&preview.edit.style[3].panorama2D()){
+            const auto music=std::ranges::find_if(rows,[](const Row* row){return row->kind==3;});
+            if(music!=rows.end())panoramaRow=*music;
+        }
+        const bool paintLiveLyrics3D=lyrics3dFrame&&!preview.edit.style[3].panorama2D()&&!yu7Editing;
+        if(!panoramaRow)panoramaLine.reset();
         trackLyrics3D=trackLyrics3D&&paintLiveLyrics3D;
-        if((!lyrics3dFrame&&!yu7Editing)||focus>=0){
+        if((!lyrics3dFrame&&!yu7Editing&&!panoramaRow)||focus>=0){
             if(lyrics3dRenderer){
                 lyrics3dRenderer->clear(activeCanvas);
                 lyrics3dRenderer.reset();
@@ -1039,20 +1050,38 @@ private:
         caption::Lyrics3DMetrics frameMetrics;
         caption::Lyrics3DDrawStages stages;
         unsigned faults=0;
-        if((lyrics3dFrame||yu7Editing)&&focus<0){
+        if((lyrics3dFrame||yu7Editing||panoramaRow)&&focus<0){
             const int vw=int(draw.viewport_width),vh=int(draw.viewport_height);
             if(!lyrics3dRenderer)lyrics3dRenderer=std::make_unique<caption::Lyrics3DRenderer>();
-            if(paintLiveLyrics3D){
+            if(panoramaRow){
+                if(const auto& line=convertedLines[panoramaRow-barRows.data()]){
+                    auto panoramaStyle=style[3];
+                    panoramaStyle.lyrics3dStyle.type=panoramaStyle.type;
+                    panoramaStyle.lyrics3dStyle.language=panoramaStyle.lyricPolicy(false).language;
+                    panoramaStyle.lyrics3dStyle.opacity=panoramaStyle.opacity;
+                    panoramaStyle.lyrics3dStyle.originalStyle=panoramaStyle.originalStyle;
+                    const auto clock=panoramaRow->clock;
+                    const float age=clock.elapsedMs(now)*.001f;
+                    const float duration=clock.lineEndMs>clock.lineStartMs?(clock.lineEndMs-clock.lineStartMs)*.001f:0.f;
+                    if(panoramaLine&&(panoramaLine->track!=line->track||panoramaLine->station!=line->station))
+                        lyrics3dRenderer->clear(api);
+                    if(!panoramaLine||*panoramaLine!=*line||panoramaLine->clock!=clock){
+                        auto sample=*line;
+                        sample.clock=clock;
+                        panoramaLine=std::make_shared<const caption::Line>(std::move(sample));
+                    }
+                    caption::Lyrics3DItem item{
+                        panoramaLine->token,panoramaLine,{},1.f,clock.observedMs,age,duration
+                    };
+                    const auto metrics=lyrics3dRenderer->paint(api,std::span(&item,1),panoramaStyle,vw,vh,now,stats);
+                    if(metrics.sources[0].drawn)shown.push_back(metrics.sources[0].token);
+                }
+            }else if(paintLiveLyrics3D){
                 auto& frame=*lyrics3dFrame;
                 if(frame.vw!=vw||frame.vh!=vh)
                     for(auto& item:frame.items)item.quad.valid=false;
-                // The 2D editor reflects draft position, scale and theme immediately.
-                const Anchor& activeStyle=yu7Editing?style[3]:frame.style;
-                frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),activeStyle,vw,vh,now,stats,
+                frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),frame.style,vw,vh,now,stats,
                                                      frame.hasCamera?&frame.camera:nullptr,trackLyrics3D?&stages:nullptr,source);
-                // This is the first Canvas lane. Capture panorama failures before other lanes draw.
-                if(trackLyrics3D&&(activeStyle.lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen))
-                    stages.failures=canvasFrame.failed;
             }else if(yu7Editing){
                 // Sample panorama layout when editing without an active song.
                 static const std::array<std::shared_ptr<const caption::Line>,3> demoLines{[] {
@@ -1090,22 +1119,18 @@ private:
         }
         if(focus>=0){
             // Stable editing samples never count as real displayed subtitles.
-            for(int i=0;i<4;++i)
+            for(int i=0;i<4;++i){
+                const auto policy=style[i].lyricPolicy(false);
                 lines[i].push_back(caption::editorExample(i,i==3||(model.showSpeaker&&model.labels[i]),
-                    style[i].language,style[i].rolling,model.showTitle,model.showNotes));
-        }else if(!rows.empty()){
-            if(barLinesDirty){
-                std::vector<std::optional<caption::Line>> next;
-                next.reserve(barRows.size());
-                for(const auto& row:barRows)next.push_back(caption::toLine(row));
-                convertedLines=std::move(next);
-                barLinesDirty=false;
+                    policy.language,style[i].rolling,model.showTitle,model.showNotes,policy.primary));
             }
+        }else if(!rows.empty()){
             for(size_t i=0;i<rows.size();++i){
                 const auto& row=*rows[i];
-                if((row.kind==1&&style[1].overheadOnly())||(row.kind==3&&yu7Editing))continue;
+                if((row.kind==1&&style[1].overheadOnly())||(row.kind==3&&(yu7Editing||panoramaRow)))continue;
                 if(const auto& line=convertedLines[rows[i]-barRows.data()]){
                     lines[row.kind].push_back(*line);
+                    lines[row.kind].back().clock=row.clock;
                     if(smooth)timing[row.kind].push_back(rowTiming[i]);
                 }
             }

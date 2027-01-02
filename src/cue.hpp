@@ -31,8 +31,14 @@ struct Choice {
     std::string id,text,plain;
     std::string original,next,nextOriginal;
     U rollingUntil{}; // Keep the original sung interval intact, including in diagnostics.
+    P observedMs{};
+    int lyricOffsetMs{};
+    bool playing{};
     U displayEnd()const{return rollingUntil?rollingUntil:end;}
 };
+inline constexpr U shiftedLyricPosition(U position,int offset){
+    return U(std::clamp<int64_t>(int64_t(position)+std::clamp(offset,-2000,2000),0,UINT32_MAX));
+}
 struct EventTap {
     virtual void push(const char*,const Choice&,U,P,P sampleMs=0)=0;
 };
@@ -379,7 +385,9 @@ public:
         return line.cue>=e.first&&line.cue-e.first<e.count&&pos>=line.start&&pos<line.displayEnd()&&
             (line.cue-e.first+1==e.count||pos<cues[line.cue+1].start);
     }
-    bool resolve(const Entry& e,U pos,Choice& out,bool bilingual=false,bool rolling=false,U trackEnd=0)const{
+    bool resolve(const Entry& e,U pos,Choice& out,bool bilingual=false,bool rolling=false,U trackEnd=0,
+                 bool previewNext=false,int lyricOffsetMs=0)const{
+        if(e.kind==3)pos=shiftedLyricPosition(pos,lyricOffsetMs);
         auto first=cues+e.first;
         auto q=std::upper_bound(first,first+e.count,pos,[](U a,const Cue& b){return a<b.start;});
         if(q==first)return false;
@@ -394,15 +402,16 @@ public:
         if(role=="instrumental")return false;
         out.plain=zh;out.id=data.substr(0,a);out.kind=e.kind;out.cue=U(q-cues);
         out.position=pos;out.start=q->start;out.end=q->end;
+        out.lyricOffsetMs=e.kind==3?std::clamp(lyricOffsetMs,-2000,2000):0;
         out.original=bilingual?original(out.cue):std::string{};
         out.next.clear();out.nextOriginal.clear();
         // Only a positive playback observation can select a lyric. Hold the
         // last started cue through an interlude, including a long outro.
         out.rollingUntil=rolling?(trackEnd?trackEnd:UINT32_MAX):0;
-        if(rolling&&q+1<first+e.count){
+        if(e.kind==3&&(rolling||previewNext)&&q+1<first+e.count){
             const auto& next=q[1];
-            if(next.start<out.rollingUntil){
-                out.rollingUntil=next.start;
+            if(!trackEnd||next.start<trackEnd){
+                if(rolling)out.rollingUntil=next.start;
                 Choice future;
                 if(resolve(e,next.start,future,bilingual,false)&&future.cue==out.cue+1&&future.id==out.id){
                     out.next=std::move(future.plain);out.nextOriginal=std::move(future.original);

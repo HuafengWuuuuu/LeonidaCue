@@ -153,10 +153,10 @@ public:
         };
         sample.text=examples[kind];
         sample.original=originals[kind];
-        auto lines=kind==3?caption::lyricLines(sample.text,sample.original,anchor.language,notes.value_or(display.showNotes)):
+        auto lines=kind==3?caption::lyricLines(sample.text,sample.original,anchor.lyricPolicy(false),notes.value_or(display.showNotes)):
                            caption::dialogueLines(sample,anchor.language,false);
         if(kind==3){
-            const int mask=CaptionDisplay::nativeSongTitleMask(anchor.language,title.value_or(display.showTitle));
+            const int mask=caption::lyricTitleMask(lines,title.value_or(display.showTitle));
             if(mask){
                 const auto prefix=caption::SongTitles::nativePrefix("歌曲名称");
                 if((mask&1)&&!lines.first.empty())lines.first.insert(0,prefix);
@@ -326,8 +326,10 @@ public:
             const bool floating=c.kind==3&&redirectMusic;
             if(floating&&(lyrics3d->route!=Render3D||p!=lyrics3d->candidate))continue;
             const auto& anchor=display.anchors[c.kind];
-            if(floating?!caption::hasLyrics3DLanguage(c,anchor.lyrics3dStyle.language):
-                        !hasSelectedLanguage(c,anchor.language)){
+            const bool hasLanguage=c.kind==3?
+                !caption::selectLyricTracks(c.text,c.original,anchor.lyricPolicy(floating)).first.text.empty():
+                hasSelectedLanguage(c,anchor.language);
+            if(!hasLanguage){
                 if(floating&&lyrics3d->admission)*lyrics3d->admission=dialogue::Admission::Language;
                 continue;
             }
@@ -356,7 +358,7 @@ public:
                     if(notification)return notifications_.presenting(c.token);
                     return native_.presenting(c.token);
                 },
-                [&]{return custom&&display.anchors[c.kind].rolling;},
+                [&]{return custom&&anchor.rolling&&!anchor.panorama2D();},
                 [&]{return !slot&&notification;},
                 [&]{return notifications_.presenting(c.token);},
                 [&](uint64_t until){return notifications_.continues(c,until,events.now());},
@@ -389,11 +391,10 @@ public:
             auto line=c;
             labels.label(*p,line,events.now(),*end);
             p->applyRoute(line);
-            if(anchor.language==caption::Original){
+            if(c.kind!=3&&anchor.language==caption::Original){
                 // Catalogs omit same-text originals. Keep the fallback local to rendering.
                 if(line.original.empty())line.original=line.kind!=3&&line.text.starts_with("~HC_0x")?
                     caption::bodyText(line):line.text;
-                if(line.kind==3&&line.nextOriginal.empty())line.nextOriginal=line.next;
             }
             if(slot){
                 p->deadline=*end;
@@ -407,10 +408,7 @@ public:
                 events.emit("title_reached",line,display.titleTableLoaded()?1:0,titleHit?1:0);
                 bool applied=false;
                 if(!custom)visible=display.songLines(line,false,true,nullptr,&applied);
-                else if(titleHit&&display.showTitle){
-                    const auto& body=anchor.language==caption::Original?line.original:line.text;
-                    applied=!caption::withoutMusicNotes(body).empty();
-                }
+                else applied=titleHit&&display.showTitle;
                 if(display.titleTableLoaded()){
                     events.emit(applied?"title_applied":titleHit?"title_lookup_hit":"title_lookup_miss",
                                 line,line.track,applied?1:0);

@@ -20,12 +20,13 @@ struct CaptionRow {
     uint32_t track{},station{},cue{};
     capture::ObservationSnapshot observation;
     size_t originalAt{},nextOriginalAt{};
+    bool firstOriginal{},nextFirstOriginal{};
+    LyricClock clock;
     bool operator==(const CaptionRow&)const=default;
     bool samePresentation(const CaptionRow& other)const{
-        return std::tie(token,until,kind,text,prefix,rgb,plain,next,track,station,cue,originalAt,nextOriginalAt)==
-            std::tie(other.token,other.until,other.kind,other.text,other.prefix,other.rgb,
-                     other.plain,other.next,other.track,other.station,other.cue,other.originalAt,other.nextOriginalAt);
+        return until==other.until&&plain==other.plain&&clock==other.clock&&sameLineSource(*this,other);
     }
+    friend bool sameLineSource(const CaptionRow&,const CaptionRow&);
 };
 
 struct OverheadRow {
@@ -35,8 +36,10 @@ struct OverheadRow {
 };
 
 inline bool sameLineSource(const CaptionRow& a,const CaptionRow& b){
-    return std::tie(a.token,a.kind,a.text,a.prefix,a.rgb,a.next,a.track,a.station,a.cue,a.originalAt,a.nextOriginalAt)==
-           std::tie(b.token,b.kind,b.text,b.prefix,b.rgb,b.next,b.track,b.station,b.cue,b.originalAt,b.nextOriginalAt);
+    return std::tie(a.token,a.kind,a.text,a.prefix,a.rgb,a.next,a.track,a.station,a.cue,a.originalAt,
+                    a.nextOriginalAt,a.firstOriginal,a.nextFirstOriginal)==
+           std::tie(b.token,b.kind,b.text,b.prefix,b.rgb,b.next,b.track,b.station,b.cue,b.originalAt,
+                    b.nextOriginalAt,b.firstOriginal,b.nextFirstOriginal);
 }
 
 inline std::optional<Line> toLine(const CaptionRow& row){
@@ -51,6 +54,8 @@ inline std::optional<Line> toLine(const CaptionRow& row){
     line.prefix=wideOffset(row.text,row.prefix);
     line.originalAt=wideOffset(row.text,row.originalAt);
     line.music=row.kind==3;
+    line.firstOriginal=row.firstOriginal;line.nextFirstOriginal=row.nextFirstOriginal;
+    line.clock=row.clock;
     line.track=row.track;line.station=row.station;line.cue=row.cue;
     if(row.kind==3&&!row.next.empty()){
         int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.next.data(),int(row.next.size()),nullptr,0);
@@ -72,6 +77,7 @@ inline std::string bodyText(const cue::Choice& c){
 
 inline CaptionRow formatText(const cue::Choice& c,uint64_t until,char letter,std::string text){
     CaptionRow row{c.token,until,c.kind,std::move(text)};
+    if(c.kind==3)row.clock={c.position,c.start,c.end,c.observedMs,c.playing};
     row.plain=c.plain;
     if(c.kind==3||!row.text.starts_with("~HC_0x"))return row;
     auto marker=row.text.find('~',1),reset=row.text.find("~s~");
@@ -91,23 +97,14 @@ inline CaptionRow formatText(const cue::Choice& c,uint64_t until,char letter,std
 inline CaptionRow format(const cue::Choice& c,uint64_t until,char letter=0,bool includeSpeaker=true){
     return formatText(c,until,letter,includeSpeaker?c.text:bodyText(c));
 }
-inline constexpr std::string_view musicNoteStart="♪ ",musicNoteEnd=" ♪";
-inline bool hasMusicNotes(std::string_view text){
-    return text.size()>=musicNoteStart.size()+musicNoteEnd.size()&&
-        text.starts_with(musicNoteStart)&&text.ends_with(musicNoteEnd);
-}
-inline std::string_view withoutMusicNotes(std::string_view text){
-    if(!hasMusicNotes(text))return text;
-    text.remove_prefix(musicNoteStart.size());
-    text.remove_suffix(musicNoteEnd.size());
-    return text;
-}
 inline std::string withMusicNotes(const std::string& text){
     if(text.empty()||hasMusicNotes(text))return text;
     return "♪ "+text+" ♪";
 }
 struct TextLines {
     std::string first,second;
+    LyricTrack firstTrack{},secondTrack{};
+    bool hasTranslation{};
     std::string joined(std::string_view separator)const{
         if(second.empty())return first;
         return first+std::string(separator)+second;
@@ -135,18 +132,18 @@ inline TextLines dialogueLines(const cue::Choice& c,int language,bool includeSpe
     auto second=language==Dual&&c.original!=body?c.original:std::string{};
     return {includeSpeaker?c.text:std::move(body),std::move(second)};
 }
-inline TextLines lyricLines(std::string_view chinese,std::string_view original,int language,int notes){
-    chinese=withoutMusicNotes(chinese);
-    original=withoutMusicNotes(original);
-    const auto decorate=[](std::string_view text,bool enabled){
-        return enabled?withMusicNotes(std::string(text)):std::string(text);
+inline TextLines lyricLines(std::string_view chinese,std::string_view original,LyricPolicy policy,int notes){
+    const auto tracks=selectLyricTracks(chinese,original,policy);
+    const auto decorate=[&](LyricBand band){
+        const int mask=band.track==LyricTrack::Original?2:1;
+        return notes&mask?withMusicNotes(std::string(band.text)):std::string(band.text);
     };
-    if(language==Original)return {decorate(original.empty()?chinese:original,notes&2),{}};
-    return {decorate(chinese,notes&1),language==Dual&&original!=chinese?decorate(original,notes&2):std::string{}};
+    return {decorate(tracks.first),decorate(tracks.second),tracks.first.track,tracks.second.track,tracks.hasTranslation};
 }
-inline bool hasLyrics3DLanguage(const cue::Choice& c,int language){
-    return (language!=Original&&!withoutMusicNotes(c.text).empty())||
-           (language!=Chinese&&!withoutMusicNotes(c.original).empty());
+inline int lyricTitleMask(const TextLines& lines,int title){
+    if(lines.second.empty())return int(title!=0);
+    const auto visible=[&](LyricTrack track){return (title&(track==LyricTrack::Original?2:1))!=0;};
+    return int(visible(lines.firstTrack))|(int(visible(lines.secondTrack))<<1);
 }
 inline Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
     static const caption::Line samples[]{
@@ -167,7 +164,8 @@ inline Line example(unsigned kind,bool includeSpeaker,bool showMusicNotes=true){
     return line;
 }
 
-inline Line editorExample(unsigned kind,bool speaker,int language,bool rolling,int title,int notes){
+inline Line editorExample(unsigned kind,bool speaker,int language,bool rolling,int title,int notes,
+                          PrimaryTrack primary=PrimaryTrack::OriginalFirst){
     auto line=example(kind,speaker,false);
     static constexpr const wchar_t* original[]{
         L"Any units nearby?",L"Beach tonight?",L"Coming up next",L"South along the coast"};
@@ -175,17 +173,19 @@ inline Line editorExample(unsigned kind,bool speaker,int language,bool rolling,i
         auto body=line.text.substr(line.prefix+1);
         if(title)line.text.resize(line.prefix+1);
         else{line.text.clear();line.prefix=0;}
-        const auto appendLyrics=[&](std::wstring& dest,size_t& originalAt,std::wstring chinese,std::wstring english){
+        const auto appendLyrics=[&](std::wstring& dest,size_t& originalAt,bool& firstOriginal,
+                                    std::wstring chinese,std::wstring english){
             if(notes&1)chinese=L"♪ "+chinese+L" ♪";
             if(notes&2)english=L"♪ "+english+L" ♪";
-            dest+=language==Original?english:chinese;
+            firstOriginal=language==Original||(language==Dual&&primary==PrimaryTrack::OriginalFirst);
+            dest+=firstOriginal?english:chinese;
             if(language==Dual){
                 originalAt=dest.size()+1;
-                dest+=L"\n"+english;
+                dest+=L"\n"+(firstOriginal?chinese:english);
             }
         };
-        appendLyrics(line.text,line.originalAt,std::move(body),original[kind]);
-        if(rolling)appendLyrics(line.next,line.nextOriginalAt,L"沿途亮起灯光",L"The lights come on");
+        appendLyrics(line.text,line.originalAt,line.firstOriginal,std::move(body),original[kind]);
+        if(rolling)appendLyrics(line.next,line.nextOriginalAt,line.nextFirstOriginal,L"沿途亮起灯光",L"The lights come on");
     }else if(language==Original){
         line.text.resize(line.prefix?line.prefix+1:0);
         line.text+=original[kind];

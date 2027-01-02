@@ -46,8 +46,7 @@ struct LyricGroup {
         return layer.Texture::draw(api,layer.width,rect.x,rect.y,opacity,sx,sy);
     }
     static float upcomingAlpha(const Line& line){
-        // The Chinese band already has anchor opacity baked in for bilingual lyrics.
-        return line.originalAt&&line.originalStyle?1.f:line.opacity*.01f;
+        return line.mainAlpha();
     }
     bool paint(const CanvasApi& api,const vise_draw_api_v1& hud,const Anchor& a,const Line& line,
                bool selected,Box& box,const std::vector<Box>* busy,uint64_t now,HudStats* stats=nullptr,
@@ -84,7 +83,7 @@ struct LyricGroup {
             name.mainStyle=a.titleStyle;
             Line next{0,line.next};
             next.opacity=a.opacity;
-            next.mainStyle=line.mainStyle;
+            next.mainStyle=line.nextMainStyle;
             next.originalAt=line.nextOriginalAt;
             if(next.originalAt)next.originalStyle=line.originalStyle;
             bool advance=!compactLayout&&same&&busy&&lastNext.w>0&&previous.token&&line.token!=previous.token&&
