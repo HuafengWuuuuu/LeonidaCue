@@ -121,7 +121,7 @@ inline std::wstring summarize(int kind, const CategoryPreset& preset) {
         append(facingLabels[std::clamp(cfg.facingMode, int(lyrics3d::FacingFixedWorld),
                                       int(lyrics3d::FacingCamera))]);
         append(language(anchor.lyrics3dStyle.language));
-        if (cfg.carRadioOnly && cfg.fallbackOutsideCar) append(std::wstring(L"车外回退") + mode);
+        if (cfg.carRadioOnly && cfg.fallbackOutsideCar) append(std::wstring(L"其余回退") + mode);
         return summary;
     }
     if (kind == 1 && anchor.overhead > 0)

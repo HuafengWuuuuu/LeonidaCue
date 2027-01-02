@@ -21,6 +21,8 @@ enum class Action {None,Move,Close,Filter,Layout,Select,Threshold,Reset,Mode,Sca
 enum class Page {Hidden,Levels,Editor,General,Tools,Recording,Lyrics3D,Presets};
 enum class Lyrics3DGroup {Basic,Motion,Space,Style};
 inline constexpr std::array lyrics3dGroupLabels{L"基础内容",L"跟随朝向",L"空间动效",L"字体外观"};
+inline constexpr wchar_t lyrics3dRadioRangeLabel[]=L"车内/耳机电台";
+inline constexpr wchar_t lyrics3dFallbackLabel[]=L"其余场景回退常规";
 inline constexpr const wchar_t* backdropLabel=L"背景不透明度";
 enum class Lyrics3DField {
     InitialSpeed,Decay,FadeIn,FadeOut,Distance,ExtraDistance,Spread,Height,HeightOffset,DistanceRandom,
@@ -541,10 +543,10 @@ struct Painter {
             case Lyrics3DGroup::Basic:{
                 text(left,174,68,H_CTRL,L"触发范围",color);
                 segments(222,174,402,Action::Lyrics3DRange,cfg.carRadioOnly?0:1,
-                         {{L"仅车内电台",0,enabled},{L"始终触发",1,enabled}});
+                         {{lyrics3dRadioRangeLabel,0,enabled},{L"始终触发",1,enabled}});
                 if(cfg.carRadioOnly){
                     const wchar_t* modes[]={L"原生字幕",L"原生通知",L"自定义"};
-                    text(left,212,174,H_COMPACT,L"车外回退常规歌词",color);
+                    text(left,212,174,H_COMPACT,lyrics3dFallbackLabel,color);
                     text(320,212,250,H_COMPACT,modes[mode(a)],color,T_CAPTION,2);
                     toggleAt(right-SWITCH_W,212,Action::Lyrics3DFallback,cfg.fallbackOutsideCar,enabled);
                 }

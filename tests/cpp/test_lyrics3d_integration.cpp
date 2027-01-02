@@ -27,6 +27,7 @@ namespace {
 struct Host {
     lc::Handle player{101,102},vehicle{201,202};
     bool inVehicle=true,firstPerson=true,rendering=true;
+    bool localPlayerRadioOn{},missingLocalPlayerRadio{};
     bool faded{},switching{},loading{},missingVehicle{},brokenCamera{};
     bool missingForward{},nanForward{},missingCoords{},nanCoords{},zeroCoords{};
     unsigned calls{};
@@ -62,6 +63,10 @@ struct Host {
         switch(hash){
         case 0xE2DA35F466854298ull:
             arguments({host.player.a,host.player.b,0,0,0});scalar(host.inVehicle);break;
+        case 0x5B3F2FC4B516FABCull:
+            arguments({});
+            if(host.missingLocalPlayerRadio)return VISE_ERR_UNAVAILABLE;
+            scalar(host.localPlayerRadioOn);break;
         case 0xE5D157829F6B52FEull:
             assert(host.inVehicle);
             arguments({host.player.a,host.player.b,0});
@@ -216,6 +221,38 @@ void routes(){
             }
             assert(decideRoute(cfg,car,radio,visible)==expected);
         }
+}
+
+void personalRadioRoutes(){
+    using enum RouteDecision;
+    Host host;
+    host.inVehicle=false;
+    host.localPlayerRadioOn=true;
+    Config cfg{.enabled=true,.carRadioOnly=true,.fallbackOutsideCar=true};
+    const auto route=[&](const TelemetrySample& sample,bool nearReceiver){
+        return decideRoute(cfg,sample.personalRadioActive(),nearReceiver,sample.gameplayVisible);
+    };
+
+    auto sample=sampleTelemetry(host.api,host.player);
+    assert(sample.valid&&!sample.inVehicle&&sample.localPlayerRadioOn);
+    assert(route(sample,true)==Render3D);
+    assert(route(sample,false)==FallbackRegular);
+
+    host.localPlayerRadioOn=false;
+    sample=sampleTelemetry(host.api,host.player);
+    assert(sample.valid&&!sample.localPlayerRadioOn);
+    assert(route(sample,true)==FallbackRegular);
+    cfg.fallbackOutsideCar=false;
+    assert(route(sample,true)==Suppress);
+
+    host.localPlayerRadioOn=host.missingLocalPlayerRadio=true;
+    sample=sampleTelemetry(host.api,host.player);
+    assert(sample.valid&&!sample.localPlayerRadioOn);
+    assert(route(sample,true)==Suppress);
+    host.inVehicle=true;
+    sample=sampleTelemetry(host.api,host.player);
+    assert(sample.valid&&!sample.localPlayerRadioOn);
+    assert(route(sample,true)==Render3D);
 }
 
 struct Canvas {
@@ -538,6 +575,7 @@ int main(){
     telemetry();
     projection();
     routes();
+    personalRadioRoutes();
     renderer();
     rendererMotion();
     rendererSampleCadence();
