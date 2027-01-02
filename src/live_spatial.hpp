@@ -161,7 +161,7 @@ inline void Live::observeSpatial(Handle player,const std::vector<Ticket*>& optio
 #ifndef LC_TEST
     if(needPosition&&!positionAttempted&&!hookStatus&&level::running){
         positionAttempted=true;
-        trace.event("position_init",{},0,live_hooks::startReceiver(base));
+        trace.event("position_init",{},0,live_hooks::startReceiver(base,hostApi()));
     }
 #endif
     // Extra identity work is last so it cannot crowd out any

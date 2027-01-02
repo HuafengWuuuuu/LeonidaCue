@@ -87,7 +87,7 @@ inline bool identity(P object,P vt,Key& k) noexcept {
 }
 inline P forward(P object,P output,DecoupledGate::Lease& lease){
     P result;
-    __try{result=hook.original.load(std::memory_order_acquire)(object,output);}
+    __try{result=hook.forward()(object,output);}
     __finally{if(AbnormalTermination())lease.release();}
     return result;
 }
@@ -111,30 +111,26 @@ inline P observe(P object,P output){
     }
     return result;
 }
-// Installed once, only after observing an active transformed receiver.
-// The existing audio meter owns MinHook initialization and pins this module.
-inline U start(P base){
+// Installed after observing an active transformed receiver.
+inline U start(P base,const vise_host_api_v1* api=nullptr){
     constexpr B expected[]={0x56,0x48,0x83,0xec,0x30,0xc5,0xf8,0x28,0x81,0xf0,3,0,0,0x48,0x89,0xd6,
-        0xc5,0xf8,0x29,2,0x48,0x8b,0x81,0x10,4,0,0,0x48,0x85,0xc0,0x74,0x14,
-        0x48,0x89,0xc1,0x48,0x89,0xf2,0xe8,0x35,0,0,0};
+        0xc5,0xf8,0x29,2,0x48,0x8b,0x81,0x10,4,0,0,0x48,0x85,0xc0,0x74,0x14};
+    constexpr B tail[]={0x48,0x89,0xc1,0x48,0x89,0xf2,0xe8,0x35,0,0,0};
     void* target=(void*)(base+getter);
-    B actual[sizeof expected]{};
+    B actual[sizeof expected+sizeof tail]{};
     P slot{};
     if(!ReadProcessMemory(GetCurrentProcess(),(void*)(base+table+game_offsets::receiver::vtable_position),&slot,sizeof slot,nullptr)||slot!=P(target)||
        !ReadProcessMemory(GetCurrentProcess(),target,actual,sizeof actual,nullptr)||
-       std::memcmp(actual,expected,sizeof actual))return 2;
-    if(hook.observer.address){
-        if(!hook.observer.resume(target))return 1;
-    }else{
-        if(!hook.create(target,&observe))return 3;
-        if(!hook.observer.resume(target))return 4;
-    }
-    if(!gate.restart(base+table)){hook.observer.stop();return 1;}
+       std::memcmp(actual,expected,sizeof expected)||
+       std::memcmp(actual+sizeof expected,tail,sizeof tail))return 2;
+    const auto status=live_hooks::positionStartStatus(hook.start(target,getter,&observe,expected,api));
+    if(status)return status;
+    if(!gate.restart(base+table)){hook.stop();return 1;}
     return 0;
 }
-inline void stop(){
+inline void stop(bool detachHost=true){
     gate.close();
-    hook.observer.stop();
+    hook.stop(detachHost);
     gate.drain();
 }
 } // namespace lc::receiver

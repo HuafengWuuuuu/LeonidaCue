@@ -134,6 +134,179 @@ static void checkPolicy(){
     panel.controls(true,false);panel.controls(true,true);assert(!panel.visible());
     std::cout<<"PASS independent attack, release, gap, cue turnover and F11 settings\n";
 }
+
+struct HookHost {
+    struct Entry {
+        void* detour{};
+        vise_handle_t handle{};
+    };
+    static constexpr U rvas[]={game_offsets::mixer::send_hook,pedpos::target,receiver::getter};
+    static constexpr U lengths[]={16,19,32};
+    Entry entries[3];
+    vise_host_api_v1 api{};
+    P base{};
+    unsigned queries{},registrations{},removals{};
+    bool available=true,keepMixer{},fallback{};
+    vise_status_t queryStatus=VISE_OK,registrationStatus=VISE_OK;
+
+    explicit HookHost(P image):base(image){
+        api.size=sizeof(api);
+        api.abi_minor=6;
+        api.ctx=this;
+        api.query_capability=[](void* ctx,vise_str_view_t name,int32_t* out){
+            auto& self=*static_cast<HookHost*>(ctx);
+            assert(std::string_view(name.data,name.len)=="hooks");
+            ++self.queries;
+            *out=self.available;
+            return self.queryStatus;
+        };
+        api.register_hook=[](void* ctx,const vise_hook_desc_v1* desc,vise_handle_t* out){
+            auto& self=*static_cast<HookHost*>(ctx);
+            ++self.registrations;
+            assert(desc->size==sizeof(*desc)&&!desc->flags&&!desc->reserved);
+            assert(desc->detour&&desc->original&&desc->expected);
+            if(self.fallback)return self.registrationStatus;
+            unsigned i{};
+            while(i<std::size(rvas)&&rvas[i]!=desc->target_rva)++i;
+            assert(i<std::size(rvas)&&desc->expected_len==lengths[i]);
+            assert(!std::memcmp(desc->expected,(void*)(self.base+rvas[i]),lengths[i]));
+            if(self.registrationStatus!=VISE_OK)return self.registrationStatus;
+            auto& entry=self.entries[i];
+            if(entry.handle.id)return VISE_ERR_ALREADY_REGISTERED;
+            switch(i){
+            case 0:{
+                *desc->original=reinterpret_cast<void*>(&fakeSend);
+                // VISE may publish the detour before register_hook returns.
+                const auto before=calls;
+                reinterpret_cast<SendFn>(desc->detour)(71,0,nullptr,0,nullptr,nullptr);
+                assert(calls==before+1&&got[0]==71);
+                break;
+            }
+            case 1:
+                *desc->original=reinterpret_cast<void*>(+[](P a,P b,P c,P d)->P{return a+b+c+d;});
+                break;
+            case 2:
+                *desc->original=reinterpret_cast<void*>(+[](P,P output)->P{return output;});
+                break;
+            }
+            entry={desc->detour,{i+1,self.registrations}};
+            *out=entry.handle;
+            return VISE_OK;
+        };
+        api.unregister_hook=[](void* ctx,vise_handle_t handle){
+            auto& self=*static_cast<HookHost*>(ctx);
+            ++self.removals;
+            assert(handle.id>0&&handle.id<=std::size(rvas));
+            const auto i=handle.id-1;
+            auto& entry=self.entries[i];
+            assert(entry.handle.id==handle.id&&entry.handle.generation==handle.generation);
+            const DecoupledGate* gates[]={&level::gate,&pedpos::gate,&receiver::gate};
+            assert(!(gates[i]->current()&1));
+            if(i==0&&self.keepMixer)return VISE_ERR_UNAVAILABLE;
+            entry={};
+            return VISE_OK;
+        };
+    }
+};
+
+static void checkHostHooks(){
+    const auto base=P(VirtualAlloc(nullptr,0x7000000,MEM_RESERVE,PAGE_NOACCESS));
+    assert(base);
+    const auto write=[&](U off,std::initializer_list<B> bytes){
+        assert(VirtualAlloc((void*)(base+off),bytes.size(),MEM_COMMIT,PAGE_READWRITE));
+        std::memcpy((void*)(base+off),bytes.begin(),bytes.size());
+    };
+    namespace mixer=game_offsets::mixer;
+    namespace ped=game_offsets::ped;
+    write(mixer::send_hook,{0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xec,0x58});
+    write(mixer::send_call,{0xe8,0xfe,1,0,0,0xc5,0xfc,0x10,6});
+    write(mixer::send_mode_check,{0x80,0xbf,7,8,0,0,0,0x75,0x6d,0x83,0xbf,0xf8,7,0,0,1});
+    write(mixer::send_gain_check,{0xc4,0x81,0x7a,0x10,0x0c,0xb1,0xc4,0x81,0x7a,0x10,4,0xb0});
+    write(ped::position_hook,{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x98,4,0,0});
+    write(ped::position_owner_check,{0x48,0x89,0x9d,0xa8,0x0a,0,0});
+    write(ped::position_context_check,{0x4c,0x8d,0xb5,0xd0,3,0,0,0xc5,0xf8,0x57,0xc0,0x4c,0x8b,0x8d,0xa8,0x0a,0,0});
+    write(ped::position_call_check,{0x4d,0x8b,0x84,0x24,0,1,0,0,0x48,0x8b,0x0d,0x21,0xed,0x9c,8,
+                                   0x48,0x83,0xec,0x20,0x4c,0x89,0xf2,0xe8,0x75,0xbb,0x92,3});
+    write(receiver::getter,{0x56,0x48,0x83,0xec,0x30,0xc5,0xf8,0x28,0x81,0xf0,3,0,0,0x48,0x89,0xd6,
+                            0xc5,0xf8,0x29,2,0x48,0x8b,0x81,0x10,4,0,0,0x48,0x85,0xc0,0x74,0x14,
+                            0x48,0x89,0xc1,0x48,0x89,0xf2,0xe8,0x35,0,0,0});
+    const auto position=receiver::table+game_offsets::receiver::vtable_position;
+    assert(VirtualAlloc((void*)(base+position),sizeof(P),MEM_COMMIT,PAGE_READWRITE));
+    put(base,position,base+receiver::getter);
+    HookHost host(base);
+    host.registrationStatus=VISE_ERR_NOT_FOUND;
+    assert(level::start(base,&host.api)==1&&host.registrations==1);
+    host.registrationStatus=VISE_OK;
+    cue::Trace trace;
+    assert(!live_hooks::startMixer(base,trace,&host.api));
+    assert(!live_hooks::startReceiver(base,&host.api)&&host.registrations==4);
+    assert((pedpos::gate.current()&1)&&(receiver::gate.current()&1));
+    assert(reinterpret_cast<pedpos::Mixer>(host.entries[1].detour)(1,2,3,4)==10);
+    assert(reinterpret_cast<receiver::Getter>(host.entries[2].detour)(0,99)==99);
+    auto send=reinterpret_cast<SendFn>(host.entries[0].detour);
+    host.keepMixer=true;
+    live_hooks::stop();
+    live_hooks::stop();
+    assert(host.removals==3&&level::hook.lastUnregister()==VISE_ERR_UNAVAILABLE);
+    send(73,0,nullptr,0,nullptr,nullptr);
+    assert(got[0]==73);
+    assert(level::start(base,&host.api)==5&&host.registrations==5);
+    host.entries[0]={}; // VISE completed automatic cleanup before reload.
+    host.keepMixer=false;
+    assert(!level::start(base,&host.api)&&host.registrations==6);
+    level::stop();
+    assert(host.removals==4&&level::hook.lastUnregister()==VISE_OK);
+    host.api.query_capability=nullptr;
+    host.api.abi_minor=VISE_ABI_MINOR;
+    assert(!level::start(base,&host.api));
+    live_hooks::stop(false);
+    live_hooks::stop();
+    assert(host.removals==4&&!(level::gate.current()&1));
+    assert(VirtualFree((void*)base,0,MEM_RELEASE));
+    std::cout<<"PASS VISE hook descriptors, forwarding, conflict, retained detach and reload\n";
+}
+
+static live_hooks::Hook<SendFn> fallbackHook;
+static void fallbackSend(P input,U n,const float* x,P bus,const float* a,const float* b){
+    fallbackHook.forward()(input+1,n,x,bus,a,b);
+}
+static void checkHookFallback(){
+    using live_hooks::HookStart;
+    HookHost host(0);
+    host.fallback=true;
+    const auto attempt=[&]{
+        constexpr B expected[]={0x55};
+        assert(fallbackHook.start(reinterpret_cast<void*>(&fakeSend),HookHost::rvas[0],&fallbackSend,
+                                  expected,&host.api)==HookStart::Started);
+        SendFn volatile dispatch=fakeSend;
+        dispatch(41,0,nullptr,0,nullptr,nullptr);
+        assert(got[0]==42);
+        fallbackHook.stop();
+        dispatch(41,0,nullptr,0,nullptr,nullptr);
+        assert(got[0]==41);
+    };
+    host.registrationStatus=VISE_ERR_NOT_SUPPORTED;
+    attempt();
+    host.registrationStatus=VISE_ERR_UNAVAILABLE;
+    attempt();
+    assert(host.registrations==2);
+    host.api.abi_minor=5;
+    attempt();
+    host.api.abi_minor=6;
+    const auto fullSize=host.api.size;
+    host.api.size=offsetof(vise_host_api_v1,unregister_hook);
+    attempt();
+    assert(host.queries==2);
+    host.api.size=fullSize;
+    host.available=false;
+    attempt();
+    host.available=true;
+    host.queryStatus=VISE_ERR_UNAVAILABLE;
+    attempt();
+    assert(host.queries==4&&host.registrations==2&&!host.removals);
+    std::cout<<"PASS MinHook fallback for host status, old and truncated ABI, and capability checks\n";
+}
+
 static void checkIntegration(){
     assert(!signatures(0));
     assert(MH_Initialize()==MH_OK);
@@ -464,6 +637,7 @@ static void checkIntegration(){
     local.stop();
     dispatch(in,3,x,bus,g,g);assert(calls==beforeChecks+13);
     assert(MH_Uninitialize()==MH_OK);
+    original=nullptr;
     std::cout<<"PASS local send callback, all 4 kinds, simultaneous levels, reuse, bypass and unchanged forwarding\n";
 }
 static void checkMusic(){
@@ -1000,4 +1174,5 @@ int main(int argc,char** argv){
     checkBriefProbe();checkSongTitle();continuity();
     checkStationHold();checkBroadcastFocus(2);checkBroadcastFocus(3);
     checkEnergy();checkPolicy();checkIntegration();checkMusic();
+    checkHostHooks();checkHookFallback();
 }

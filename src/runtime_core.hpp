@@ -96,7 +96,7 @@ struct Runtime {
  bool unlisten(const vise_host_api_v1* api);
  bool disconnectCallbacks(const vise_host_api_v1* api);
  void releaseShutdownInput() noexcept;
- void stopTickWork() noexcept;
+ void stopTickWork(bool detachHost=true) noexcept;
  void leaveTick() noexcept;
  void configure();
  LayoutEditor layout;

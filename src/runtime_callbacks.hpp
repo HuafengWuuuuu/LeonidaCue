@@ -123,9 +123,9 @@ inline void Runtime::releaseShutdownInput() noexcept{
  mouse.draining=false;mouse.drainUntil=0;
 }
 
-inline void Runtime::stopTickWork() noexcept{
+inline void Runtime::stopTickWork(bool detachHost) noexcept{
  releaseShutdownInput();
- live_hooks::stop();
+ live_hooks::stop(detachHost);
  if(rec)rec->stopping=true;
  if(session)session->stop=true;
  // Only the lifecycle controller or the last tick can reach this point.
@@ -134,6 +134,8 @@ inline void Runtime::stopTickWork() noexcept{
 
 inline void Runtime::leaveTick() noexcept{
  ticking.clear(std::memory_order_release);
- if(deferredStop.exchange(false))stopTickWork();
+ // The host can finish shutdown before this tick exits. VISE owns cleanup
+ // for those registrations, and the borrowed context may already be gone.
+ if(deferredStop.exchange(false))stopTickWork(false);
 }
 }

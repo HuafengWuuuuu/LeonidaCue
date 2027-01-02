@@ -1,6 +1,7 @@
 #pragma once
 #include "game_offsets.hpp"
 #include <intrin.h>
+#include <span>
 #include "spatial.hpp"
 #include "live_hook.hpp"
 #include "lifecycle_gate.hpp"
@@ -113,35 +114,31 @@ __declspec(noinline) inline P observe(P mixer,P ctx,P work,P fourth){
         if(base&&P(_ReturnAddress())==base+caller&&image.load(std::memory_order_relaxed)==base)
             capture(base,ctx,work,lease);
     }
-    return hook.original.load(std::memory_order_acquire)(mixer,ctx,work,fourth);
+    return hook.forward()(mixer,ctx,work,fourth);
 }
-// Uses the same pinned module and MinHook lifetime as the level observer.
-inline U start(P base){
-    auto matches=[&](U off,std::initializer_list<B> expected){
-        B bytes[32]{};
-        return expected.size()<=sizeof bytes&&
-            ReadProcessMemory(GetCurrentProcess(),(void*)(base+off),bytes,expected.size(),nullptr)&&
-            !std::memcmp(bytes,expected.begin(),expected.size());
+inline U start(P base,const vise_host_api_v1* api=nullptr){
+    auto matches=[&](U off,std::initializer_list<B> bytesExpected,std::span<B> result={}){
+        B bytes[32];
+        if(result.empty())result=bytes;
+        return bytesExpected.size()<=result.size()&&
+            ReadProcessMemory(GetCurrentProcess(),(void*)(base+off),result.data(),bytesExpected.size(),nullptr)&&
+            !std::memcmp(result.data(),bytesExpected.begin(),bytesExpected.size());
     };
-    if(!matches(target,{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x98,4,0,0})||
+    B expected[19]{};
+    if(!matches(target,{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x98,4,0,0},expected)||
        !matches(game_offsets::ped::position_owner_check,{0x48,0x89,0x9d,0xa8,0x0a,0,0})||
        !matches(game_offsets::ped::position_context_check,{0x4c,0x8d,0xb5,0xd0,3,0,0,0xc5,0xf8,0x57,0xc0,0x4c,0x8b,0x8d,0xa8,0x0a,0,0})||
        !matches(game_offsets::ped::position_call_check,{0x4d,0x8b,0x84,0x24,0,1,0,0,0x48,0x8b,0x0d,0x21,0xed,0x9c,8,
                             0x48,0x83,0xec,0x20,0x4c,0x89,0xf2,0xe8,0x75,0xbb,0x92,3}))return 2;
-    void* fn=(void*)(base+target);
-    if(hook.observer.address){
-        if(!hook.observer.resume(fn))return 1;
-    }else{
-        if(!hook.create(fn,&observe))return 3;
-        if(!hook.observer.resume(fn))return 4;
-    }
+    const auto status=live_hooks::positionStartStatus(hook.start((void*)(base+target),target,&observe,expected,api));
+    if(status)return status;
     image.store(base,std::memory_order_release);
-    if(!gate.restart(base)){image=0;hook.observer.stop();return 1;}
+    if(!gate.restart(base)){image=0;hook.stop();return 1;}
     return 0;
 }
-inline void stop(){
+inline void stop(bool detachHost=true){
     gate.close();
-    hook.observer.stop();
+    hook.stop(detachHost);
     gate.drain();
     image.store(0,std::memory_order_release);
 }
