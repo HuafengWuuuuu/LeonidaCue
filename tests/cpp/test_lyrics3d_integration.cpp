@@ -31,6 +31,8 @@ struct Host {
     bool localPlayerRadioOn{},missingLocalPlayerRadio{};
     bool faded{},switching{},loading{},missingVehicle{},brokenCamera{},missingFirstPerson{};
     bool missingForward{},nanForward{},missingCoords{},nanCoords{},zeroCoords{};
+    bool cutscene{},cinematic{},cinematicIdle{};
+    uint64_t failingNative{};
     unsigned calls{};
     vise_host_api_v1 api{};
 
@@ -46,6 +48,7 @@ struct Host {
     static vise_status_t VISE_CALL invoke(void* ctx,uint64_t hash,vise_native_ctx_v1* call){
         auto& host=*static_cast<Host*>(ctx);
         ++host.calls;
+        if(hash==host.failingNative)return VISE_ERR_UNAVAILABLE;
         assert(call->size==sizeof(*call));
         const auto arguments=[&](std::initializer_list<uint64_t> slots){
             assert(call->arg_count==slots.size());
@@ -116,6 +119,18 @@ struct Host {
             arguments({});scalar(host.switching);break;
         case 0x6F9A64F38E2B40A7ull:
             arguments({});scalar(host.loading);break;
+        case 0x5729033625EDA6F2ull:
+            arguments({});scalar(host.cutscene);break;
+        case 0xCE552407408387F8ull:
+            arguments({});scalar(host.cinematic);break;
+        case 0x7A1B32DF74B52D9Aull:
+            arguments({});scalar(host.cinematicIdle);break;
+        case 0x13D4BE90ACAD1FDAull:
+            arguments({});vector(7.f,-13.f,9.f);break;
+        case 0x7A22D9359FD97A42ull:
+            arguments({2});vector(0.f,.5f,0.f);break;
+        case 0xE1AF7095FB508868ull:
+            arguments({});scalar(std::bit_cast<uint32_t>(52.f));break;
         default:assert(false);return VISE_ERR_UNAVAILABLE;
         }
         return VISE_OK;
@@ -151,7 +166,7 @@ void telemetry(){
     for(auto flag:{&Host::missingCoords,&Host::nanCoords,&Host::zeroCoords}){
         host.*flag=true;
         sample=sampleTelemetry(host.api,host.player);
-        assert(sample.valid&&sample.entityPos==sample.camera.pos);
+        assert(sample.valid&&!sample.hasEntityPos&&!sample.entityPosition());
         host.*flag=false;
     }
     for(auto flag:{&Host::missingForward,&Host::nanForward}){
@@ -160,12 +175,11 @@ void telemetry(){
         assert(sample.valid&&sample.entityForward==Vec3{});
         host.*flag=false;
     }
-    for(auto flag:{&Host::faded,&Host::switching,&Host::loading,&Host::rendering}){
-        host.*flag=!(host.*flag);
-        const auto before=host.calls;
+    for(auto flag:{&Host::faded,&Host::switching,&Host::loading,&Host::cutscene}){
+        host.*flag=true;
         sample=sampleTelemetry(host.api,host.player);
-        assert(sample.valid&&!sample.gameplayVisible&&host.calls==before+4);
-        host.*flag=!(host.*flag);
+        assert(sample.valid&&!sample.gameplayVisible&&sample.protectedView());
+        host.*flag=false;
     }
     TelemetryNativeResults masks;
     host.missingFirstPerson=true;
@@ -178,6 +192,81 @@ void telemetry(){
     assert(!sampleTelemetry(host.api,host.player,{},&masks).valid);
     assert(masks.failed&TelemetryNativeResults::bit(TelemetryNative::cameraRot));
     assert(!(masks.succeeded&TelemetryNativeResults::bit(TelemetryNative::cameraFov)));
+}
+
+void cinematicRoutes(){
+    using enum RouteDecision;
+    using enum TelemetryNative;
+    constexpr auto bit=TelemetryNativeResults::bit;
+    constexpr auto gameplay=bit(cameraPos)|bit(cameraRot)|bit(cameraFov);
+    constexpr auto final=bit(finalCameraPos)|bit(finalCameraRot)|bit(finalCameraFov);
+    Host host;
+    Config cfg{.enabled=true,.carRadioOnly=false};
+    TelemetryNativeResults masks;
+    TelemetrySample sample;
+    const auto route=[&]{
+        masks={};
+        sample=sampleTelemetry(host.api,host.player,{
+            .portableRadio=false,.entityForward=false,.entityPosition=false,.cinematicMode=cfg.cinematicMode
+        },&masks);
+        return decideRoute(cfg,true,sample);
+    };
+
+    host.rendering=false;
+    for(auto flag:{&Host::cinematic,&Host::cinematicIdle}){
+        host.*flag=true;
+        assert(route()==Render3D&&sample.cameraSource==CameraSource::CinematicFinal);
+        assert((sample.camera.pos==Vec3{7,-13,9})&&sample.camera.fovDeg==52.f);
+        assert((sample.camera.forward==Vec3{0,1,0})&&sample.camera.up.x>.4f);
+        assert(sample.hasEntityPos&&sample.cinematicAnchor()&&(sample.entityForward==Vec3{0,.6f,.8f}));
+        assert((masks.succeeded&final)==final&&!(masks.succeeded&gameplay));
+        host.*flag=false;
+        assert(route()==Suppress);
+    }
+
+    host.cinematic=true;
+    for(auto flag:{&Host::missingCoords,&Host::nanCoords,&Host::zeroCoords,&Host::missingForward,&Host::nanForward}){
+        host.*flag=true;
+        assert(route()==Suppress&&sample.cameraSource==CameraSource::None&&!sample.cinematicAnchor());
+        host.*flag=false;
+    }
+    cfg.carRadioOnly=true;
+    host.inVehicle=false;
+    assert(route()==FallbackRegular);
+    cfg.fallbackOutsideCar=false;
+    assert(route()==Suppress);
+    cfg.cinematicMode=CinematicFallback2D;
+    host.failingNative=native::finalCameraRot;
+    host.brokenCamera=true;
+    assert(route()==FallbackRegular&&!(masks.succeeded&(gameplay|final))&&!masks.failed);
+    cfg.cinematicMode=CinematicHide;
+    assert(route()==Suppress&&!(masks.succeeded&(gameplay|final)));
+    for(auto protection:{&Host::faded,&Host::switching,&Host::loading,&Host::cutscene}){
+        host.*protection=true;
+        for(auto mode:{CinematicContinue3D,CinematicFallback2D,CinematicHide}){
+            cfg.cinematicMode=mode;
+            assert(route()==Suppress&&sample.protectedView()&&!(masks.succeeded&(gameplay|final)));
+        }
+        host.*protection=false;
+    }
+
+    cfg.cinematicMode=CinematicContinue3D;
+    cfg.carRadioOnly=false;
+    host.brokenCamera=false;
+    for(auto hash:{native::cutscenePlaying,native::cinematicRendering,native::cinematicIdleRendering,
+                   native::finalCameraPos,native::finalCameraRot,native::finalCameraFov}){
+        host.failingNative=hash;
+        assert(route()==Suppress&&masks.failed&&!(masks.succeeded&gameplay));
+        host.rendering=true;
+        assert(route()==Render3D&&masks.failed&&sample.cameraSource==CameraSource::Gameplay);
+        assert((sample.camera.pos==Vec3{1,2,3})&&sample.camera.fovDeg==75.f);
+        assert((masks.succeeded&gameplay)==gameplay);
+        host.rendering=false;
+    }
+    host.failingNative=0;
+    host.cinematic=false;
+    host.rendering=true;
+    assert(route()==Render3D&&sample.cameraSource==CameraSource::Gameplay&&!(masks.succeeded&final));
 }
 
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
@@ -216,7 +305,10 @@ void liveSampling(){
     assert(image);
     uint8_t manager[0x118]{};
     FakeUI::prepareNative(*live.ui,image,manager);
-    host.inVehicle=false;
+    host.cinematic=true;
+    host.rendering=false;
+    host.failingNative=native::finalCameraRot;
+    anchor.lyrics3d.cinematicMode=CinematicFallback2D;
     NativeDialogue::Ticket ticket;
     ticket.line={.token=42,.kind=3,.position=100,.end=3100,.text="A test lyric",.plain="A test lyric"};
     options.push_back(&ticket);
@@ -264,6 +356,8 @@ void projection(){
         edge[2].y=depth;
         assert(!projectQuad(host.api,camera,edge,800,400).valid);
     }
+    for(auto& vertex:edge){vertex.x+=100;vertex.y=5;}
+    assert(!projectQuad(host.api,camera,edge,800,400).valid);
     assert(host.calls==0);
 
     Config cfg{.baseDistanceM=10,.spreadDeg=0,.heightRandomM=0,.baseHeightOffsetM=0,
@@ -290,6 +384,11 @@ void projection(){
     assert(!view());
 }
 
+TelemetrySample gameplaySample(bool radio,bool inVehicle,bool visible){
+    return {.valid=true,.gameplayVisible=visible,.inVehicle=inVehicle,.localPlayerRadioOn=radio,
+            .cameraSource=visible?CameraSource::Gameplay:CameraSource::None};
+}
+
 void routes(){
     using enum RouteDecision;
     for(bool enabled:{false,true})for(bool carOnly:{false,true})for(bool fallback:{false,true})
@@ -303,7 +402,7 @@ void routes(){
                     else if(fallback)expected=FallbackRegular;
                 }
             }
-            assert(decideRoute(cfg,car,radio,visible,car)==expected);
+            assert(decideRoute(cfg,radio,gameplaySample(car,car,visible))==expected);
         }
 }
 
@@ -314,7 +413,7 @@ void personalRadioRoutes(){
     host.localPlayerRadioOn=true;
     Config cfg{.enabled=true,.carRadioOnly=true,.fallbackOutsideCar=true};
     const auto route=[&](const TelemetrySample& sample,bool nearReceiver){
-        return decideRoute(cfg,sample.personalRadioActive(),nearReceiver,sample.gameplayVisible,sample.inVehicle);
+        return decideRoute(cfg,nearReceiver,sample);
     };
 
     auto sample=sampleTelemetry(host.api,host.player);
@@ -344,18 +443,18 @@ void vehicleOnlyRoutes(){
     Config cfg{.enabled=true,.carRadioOnly=true,.fallbackOutsideCar=true};
     cfg.vehicleOnly=true;
     // In vehicle + near receiver -> Render3D
-    assert(decideRoute(cfg,true,true,true,true)==Render3D);
+    assert(decideRoute(cfg,true,gameplaySample(true,true,true))==Render3D);
     // On foot with portable radio on -> vehicleOnly blocks 3D and falls back to regular
-    assert(decideRoute(cfg,true,true,true,false)==FallbackRegular);
+    assert(decideRoute(cfg,true,gameplaySample(true,false,true))==FallbackRegular);
     cfg.fallbackOutsideCar=false;
-    assert(decideRoute(cfg,true,true,true,false)==Suppress);
+    assert(decideRoute(cfg,true,gameplaySample(true,false,true))==Suppress);
     // In vehicle + not near receiver + carRadioOnly -> Suppress when fallback is off
-    assert(decideRoute(cfg,true,false,true,true)==Suppress);
+    assert(decideRoute(cfg,false,gameplaySample(true,true,true))==Suppress);
     // In vehicle + carRadioOnly=false -> Render3D even without receiver proximity
     cfg.carRadioOnly=false;
-    assert(decideRoute(cfg,false,false,true,true)==Render3D);
+    assert(decideRoute(cfg,false,gameplaySample(false,true,true))==Render3D);
     // Gameplay hidden always suppresses
-    assert(decideRoute(cfg,true,true,false,true)==Suppress);
+    assert(decideRoute(cfg,true,gameplaySample(true,true,false))==Suppress);
 }
 
 struct Canvas {
@@ -494,6 +593,23 @@ void liveRecovery(){
     assertDrawn(42);
     assert(display.lyrics3DHudStatus().renderedGeneration>prepareGeneration);
     const auto terminal=first.deadline;
+    const auto gameplayEpoch=live.lyrics3d->world.cameraEpoch();
+
+    host.rendering=false;
+    host.cinematicIdle=true;
+    refresh();
+    paint();
+    assertActive(42);
+    assertDrawn(42);
+    assert(live.lyrics3d->world.cameraEpoch()==gameplayEpoch+1&&first.deadline==terminal);
+    host.cinematicIdle=false;
+    host.rendering=true;
+    tick();
+    refresh();
+    paint();
+    assertActive(42);
+    assertDrawn(42);
+    assert(live.lyrics3d->world.cameraEpoch()==gameplayEpoch+2&&first.deadline==terminal);
 
     host.rendering=false;
     tick();
@@ -539,8 +655,13 @@ void liveRecovery(){
     assert(next.deadline==nextDeadline);
 
     options.clear();
+    host.cinematic=true;
+    host.rendering=false;
     tick();
     assert(live.lyrics3d&&!live.lyrics3d->token);
+    assert(live.lyrics3d->world.lines().back().detached);
+    host.cinematic=false;
+    host.rendering=true;
     options={&next};
     tick();
     assertActive(43);
@@ -694,13 +815,17 @@ void rendererMotion(){
     assert(canvas.updates==uploads);
     const float tracked=paint(90,1272);
     assert(tracked>40.f&&tracked<90.f);
-    assert(paint(270,1276)==270);
+    const auto textures=canvas.creates;
+    ++item.cameraEpoch;
+    assert(paint(110,1272)==110); // Same timestamp and too small for the motion snap threshold.
+    assert(paint(110,1276)==110&&canvas.creates==textures);
+    assert(paint(290,1280)==290);
     item.quad.valid=false;
-    assert(!renderer.paint(api,std::span{&item,1},style,640,460,1280).sources[0].drawn);
-    assert(paint(280,1284)==280);
+    assert(!renderer.paint(api,std::span{&item,1},style,640,460,1284).sources[0].drawn);
+    assert(paint(280,1288)==280);
     renderer.clear(api);
     item.token=2;
-    assert(paint(290,1288)==290);
+    assert(paint(290,1292)==290);
     renderer.clear(api);
 }
 
@@ -897,6 +1022,7 @@ void run(){
     _set_error_mode(_OUT_TO_STDERR);
     rendererCanvasBuckets();
     telemetry();
+    cinematicRoutes();
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
     liveSampling();
     liveRecovery();

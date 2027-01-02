@@ -55,13 +55,15 @@ inline void Live::logLyrics3DHud(){
 }
 
 namespace lyrics3d_diagnostics {
-// A missing bit was skipped. The handle packs success and failure masks
-// into its low and high 16 bits, with visibility and validity in value.
+// Preserve the original 16-bit masks in flags. Extended native bits occupy
+// bits 16–31 and 32–47 of value, above visibility and route.
 inline U nativeMasks(const caption::lyrics3d::TelemetryNativeResults& results){
-    return results.succeeded|(results.failed<<16);
+    return (results.succeeded&0xffffu)|((results.failed&0xffffu)<<16);
 }
-inline U visibility(const caption::lyrics3d::TelemetrySample& telemetry){
-    return U(telemetry.valid)|(U(telemetry.gameplayVisible)<<1)|(U(telemetry.personalRadioActive())<<2);
+inline P visibility(const caption::lyrics3d::TelemetrySample& telemetry,
+                    const caption::lyrics3d::TelemetryNativeResults& results){
+    return P(telemetry.valid)|(P(telemetry.gameplayVisible)<<1)|(P(telemetry.personalRadioActive())<<2)|
+        P(results.succeeded&0xffff0000u)|(P(results.failed&0xffff0000u)<<16);
 }
 }
 inline void Live::finishLyrics3D(){
@@ -72,6 +74,7 @@ inline void Live::finishLyrics3D(){
 }
 
 inline void Live::clearLyrics3D(){
+    lyrics3dCamera.observe(caption::lyrics3d::CameraSource::None,{});
     if(!lyrics3d)return;
     lyrics3d.reset();
     ui->display.clearLyrics3D();
@@ -88,11 +91,12 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
     const auto& style=ui->display.anchors[3];
     auto cfg=style.lyrics3d;
     cfg.clamp();
+    const bool cinematic=telemetry.cameraSource==CameraSource::CinematicFinal;
     const auto lines=active.world.lines();
     if(lines.empty()){
         // In YU7 Skyscreen mode, keep both held center lyric & 3-layer wing stack alive across inter-line pauses
         // (up to 9 seconds) even after active.token cleared during a brief song breath.
-        if(cfg.visualStyle==StyleYU7Skyscreen&&active.lastActiveMs&&observed-active.lastActiveMs<9000){
+        if(!cinematic&&cfg.visualStyle==StyleYU7Skyscreen&&active.lastActiveMs&&observed-active.lastActiveMs<9000){
             const auto metrics=ui->display.lyrics3DFeedback();
             CaptionDisplay::Lyrics3DFrame emptyFrame;
             emptyFrame.vw=metrics.vw;
@@ -101,7 +105,7 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
             emptyFrame.activeToken=active.token;
             emptyFrame.style=style;
             emptyFrame.camera=telemetry.camera;
-            emptyFrame.hasCamera=telemetry.valid;
+            emptyFrame.hasCamera=true;
             if(lyrics3dDiagnostics){
                 logLyrics3DWorld();
                 logLyrics3D(lyrics3dDiagnostics->publication,"lyrics3d_publish",
@@ -131,14 +135,15 @@ inline void Live::publishLyrics3D(P observed,const vise_host_api_v1& api,
     frame.activeToken=active.token;
     frame.style=style;
     frame.camera=telemetry.camera;
-    frame.hasCamera=telemetry.valid;
+    frame.hasCamera=true;
+    if(cinematic)frame.style.lyrics3d.visualStyle=StyleClassic;
     for(const auto& line:lines){
         auto text=std::ranges::find_if(active.text,[&](const auto& entry){return entry&&entry->token==line.token;});
         if(text==active.text.end())continue;
         auto& item=frame.items[frame.count++];
         item={line.token,*text,{},line.alpha(cfg),observed,
               line.ageSec,line.durationSec,line.fading,line.fadeAgeSec,
-              line.pos,line.planeRight,line.planeUp,line.planeNormal,true,line.windingRevision};
+              line.pos,line.planeRight,line.planeUp,line.planeNormal,true,line.windingRevision,active.world.cameraEpoch()};
         const auto source=std::ranges::find(metrics.sources,line.token,&caption::Lyrics3DMetrics::Source::token);
         if(item.alpha>0.005f&&source!=metrics.sources.end()){
             const auto world=visibleQuadWorld(line,float(source->width),float(source->height),
@@ -171,19 +176,20 @@ inline void Live::refreshLyrics3D(P now){
     const auto telemetry=sampleTelemetry(*api,player,{
         .portableRadio=cfg.carRadioOnly&&lyrics3d->nearReceiver,
         .entityForward=false,.entityPosition=cfg.facingMode==FacingEntity,
-        .requireVehicleState=cfg.vehicleOnly
+        .requireVehicleState=cfg.vehicleOnly,.cinematicMode=cfg.cinematicMode
     },lyrics3dDiagnostics?&nativeResults:nullptr);
-    const auto route=decideRoute(cfg,telemetry.personalRadioActive(),lyrics3d->nearReceiver,
-                                 telemetry.valid&&telemetry.gameplayVisible,telemetry.inVehicle);
+    const auto route=decideRoute(cfg,lyrics3d->nearReceiver,telemetry);
     if(lyrics3dDiagnostics)logLyrics3D(lyrics3dDiagnostics->refreshTelemetry,"lyrics3d_refresh_telemetry",
-        {0,lyrics3d_diagnostics::nativeMasks(nativeResults),lyrics3d_diagnostics::visibility(telemetry)|(U(route)<<4)},!telemetry.valid||nativeResults.failed);
+        {0,lyrics3d_diagnostics::nativeMasks(nativeResults),lyrics3d_diagnostics::visibility(telemetry,nativeResults)|(U(route)<<4)},!telemetry.valid||nativeResults.failed);
     const P observed=us()/1000;
     if(route!=RouteDecision::Render3D){
         clearLyrics3D();
         return;
     }
     const auto dt=float(observed-std::exchange(lyrics3d->refreshed,observed))*.001f;
-    lyrics3d->world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg,telemetry.entityPos);
+    const auto epoch=lyrics3dCamera.observe(telemetry.cameraSource,telemetry.camera);
+    lyrics3d->world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg,
+                           telemetry.entityPosition(),epoch,telemetry.cinematicAnchor());
     publishLyrics3D(observed,*api,telemetry);
 }
 
@@ -250,19 +256,18 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         .portableRadio=cfg.carRadioOnly&&nearReceiver,
         .entityForward=maySpawn&&usesForward,
         .entityPosition=(candidate||lyrics3d)&&cfg.facingMode==FacingEntity,
-        .requireVehicleState=cfg.vehicleOnly
+        .requireVehicleState=cfg.vehicleOnly,.cinematicMode=cfg.cinematicMode
     },diag?&nativeResults:nullptr):TelemetrySample{};
     const P observed=us()/1000;
     NativeDialogue::Lyrics3DSelection selection{
-        decideRoute(cfg,telemetry.personalRadioActive(),nearReceiver,
-                    telemetry.valid&&telemetry.gameplayVisible,telemetry.inVehicle),
+        decideRoute(cfg,nearReceiver,telemetry),
         candidate,lyrics3d?lyrics3d->token:0
     };
     dialogue::Admission admission{};
     if(diag){
         selection.admission=&admission;
         logLyrics3D(diag->telemetry,"lyrics3d_telemetry",
-            {0,lyrics3d_diagnostics::nativeMasks(nativeResults),lyrics3d_diagnostics::visibility(telemetry)},!telemetry.valid||nativeResults.failed);
+            {0,lyrics3d_diagnostics::nativeMasks(nativeResults),lyrics3d_diagnostics::visibility(telemetry,nativeResults)},!telemetry.valid||nativeResults.failed);
         reportRoute(selection.route,nearReceiver,true);
     }
     if(selection.route!=RouteDecision::Render3D||!api){
@@ -283,8 +288,13 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
     }
     auto& active=*lyrics3d;
     const auto dt=float(observed-std::exchange(active.refreshed,observed))*.001f;
-    active.world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg,telemetry.entityPos);
+    const auto epoch=lyrics3dCamera.observe(telemetry.cameraSource,telemetry.camera);
     const auto token=selected?selected->line.token:0;
+    const bool cut=epoch!=active.world.cameraEpoch();
+    // A cue retired on the cut frame belongs to the outgoing shot.
+    if(cut&&token!=active.token)finishLyrics3D();
+    active.world.step(dt,telemetry.camera,telemetry.speedMps,telemetry.velocity,cfg,
+                           telemetry.entityPosition(),epoch,telemetry.cinematicAnchor());
     if(token!=active.token)finishLyrics3D();
     if(token&&token!=active.token){
         // A re-admitted cue may still have an outgoing fade in the world
@@ -294,7 +304,7 @@ inline void Live::tickDialogue(std::vector<Ticket*>& options,P now,const overhea
         const auto& cue=selected->line;
         const float remaining=cue.end>cue.position&&selected->deadline>now?float(selected->deadline-now)*.001f:0.f;
         active.world.spawn(token,remaining,telemetry.camera,telemetry.velocity,cfg,telemetry.entityForward,
-                           telemetry.entityPos);
+                           telemetry.entityPosition(),telemetry.cinematicAnchor(),epoch);
         active.token=token;
     }
     for(auto& text:active.text)if(text&&std::ranges::none_of(active.world.lines(),[&](const auto& line){

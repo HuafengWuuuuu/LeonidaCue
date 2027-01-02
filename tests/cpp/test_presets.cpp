@@ -5,6 +5,8 @@
 #include <fstream>
 #include <iostream>
 
+#pragma comment(lib, "gdi32.lib")
+
 using namespace caption;
 using namespace caption::presets;
 
@@ -171,7 +173,8 @@ void roundTrip(const std::filesystem::path& file) {
         .yawTiltDeg = 57.f, .maxPitchDeg = 38.f, .maxYawFollowDeg = 123.f, .rollRandomDeg = 21.f,
         .heightRandomM = 9.4f, .baseHeightOffsetM = -3.7f, .distanceRandomPct = 52,
         .aboveGround = false, .followPosition = true, .followView = true, .facingMode = lyrics3d::FacingEntity,
-        .backsideMode = lyrics3d::BacksideHide, .vehicleOnly = true, .styleId = Lyrics3DStyleId::Luminous3D};
+        .backsideMode = lyrics3d::BacksideHide, .vehicleOnly = true,
+        .cinematicMode = lyrics3d::CinematicFallback2D, .cinematicCutFade = false, .styleId = Lyrics3DStyleId::Luminous3D};
     static_cast<lyrics3d::PanoramaConfig&>(anchor.lyrics3d) = {
         lyrics3d::Yu7ThemeAmber, false, false, false, 6, 130, 120, 42, 24, 115,
         lyrics3d::Yu7ZhWenKai, lyrics3d::Yu7FontGreatVibes, 400};
@@ -211,6 +214,7 @@ void roundTrip(const std::filesystem::path& file) {
            field(L"L3D_Style3D") == int(Lyrics3DStyleId::Luminous3D));
     assert(field(L"L3D_MaxPitchDeg") == 38 && field(L"L3D_MaxYawFollowDeg") == 123 &&
            field(L"L3D_RollRandomDeg") == 21);
+    assert(field(L"L3D_CinematicMode") == lyrics3d::CinematicFallback2D && field(L"L3D_CinematicCutFade") == 0);
     PresetStore restored;
     restored.load(file);
     assert(restored.user == source.user);
@@ -271,6 +275,7 @@ void manualEdits(const std::filesystem::path& file) {
     assert(store.user[3][0] == music);
     assert(store.user[3][0].anchor.lyrics3d.visualStyle == lyrics3d::StyleClassic);
     const auto& legacy = store.user[3][1].anchor;
+    assert(legacy.lyrics3d.cinematicMode == lyrics3d::CinematicContinue3D && legacy.lyrics3d.cinematicCutFade);
     assert(legacy.lyrics3d.maxPitchDeg == 22 && legacy.lyrics3d.maxYawFollowDeg == 90 &&
            legacy.lyrics3d.rollRandomDeg == 0);
     assert(legacy.lyrics2DStyle() == Lyrics2DStyle::Panorama2D && legacy.lyrics3d.panoramaScale == 143 &&
@@ -289,6 +294,31 @@ void manualEdits(const std::filesystem::path& file) {
     assert(std::filesystem::remove(file));
     store.load(file);
     assert(store.user == PresetStore{}.user);
+}
+
+void displayCinematicRoundTrip(const std::filesystem::path& file) {
+    struct ConfigFixture : DisplayConfig {
+        explicit ConfigFixture(const std::filesystem::path& file) { path = file; }
+        void load() { readConfig(Fonts{}); }
+    };
+    ConfigFixture config(file);
+    auto& lyrics = config.anchors[3].lyrics3d;
+    const auto field = [&](const wchar_t* key) {
+        return GetPrivateProfileIntW(L"Lyrics3D", key, 999, file.c_str());
+    };
+    for (const auto mode : {lyrics3d::CinematicContinue3D, lyrics3d::CinematicFallback2D, lyrics3d::CinematicHide}) {
+        lyrics.cinematicMode = mode;
+        lyrics.cinematicCutFade = false;
+        assert(config.save());
+        assert(field(L"CinematicMode") == unsigned(mode) && field(L"CinematicCutFade") == 0);
+        ConfigFixture restored(file);
+        restored.load();
+        assert(restored.anchors[3].lyrics3d == lyrics);
+    }
+    assert(DisplayConfig::writeConfig(file,L"[Lyrics3D]\r\nEnabled=1\r\n"));
+    config.load();
+    assert(lyrics.enabled && lyrics.cinematicMode == lyrics3d::CinematicContinue3D && lyrics.cinematicCutFade);
+    assert(std::filesystem::remove(file));
 }
 
 void saveAfterFullPage(const std::filesystem::path& file) {
@@ -327,6 +357,7 @@ int main() {
     roundTrip(file);
     manualEdits(file);
     saveAfterFullPage(file);
+    displayCinematicRoundTrip(folder / L"Display.ini");
     assert(std::filesystem::remove(folder));
     std::cout << "Preset catalog, editing, summaries and UTF-16LE persistence passed\n";
 }

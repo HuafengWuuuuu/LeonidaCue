@@ -33,6 +33,7 @@ public:
         bool nearReceiver{};
     };
     std::unique_ptr<Lyrics3DLive> lyrics3d;
+    caption::lyrics3d::CameraCutTracker lyrics3dCamera;
     struct Lyrics3DDiagnostics {
         struct State {
             P token{};
