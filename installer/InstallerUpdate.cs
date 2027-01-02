@@ -8,6 +8,7 @@ using System.ComponentModel;
 using System.Threading;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Security.Cryptography;
 using System.Web.Script.Serialization;
 
 internal sealed class InstallerUpdate {
@@ -39,11 +40,8 @@ internal sealed class InstallerUpdate {
     }
     internal static InstallerUpdate Parse(string json,Version current){
         var r=new JavaScriptSerializer().Deserialize<Release>(json);
-        Version v;
-        if(r==null||r.draft!=false||r.prerelease!=false||
-           !Regex.IsMatch(r.tag_name??"",@"\Av[0-9]+\.[0-9]+\.[0-9]+\z")||
-           !System.Version.TryParse(r.tag_name.Substring(1),out v)||"v"+v!=r.tag_name)
-            throw new InvalidDataException("未找到可用的正式版。");
+        Version v=StableVersion(r);
+        if(v==null)throw new InvalidDataException("未找到可用的正式版。");
         if(v<=current)return null;
         var files=(r.assets??new Asset[0]).Where(x=>x!=null&&x.name==AssetName).ToArray();
         if(files.Length!=1||files[0].size<=0||files[0].size>1024L*1024*1024||
@@ -51,19 +49,33 @@ internal sealed class InstallerUpdate {
             throw new InvalidDataException("发布包缺少安装器或有效的 SHA-256 校验值。");
         return new InstallerUpdate{Version=v,Notes=r.body??"",size=files[0].size,digest=files[0].digest.Substring(7)};
     }
+    internal static Version StableVersion(Release release){
+        Version version;
+        return release!=null&&release.draft==false&&release.prerelease==false&&
+            Regex.IsMatch(release.tag_name??"",@"\Av[0-9]+\.[0-9]+\.[0-9]+\z")&&
+            System.Version.TryParse(release.tag_name.Substring(1),out version)&&"v"+version==release.tag_name
+            ?version:null;
+    }
+    internal static string AssetUrl(Version version,string name){
+        return "https://github.com/"+Repo+"/releases/download/v"+version+"/"+Uri.EscapeDataString(name);
+    }
     internal static bool Allowed(Uri url){
         return url.IsAbsoluteUri&&url.Scheme=="https"&&url.IsDefaultPort&&url.UserInfo==""&&
             (url.Host=="api.github.com"||url.Host=="github.com"||
              url.Host=="release-assets.githubusercontent.com"||url.Host=="objects.githubusercontent.com");
     }
-    internal static T WithResponse<T>(HttpWebRequest request,CancellationToken cancel,Func<HttpWebResponse,T> read){
+    internal static T WithResponse<T>(HttpWebRequest request,CancellationToken cancel,Func<HttpWebResponse,T> read,
+                                      bool missingAllowed=false){
         using(cancel.Register(request.Abort)){
             try{
                 cancel.ThrowIfCancellationRequested();
                 using(var response=(HttpWebResponse)request.GetResponse())return read(response);
             }catch(WebException e){
+                var response=e.Response as HttpWebResponse;
+                bool missing=missingAllowed&&response!=null&&response.StatusCode==HttpStatusCode.NotFound;
                 if(e.Response!=null)e.Response.Dispose();
                 cancel.ThrowIfCancellationRequested();
+                if(missing)return default(T);
                 throw;
             }catch(IOException){
                 cancel.ThrowIfCancellationRequested();
@@ -71,7 +83,8 @@ internal sealed class InstallerUpdate {
             }
         }
     }
-    static T Get<T>(string address,CancellationToken cancel,Func<Stream,T> read){
+    internal static T Get<T>(string address,CancellationToken cancel,Func<Stream,T> read,
+                             bool missingAllowed=false){
         var url=new Uri(address);
         ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
         for(int hop=0;hop<5&&Allowed(url);hop++){
@@ -80,7 +93,7 @@ internal sealed class InstallerUpdate {
             request.AllowAutoRedirect=false;
             request.Timeout=15000;request.ReadWriteTimeout=30000;
             T result=default(T);
-            bool success=WithResponse(request,cancel,response=>{
+            bool? success=WithResponse<bool?>(request,cancel,response=>{
                 if(response.StatusCode==HttpStatusCode.OK){
                     using(var stream=response.GetResponseStream())result=read(stream);
                     return true;
@@ -89,33 +102,46 @@ internal sealed class InstallerUpdate {
                 var location=response.Headers["Location"];
                 url=status>=300&&status<400&&!String.IsNullOrEmpty(location)?new Uri(url,location):null;
                 return false;
-            });
-            if(success)return result;
+            },missingAllowed);
+            if(success!=false)return result;
             if(url==null)break;
         }
         throw new InvalidDataException("更新地址无效或重定向过多。");
     }
     internal static InstallerUpdate Latest(Version current){
-        return Get("https://api.github.com/repos/"+Repo+"/releases/latest",CancellationToken.None,stream=>{
-            using(var data=new MemoryStream()){
-                byte[] buffer=new byte[16384];int n;
-                while((n=stream.Read(buffer,0,buffer.Length))>0){
-                    if(data.Length+n>1024*1024)throw new InvalidDataException("版本信息过大。");
-                    data.Write(buffer,0,n);
-                }
-                return Parse(Encoding.UTF8.GetString(data.ToArray()),current);
+        return Parse(ReleaseJson("/latest",CancellationToken.None),current);
+    }
+    internal static string ReleaseJson(string suffix,CancellationToken cancel,bool missingAllowed=false){
+        return Get("https://api.github.com/repos/"+Repo+"/releases"+suffix,cancel,
+            stream=>ReadText(stream,1024*1024,cancel),missingAllowed);
+    }
+    internal static string ReadText(Stream stream,int limit,CancellationToken cancel){
+        using(var data=new MemoryStream()){
+            byte[] buffer=new byte[4096];
+            while(true){
+                cancel.ThrowIfCancellationRequested();
+                int count=stream.Read(buffer,0,buffer.Length);
+                if(count==0)break;
+                if(data.Length+count>limit)throw new InvalidDataException("发布信息过大。");
+                data.Write(buffer,0,count);
             }
-        });
+            return Encoding.UTF8.GetString(data.ToArray());
+        }
     }
     internal void Download(string stage,Action<int> report,CancellationToken cancel){
-        Get("https://github.com/"+Repo+"/releases/download/v"+Version+"/"+AssetName,cancel,stream=>{
+        Get(AssetUrl(Version,AssetName),cancel,stream=>{
             Save(stream,stage,report,cancel);
             return true;
         });
     }
     internal void Save(Stream input,string stage,Action<int> report,CancellationToken cancel=default(CancellationToken)){
+        SaveFile(input,stage,size,digest,"安装器",report,cancel);
+    }
+    internal static void SaveFile(Stream input,string stage,long size,string digest,string label,
+                                  Action<int> report,CancellationToken cancel){
         bool created=false;
         try{
+            using(var hash=SHA256.Create())
             using(var output=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                 created=true;
                 byte[] buffer=new byte[131072];int n,previous=-1;
@@ -123,17 +149,20 @@ internal sealed class InstallerUpdate {
                     cancel.ThrowIfCancellationRequested();
                     n=input.Read(buffer,0,buffer.Length);
                     if(n==0)break;
-                    if(output.Length+n>size)throw new InvalidDataException("安装器大小不匹配。");
+                    if(output.Length+n>size)throw new InvalidDataException(label+"大小不匹配。");
                     output.Write(buffer,0,n);
+                    hash.TransformBlock(buffer,0,n,buffer,0);
                     int percent=(int)(output.Length*100/size);
                     if(percent!=previous&&report!=null)report(percent);
                     previous=percent;
                 }
-                if(output.Length!=size)throw new InvalidDataException("下载不完整。");
+                if(output.Length!=size)throw new InvalidDataException(label+"大小不匹配，文件不完整。");
+                cancel.ThrowIfCancellationRequested();
+                hash.TransformFinalBlock(new byte[0],0,0);
+                var actual=BitConverter.ToString(hash.Hash).Replace("-","");
+                if(!String.Equals(actual,digest,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException(label+" SHA-256 校验失败。");
             }
-            cancel.ThrowIfCancellationRequested();
-            if(!String.Equals(Setup.Hash(stage),digest,StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("安装器 SHA-256 校验失败。");
         }catch{if(created)Setup.Cleanup(()=>File.Delete(stage));throw;}
     }
     const string PreviousKey="LEONIDA_INSTALLER_PREVIOUS";

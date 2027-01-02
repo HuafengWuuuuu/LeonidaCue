@@ -9,7 +9,9 @@ internal static class InstallManifest {
     static readonly string[][] Entries=Read();
     internal static readonly string[] Files=Entries.Select(row=>row[1]).ToArray();
     internal static readonly int PackageManifest=Array.IndexOf(Files,PackageRoot+"/vise.mod.json");
-    static readonly int[] Embedded=Indices("payload","config","package-payload");
+    internal static readonly int CatalogFile=Array.IndexOf(Files,"plugins/LeonidaCue/catalog.bin");
+    internal static readonly int CatalogVersion=Array.IndexOf(Files,"plugins/LeonidaCue/catalog.version");
+    static readonly int[] ResourceSlots=Indices("payload","config","package-payload");
     internal static readonly int[] Packaged=Indices("package","package-payload");
     internal static readonly int[] Legacy=Indices("legacy");
     internal static readonly int[] Flat=Enumerable.Range(0,Entries.Length).Except(Packaged).ToArray();
@@ -29,6 +31,10 @@ internal static class InstallManifest {
         string kind=Kind(index);
         return kind=="payload"||kind=="config";
     }
+    internal static bool IsCatalog(int index){
+        int logical=LogicalIndex(index);
+        return logical==CatalogFile||logical==CatalogVersion;
+    }
 
     static string[][] Read(){
         using(var reader=new StreamReader(Installer.GetManifestResourceStream("install-manifest")))
@@ -40,7 +46,7 @@ internal static class InstallManifest {
         return Enumerable.Range(0,Entries.Length).Where(i=>kinds.Contains(Entries[i][0])).ToArray();
     }
     internal static Stream Open(int index){
-        int resource=Array.IndexOf(Embedded,LogicalIndex(index));
+        int resource=Array.IndexOf(ResourceSlots,LogicalIndex(index));
         if(resource<0)throw new ArgumentOutOfRangeException("index");
         return Installer.GetManifestResourceStream("file"+resource);
     }

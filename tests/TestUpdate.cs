@@ -6,6 +6,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Reflection;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
 class TestUpdate {
     static void Check(bool ok){if(!ok)throw new Exception("unexpected update result");}
     static void Reject(Action task){
@@ -54,6 +56,58 @@ class TestUpdate {
         }finally{listener.Stop();}
     }
 
+    static void CheckCatalogRelease(string stage){
+        byte[] archive=new byte[300000];
+        archive[0]=42;
+        File.WriteAllBytes(stage,archive);
+        string digest=Setup.Hash(stage);
+        File.Delete(stage);
+        var serializer=new JavaScriptSerializer();
+        var manifest=new CatalogPackage.Manifest{
+            schema="leonida.catalog.v1",language="zh-Hans",assetName="LeonidaCue-catalog-zh-Hans.zip",
+            profile="test",packHash=new string('a',64),
+            catalog=new CatalogPackage.FileMetadata{size=archive.Length,sha256=new string('b',64)},
+            versionFile=new CatalogPackage.FileMetadata{size=99,sha256=new string('c',64)},
+            archive=new CatalogPackage.FileMetadata{size=archive.Length,sha256=digest}
+        };
+        var assets=new[]{
+            new InstallerUpdate.Asset{name=manifest.assetName,size=archive.Length,digest="sha256:"+digest},
+            new InstallerUpdate.Asset{name="catalog-manifest.json",size=1024}
+        };
+        var current=new InstallerUpdate.Release{tag_name="v1.0.0",draft=false,prerelease=false,assets=assets};
+        var preview=new InstallerUpdate.Release{tag_name="v1.3.0",draft=false,prerelease=true,assets=assets};
+        var wrong=new InstallerUpdate.Release{tag_name="v1.2.0",draft=false,prerelease=false,assets=assets};
+        var compatible=new InstallerUpdate.Release{tag_name="v1.1.0",draft=false,prerelease=false,assets=assets};
+        string matching=serializer.Serialize(manifest);
+        Func<string,bool,string> releases=(suffix,optional)=>{
+            if(suffix=="/tags/v1.0.0"){Check(optional);return serializer.Serialize(current);}
+            Check(!optional&&suffix=="?per_page=20&page=1");
+            return serializer.Serialize(new[]{preview,wrong,compatible});
+        };
+        var requests=new List<string>();
+        var found=CatalogPackage.FindRelease(manifest,new Version(1,0,0),releases,version=>{
+            requests.Add(version.ToString());
+            if(version==new Version(1,2,0))return matching.Replace(digest,new string('0',64));
+            return version==new Version(1,0,0)?matching.Replace("\"profile\":\"test\"","\"profile\":\"other\""):matching;
+        });
+        Check(found.Version==new Version(1,1,0)&&String.Join(",",requests)=="1.0.0,1.2.0,1.1.0");
+        found=CatalogPackage.FindRelease(manifest,new Version(1,0,0),(suffix,optional)=>{
+            Check(optional);return serializer.Serialize(current);
+        },version=>matching);
+        Check(found.Version==new Version(1,0,0));
+        Check(!CatalogPackage.ReleaseMatches(manifest,matching.Replace("\"size\":300000","\"size\":300001"),assets[0]));
+        var progress=new List<int>();
+        InstallerUpdate.SaveFile(new MemoryStream(archive),stage,found.Asset.size,digest,
+                                 "字幕库 ZIP",progress.Add,CancellationToken.None);
+        Check(Setup.Hash(stage)==digest&&String.Join(",",progress)=="43,87,100");
+        File.Delete(stage);
+        archive[0]^=1;
+        Reject(()=>InstallerUpdate.SaveFile(new MemoryStream(archive),stage,found.Asset.size,digest,
+                                           "字幕库 ZIP",null,CancellationToken.None));
+        Check(!File.Exists(stage));
+        Console.WriteLine("PASS catalog current release, formal fallback, manifest and streamed archive checks");
+    }
+
     [STAThread]
     static int Main(string[] args){
         try{Exercise(args);return 0;}
@@ -95,6 +149,7 @@ class TestUpdate {
         Check(InstallerUpdate.Allowed(new Uri("https://release-assets.githubusercontent.com/x")));
         var bytes=File.ReadAllBytes(path);
         var stage=path+".stage";
+        CheckCatalogRelease(stage);
         CheckCancellation(release,stage,false);
         CheckCancellation(release,stage,true);
         File.WriteAllText(stage,"existing");

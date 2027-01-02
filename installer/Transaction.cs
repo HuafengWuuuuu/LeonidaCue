@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 internal static partial class Setup {
@@ -14,20 +15,25 @@ internal static partial class Setup {
     static readonly int[] RemovalFiles=new[]{3,InstallManifest.PackageIndex(3)}.Concat(
         Enumerable.Range(0,Files.Length).Where(i=>InstallManifest.LogicalIndex(i)!=3&&
             (InstallManifest.Kind(i)=="payload"||InstallManifest.Kind(i)=="legacy"))).ToArray();
-    static readonly int[] PersonalFiles=new[]{4,8,9,10}.Concat(InstallManifest.Flat.Where(i=>
+    static readonly int[] PersonalFiles=new[]{4,8}.Concat(InstallManifest.Flat.Where(i=>
         InstallManifest.Kind(i)=="user"&&i!=8)).ToArray();
     const string Store=".leonida-install";
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
-    internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null,string hotkey=null){
+    internal static void Change(Runner runner,bool rollback,Action<string> progress=null,string[] fonts=null,
+                                string hotkey=null,string catalogPath=null,Action<int> downloadProgress=null,
+                                CancellationToken cancel=default(CancellationToken)){
         runner.Stopped();
         if(progress==null)progress=Console.WriteLine;
-        if(!rollback){
-            progress(Runner.Requirement);
-            string warning=runner.CheckHost();
-            if(warning!="")progress(warning);
-            CheckState(runner);
+        if(rollback){Commit(runner,true,false,progress);return;}
+        progress(Runner.Requirement);
+        string warning=runner.CheckHost();
+        if(warning!="")progress(warning);
+        CheckState(runner);
+        progress("正在检查字幕库…");
+        using(var catalog=CatalogPackage.Acquire(runner,catalogPath,downloadProgress,cancel)){
+            cancel.ThrowIfCancellationRequested();
+            Commit(runner,false,false,progress,fonts,hotkey,catalog);
         }
-        Commit(runner,rollback,false,progress,fonts,hotkey);
     }
     internal static void Uninstall(Runner runner,Action<string> progress=null){
         Commit(runner,false,true,progress??Console.WriteLine);
@@ -72,13 +78,11 @@ internal static partial class Setup {
                 observed[index]=current;
                 data[index]=ReadVerified(original,source);
             }
-            if((observed[9]!=null)!=(observed[10]!=null))
-                throw new IOException("旧版字幕映射表或版本文件缺失，迁移已停止。");
         }
         int config=package?InstallManifest.PackageIndex(4):4;
         if(!observed.ContainsKey(config))observed[config]=Snapshot(runner.FileAt(config,disabled));
         foreach(int index in package?InstallManifest.Packaged:InstallManifest.Flat){
-            if(!InstallManifest.IsResource(index)||data.ContainsKey(index))continue;
+            if(!InstallManifest.IsResource(index)||InstallManifest.IsCatalog(index)||data.ContainsKey(index))continue;
             // Existing settings, comments and encoding are left byte-for-byte intact.
             if(index==config&&observed[config]!=null)continue;
             using(var s=InstallManifest.Open(index)){
@@ -247,7 +251,8 @@ internal static partial class Setup {
             throw new IOException("文件已变化，请重新检查。 "+Files[index]);
         if(old!=null)journal.Items.Add(new Entry{Index=index,Before=old});
     }
-    static void Commit(Runner runner,bool rollback,bool remove,Action<string> progress,string[] fonts=null,string hotkey=null){
+    static void Commit(Runner runner,bool rollback,bool remove,Action<string> progress,string[] fonts=null,
+                       string hotkey=null,CatalogPackage catalog=null){
         runner.Stopped();
         string dir=runner.At(Store);
         Safe(dir);
@@ -281,16 +286,30 @@ internal static partial class Setup {
             if(remove){
                 foreach(int i in RemovalFiles.Where(i=>i!=2||ownsFlatScript))AddDeletion(runner,journal,i,observed);
             }else{
-                progress(package&&observed[9]!=null?"正在校验迁移的字幕映射表…":"正在校验预构建字幕映射表…");
+                progress("正在核对安装文件…");
                 Entry activation=null;
-                foreach(var pair in data.OrderBy(p=>InstallManifest.LogicalIndex(p.Key)==3?Files.Length:p.Key)){
-                    int i=pair.Key;
+                var catalogIndices=new[]{InstallManifest.CatalogFile,InstallManifest.CatalogVersion}
+                    .Select(i=>package?InstallManifest.PackageIndex(i):i);
+                foreach(int i in data.Keys.Concat(catalogIndices)
+                    .OrderBy(index=>InstallManifest.LogicalIndex(index)==3?Files.Length:index)){
                     string old=Snapshot(runner.FileAt(i,disabled)), expected;
                     if(observed.TryGetValue(i,out expected)&&old!=expected)
                         throw new IOException("文件已变化，请重新检查。 "+Files[i]);
-                    string next=Digest(pair.Value);
-                    if(package&&observed.ContainsKey(i)&&PersonalFiles.Contains(InstallManifest.LogicalIndex(i))&&
-                       observed[InstallManifest.LogicalIndex(i)]!=null)migrated[i]=next;
+                    int logical=InstallManifest.LogicalIndex(i);
+                    string next;
+                    if(InstallManifest.IsCatalog(i)){
+                        next=CatalogPackage.Metadata(i).sha256.ToLowerInvariant();
+                        if(package){
+                            migrated[i]=next;
+                            if(String.Equals(Path.GetFullPath(catalog.Source(i)),Path.GetFullPath(runner.FileAt(logical)),
+                                             StringComparison.OrdinalIgnoreCase))
+                                observed[logical]=next;
+                        }
+                    }else{
+                        next=Digest(data[i]);
+                        if(package&&observed.ContainsKey(i)&&PersonalFiles.Contains(logical)&&observed[logical]!=null)
+                            migrated[i]=next;
+                    }
                     if(old==next)continue;
                     var change=new Entry{Index=i,Before=old,After=next};
                     if(i==InstallManifest.PackageManifest)activation=change;
@@ -304,7 +323,7 @@ internal static partial class Setup {
             }
             if(journal.Items.Count==0)return;
             progress(remove?"正在备份并卸载插件…":"正在安装并校验文件…");
-            try{Apply(runner,dir,id,data,journal,migrated);}
+            try{Apply(runner,dir,id,data,journal,migrated,catalog);}
             catch{
                 // Keep recovery data whenever the pointer state cannot be verified.
                 Cleanup(()=>DiscardFailed(dir,id,journal));
@@ -324,7 +343,7 @@ internal static partial class Setup {
         Cleanup(()=>Directory.Delete(failed));
     }
     static void Apply(Runner runner,string dir,string id,Dictionary<int,byte[]> data,Journal journal,
-                      Dictionary<int,string> migrated){
+                      Dictionary<int,string> migrated,CatalogPackage catalog){
         string host=HostState(runner),folder=Path.Combine(dir,id);
         Directory.CreateDirectory(folder);
         // Stage and validate every replacement and backup before touching the first live file.
@@ -335,7 +354,8 @@ internal static partial class Setup {
                 if(Hash(stem+".bak")!=item.Before)throw new IOException("备份校验失败 "+dest);
             }
             if(journal.Removal||item.After==null)continue;
-            File.WriteAllBytes(stem+".new",data[item.Index]);
+            if(InstallManifest.IsCatalog(item.Index))File.Copy(catalog.Source(item.Index),stem+".new");
+            else File.WriteAllBytes(stem+".new",data[item.Index]);
             if(Hash(stem+".new")!=item.After)throw new IOException("暂存校验失败 "+dest);
         }
         File.WriteAllText(Path.Combine(folder,"manifest.json"),new JavaScriptSerializer().Serialize(journal),Utf8);
