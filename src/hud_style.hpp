@@ -17,12 +17,6 @@
 #include <utility>
 
 namespace caption {
-inline constexpr int weightStep(int value){
-    return (std::clamp(value,400,800)+50)/100*100;
-}
-inline constexpr int normalizeSupersample(int value){
-    return value==1||value==2||value==4?value:1;
-}
 struct Typeface {
     int slot{},weight=600,ink{};
     float outline=2.0f;
@@ -34,7 +28,7 @@ struct Typeface {
 
 class TypefaceResources {
 public:
-    using Files=std::array<std::filesystem::path,9>;
+    using Files=std::array<std::filesystem::path,display_fields::fontSlots>;
     explicit TypefaceResources(Files files):files(std::move(files)){}
 
     const DWriteFonts* privateFonts()const{
@@ -51,7 +45,7 @@ private:
     const Files files;
     mutable std::once_flag directOnce;
     mutable std::shared_ptr<const DWriteFonts> direct;
-    mutable std::array<bool,9> directUnavailable{};
+    mutable std::array<bool,display_fields::fontSlots> directUnavailable{};
 
     void loadDirect()const{
         std::call_once(directOnce,[this]{
@@ -81,11 +75,10 @@ struct TypefaceBinding : Typeface {
         return resources&&resources->privateFontUnavailable(slot);
     }
 };
-inline constexpr std::array<uint32_t,8> palette{
+inline constexpr std::array<uint32_t,display_fields::inkCount> palette{
     0xffffff,0xffedce,0xffd469,0xffaaa4,0xffb7dd,0xc7b6ff,0x8fdeff,0x89f4ce
 };
 inline int padding(float radius){return std::max(3,int(std::ceil(radius))+1);}
-enum Language { Chinese, Original, Dual };
 struct Anchor {
     bool custom{};
     int x=50,y=50,scale=100,align=VISE_TEXT_ALIGN_CENTER,backdrop=0;
@@ -117,6 +110,17 @@ struct Anchor {
         SubStyle originalStyle{85,70,700,0,0.f};
         bool operator==(const Lyrics3DStyle&)const=default;
     } lyrics3dStyle{};
+    bool monet2D{}; // Reserved selection until Monet rendering is available.
+    bool usesPanorama() const { return lyrics3d.visualStyle == lyrics3d::StyleYU7Skyscreen; }
+    void usePanorama(bool enabled) {
+        lyrics3d.visualStyle = enabled ? lyrics3d::StyleYU7Skyscreen : lyrics3d::StyleClassic;
+        if (enabled) monet2D = false;
+    }
+    Lyrics2DStyle lyrics2DStyle() const {
+        if (usesPanorama()) return Lyrics2DStyle::Panorama2D;
+        if (monet2D) return Lyrics2DStyle::Monet2D;
+        return rolling ? Lyrics2DStyle::Rolling2D : Lyrics2DStyle::Classic2D;
+    }
     bool overheadOnly()const{return overhead==2;}
     int anchorX(float vw)const{return int(std::round(vw*(x*100+xFine)/10000.f));}
     int manualWidth(float vw)const{

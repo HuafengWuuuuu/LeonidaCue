@@ -1,0 +1,279 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <type_traits>
+
+namespace caption {
+
+enum Language { Chinese, Original, Dual };
+enum class Lyrics2DStyle : int { Classic2D = 0, Rolling2D = 1, Monet2D = 2, Panorama2D = 3 };
+enum class Lyrics3DStyleId : int { Classic3D = 0, Luminous3D = 1, Partita3D = 2 };
+
+inline constexpr int weightStep(int value) {
+    return (std::clamp(value,400,800)+50)/100*100;
+}
+inline constexpr int normalizeSupersample(int value) {
+    return value==1||value==2||value==4?value:1;
+}
+
+namespace display_fields {
+
+struct Number {
+    const wchar_t* key;
+    int min = 0, max = 1;
+    int units = 1;
+    enum Normalize { Clamp, Weight, Supersample } normalize = Clamp;
+
+    int normalized(long long value) const {
+        const auto clipped = int(std::clamp(value, static_cast<long long>(min), static_cast<long long>(max)));
+        if (normalize == Weight) return weightStep(clipped);
+        if (normalize == Supersample) return value == clipped ? normalizeSupersample(clipped) : 1;
+        return clipped;
+    }
+
+    template<class T> T decode(long long value) const {
+        if constexpr (std::is_floating_point_v<T>) return normalized(value) / T(units);
+        else return static_cast<T>(normalized(value));
+    }
+
+    template<class T> int encode(T value) const {
+        if constexpr (std::is_floating_point_v<T>)
+            return int(std::lround(std::clamp(double(value) * units, double(min), double(max))));
+        else return normalized(static_cast<long long>(value));
+    }
+
+    template<class T> T bounded(T value, T fallback) const {
+        if constexpr (std::is_floating_point_v<T>)
+            return std::isnan(value) ? fallback : std::clamp(value, T(min)/T(units), T(max)/T(units));
+        else return decode<T>(static_cast<long long>(value));
+    }
+
+    Number named(const wchar_t* name) const {
+        auto copy = *this;
+        copy.key = name;
+        return copy;
+    }
+};
+
+inline constexpr int musicModeDefault = 1;
+inline constexpr int fontSlots = 9, inkCount = 8;
+inline constexpr std::array categories{L"Police", L"NPC", L"Radio", L"Music"};
+inline constexpr std::array modes{L"NativeSubtitle", L"NativeNotification", L"Custom"};
+inline constexpr wchar_t fontSlotsKey[] = L"FontSlots", currentFontSlots[] = L"custom9";
+inline constexpr Number font{L"Font", 0, fontSlots - 1};
+inline constexpr Number weight{L"Weight", 400, 800, 1, Number::Weight};
+inline constexpr Number ink{L"Ink", 0, inkCount - 1};
+inline constexpr Number outline{L"OutlineTenths", 0, 60, 10};
+inline constexpr Number align{L"Align", 0, 2};
+inline constexpr Number backdrop{L"Backdrop", 0, 100};
+inline constexpr Number language{L"Language", Chinese, Dual};
+inline constexpr Number scale{L"Scale", 50, 200};
+inline constexpr Number floatingScale{L"Scale", 50, 400};
+// Keep the previous serialized range. The current Panorama controls go up to 220%.
+inline constexpr Number panoramaScale{L"PanoramaScale", floatingScale.min, floatingScale.max};
+inline constexpr Number speaker{L"Speaker"}, visible{L"Visible"}, showSpeaker{L"ShowSpeaker"};
+inline constexpr wchar_t displaySection[] = L"Display", lyricsSection[] = L"Lyrics3D";
+inline constexpr wchar_t presetLyricsPrefix[] = L"L3D_";
+inline constexpr Number showTitle{L"ShowTitle", 0, 3}, showNotes{L"ShowNotes", 0, 3};
+inline constexpr Number smoothMotion{L"SmoothMotion"};
+inline constexpr Number supersample{L"Supersample", 1, 4, 1, Number::Supersample};
+inline constexpr Number vehicleOnly{L"VehicleOnly"};
+inline constexpr Number speedMaxRef{L"SpeedMaxRefTenths", 100, 1000, 10};
+inline constexpr int panoramaDragMax = 220;
+
+template<class Config, class Visit>
+void motion(const Visit& field) {
+    field({L"Enabled"}, &Config::enabled);
+    field({L"CarRadioOnly"}, &Config::carRadioOnly);
+    field(vehicleOnly, &Config::vehicleOnly);
+    field({L"FallbackOutsideCar"}, &Config::fallbackOutsideCar);
+    field({L"InitSpeedPct", 0, 180}, &Config::initSpeedPct);
+    field({L"SpeedDecayTenths", 1, 30, 10}, &Config::speedDecay);
+    field({L"FadeInMs", 100, 1000, 1000}, &Config::fadeInSec);
+    field({L"FadeOutMs", 200, 1500, 1000}, &Config::fadeOutSec);
+    field({L"BaseDistanceM", 8, 50}, &Config::baseDistanceM);
+    field({L"SpeedExtraDistanceM", 0, 50}, &Config::speedExtraDistanceM);
+    field(speedMaxRef, &Config::speedMaxRefMps);
+    field({L"SpreadDeg", 0, 65}, &Config::spreadDeg);
+    field({L"YawTiltDeg", 0, 60}, &Config::yawTiltDeg);
+    field({L"HeightRandomTenths", 0, 100, 10}, &Config::heightRandomM);
+    field({L"BaseHeightOffsetTenths", -40, 100, 10}, &Config::baseHeightOffsetM);
+    field({L"DistanceRandomPct", 0, 60}, &Config::distanceRandomPct);
+    field({L"AboveGround"}, &Config::aboveGround);
+    field({L"FollowPosition"}, &Config::followPosition);
+    field({L"FollowView"}, &Config::followView);
+    field({L"FacingMode", 0, 2}, &Config::facingMode);
+    field({L"BacksideMode", 0, 2}, &Config::backsideMode);
+}
+
+inline constexpr Number panoramaPosX{L"PanoramaPosX", 5, 95};
+inline constexpr Number panoramaPosY{L"PanoramaPosY", 5, 95};
+
+template<class Config, class Visit>
+void panorama(const Visit& field) {
+    field({L"PanoramaTheme", 0, 4}, L"YU7Theme", &Config::yu7Theme);
+    field({L"PanoramaSparkles"}, L"YU7Sparkles", &Config::yu7Sparkles);
+    field({L"PanoramaAmbientBar"}, L"YU7AmbientBar", &Config::yu7AmbientBar);
+    field({L"PanoramaKaraoke"}, L"YU7Karaoke", &Config::yu7Karaoke);
+    field({L"PanoramaWingDensity", 0, 12}, L"YU7WingDensity", &Config::yu7WingDensity);
+    field({L"PanoramaWingSpread", 50, 160}, L"YU7WingSpread", &Config::yu7WingSpread);
+    field({L"PanoramaBlurStrength", 0, 160}, L"YU7BlurStrength", &Config::yu7BlurStrength);
+    field(panoramaPosX, L"YU7PosX", &Config::yu7PosX);
+    field(panoramaPosY, L"YU7PosY", &Config::yu7PosY);
+    field({L"PanoramaCenterScale", 60, 180}, L"YU7CenterScale", &Config::yu7CenterScale);
+    field({L"PanoramaZhFont", 0, 4}, L"YU7ZhFont", &Config::yu7ZhFont);
+    field({L"PanoramaEnFont", 0, 4}, L"YU7EnFont", &Config::yu7EnFont);
+    field(panoramaScale, L"YU7Scale", &Config::panoramaScale);
+}
+
+inline constexpr Lyrics2DStyle style2D(long long id) {
+    switch (id) {
+    case int(Lyrics2DStyle::Rolling2D): return Lyrics2DStyle::Rolling2D;
+    case int(Lyrics2DStyle::Monet2D): return Lyrics2DStyle::Monet2D;
+    case int(Lyrics2DStyle::Panorama2D): return Lyrics2DStyle::Panorama2D;
+    default: return Lyrics2DStyle::Classic2D;
+    }
+}
+
+inline constexpr Lyrics3DStyleId style3D(long long id) {
+    switch (id) {
+    case int(Lyrics3DStyleId::Luminous3D): return Lyrics3DStyleId::Luminous3D;
+    case int(Lyrics3DStyleId::Partita3D): return Lyrics3DStyleId::Partita3D;
+    default: return Lyrics3DStyleId::Classic3D;
+    }
+}
+
+template<class IO, class T>
+void languageField(const IO& io, T& value, bool writeLegacy = false) {
+    if constexpr (IO::reading) {
+        if (const auto bilingual = io.integer(L"Bilingual")) value = *bilingual > 0 ? Dual : Chinese;
+    }
+    io(language, value);
+    if constexpr (!IO::reading) {
+        if (writeLegacy) io({L"Bilingual"}, value == Dual);
+    }
+}
+
+template<class IO, class Type>
+void typeface(const IO& io, Type& type, bool oldFontSlots = false, bool writeLegacyOutline = false) {
+    // Font families and bindings are resolved by the caller.
+    if constexpr (IO::reading) {
+        if (oldFontSlots) {
+            if (const auto slot = io.integer(font.key))
+                type.slot = *slot >= 5 ? font.decode<int>(*slot - 4) : 0;
+        } else io(font, type.slot);
+        if (const auto legacy = io.integer(L"Outline")) {
+            if (*legacy >= 0 && *legacy <= 3) type.outline = float(*legacy);
+            else if (*legacy > 3) type.outline = outline.decode<float>(*legacy);
+        }
+    } else io(font, type.slot);
+    io(weight, type.weight);
+    io(ink, type.ink);
+    if constexpr (!IO::reading) {
+        if (writeLegacyOutline) io(outline.named(L"Outline"), type.outline);
+    }
+    io(outline, type.outline);
+}
+
+template<class IO, class Style>
+void subStyle(const IO& io, Style& style, int minOpacity = 0) {
+    io(scale, style.scale);
+    io({L"Opacity", minOpacity, 100}, style.opacity);
+    io(weight, style.weight);
+    io(ink, style.ink);
+    io(outline, style.outline);
+}
+
+template<class IO, class Anchor>
+void category(const IO& modeIO, const wchar_t* modeKey, const IO& io, int kind, Anchor& a,
+              bool legacyDisplay = false, bool oldFontSlots = false) {
+    if constexpr (IO::reading) {
+        const auto mode = modeIO.string(modeKey);
+        for (int i = 0; i < int(modes.size()); ++i)
+            if (IO::equal(mode, modes[i])) a.mode(i);
+        if (IO::equal(mode, L"Notification")) a.mode(1);
+        // Old values outside the manual interval select automatic width.
+        if (const auto oldWidth = io.integer(L"MaxWidthPct"); oldWidth && *oldWidth >= 20 && *oldWidth <= 100)
+            a.widthBP = int(*oldWidth) * 100;
+    } else modeIO.put(modeKey, modes[a.custom ? 2 : a.notification ? 1 : 0]);
+
+    io({L"X", 1, 99}, a.x);
+    io({L"Y", 1, 99}, a.y);
+    io(scale, a.scale);
+    io(align, a.align);
+    io(backdrop, a.backdrop);
+    io({L"WidthBP", 0, 10000}, a.widthBP);
+    io({L"XFine", -100, 100}, a.xFine);
+    io({L"TextOpacity", 0, 100}, a.opacity);
+    languageField(io, a.language, legacyDisplay);
+    typeface(io, a.type, oldFontSlots, legacyDisplay);
+    subStyle(io.prefixed(L"Orig"), a.originalStyle);
+    if (kind == 1) {
+        io({L"Overhead", 0, 2}, a.overhead);
+        io({L"OverheadDistance", 5, 40}, a.overheadDistance);
+        io({L"OverheadScale", scale.min, scale.max}, a.overheadScale);
+    }
+    if (kind == 3) {
+        io({L"Rolling"}, a.rolling);
+        io({L"NextScale", 50, 150}, a.nextScale);
+        io({L"NextOpacity", 0, 100}, a.nextOpacity);
+        subStyle(io.prefixed(L"Title"), a.titleStyle);
+    }
+}
+
+template<class IO, class Anchor>
+void lyrics(const IO& io, const IO& panoramaIO, Anchor& anchor) {
+    auto& cfg = anchor.lyrics3d;
+    auto& style = anchor.lyrics3dStyle;
+    using Config = std::remove_cvref_t<decltype(cfg)>;
+    motion<Config>([&](Number field, auto member) { io(field, cfg.*member); });
+    languageField(io, style.language);
+    io(align, style.align);
+    io({L"ShowTitle"}, style.showTitle);
+    io({L"ShowNotes"}, style.showNotes);
+    io(floatingScale, style.scale);
+    io({L"Opacity", 20, 100}, style.opacity);
+    io(backdrop, style.backdrop);
+    typeface(io, style.type);
+    subStyle(io.prefixed(L"Orig"), style.originalStyle, 20);
+
+    // VisualStyle was an output-route selector (1 meant Panorama). New style IDs
+    // have their own keys and remain independent of the current menu order.
+    if constexpr (IO::reading) {
+        constexpr int legacyPanorama = 1;
+        const auto legacy = io.integer(L"VisualStyle");
+        if (legacy == legacyPanorama) {
+            anchor.usePanorama(true);
+            cfg.panoramaScale = style.scale;
+        }
+        if (const auto id = io.integer(L"Style2D")) {
+            const auto selected = style2D(*id);
+            anchor.usePanorama(selected == Lyrics2DStyle::Panorama2D);
+            anchor.monet2D = selected == Lyrics2DStyle::Monet2D;
+            if (selected == Lyrics2DStyle::Classic2D || selected == Lyrics2DStyle::Rolling2D)
+                anchor.rolling = selected == Lyrics2DStyle::Rolling2D;
+        }
+        cfg.styleId = style3D(io.integer(L"Style3D").value_or(0));
+    } else {
+        io({L"VisualStyle"}, anchor.usesPanorama());
+        io({L"Style2D", 0, 3}, anchor.lyrics2DStyle());
+        io({L"Style3D", 0, 2}, style3D(static_cast<int>(cfg.styleId)));
+    }
+    panorama<Config>([&](Number field, const wchar_t* legacy, auto member) {
+        auto& value = cfg.*member;
+        if constexpr (IO::reading) {
+            if (const auto current = panoramaIO.integer(field.key))
+                value = field.decode<std::remove_reference_t<decltype(value)>>(*current);
+            else {
+                auto old = io.integer(legacy);
+                if (!old) old = panoramaIO.integer(legacy);
+                if (old) value = field.decode<std::remove_reference_t<decltype(value)>>(*old);
+            }
+        } else panoramaIO(field, value);
+    });
+}
+
+} // namespace display_fields
+} // namespace caption

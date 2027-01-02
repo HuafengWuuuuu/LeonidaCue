@@ -1108,6 +1108,14 @@ static void testPresetPanel(const fs::path& root,const fs::path& resources){
         preset.anchor.y=25;
         preset.speaker=false;
         preset.showTitle=2;preset.showNotes=0;
+        if(kind==3){
+            preset.anchor.usePanorama(true);
+            auto& cfg=preset.anchor.lyrics3d;
+            cfg.vehicleOnly=true;cfg.carRadioOnly=false;cfg.speedMaxRefMps=83.2f;
+            cfg.yu7PosX=71;cfg.yu7PosY=22;cfg.yu7CenterScale=121;cfg.yu7WingSpread=153;
+            cfg.panoramaScale=167;
+            preset.anchor.lyrics3dStyle.scale=246;
+        }
         assert(fixtures.add(kind,preset,L"手动命名"));
     }
     assert(fixtures.save(file));
@@ -1182,9 +1190,16 @@ static void testPresetPanel(const fs::path& root,const fs::path& resources){
         click(Undo);
         assert(model().builtinPresets[0].applied&&model().canRedo);
         if(kind<3)assert(model().labels[kind]);
-        else assert(model().showTitle==1&&model().showNotes==3);
+        else{
+            assert(model().showTitle==1&&model().showNotes==3);
+            assert(model().style.lyrics3d.panoramaScale==100&&model().style.lyrics3dStyle.scale==100);
+        }
         click(Redo);
         assert(model().userPresets[0].applied);
+        if(kind==3){
+            const auto& anchor=display.anchors[3];
+            assert(anchor.lyrics3d==fixtures.user[3][0].anchor.lyrics3d&&anchor.lyrics3dStyle.scale==246);
+        }
         click(PresetSaveNew);
         const auto autoName=fixtures.nextAutoName(kind);
         assert(model().userPresets[1].name==autoName&&model().userPresets[1].applied);
@@ -1214,13 +1229,29 @@ static void testPresetPanel(const fs::path& root,const fs::path& resources){
         assert(model().userPresetCount==6&&model().presetPage==last-1&&model().presetPageCount==last);
         click(PresetPageStep,-1);
         if(kind==3)click(PresetPageStep,-1);
+        const auto committed=display.anchors;
+        CaptionDisplay reopened;
         click(PresetApplyUser,1);
+        if(kind==3){
+            const auto draft=display.anchors;
+            const auto displayFile=dir/L"Display.ini";
+            const HANDLE lock=CreateFileW(displayFile.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+            assert(lock!=INVALID_HANDLE_VALUE);
+            click(Save);
+            assert(display.anchors==committed&&display.showTitle==1&&display.showNotes==1);
+            reopened.configure(displayFile);
+            assert(reopened.anchors==committed&&!model().editing);
+            assert(CloseHandle(lock));
+            runtime.togglePanel();
+            assert(display.anchors==draft&&model().editing&&model().showTitle==2&&model().showNotes==0);
+            click(Undo);assert(display.anchors==committed);
+            click(Redo);assert(display.anchors==draft);
+        }
         click(Save);
         assert(!model().editing&&model().userPresets[1].applied);
-        CaptionDisplay reopened;
         reopened.configure(dir/L"Display.ini");
         if(kind<3)assert(!reopened.labels[kind]);
-        else assert(reopened.showTitle==2&&reopened.showNotes==0);
+        else assert(reopened.showTitle==2&&reopened.showNotes==0&&reopened.anchors[3]==display.anchors[3]);
     }
     click(Select,0);
     assert(model().page==Page::Levels);
@@ -1322,6 +1353,29 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly);
         click(Lyrics3DVehicleOnly);
         assert(!music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly);
+        const auto beforeScale=music;
+        click(Lyrics3DSlider,int(Lyrics3DField::Yu7Scale),0.f);
+        assert(music.lyrics3d.panoramaScale==50&&music.lyrics3dStyle.scale==beforeScale.lyrics3dStyle.scale);
+        auto board=render();
+        board.panel={0,0,640,190};
+        board.yu7Box={200,230,100,100};
+        runtime.pointer(board,250,280,true);
+        runtime.pointer(board,314,326,true);
+        runtime.pointer(board,314,326,false);
+        assert(music.lyrics3d.yu7PosX==60&&music.lyrics3d.yu7PosY==26);
+        runtime.pointer(board,300,330,true);
+        runtime.pointer(board,325,355,true);
+        runtime.pointer(board,325,355,false);
+        assert(music.lyrics3d.panoramaScale==75&&music.lyrics3dStyle.scale==beforeScale.lyrics3dStyle.scale);
+        click(Lyrics3DSlider,int(Lyrics3DField::Yu7WingSpread),1.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::Yu7CenterScale),1.f);
+        const auto skyscreen=music;
+        click(Lyrics3DReset);assert(music==original);
+        click(Undo);assert(music==skyscreen);
+        click(Redo);assert(music==original);
+        click(Undo);assert(music==skyscreen);
+        for(int i=0;i<5;++i)click(Undo);
+        assert(music==beforeScale);
         click(Lyrics3DVisualStyle,caption::lyrics3d::StyleClassic);
         assert(music.lyrics3d.visualStyle==caption::lyrics3d::StyleClassic);
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
@@ -3426,7 +3480,7 @@ int main(){
         CaptionDisplay saved;
         saved.configure(ini);
         assert(saved.anchors[0].notification&&!saved.anchors[0].custom&&!saved.showTitle&&saved.showNotes);
-        assert(saved.anchors[1].scale==defaults[1].scale);
+        assert(saved.anchors[1].scale==200);
         assert(saved.anchors[1].type.slot==(saved.fonts.faces[8].label.empty()?0:8));
         assert(saved.anchors[2].widthBP==6500&&saved.anchors[2].type.outline==3.f);
         assert(saved.anchors[3].type.outline==1.7f);
@@ -4303,8 +4357,8 @@ int main(){
             assert(DisplayConfig::writeConfig(legacy,L"[Display]\r\nNPCOverhead="+std::to_wstring(mode)+
                 L"\r\nNPCOverheadDistance=41\r\nNPCOverheadScale="+std::to_wstring(mode%2?201:49)+L"\r\n"));
             loaded.configure(legacy);
-            assert(loaded.anchors[1].overhead==(mode==3?0:mode)&&loaded.anchors[1].overheadDistance==15&&
-                   loaded.anchors[1].overheadScale==100);
+            assert(loaded.anchors[1].overhead==std::min(mode,2)&&loaded.anchors[1].overheadDistance==40&&
+                   loaded.anchors[1].overheadScale==(mode%2?200:50));
         }
         fs::remove(legacy);
 
@@ -4857,7 +4911,9 @@ int main(){
     }
     press(FaceStep,1);assert(style.type.slot==slots[3%slots.size()]&&d.anchors[1].type.slot==applied);
     press(Save);
-    CaptionDisplay reload;reload.configure(dir/L"Display.ini");
+    const auto reloadedDisplay=std::make_unique<CaptionDisplay>();
+    auto& reload=*reloadedDisplay;
+    reload.configure(dir/L"Display.ini");
     assert(!r.layout.active&&reload.anchors==d.anchors&&reload.anchors[2].scale>125);
     press(Layout);press(Mode,0);assert(!style.custom&&!style.notification);
     press(Undo);assert(style.custom);
@@ -4882,7 +4938,7 @@ int main(){
         if(i==5)press(Save);
         assert(!r.panel&&!r.mouse.owns()&&!r.layout.active&&r.layout.message==3);
         assert(!r.mouse.pressed&&r.mouse.drag.action==None);
-        assert(released==i&&cleared==i&&d.anchors==draft);
+        assert(released==i&&cleared==i&&d.anchors==reload.anchors);
         r.handleMouse(true,false);
         assert(!r.panel&&!r.mouse.owns()&&released==i&&cleared==i);
         togglePanel();assert(r.panel&&r.layout.active&&d.anchors==draft);
