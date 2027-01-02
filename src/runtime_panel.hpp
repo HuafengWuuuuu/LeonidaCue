@@ -2,9 +2,21 @@
 #include "runtime_core.hpp"
 
 namespace lc {
+inline const auto& builtinPresetsFor(int kind){
+ static const std::array entries{caption::presets::builtins(0),caption::presets::builtins(1),
+                                 caption::presets::builtins(2),caption::presets::builtins(3)};
+ return entries[kind];
+}
+
+inline void bindPresetFonts(caption::Anchor& anchor,int kind,const caption::Fonts& fonts){
+ fonts.select(anchor.type,anchor.type.slot);
+ if(kind==3)fonts.select(anchor.lyrics3dStyle.type,anchor.lyrics3dStyle.type.slot);
+}
+
 inline menu::Page Runtime::panelPage()const{
  if(toolsOpen&&testMode)return menu::Page::Tools;
  if(generalOpen)return menu::Page::General;
+ if(presetsOpen)return menu::Page::Presets;
  if(live.selected==3&&lyrics3dPage)return menu::Page::Lyrics3D;
  return appearanceOpen?menu::Page::Editor:menu::Page::Levels;
 }
@@ -45,7 +57,7 @@ inline void Runtime::closePanel(){
  mouse.release();
  flushLevels();
  if(layout.active)finishEdit();
- if(!layout.suspended){appearanceOpen=false;lyrics3dPage.reset();}
+ if(!layout.suspended){appearanceOpen=false;lyrics3dPage.reset();presetsOpen=false;presetPage=0;}
 }
 
 inline void Runtime::updatePreview(){
@@ -54,7 +66,10 @@ inline void Runtime::updatePreview(){
  const auto& a=d.anchors[live.selected];
  if(editingLayout())
   layout.styleTarget=menu::availableStyle(layout.styleTarget,live.selected,a,layout.options.showTitle);
- d.preview(panel&&panelPage()==menu::Page::Editor&&a.custom?int(live.selected):-1,
+ const auto page=panelPage();
+ const bool previewPreset=page==menu::Page::Presets&&editingLayout()&&
+                          (live.selected!=3||!a.lyrics3d.enabled);
+ d.preview(panel&&a.custom&&(page==menu::Page::Editor||previewPreset)?int(live.selected):-1,
            editingLayout()?std::optional{layout.options.supersample}:std::nullopt);
 }
 
@@ -62,7 +77,17 @@ inline void Runtime::beginEdit(){
  if(layout.active)return;
  auto& d=live.ui->display;
  layout={};layout.original=d.anchors;
- layout.options={d.showNotes,d.showTitle,d.smoothMotion,d.supersample};layout.active=true;
+ layout.options={d.showNotes,d.showTitle,d.smoothMotion,d.supersample,d.labels};layout.active=true;
+}
+
+inline caption::presets::CategoryPreset Runtime::currentPresetSnapshot(int kind)const{
+ const auto& d=live.ui->display;
+ const auto options=layout.active?layout.options:
+                    LayoutEditor::Options{d.showNotes,d.showTitle,d.smoothMotion,d.supersample,d.labels};
+ caption::presets::CategoryPreset snapshot{.anchor=d.anchors[kind]};
+ if(kind<3)snapshot.speaker=options.labels[kind];
+ else{snapshot.showTitle=options.showTitle;snapshot.showNotes=options.showNotes;}
+ return snapshot;
 }
 
 inline void Runtime::finishEdit(bool discard){
@@ -77,16 +102,19 @@ inline void Runtime::finishEdit(bool discard){
  const int savedNotes=d.showNotes,savedTitle=d.showTitle;
  const bool savedMotion=d.smoothMotion;
  const int savedSupersample=d.supersample;
+ const auto savedLabels=d.labels;
  d.showNotes=layout.options.showNotes;d.showTitle=layout.options.showTitle;d.smoothMotion=layout.options.smoothMotion;
  d.supersample=layout.options.supersample;
+ d.labels=layout.options.labels;
  if(d.save()){
   layout.undo.clear();layout.redo.clear();updatePreview();layout.message=1;return;
  }
  d.showNotes=savedNotes;d.showTitle=savedTitle;
  d.smoothMotion=savedMotion;
  d.supersample=savedSupersample;
+ d.labels=savedLabels;
  // Retain the original file state and the in-memory draft for explicit reopen.
- layout.message=3;layout.suspended=true;panel=false;appearanceOpen=!previousLyrics3DPage;mouse.release();
+ layout.message=3;layout.suspended=true;panel=false;appearanceOpen=!previousLyrics3DPage&&!presetsOpen;mouse.release();
  lyrics3dPage=previousLyrics3DPage;
  updatePreview();
 }
@@ -179,6 +207,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
       f.lyrics3dOriginalTarget!=menu::effectiveLyrics3DOriginalTarget(current.lyrics3dStyle.language,lyrics3dOriginalTarget)||
       f.lyrics3dFollowPos!=current.lyrics3d.followPosition||f.lyrics3dFollowView!=current.lyrics3d.followView||
       f.lyrics3dFacing!=current.lyrics3d.facingMode))return;
+  if(page==menu::Page::Presets&&(f.presetPage!=presetPage||f.presetRevision!=presetRevision))return;
   mouse.drag=f.hit(x,y,live.selected);mouse.start={x,y};
   auto i=mouse.drag.index;
   auto action=mouse.drag.action;
@@ -191,14 +220,54 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Move:mouse.drag.area=f.panel;break;
    case Select:
     toolsOpen=false;generalOpen=false;
+    if(live.selected!=U(f.selection)){presetsOpen=false;presetPage=0;}
     if(live.selected!=3)lyrics3dPage.reset();
     break;
-   case Content:appearanceOpen=false;lyrics3dPage.reset();break;
-   case Layout:appearanceOpen=true;lyrics3dPage.reset();beginEdit();break;
+   case Content:appearanceOpen=false;lyrics3dPage.reset();presetsOpen=false;break;
+   case Layout:appearanceOpen=true;lyrics3dPage.reset();presetsOpen=false;beginEdit();break;
    case Lyrics3DTab:
-    appearanceOpen=false;
-    if(!lyrics3dPage)lyrics3dPage=menu::Lyrics3DGroup::Trigger;
+    appearanceOpen=false;presetsOpen=false;
+    if(!lyrics3dPage)lyrics3dPage=menu::Lyrics3DGroup::Basic;
     break;
+   case PresetsTab:
+    appearanceOpen=false;lyrics3dPage.reset();presetsOpen=true;presetPage=0;
+    break;
+   case PresetApplyBuiltin:case PresetApplyUser:{
+    if(page!=menu::Page::Presets)break;
+    const int kind=int(live.selected);
+    const auto& list=action==PresetApplyBuiltin?builtinPresetsFor(kind):presets.user[kind];
+    if(i<0||i>=int(list.size()))break;
+    const auto& preset=list[i];
+    beginEdit();
+    const auto previousOptions=layout.options;
+    a=preset.anchor;
+    bindPresetFonts(a,kind,d.fonts);
+    if(kind<3)layout.options.labels[kind]=preset.speaker;
+    else{layout.options.showTitle=preset.showTitle;layout.options.showNotes=preset.showNotes;}
+    layout.remember(live.selected,mouse.original,a,previousOptions);
+    layout.message=0;
+    break;
+   }
+   case PresetPageStep:
+    if(page==menu::Page::Presets)
+     presetPage=std::clamp(presetPage+i,0,menu::presetPages(int(live.selected),int(presets.user[live.selected].size()))-1);
+    break;
+   case PresetSaveNew:case PresetOverwrite:case PresetDelete:{
+    if(page!=menu::Page::Presets)break;
+    const int kind=int(live.selected);
+    auto updated=presets;
+    const bool changed=action==PresetSaveNew?updated.add(kind,currentPresetSnapshot(kind)):
+                       action==PresetOverwrite?updated.overwrite(kind,i,currentPresetSnapshot(kind)):
+                       updated.remove(kind,i);
+    if(!changed)break;
+    if(!updated.save(presetsPath)){layout.message=7;break;}
+    presets=std::move(updated);
+    ++presetRevision;
+    const int last=menu::presetPages(kind,int(presets.user[kind].size()))-1;
+    presetPage=action==PresetSaveNew?last:std::min(presetPage,last);
+    layout.message=0;
+    break;
+   }
    case Lyrics3DGroup:*lyrics3dPage=static_cast<menu::Lyrics3DGroup>(i);break;
    case Lyrics3DStyleTarget:
     if(current.lyrics3dStyle.language==caption::Dual)lyrics3dOriginalTarget=i==1;
@@ -213,6 +282,7 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Cancel:if(editingLayout())finishEdit(true);return;
    case Undo:case Redo:
     if(editingLayout())layout.restore(action==Undo,d.anchors,live.selected);
+    if(live.selected!=U(f.selection))presetPage=0;
     if(live.selected!=3)lyrics3dPage.reset();
     break;
    case NativePreview:
@@ -324,6 +394,12 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     auto oldLabels=d.labels;auto oldCategories=d.categories;bool old=d.showSpeaker;
     if(action==Category)d.categories[i]=!d.categories[i];
     else if(action==Label&&i>=0&&i<3){
+     if(layout.active&&d.showSpeaker&&layout.options.labels[i]!=d.labels[i]){
+      const auto previousOptions=layout.options;
+      layout.options.labels[i]=!layout.options.labels[i];
+      layout.remember(live.selected,a,a,previousOptions);
+      break;
+     }
      if(!d.showSpeaker){d.labels.fill(false);d.showSpeaker=true;}
      d.labels[i]=!d.labels[i];
     }else{
@@ -332,7 +408,17 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
     }
     if(!saveContent()){
      d.labels=oldLabels;d.categories=oldCategories;d.showSpeaker=old;layout.message=3;
-    }else layout.message=0;
+    }else{
+     if(layout.active)
+      for(size_t slot=0;slot<d.labels.size();++slot){
+       const bool replaceAll=action==Label&&!old;
+       if(!replaceAll&&oldLabels[slot]==d.labels[slot])continue;
+       layout.options.labels[slot]=d.labels[slot];
+       for(auto* history:{&layout.undo,&layout.redo})
+        for(auto& step:*history)if(step.options)step.options->labels[slot]=d.labels[slot];
+      }
+     layout.message=0;
+    }
     break;
    }
    default:break;
@@ -490,8 +576,9 @@ inline menu::Model Runtime::panelModel(std::string_view state){
  m.smoothMotion=editingLayout()?layout.options.smoothMotion:live.ui->display.smoothMotion;
  m.supersample=editingLayout()?layout.options.supersample:live.ui->display.supersample;
  m.categories=live.ui->display.categories;
- for(unsigned i=0;i<3;++i)m.labels[i]=live.ui->display.speaker(i);
  const auto& d=live.ui->display;
+ for(size_t i=0;i<m.labels.size();++i)
+  m.labels[i]=d.showSpeaker&&(editingLayout()?layout.options.labels[i]:d.labels[i]);
  for(int i=0;i<4;++i){
   m.filtered[i]=live.thresholds[i].enabled;
   m.level[i]=live.levels[i];m.threshold[i]=live.thresholds[i].db;
@@ -511,6 +598,27 @@ inline menu::Model Runtime::panelModel(std::string_view state){
   if(m.fontLabel.empty())m.fontLabel=L"未导入字体";
   const auto defaults=resetAnchor();
   m.canResetLyrics3D=m.style.lyrics3d!=defaults.lyrics3d||m.style.lyrics3dStyle!=defaults.lyrics3dStyle;
+ }
+ if(m.page==menu::Page::Presets){
+  const int kind=m.selected;
+  const auto current=currentPresetSnapshot(kind);
+  const auto item=[&](const auto& preset,int index){
+   auto local=preset;
+   bindPresetFonts(local.anchor,kind,d.fonts);
+   return menu::PresetItem{preset.name,caption::presets::summarize(kind,preset),
+                           caption::presets::sameSettings(kind,current,local),index};
+  };
+  const auto& builtins=builtinPresetsFor(kind);
+  for(int i=0;i<int(builtins.size());++i)m.builtinPresets.push_back(item(builtins[i],i));
+  const auto& users=presets.user[kind];
+  m.userPresetCount=int(users.size());
+  m.maxUserPresets=int(caption::presets::PresetStore::maxUserPresets);
+  m.presetPage=presetPage;
+  m.presetRevision=presetRevision;
+  m.presetPageCount=menu::presetPages(kind,m.userPresetCount);
+  const int first=presetPage*menu::presetRows(kind);
+  const int end=std::min(first+menu::presetRows(kind),m.userPresetCount);
+  for(int i=first;i<end;++i)m.userPresets.push_back(item(users[i],i));
  }
  m.editing=editingLayout();
  m.dirty=editingLayout()&&layout.dirty(d);
@@ -532,6 +640,7 @@ inline menu::Model Runtime::panelModel(std::string_view state){
  if(layout.message==3)m.note=L"保存失败，请检查 Display.ini 写入权限";
  if(layout.message==5)m.note=L"已请求单次预览";
  if(layout.message==6)m.note=L"当前无法预览，请稍后重试";
+ if(layout.message==7)m.note=L"预设保存失败，请检查 Presets.ini 写入权限";
  if(mouse.owns()&&mouse.blockFailed)m.note=L"游戏输入拦截失败，请先关闭面板";
  if(mouse.state==MenuInput::State::Unavailable)m.note=L"鼠标连接中断，已恢复游戏操作，正在重试";
  if(mouse.focus.yielded)m.note=L"已让出鼠标，恢复游戏捕获后可继续，按 "+hotkey.label+L" 关闭";

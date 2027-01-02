@@ -595,6 +595,7 @@ struct LayoutEditor {
         int showNotes{1},showTitle{1};
         bool smoothMotion{true};
         int supersample{1};
+        std::array<bool,3> labels{true,true,true};
         bool operator==(const Options&)const=default;
     } options;
     U message{};
@@ -609,7 +610,7 @@ struct LayoutEditor {
     bool changed{};
     bool dirty(const CaptionDisplay& display)const{
         return original!=display.anchors||
-               options!=Options{display.showNotes,display.showTitle,display.smoothMotion,display.supersample};
+               options!=Options{display.showNotes,display.showTitle,display.smoothMotion,display.supersample,display.labels};
     }
     void remember(U kind,const caption::Anchor& from,const caption::Anchor& to,
                   std::optional<Options> previousOptions={}){

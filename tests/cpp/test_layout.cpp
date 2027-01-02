@@ -1,4 +1,5 @@
 #include "layout_adapter.hpp"
+#include "presets.hpp"
 #include "display_panel.hpp"
 #include "live_sources.hpp"
 #include <cassert>
@@ -1031,7 +1032,10 @@ static void testPanelGeometry(){
             expect(Undo,0,12,422,54,28);expect(Redo,0,72,422,54,28);
             expect(Cancel,0,494,422,58,28);expect(Save,0,560,422,64,28);
             if(page==Page::Levels||page==Page::Editor){
-                expect(Content,0,142,88,112,28);expect(Layout,0,262,88,112,28);
+                expect(Content,0,142,88,114,28);expect(Layout,0,264,88,114,28);
+                expect(PresetsTab,0,category==3?508.f:386.f,88,114,28);
+                if(category==3)expect(Lyrics3DTab,0,386,88,114,28);
+                else assert(count(Lyrics3DTab)==0);
                 expect(Reset,0,132,422,80,28);
             }
             if(page==Page::Levels){
@@ -1081,6 +1085,160 @@ static void testPanelGeometry(){
         }
     surface.clear({});
     std::cout<<"PASS 480 panel geometry combinations, exact control positions and zero hit overlap\n";
+}
+static void testPresetPanel(const fs::path& root,const fs::path& resources){
+    using namespace caption::presets;
+    using namespace menu;
+    using enum Action;
+    const auto dir=root/L"plugins/LeonidaCue";
+    assert(fs::create_directories(dir));
+    const auto file=dir/L"Presets.ini";
+    PresetStore fixtures;
+    const auto fontFile=resources/L"NotoSansSC-Regular.otf";
+    assert(fs::create_directory(dir/L"fonts"));
+    assert(fs::copy_file(fontFile,dir/L"fonts/Custom2.ttf"));
+    assert(fs::copy_file(fontFile,dir/L"fonts/NotoSansSC-Regular.otf"));
+    for(int kind=0;kind<4;++kind){
+        auto preset=builtins(kind).front();
+        preset.anchor.type.slot=2;
+        preset.anchor.lyrics3dStyle.type.slot=2;
+        preset.anchor.y=25;
+        preset.speaker=false;
+        preset.showTitle=2;preset.showNotes=0;
+        assert(fixtures.add(kind,preset,L"手动命名"));
+    }
+    assert(fixtures.save(file));
+    layout_test::Panel runtime;
+    auto& display=runtime.configure(root);
+    assert(!display.fonts.faces[2].label.empty());
+    runtime.togglePanel();
+    Surface surface;
+    std::vector<uint8_t> pixels;
+    const auto model=[&]{return runtime.panelModel("ready");};
+    const auto render=[&]{
+        const auto m=model();
+        assert(surface.raster(m,pixels));
+        menu::Frame frame{.vw=640,.vh=458,.panel={0,0,640,458},.page=m.page,.controls=surface.controls,
+                          .selection=m.selected,.modeIndex=mode(m.style),.styleTarget=m.styleTarget,
+                          .presetPage=m.presetPage,.presetRevision=m.presetRevision};
+        for(size_t i=0;i<frame.controls.size();++i){
+            const auto& h=frame.controls[i];
+            const auto [x,y,w,height]=h.area;
+            if(h.action>PresetsTab)
+                assert(x>=142&&x+w<=624&&y>=124&&y+height<=406);
+            const auto hit=frame.hit(x+w/2,y+height/2,m.selected);
+            assert(hit.action==h.action&&hit.index==h.index);
+            for(size_t j=0;j<i;++j){
+                const auto b=frame.controls[j].area;
+                assert(x+w<=b.x||b.x+b.w<=x||y+height<=b.y||b.y+b.h<=y);
+            }
+        }
+        return frame;
+    };
+    const auto press=[&](const menu::Frame& frame,Action action,int index){
+        const auto hit=std::ranges::find_if(frame.controls,[&](const Hit& h){return h.action==action&&h.index==index;});
+        assert(hit!=frame.controls.end());
+        const auto [x,y,w,h]=hit->area;
+        runtime.pointer(frame,x+w/2,y+h/2,true);
+        runtime.pointer(frame,x+w/2,y+h/2,false);
+    };
+    const auto click=[&](Action action,int index=0){press(render(),action,index);};
+    const auto count=[&](Action action){return std::ranges::count(render().controls,action,&Hit::action);};
+    const auto checkFonts=[&](const caption::Anchor& anchor,int slot,int kind){
+        caption::TypefaceBinding expected{caption::Typeface{}};
+        const auto check=[&](const auto& type){
+            expected=type;
+            display.fonts.select(expected,slot);
+            assert(type.slot==slot&&type.resources&&type.sameRaster(expected));
+        };
+        check(anchor.type);
+        if(kind==3)check(anchor.lyrics3dStyle.type);
+    };
+    for(int kind=0;kind<4;++kind){
+        click(Select,kind);
+        const auto original=display.anchors[kind];
+        click(PresetsTab);
+        auto m=model();
+        assert(m.page==Page::Presets&&m.presetPage==0&&!m.editing);
+        assert(std::ranges::count(render().controls,Lyrics3DTab,&Hit::action)==(kind==3));
+        const auto official=builtins(kind);
+        assert(m.builtinPresets.size()==official.size()&&m.userPresetCount==1);
+        assert(m.builtinPresets[0].summary==summarize(kind,official[0]));
+        assert(m.userPresets[0].name==L"手动命名"&&
+               m.userPresets[0].summary==summarize(kind,fixtures.user[kind][0]));
+        click(PresetApplyBuiltin);
+        m=model();
+        assert(m.editing&&m.canUndo&&m.dirty&&m.builtinPresets[0].applied);
+        checkFonts(m.style,0,kind);
+        click(PresetApplyUser);
+        m=model();
+        assert(m.style.y==25&&m.userPresets[0].applied);
+        checkFonts(m.style,2,kind);
+        if(kind<3)assert(!m.labels[kind]&&display.labels[kind]);
+        else assert(m.showTitle==2&&m.showNotes==0&&display.showTitle==1&&display.showNotes==1);
+        click(Undo);
+        assert(model().builtinPresets[0].applied&&model().canRedo);
+        if(kind<3)assert(model().labels[kind]);
+        else assert(model().showTitle==1&&model().showNotes==3);
+        click(Redo);
+        assert(model().userPresets[0].applied);
+        click(PresetSaveNew);
+        const auto autoName=fixtures.nextAutoName(kind);
+        assert(model().userPresets[1].name==autoName&&model().userPresets[1].applied);
+        PresetStore persisted;
+        persisted.load(file);
+        assert(sameSettings(kind,persisted.user[kind][0],persisted.user[kind][1]));
+        click(PresetApplyBuiltin);
+        click(PresetOverwrite);
+        persisted.load(file);
+        assert(persisted.user[kind][0].name==L"手动命名"&&
+               sameSettings(kind,persisted.user[kind][0],official[0]));
+        click(Cancel);
+        assert(model().page==Page::Presets&&!model().editing&&display.anchors[kind]==original);
+        assert(display.showTitle==1&&display.showNotes==1);
+        for(int n=2;n<8;++n)click(PresetSaveNew);
+        const int last=kind==3?3:2;
+        assert(model().userPresetCount==8&&model().presetPage==last&&model().presetPageCount==last+1);
+        assert(count(PresetSaveNew)==0&&count(PresetPageStep)==1&&count(PresetDelete)==2);
+        click(PresetPageStep,-1);
+        assert(model().presetPage==last-1&&count(PresetPageStep)==2);
+        click(PresetPageStep,1);
+        const auto stale=render();
+        click(PresetDelete,7);
+        press(stale,PresetDelete,6);
+        assert(model().userPresetCount==7);
+        click(PresetDelete,6);
+        assert(model().userPresetCount==6&&model().presetPage==last-1&&model().presetPageCount==last);
+        click(PresetPageStep,-1);
+        if(kind==3)click(PresetPageStep,-1);
+        click(PresetApplyUser,1);
+        click(Save);
+        assert(!model().editing&&model().userPresets[1].applied);
+        CaptionDisplay reopened;
+        reopened.configure(dir/L"Display.ini");
+        if(kind<3)assert(!reopened.labels[kind]);
+        else assert(reopened.showTitle==2&&reopened.showNotes==0);
+    }
+    click(Select,0);
+    assert(model().page==Page::Levels);
+    click(PresetsTab);
+    click(PresetPageStep,1);
+    click(PresetsTab);
+    assert(model().presetPage==0);
+    const HANDLE locked=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    assert(locked!=INVALID_HANDLE_VALUE);
+    click(PresetDelete);
+    assert(model().userPresetCount==6&&model().note.find(L"Presets.ini")!=std::wstring::npos);
+    CloseHandle(locked);
+    for(int n=6;n>0;--n){
+        click(PresetDelete);
+        assert(model().userPresetCount==n-1);
+    }
+    assert(model().userPresets.empty()&&count(PresetPageStep)==0&&count(PresetSaveNew)==1);
+    surface.clear({});
+    display.fonts.clear();
+    assert(fs::remove_all(root)>0);
+    std::cout<<"PASS preset controls and geometry for all categories, font rebinding, drafts and persistence\n";
 }
 static void testLyrics3DPanel(const fs::path& root){
     using namespace menu;
@@ -1144,17 +1302,8 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(count(Lyrics3DGroup)==4);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DEnabled)==1);
         click(Lyrics3DEnabled);
-        assert(count(Lyrics3DSlider)==4&&count(Lyrics3DFallback)==1);
-        click(Lyrics3DSlider,int(Lyrics3DField::InitialSpeed),1.f);
-        assert(music.lyrics3d.initSpeedPct==180);
-        click(Lyrics3DFollowView);
-        assert(music.lyrics3d.followView&&!music.lyrics3d.followPosition&&count(Lyrics3DSlider)==4);
-        click(Lyrics3DFollowPos);
-        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==2);
-        click(Undo);
-        assert(!music.lyrics3d.followPosition&&music.lyrics3d.followView&&count(Lyrics3DSlider)==4);
-        click(Redo);
-        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==2);
+        assert(model().lyrics3dGroup==menu::Lyrics3DGroup::Basic);
+        assert(count(Lyrics3DSlider)==0&&count(Lyrics3DFallback)==1);
         click(Lyrics3DRange,1);
         assert(count(Lyrics3DFallback)==0&&!music.lyrics3d.carRadioOnly);
         click(Undo);
@@ -1162,8 +1311,54 @@ static void testLyrics3DPanel(const fs::path& root){
         click(Redo);
         assert(!music.lyrics3d.carRadioOnly);
 
-        click(Action::Lyrics3DGroup,1);
-        assert(count(Lyrics3DSlider)==7&&count(Lyrics3DGround)==1);
+
+        click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Motion));
+        assert(count(Lyrics3DSlider)==3&&count(Lyrics3DRange)==0);
+        click(Lyrics3DSlider,int(Lyrics3DField::InitialSpeed),1.f);
+        assert(music.lyrics3d.initSpeedPct==180);
+        click(Lyrics3DFollowView);
+        assert(music.lyrics3d.followView&&!music.lyrics3d.followPosition&&count(Lyrics3DSlider)==3);
+        click(Lyrics3DFollowPos);
+        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==1);
+        click(Undo);
+        assert(!music.lyrics3d.followPosition&&music.lyrics3d.followView&&count(Lyrics3DSlider)==3);
+        click(Redo);
+        assert(music.lyrics3d.followPosition&&count(Lyrics3DSlider)==1);
+        click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),0.f);
+        assert(music.lyrics3d.yawTiltDeg==0.f);
+        click(Undo);
+        assert(music.lyrics3d.yawTiltDeg==30.f);
+        click(Redo);
+        assert(music.lyrics3d.yawTiltDeg==0.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),1.f);
+        assert(music.lyrics3d.yawTiltDeg==60.f);
+        using namespace caption::lyrics3d;
+        assert(count(Lyrics3DFacing)==3&&count(Lyrics3DBackside)==3);
+        assert(locate(render(),Lyrics3DFacing,FacingFixedWorld).h==28.f);
+        assert(locate(render(),Lyrics3DBackside,BacksideMirror).y==248.f);
+        click(Lyrics3DBackside,BacksideFlipReadable);
+        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
+        click(Undo);
+        assert(music.lyrics3d.backsideMode==BacksideMirror);
+        click(Redo);
+        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
+        click(Lyrics3DFacing,FacingEntity);
+        assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DSlider)==0&&count(Lyrics3DBackside)==3);
+        const auto staleMotion=render();
+        click(Lyrics3DFacing,FacingCamera);
+        assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DSlider)==0&&count(Lyrics3DBackside)==0);
+        const auto [bx,by,bw,bh]=locate(staleMotion,Lyrics3DBackside,BacksideHide);
+        runtime.pointer(staleMotion,bx+bw/2,by+bh/2,true);
+        runtime.pointer(staleMotion,bx+bw/2,by+bh/2,false);
+        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
+        click(Undo);
+        assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DBackside)==3);
+        click(Redo);
+        assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DBackside)==0);
+
+
+        click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Space));
+        assert(count(Lyrics3DSlider)==8&&count(Lyrics3DGround)==1&&count(Lyrics3DFacing)==0);
         click(Lyrics3DSlider,int(Lyrics3DField::Distance),0.f);
         assert(music.lyrics3d.baseDistanceM==8.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Distance),1.f);
@@ -1177,14 +1372,6 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(music.lyrics3d.heightRandomM==10.f);
         click(Lyrics3DSlider,int(Lyrics3DField::Spread),1.f);
         assert(music.lyrics3d.spreadDeg==65.f);
-        click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),0.f);
-        assert(music.lyrics3d.yawTiltDeg==0.f);
-        click(Undo);
-        assert(music.lyrics3d.yawTiltDeg==30.f);
-        click(Redo);
-        assert(music.lyrics3d.yawTiltDeg==0.f);
-        click(Lyrics3DSlider,int(Lyrics3DField::YawTilt),1.f);
-        assert(music.lyrics3d.yawTiltDeg==60.f);
         click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),0.f);
         assert(music.lyrics3d.baseHeightOffsetM==-4.f);
         click(Lyrics3DSlider,int(Lyrics3DField::HeightOffset),1.f);
@@ -1192,31 +1379,11 @@ static void testLyrics3DPanel(const fs::path& root){
         click(Lyrics3DGround);
         assert(!music.lyrics3d.aboveGround);
 
-        using namespace caption::lyrics3d;
-        assert(count(Lyrics3DFacing)==3&&count(Lyrics3DBackside)==3);
-        assert(locate(render(),Lyrics3DFacing,FacingFixedWorld).h==24.f);
-        assert(locate(render(),Lyrics3DBackside,BacksideMirror).y==368.f);
-        click(Lyrics3DBackside,BacksideFlipReadable);
-        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
-        click(Undo);
-        assert(music.lyrics3d.backsideMode==BacksideMirror);
-        click(Redo);
-        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
-        click(Lyrics3DFacing,FacingEntity);
-        assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DSlider)==6&&count(Lyrics3DBackside)==3);
-        const auto staleSpace=render();
-        click(Lyrics3DFacing,FacingCamera);
-        assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DSlider)==6&&count(Lyrics3DBackside)==0);
-        const auto [bx,by,bw,bh]=locate(staleSpace,Lyrics3DBackside,BacksideHide);
-        runtime.pointer(staleSpace,bx+bw/2,by+bh/2,true);
-        runtime.pointer(staleSpace,bx+bw/2,by+bh/2,false);
-        assert(music.lyrics3d.backsideMode==BacksideFlipReadable);
-        click(Undo);
-        assert(music.lyrics3d.facingMode==FacingEntity&&count(Lyrics3DBackside)==3);
-        click(Redo);
-        assert(music.lyrics3d.facingMode==FacingCamera&&count(Lyrics3DBackside)==0);
+        click(Lyrics3DSlider,int(Lyrics3DField::FadeIn),1.f);
+        click(Lyrics3DSlider,int(Lyrics3DField::FadeOut),1.f);
+        assert(music.lyrics3d.fadeInSec==1.f&&music.lyrics3d.fadeOutSec==1.5f);
 
-        click(Action::Lyrics3DGroup,2);
+        click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DInk)==0);
         assert(count(Lyrics3DLanguage)==3&&count(Lyrics3DAlign)==3);
         const auto beforeContent=render();
@@ -1279,7 +1446,7 @@ static void testLyrics3DPanel(const fs::path& root){
         assert(edited==expected&&music.originalStyle==original.originalStyle);
 
         for(int language:{caption::Chinese,caption::Original,caption::Dual}){
-            click(Action::Lyrics3DGroup,2);
+            click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
             click(Lyrics3DLanguage,language);
             click(Action::Lyrics3DGroup,3);
             const auto frame=render();
@@ -1964,6 +2131,7 @@ int main(){
     testPanelTextureCache();
     testMenuHitBoundaries();
     testPanelGeometry();
+    testPresetPanel(root/L"presets-panel",resources);
     testLyrics3DPanel(root/L"lyrics3d-panel");
     testLyrics3DContent();
     testNativePreviews();
