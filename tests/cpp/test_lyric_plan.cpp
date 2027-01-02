@@ -1,4 +1,5 @@
 #include "lyric_plan.hpp"
+#include "test_lyric_effects.cpp"
 
 #include <cassert>
 #include <initializer_list>
@@ -237,6 +238,7 @@ inline void run() {
     testEstimatedTiming();
     testPreciseAlignment();
     testPlanAndProgress();
+    lyric_effects_tests::run();
 }
 
 } // namespace lyric_plan_tests
