@@ -100,9 +100,18 @@ struct DisplayConfig {
               std::clamp(original.outline,0.f,6.f),10);
         return writeConfig(path,text);
     }
-    static bool writeConfig(const std::filesystem::path& path,const std::wstring& text){
+    static bool writeConfig(const std::filesystem::path& path,const std::wstring& text,bool utf16=false){
         std::string data;
-        for(auto ch:text)data.push_back(static_cast<char>(ch)); // ASCII keys and numbers only
+        if(utf16){
+            data.reserve(2+text.size()*2);
+            data.append("\xff\xfe",2);
+            for(auto ch:text){
+                data.push_back(static_cast<char>(ch&0xff));
+                data.push_back(static_cast<char>(ch>>8));
+            }
+        }else{
+            for(auto ch:text)data.push_back(static_cast<char>(ch)); // ASCII keys and numbers only
+        }
         static std::atomic<unsigned long long> serial{};
         const auto prefix=path.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+
             L"."+std::to_wstring(GetTickCount64())+L".";
