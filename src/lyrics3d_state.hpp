@@ -15,6 +15,34 @@ namespace caption::lyrics3d {
 
 enum FacingMode : int { FacingFixedWorld = 0, FacingEntity = 1, FacingCamera = 2 };
 enum BacksideMode : int { BacksideMirror = 0, BacksideFlipReadable = 1, BacksideHide = 2 };
+enum VisualStyle : int { StyleClassic = 0, StyleYU7Skyscreen = 1 };
+inline constexpr VisualStyle supportedVisualStyle(int style) {
+    switch (style) {
+    case StyleYU7Skyscreen: return StyleYU7Skyscreen;
+    default: return StyleClassic;
+    }
+}
+enum Yu7Theme : int {
+    Yu7ThemeAuto = 0,
+    Yu7ThemeRose = 1,
+    Yu7ThemeViolet = 2,
+    Yu7ThemeViceCyan = 3,
+    Yu7ThemeAmber = 4
+};
+enum Yu7EnFont : int {
+    Yu7FontDefault = 0,
+    Yu7FontPlayfair = 1,    // 电影衬线 (Playfair Display Italic)
+    Yu7FontDancing = 2,     // 优雅花体 (Dancing Script)
+    Yu7FontGreatVibes = 3,  // 浪漫手写 (Great Vibes)
+    Yu7FontParisienne = 4   // 法式手札 (Parisienne)
+};
+enum Yu7ZhFont : int {
+    Yu7ZhDefault = 0,       // 黑体 (Noto Sans SC)
+    Yu7ZhSkySerif = 1,      // 粗宋 (思源特粗窄宋)
+    Yu7ZhCinemaSerif = 2,   // 宋体 (思源粗宋，经典电影衬线)
+    Yu7ZhXiaoWei = 3,       // 小薇 (站酷小薇 LOGO 窄长宋体)
+    Yu7ZhWenKai = 4         // 文楷 (霞鹜文楷文艺楷宋)
+};
 
 struct Config {
     bool enabled = false;
@@ -37,6 +65,20 @@ struct Config {
     bool followView = false;
     int facingMode = FacingFixedWorld;
     int backsideMode = BacksideMirror;
+    bool vehicleOnly = false;
+    int visualStyle = StyleClassic;
+    int yu7Theme = Yu7ThemeAuto;
+    bool yu7Sparkles = true;
+    bool yu7AmbientBar = true;
+    bool yu7Karaoke = true;
+    int yu7WingDensity = 8;
+    int yu7WingSpread = 100;
+    int yu7BlurStrength = 100;
+    int yu7PosX = 50;
+    int yu7PosY = 16;
+    int yu7CenterScale = 100;
+    int yu7ZhFont = Yu7ZhSkySerif;
+    int yu7EnFont = Yu7FontPlayfair;
 
     bool operator==(const Config&) const = default;
 
@@ -59,6 +101,16 @@ struct Config {
         distanceRandomPct = std::clamp(distanceRandomPct, 0, 60);
         facingMode = std::clamp(facingMode, int(FacingFixedWorld), int(FacingCamera));
         backsideMode = std::clamp(backsideMode, int(BacksideMirror), int(BacksideHide));
+        visualStyle = supportedVisualStyle(visualStyle);
+        yu7Theme = std::clamp(yu7Theme, int(Yu7ThemeAuto), int(Yu7ThemeAmber));
+        yu7WingDensity = std::clamp(yu7WingDensity, 0, 12);
+        yu7WingSpread = std::clamp(yu7WingSpread, 50, 160);
+        yu7BlurStrength = std::clamp(yu7BlurStrength, 0, 160);
+        yu7PosX = std::clamp(yu7PosX, 5, 95);
+        yu7PosY = std::clamp(yu7PosY, 5, 95);
+        yu7CenterScale = std::clamp(yu7CenterScale, 60, 180);
+        yu7ZhFont = std::clamp(yu7ZhFont, int(Yu7ZhDefault), int(Yu7ZhWenKai));
+        yu7EnFont = std::clamp(yu7EnFont, int(Yu7FontDefault), int(Yu7FontParisienne));
     }
 };
 
@@ -270,25 +322,27 @@ public:
         line.pos = placement(angle, height);
         if (count_ != 0) {
             LineInstance& previous = slots_[count_ - 1];
-            constexpr float separation = 1.2f;
-            float bestDistance = (line.pos - previous.pos).length();
-            if (bestDistance < separation) {
-                const float angleNudge = separation / line.spawnDistance;
-                const float lo = side < 0 ? -spread : minAngle;
-                const float hi = side < 0 ? -minAngle : spread;
-                const std::array alternatives{
-                    std::pair{std::clamp(angle - angleNudge, lo, hi), height},
-                    std::pair{std::clamp(angle + angleNudge, lo, hi), height},
-                    std::pair{angle, std::max(lowHeight, height - separation)},
-                    std::pair{angle, std::min(highHeight, height + separation)}
-                };
-                for (const auto& [offset, elevation] : alternatives) {
-                    const Vec3 pos = placement(offset, elevation);
-                    const float distance = (pos - previous.pos).length();
-                    if (distance > bestDistance) {
-                        line.pos = pos;
-                        angle = offset;
-                        bestDistance = distance;
+            if (cfg.visualStyle != StyleYU7Skyscreen) {
+                constexpr float separation = 1.2f;
+                float bestDistance = (line.pos - previous.pos).length();
+                if (bestDistance < separation) {
+                    const float angleNudge = separation / line.spawnDistance;
+                    const float lo = side < 0 ? -spread : minAngle;
+                    const float hi = side < 0 ? -minAngle : spread;
+                    const std::array alternatives{
+                        std::pair{std::clamp(angle - angleNudge, lo, hi), height},
+                        std::pair{std::clamp(angle + angleNudge, lo, hi), height},
+                        std::pair{angle, std::max(lowHeight, height - separation)},
+                        std::pair{angle, std::min(highHeight, height + separation)}
+                    };
+                    for (const auto& [offset, elevation] : alternatives) {
+                        const Vec3 pos = placement(offset, elevation);
+                        const float distance = (pos - previous.pos).length();
+                        if (distance > bestDistance) {
+                            line.pos = pos;
+                            angle = offset;
+                            bestDistance = distance;
+                        }
                     }
                 }
             }

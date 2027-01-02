@@ -286,7 +286,7 @@ void routes(){
                     else if(fallback)expected=FallbackRegular;
                 }
             }
-            assert(decideRoute(cfg,car,radio,visible)==expected);
+            assert(decideRoute(cfg,car,radio,visible,car)==expected);
         }
 }
 
@@ -297,7 +297,7 @@ void personalRadioRoutes(){
     host.localPlayerRadioOn=true;
     Config cfg{.enabled=true,.carRadioOnly=true,.fallbackOutsideCar=true};
     const auto route=[&](const TelemetrySample& sample,bool nearReceiver){
-        return decideRoute(cfg,sample.personalRadioActive(),nearReceiver,sample.gameplayVisible);
+        return decideRoute(cfg,sample.personalRadioActive(),nearReceiver,sample.gameplayVisible,sample.inVehicle);
     };
 
     auto sample=sampleTelemetry(host.api,host.player);
@@ -320,6 +320,25 @@ void personalRadioRoutes(){
     sample=sampleTelemetry(host.api,host.player);
     assert(sample.valid&&!sample.localPlayerRadioOn);
     assert(route(sample,true)==Render3D);
+}
+
+void vehicleOnlyRoutes(){
+    using enum RouteDecision;
+    Config cfg{.enabled=true,.carRadioOnly=true,.fallbackOutsideCar=true};
+    cfg.vehicleOnly=true;
+    // In vehicle + near receiver -> Render3D
+    assert(decideRoute(cfg,true,true,true,true)==Render3D);
+    // On foot with portable radio on -> vehicleOnly blocks 3D and falls back to regular
+    assert(decideRoute(cfg,true,true,true,false)==FallbackRegular);
+    cfg.fallbackOutsideCar=false;
+    assert(decideRoute(cfg,true,true,true,false)==Suppress);
+    // In vehicle + not near receiver + carRadioOnly -> Suppress when fallback is off
+    assert(decideRoute(cfg,true,false,true,true)==Suppress);
+    // In vehicle + carRadioOnly=false -> Render3D even without receiver proximity
+    cfg.carRadioOnly=false;
+    assert(decideRoute(cfg,false,false,true,true)==Render3D);
+    // Gameplay hidden always suppresses
+    assert(decideRoute(cfg,true,true,false,true)==Suppress);
 }
 
 struct Canvas {
@@ -655,6 +674,7 @@ void run(){
     projection();
     routes();
     personalRadioRoutes();
+    vehicleOnlyRoutes();
     renderer();
     rendererMotion();
     rendererSampleCadence();

@@ -73,7 +73,7 @@ def main() -> None:
     else:
         units = ["bridge", "test_spatial", "test_level", "test_capture",
                  "test_subtitles", "test_voice", "test_priority", "test_mix",
-                 "test_runner", "test_layout", "test_lifecycle"]
+                 "test_runner", "test_layout", "test_lifecycle", "test_lyrics3d_panel", "test_presets"]
     for unit in units:
         source = PROJECT_ROOT / ("src/bridge.cpp" if unit == "bridge" else f"tests/cpp/{unit}.cpp")
         if unit == "bridge":
@@ -81,6 +81,8 @@ def main() -> None:
                      f"/IMPLIB:{output / 'bridge.lib'}"]
         else:
             flags = [f"/Fe{output / (unit + '.exe')}"]
+        if unit == "test_lyrics3d_panel":
+            flags += ["user32.lib"]
         unit_objects = objects
         if unit in ("test_capture", "test_level", "test_spatial", "test_layout", "test_subtitles"):
             # Only the adapter includes the bridge. Keep it private to this executable.

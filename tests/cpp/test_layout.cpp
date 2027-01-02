@@ -1265,15 +1265,17 @@ static void testLyrics3DPanel(const fs::path& root){
                           .selection=m.selected,.modeIndex=mode(m.style),.styleTarget=m.styleTarget,
                           .lyrics3dGroup=m.lyrics3dGroup,.lyrics3dEnabled=m.style.lyrics3d.enabled,
                           .lyrics3dCarOnly=m.style.lyrics3d.carRadioOnly,
+                          .lyrics3dVehicleOnly=m.style.lyrics3d.vehicleOnly,
                           .lyrics3dFollowPos=m.style.lyrics3d.followPosition,.lyrics3dFollowView=m.style.lyrics3d.followView,
                           .lyrics3dFacing=m.style.lyrics3d.facingMode,
+                          .lyrics3dVisualStyle=m.style.lyrics3d.visualStyle,
                           .lyrics3dOriginalTarget=m.lyrics3dOriginalTarget,
                           .lyrics3dStyle=m.style.lyrics3dStyle};
         for(size_t i=0;i<frame.controls.size();++i){
             const auto& h=frame.controls[i];
             const auto [x,y,w,height]=h.area;
             assert(x>=0&&y>=0&&w>0&&height>0&&x+w<=640&&y+height<=458);
-            if(h.action>=Lyrics3DGroup&&h.action<=Lyrics3DSlider)
+            if(h.action>=Lyrics3DGroup&&h.action<=Lyrics3DYu7ResetPos)
                 assert(x>=142&&y>=128&&x+w<=624&&y+height<=405);
             const auto hit=frame.hit(x+w/2,y+height/2,m.selected);
             assert(hit.action==h.action&&hit.index==h.index);
@@ -1304,17 +1306,33 @@ static void testLyrics3DPanel(const fs::path& root){
         const auto original=music;
         click(Lyrics3DTab);
         assert(model().page==Page::Lyrics3D&&count(Mode)==3);
-        assert(count(Lyrics3DGroup)==4);
+        assert(count(Lyrics3DGroup)==5);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DEnabled)==1);
         click(Lyrics3DEnabled);
         assert(model().lyrics3dGroup==menu::Lyrics3DGroup::Basic);
         assert(count(Lyrics3DSlider)==0&&count(Lyrics3DFallback)==1);
+        click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Skyscreen));
+        assert(count(Lyrics3DVisualStyle)==2);
+        click(Lyrics3DVisualStyle,caption::lyrics3d::StyleYU7Skyscreen);
+        assert(music.lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen);
+        assert(count(Lyrics3DYu7Theme)==5&&count(Lyrics3DYu7ZhFont)==5&&count(Lyrics3DYu7EnFont)==5);
+        click(Lyrics3DYu7Theme,caption::lyrics3d::Yu7ThemeViolet);
+        assert(music.lyrics3d.yu7Theme==caption::lyrics3d::Yu7ThemeViolet);
+        click(Lyrics3DVehicleOnly);
+        assert(music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly);
+        click(Lyrics3DVehicleOnly);
+        assert(!music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly);
+        click(Lyrics3DVisualStyle,caption::lyrics3d::StyleClassic);
+        assert(music.lyrics3d.visualStyle==caption::lyrics3d::StyleClassic);
+        click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Basic));
+        click(Lyrics3DRange,2);
+        assert(music.lyrics3d.vehicleOnly&&!music.lyrics3d.carRadioOnly&&count(Lyrics3DFallback)==1);
         click(Lyrics3DRange,1);
-        assert(count(Lyrics3DFallback)==0&&!music.lyrics3d.carRadioOnly);
+        assert(count(Lyrics3DFallback)==0&&!music.lyrics3d.carRadioOnly&&!music.lyrics3d.vehicleOnly);
         click(Undo);
-        assert(count(Lyrics3DFallback)==1&&music.lyrics3d.carRadioOnly);
+        assert(count(Lyrics3DFallback)==1&&!music.lyrics3d.carRadioOnly&&music.lyrics3d.vehicleOnly);
         click(Redo);
-        assert(!music.lyrics3d.carRadioOnly);
+        assert(!music.lyrics3d.carRadioOnly&&!music.lyrics3d.vehicleOnly);
 
 
         click(Action::Lyrics3DGroup,int(menu::Lyrics3DGroup::Motion));

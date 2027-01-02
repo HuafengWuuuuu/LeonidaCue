@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hud_layer.hpp"
+#include "hud_lyrics3d_yu7.hpp"
 #include "lyrics3d_state.hpp"
 #include "lyrics3d_warp.hpp"
 
@@ -12,6 +13,13 @@ struct Lyrics3DItem {
     lyrics3d::ScreenQuad quad{};
     float alpha{};
     uint64_t observedMs{};
+    float ageSec{};
+    float durationSec{};
+    bool fading{};
+    float fadeAgeSec{};
+    lyrics3d::Vec3 worldPos{};
+    lyrics3d::Vec3 planeRight{1,0,0},planeUp{0,0,1},planeNormal{0,-1,0};
+    bool hasBasis{};
 };
 
 struct Lyrics3DMetrics {
@@ -26,12 +34,30 @@ struct Lyrics3DMetrics {
 
 class Lyrics3DRenderer {
 public:
+    int activeYu7RandomPalette() const { return yu7_.activeRandomPaletteIndex(); }
+
     void clear(const CanvasApi& api){
         for(auto& slot:slots_)slot.retire(api);
+        yu7_.clear(api);
+        lastVisualStyle_=-1;
     }
 
     Lyrics3DMetrics paint(const CanvasApi& api,std::span<const Lyrics3DItem> items,const Anchor& style,
-                          int vw,int vh,uint64_t now,HudStats* stats=nullptr){
+                          int vw,int vh,uint64_t now,HudStats* stats=nullptr,
+                          const lyrics3d::CameraBasis* camera=nullptr){
+        const int visualStyle=lyrics3d::supportedVisualStyle(style.lyrics3d.visualStyle);
+        if(lastVisualStyle_>=0&&lastVisualStyle_!=visualStyle){
+            if(visualStyle==lyrics3d::StyleYU7Skyscreen){
+                for(auto& slot:slots_)slot.retire(api);
+            }else{
+                yu7_.clear(api);
+            }
+        }
+        lastVisualStyle_=visualStyle;
+        if(visualStyle==lyrics3d::StyleYU7Skyscreen){
+            return yu7_.paint<std::span<const Lyrics3DItem>,Lyrics3DMetrics>(
+                api,items,style,camera?*camera:lyrics3d::CameraBasis{},camera!=nullptr,vw,vh,now,stats);
+        }
         Lyrics3DMetrics metrics{vw,vh};
         for(auto& slot:slots_){
             if(slot.token&&std::ranges::none_of(items,[&](const auto& item){return item.token==slot.token;}))
@@ -225,6 +251,8 @@ private:
         if(sameSourceStyle&&slot.input==input&&slot.language==style.language&&slot.styled.opacity==opacity)
             return !slot.source.texels.empty();
         Line line=*input;
+        line.next.clear();
+        line.nextOriginalAt=0;
         line.opacity=opacity;
         line.prefix=0;
         line.mainStyle.reset();
@@ -272,6 +300,8 @@ private:
 
     Bitmap bitmap_;
     std::array<Slot,lyrics3d::State::maxSlots> slots_{};
+    yu7::Renderer yu7_;
+    int lastVisualStyle_{-1};
 };
 
 }

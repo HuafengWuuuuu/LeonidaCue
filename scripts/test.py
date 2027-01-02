@@ -35,7 +35,7 @@ def main() -> None:
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     run([sys.executable, "-m", "unittest", "discover", "-s", str(PROJECT_ROOT / "tests/python")], env=env)
     for unit in ("test_level", "test_spatial", "test_mix", "test_priority", "test_subtitles", "test_voice",
-                 "test_layout", "test_lifecycle"):
+                 "test_layout", "test_lifecycle", "test_lyrics3d_panel", "test_presets"):
         run([str(BUILD_DIR / f"{unit}.exe")])
     run([str(BUILD_DIR / "test_runner.exe"), str(BUILD_DIR / "LeonidaAudioBridge.asi")])
     run([str(BUILD_DIR / "test_runner.exe"), str(BUILD_DIR / "LeonidaAudioBridge.asi"), "timeout"])
