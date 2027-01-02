@@ -52,6 +52,7 @@ inline void Runtime::openPanel(){
  panel=true;notify=0;
  if(layout.suspended){
   layout.active=true;layout.suspended=false;
+  layout.restoreDraft(live.ui->display.anchors);
  }
  updatePreview();
 }
@@ -91,13 +92,12 @@ inline void Runtime::beginEdit(){
  if(layout.active)return;
  auto& d=live.ui->display;
  layout={};layout.original=d.anchors;
- layout.options={d.showNotes,d.showTitle,d.smoothMotion,d.supersample,d.labels};layout.active=true;
+ layout.options=LayoutEditor::Options::capture(d);layout.active=true;
 }
 
 inline caption::presets::CategoryPreset Runtime::currentPresetSnapshot(int kind)const{
  const auto& d=live.ui->display;
- const auto options=layout.active?layout.options:
-                    LayoutEditor::Options{d.showNotes,d.showTitle,d.smoothMotion,d.supersample,d.labels};
+ const auto options=layout.active?layout.options:LayoutEditor::Options::capture(d);
  caption::presets::CategoryPreset snapshot{.anchor=d.anchors[kind]};
  if(kind<3)snapshot.speaker=options.labels[kind];
  else{snapshot.showTitle=options.showTitle;snapshot.showNotes=options.showNotes;}
@@ -107,27 +107,21 @@ inline caption::presets::CategoryPreset Runtime::currentPresetSnapshot(int kind)
 inline void Runtime::finishEdit(bool discard){
  if(!layout.active)return;
  auto& d=live.ui->display;
+ layout.restoreDraft(d.anchors);
  const auto previousLyrics3DPage=std::exchange(lyrics3dPage,std::nullopt);
  layout.active=false;appearanceOpen=false;notify=0;
  if(discard){
   d.anchors=layout.original;layout.undo.clear();layout.redo.clear();
   updatePreview();layout.message=2;return;
  }
- const int savedNotes=d.showNotes,savedTitle=d.showTitle;
- const bool savedMotion=d.smoothMotion;
- const int savedSupersample=d.supersample;
- const auto savedLabels=d.labels;
- d.showNotes=layout.options.showNotes;d.showTitle=layout.options.showTitle;d.smoothMotion=layout.options.smoothMotion;
- d.supersample=layout.options.supersample;
- d.labels=layout.options.labels;
- if(d.save()){
+ auto candidate=static_cast<const caption::DisplayConfig&>(d);
+ layout.options.apply(candidate);
+ if(candidate.save()){
+  layout.options.apply(d);
   layout.undo.clear();layout.redo.clear();updatePreview();layout.message=1;return;
  }
- d.showNotes=savedNotes;d.showTitle=savedTitle;
- d.smoothMotion=savedMotion;
- d.supersample=savedSupersample;
- d.labels=savedLabels;
- // Retain the original file state and the in-memory draft for explicit reopen.
+ // Restore the live configuration and retain the draft for explicit reopen.
+ layout.park(d.anchors);
  layout.message=3;layout.suspended=true;panel=false;appearanceOpen=!previousLyrics3DPage&&!presetsOpen;mouse.release();
  lyrics3dPage=previousLyrics3DPage;
  updatePreview();
@@ -389,14 +383,18 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
      case Lyrics3DGround:a.lyrics3d.aboveGround=!a.lyrics3d.aboveGround;break;
      case Lyrics3DFacing:a.lyrics3d.facingMode=i;break;
      case Lyrics3DBackside:a.lyrics3d.backsideMode=i;break;
-     case Lyrics3DVisualStyle:a.lyrics3d.visualStyle=i;break;
+     case Lyrics3DVisualStyle:a.usePanorama(i==caption::lyrics3d::StyleYU7Skyscreen);break;
      case Lyrics3DYu7Theme:a.lyrics3d.yu7Theme=i;break;
      case Lyrics3DYu7ZhFont:a.lyrics3d.yu7ZhFont=i;break;
      case Lyrics3DYu7EnFont:a.lyrics3d.yu7EnFont=i;break;
      case Lyrics3DYu7Sparkles:a.lyrics3d.yu7Sparkles=!a.lyrics3d.yu7Sparkles;break;
      case Lyrics3DYu7AmbientBar:a.lyrics3d.yu7AmbientBar=!a.lyrics3d.yu7AmbientBar;break;
      case Lyrics3DYu7Karaoke:a.lyrics3d.yu7Karaoke=!a.lyrics3d.yu7Karaoke;break;
-     case Lyrics3DYu7ResetPos:a.lyrics3d.yu7PosX=50;a.lyrics3d.yu7PosY=16;break;
+     case Lyrics3DYu7ResetPos:{
+      constexpr caption::lyrics3d::PanoramaConfig defaults;
+      a.lyrics3d.yu7PosX=defaults.yu7PosX;a.lyrics3d.yu7PosY=defaults.yu7PosY;
+      break;
+     }
      case Lyrics3DLanguage:a.lyrics3dStyle.language=i;break;
      case Lyrics3DAlign:a.lyrics3dStyle.align=i;break;
      case Lyrics3DShowTitle:a.lyrics3dStyle.showTitle=!a.lyrics3dStyle.showTitle;break;
@@ -504,13 +502,17 @@ inline void Runtime::pointer(const menu::Frame& f,float x,float y,bool button,P 
    case Backdrop:a.backdrop=int(std::round(fraction*100));break;
    case Lyrics3DSlider:menu::setLyrics3DValue(a,mouse.drag.index,fraction,f.lyrics3dOriginalTarget);break;
    case Yu7Drag:
-    a.lyrics3d.yu7PosX=std::clamp(mouse.original.lyrics3d.yu7PosX+int(std::round(dx*100/f.vw)),5,95);
-    a.lyrics3d.yu7PosY=std::clamp(mouse.original.lyrics3d.yu7PosY+int(std::round(dy*100/f.vh)),5,95);
+    a.lyrics3d.yu7PosX=caption::display_fields::panoramaPosX.normalized(
+        mouse.original.lyrics3d.yu7PosX+int(std::round(dx*100/f.vw)));
+    a.lyrics3d.yu7PosY=caption::display_fields::panoramaPosY.normalized(
+        mouse.original.lyrics3d.yu7PosY+int(std::round(dy*100/f.vh)));
     break;
    case Yu7Corner:{
     float cx=area.x+area.w/2,cy=area.y+area.h/2;
     float dist=std::max(1.f,std::hypot(mouse.start.x-cx,mouse.start.y-cy));
-    a.lyrics3dStyle.scale=std::clamp(int(std::round(mouse.original.lyrics3dStyle.scale*std::hypot(x-cx,y-cy)/dist)),50,220);
+    a.lyrics3d.panoramaScale=std::clamp(
+        int(std::round(mouse.original.lyrics3d.panoramaScale*std::hypot(x-cx,y-cy)/dist)),
+        caption::display_fields::panoramaScale.min,caption::display_fields::panoramaDragMax);
     break;
    }
    case NextScale:a.nextScale=50+int(std::round(fraction*100));break;

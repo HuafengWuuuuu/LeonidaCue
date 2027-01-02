@@ -54,11 +54,17 @@ void persistence(const std::filesystem::path& file){
     Ini source{file},loaded{file};
     auto& music=source.anchors[3];
     music.mode(1);
-    music.lyrics3d={true,false,false,177,1.9f,.67f,1.26f,49.f,31.f,63.4f,57.f,58.f,9.8f,-3.7f,60,false,true,false};
+    music.lyrics3d={.enabled=true,.carRadioOnly=false,.fallbackOutsideCar=false,.initSpeedPct=177,
+                    .speedDecay=1.9f,.fadeInSec=.67f,.fadeOutSec=1.26f,.baseDistanceM=49.f,
+                    .speedExtraDistanceM=31.f,.speedMaxRefMps=63.4f,.spreadDeg=57.f,.yawTiltDeg=58.f,
+                    .heightRandomM=9.8f,.baseHeightOffsetM=-3.7f,.distanceRandomPct=60,
+                    .aboveGround=false,.followPosition=true};
     music.lyrics3d.facingMode=lyrics3d::FacingEntity;
     music.lyrics3d.backsideMode=lyrics3d::BacksideFlipReadable;
     music.lyrics3d.vehicleOnly=true;
-    music.lyrics3d.visualStyle=lyrics3d::StyleYU7Skyscreen;
+    music.usePanorama(true);
+    music.lyrics3d.styleId=Lyrics3DStyleId::Partita3D;
+    music.lyrics3d.panoramaScale=50;
     music.lyrics3d.yu7Theme=lyrics3d::Yu7ThemeViceCyan;
     music.lyrics3d.yu7Sparkles=false;
     music.lyrics3d.yu7AmbientBar=false;
@@ -85,6 +91,8 @@ void persistence(const std::filesystem::path& file){
            origKey(L"PanoramaTheme")==lyrics3d::Yu7ThemeViceCyan&&origKey(L"PanoramaCenterScale")==125&&
            origKey(L"PanoramaZhFont")==lyrics3d::Yu7ZhXiaoWei&&origKey(L"PanoramaEnFont")==lyrics3d::Yu7FontDancing&&
            origKey(L"YU7Theme")==999);
+    assert(origKey(L"Style2D")==int(Lyrics2DStyle::Panorama2D)&&origKey(L"Style3D")==int(Lyrics3DStyleId::Partita3D)&&
+           origKey(L"PanoramaScale")==50&&origKey(L"Scale")==374&&origKey(L"SpeedMaxRefTenths")==634);
     loaded.readConfig(fonts);
     auto& actual=loaded.anchors[3];
     assert(actual.notification&&actual.lyrics3d==music.lyrics3d);
@@ -124,8 +132,10 @@ void persistence(const std::filesystem::path& file){
         L"Scale=999\r\nWeight=100\r\nOpacity=3\r\nBackdrop=101\r\nInk=19\r\nOutlineTenths=-1\r\n"
         L"OrigScale=999\r\nOrigOpacity=3\r\nOrigWeight=749\r\nOrigInk=-1\r\nOrigOutlineTenths=100\r\n"));
     loaded.readConfig(fonts);
-    const lyrics3d::Config clamped{true,false,true,180,.1f,1.f,.2f,8.f,45.f,10.f,65.f,60.f,10.f,-4.f,60,false,
-                                  true,false,lyrics3d::FacingCamera,lyrics3d::BacksideMirror};
+    const lyrics3d::Config clamped{.enabled=true,.carRadioOnly=false,.initSpeedPct=180,.speedDecay=.1f,
+        .fadeInSec=1.f,.fadeOutSec=.2f,.baseDistanceM=8.f,.speedExtraDistanceM=45.f,.speedMaxRefMps=10.f,
+        .spreadDeg=65.f,.yawTiltDeg=60.f,.heightRandomM=10.f,.baseHeightOffsetM=-4.f,.distanceRandomPct=60,
+        .aboveGround=false,.followPosition=true,.facingMode=lyrics3d::FacingCamera};
     assert(actual.lyrics3d==clamped);
     const auto& bounded=actual.lyrics3dStyle;
     assert(bounded.scale==400&&bounded.opacity==20&&bounded.backdrop==100);
@@ -144,6 +154,36 @@ void persistence(const std::filesystem::path& file){
     assert(loaded.save());
     assert(origKey(L"VisualStyle")==lyrics3d::StyleClassic&&origKey(L"PanoramaTheme")==2&&
            origKey(L"PanoramaCenterScale")==130&&origKey(L"YU7CenterScale")==999);
+
+    assert(DisplayConfig::writeConfig(file,
+        L"[Display]\r\nMusicRolling=1\r\n[Lyrics3D]\r\nEnabled=1\r\nVisualStyle=1\r\nScale=172\r\n"
+        L"Style3D=999999999999999999999\r\nVehicleOnly=4\r\nSpeedMaxRefTenths=99999\r\n"
+        L"YU7PosX=-2\r\nYU7PosY=80\r\nYU7WingSpread=500\r\nYU7CenterScale=130\r\nPanoramaCenterScale=broken\r\n"));
+    loaded.readConfig(fonts);
+    assert(actual.rolling&&actual.lyrics2DStyle()==Lyrics2DStyle::Panorama2D&&actual.lyrics3d.enabled);
+    assert(actual.lyrics3d.styleId==Lyrics3DStyleId::Classic3D&&actual.lyrics3d.vehicleOnly&&actual.lyrics3d.speedMaxRefMps==100.f);
+    assert(actual.lyrics3d.yu7PosX==5&&actual.lyrics3d.yu7PosY==80&&actual.lyrics3d.yu7WingSpread==160&&
+           actual.lyrics3d.yu7CenterScale==130);
+    assert(actual.lyrics3d.panoramaScale==172&&actual.lyrics3dStyle.scale==172);
+    const auto migrated=actual;
+    assert(loaded.save());
+    loaded.readConfig(fonts);
+    assert(actual==migrated&&origKey(L"YU7PosX")==999&&origKey(L"PanoramaPosX")==5);
+
+    assert(DisplayConfig::writeConfig(file,
+        L"[Lyrics3D]\r\nVisualStyle=1\r\nStyle2D=74\r\nStyle3D=-9\r\nPanoramaScale=99999\r\n"));
+    loaded.readConfig(fonts);
+    assert(actual.lyrics2DStyle()==Lyrics2DStyle::Classic2D&&actual.lyrics3d.styleId==Lyrics3DStyleId::Classic3D);
+    assert(actual.lyrics3d.panoramaScale==400&&actual.lyrics3dStyle.scale==100);
+
+    assert(DisplayConfig::writeConfig(file,
+        L"[Display]\r\nMusicRolling=1\r\n[Lyrics3D]\r\nStyle2D=2\r\nStyle3D=1\r\n"));
+    loaded.readConfig(fonts);
+    assert(actual.lyrics2DStyle()==Lyrics2DStyle::Monet2D&&actual.rolling);
+    assert(actual.lyrics3d.styleId==Lyrics3DStyleId::Luminous3D);
+    assert(loaded.save());
+    loaded.readConfig(fonts);
+    assert(actual.lyrics2DStyle()==Lyrics2DStyle::Monet2D&&actual.rolling);
 }
 
 struct Canvas {
@@ -399,6 +439,11 @@ void panoramaSmallViewports(){
         assert(layout.bounds.x>=0&&layout.bounds.x+layout.bounds.w<=width);
         assert(layout.bounds.y>=0&&layout.bounds.y+layout.bounds.h<=height);
     }
+    const auto normal=yu7::computeLayout(style,1920,1080);
+    style.lyrics3dStyle.scale=210;
+    assert(yu7::computeLayout(style,1920,1080).centerW==normal.centerW);
+    style.lyrics3d.panoramaScale=150;
+    assert(yu7::computeLayout(style,1920,1080).centerW>normal.centerW);
 }
 
 }

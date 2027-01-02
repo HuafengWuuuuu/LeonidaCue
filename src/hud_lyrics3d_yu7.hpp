@@ -1106,7 +1106,7 @@ inline LayoutGeom computeLayout(const Anchor& style, int vw, int vh) {
     const float fvw = float(vw);
     const float fvh = float(vh);
     const float vhScale = fvh / 1440.f;
-    const float overallScale = std::clamp(style.lyrics3dStyle.scale * 0.01f, 0.40f, 2.20f);
+    const float overallScale = std::clamp(style.lyrics3d.panoramaScale * 0.01f, 0.40f, 2.20f);
     const float centerMul = std::clamp(cfg.yu7CenterScale * 0.01f, 0.60f, 1.80f);
     const float u = vhScale * overallScale;
     const float spread = std::clamp(cfg.yu7WingSpread * 0.01f, 0.50f, 1.60f);

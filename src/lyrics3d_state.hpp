@@ -1,5 +1,6 @@
 #pragma once
 
+#include "display_fields.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -44,7 +45,28 @@ enum Yu7ZhFont : int {
     Yu7ZhWenKai = 4         // 文楷 (霞鹜文楷文艺楷宋)
 };
 
-struct Config {
+// Panorama is a 2D style. The current renderer still receives it through
+// Config while the legacy output route is in use.
+struct PanoramaConfig {
+    int yu7Theme = Yu7ThemeAuto;
+    bool yu7Sparkles = true;
+    bool yu7AmbientBar = true;
+    bool yu7Karaoke = true;
+    int yu7WingDensity = 8;
+    int yu7WingSpread = 100;
+    int yu7BlurStrength = 100;
+    int yu7PosX = 50;
+    int yu7PosY = 16;
+    int yu7CenterScale = 100;
+    int yu7ZhFont = Yu7ZhSkySerif;
+    int yu7EnFont = Yu7FontPlayfair;
+
+    int panoramaScale = 100;
+
+    bool operator==(const PanoramaConfig&) const = default;
+};
+
+struct Config : PanoramaConfig {
     bool enabled = false;
     bool carRadioOnly = true;
     bool fallbackOutsideCar = true;
@@ -67,50 +89,21 @@ struct Config {
     int backsideMode = BacksideMirror;
     bool vehicleOnly = false;
     int visualStyle = StyleClassic;
-    int yu7Theme = Yu7ThemeAuto;
-    bool yu7Sparkles = true;
-    bool yu7AmbientBar = true;
-    bool yu7Karaoke = true;
-    int yu7WingDensity = 8;
-    int yu7WingSpread = 100;
-    int yu7BlurStrength = 100;
-    int yu7PosX = 50;
-    int yu7PosY = 16;
-    int yu7CenterScale = 100;
-    int yu7ZhFont = Yu7ZhSkySerif;
-    int yu7EnFont = Yu7FontPlayfair;
+    Lyrics3DStyleId styleId = Lyrics3DStyleId::Classic3D;
 
     bool operator==(const Config&) const = default;
 
     void clamp() {
         const Config defaults;
-        const auto bounded = [](float v, float lo, float hi, float fallback) {
-            return std::isnan(v) ? fallback : std::clamp(v, lo, hi);
+        const auto bound = [&](display_fields::Number field, auto member) {
+            this->*member = field.bounded(this->*member, defaults.*member);
         };
-        initSpeedPct = std::clamp(initSpeedPct, 0, 180);
-        speedDecay = bounded(speedDecay, 0.1f, 3.0f, defaults.speedDecay);
-        fadeInSec = bounded(fadeInSec, 0.1f, 1.0f, defaults.fadeInSec);
-        fadeOutSec = bounded(fadeOutSec, 0.2f, 1.5f, defaults.fadeOutSec);
-        baseDistanceM = bounded(baseDistanceM, 8.0f, 50.0f, defaults.baseDistanceM);
-        speedExtraDistanceM = bounded(speedExtraDistanceM, 0.0f, 50.0f, defaults.speedExtraDistanceM);
-        speedMaxRefMps = bounded(speedMaxRefMps, 10.0f, 100.0f, defaults.speedMaxRefMps);
-        spreadDeg = bounded(spreadDeg, 0.0f, 65.0f, defaults.spreadDeg);
-        yawTiltDeg = bounded(yawTiltDeg, 0.0f, 60.0f, defaults.yawTiltDeg);
-        heightRandomM = bounded(heightRandomM, 0.0f, 10.0f, defaults.heightRandomM);
-        baseHeightOffsetM = bounded(baseHeightOffsetM, -4.0f, 10.0f, defaults.baseHeightOffsetM);
-        distanceRandomPct = std::clamp(distanceRandomPct, 0, 60);
-        facingMode = std::clamp(facingMode, int(FacingFixedWorld), int(FacingCamera));
-        backsideMode = std::clamp(backsideMode, int(BacksideMirror), int(BacksideHide));
+        display_fields::motion<Config>(bound);
+        display_fields::panorama<Config>([&](display_fields::Number field, const wchar_t*, auto member) {
+            bound(field, member);
+        });
         visualStyle = supportedVisualStyle(visualStyle);
-        yu7Theme = std::clamp(yu7Theme, int(Yu7ThemeAuto), int(Yu7ThemeAmber));
-        yu7WingDensity = std::clamp(yu7WingDensity, 0, 12);
-        yu7WingSpread = std::clamp(yu7WingSpread, 50, 160);
-        yu7BlurStrength = std::clamp(yu7BlurStrength, 0, 160);
-        yu7PosX = std::clamp(yu7PosX, 5, 95);
-        yu7PosY = std::clamp(yu7PosY, 5, 95);
-        yu7CenterScale = std::clamp(yu7CenterScale, 60, 180);
-        yu7ZhFont = std::clamp(yu7ZhFont, int(Yu7ZhDefault), int(Yu7ZhWenKai));
-        yu7EnFont = std::clamp(yu7EnFont, int(Yu7FontDefault), int(Yu7FontParisienne));
+        styleId = display_fields::style3D(static_cast<int>(styleId));
     }
 };
 

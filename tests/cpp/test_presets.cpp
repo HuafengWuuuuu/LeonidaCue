@@ -60,6 +60,8 @@ void officialPresets() {
     const auto& yu7 = music[3].anchor;
     assert(yu7.lyrics3d.enabled && yu7.lyrics3d.visualStyle == lyrics3d::StyleYU7Skyscreen &&
            yu7.lyrics3d.vehicleOnly && !yu7.lyrics3d.carRadioOnly && yu7.lyrics3d.yu7Theme == lyrics3d::Yu7ThemeAuto);
+    assert(yu7.lyrics2DStyle() == Lyrics2DStyle::Panorama2D);
+    assert(yu7.lyrics3d.panoramaScale == 100 && yu7.lyrics3dStyle.scale == 100);
     assert(builtins(-1).empty() && builtins(4).empty());
 }
 
@@ -163,12 +165,16 @@ void roundTrip(const std::filesystem::path& file) {
     anchor.nextOpacity = 38;
     anchor.originalStyle = {121, 72, 500, 5, 1.7f};
     anchor.titleStyle = {119, 86, 800, 1, 3.5f};
-    anchor.lyrics3d = {true, false, false, 174, 1.2f, .67f, 1.23f, 47.f, 18.f,
-                       56.7f, 62.f, 57.f, 9.4f, -3.7f, 52, false, true, true,
-                       lyrics3d::FacingEntity, lyrics3d::BacksideHide,
-                       true, lyrics3d::StyleYU7Skyscreen, lyrics3d::Yu7ThemeAmber,
-                       false, false, false, 6, 130, 120, 42, 24, 115,
-                       lyrics3d::Yu7ZhWenKai, lyrics3d::Yu7FontGreatVibes};
+    anchor.lyrics3d = {.enabled = true, .carRadioOnly = false, .fallbackOutsideCar = false,
+        .initSpeedPct = 174, .speedDecay = 1.2f, .fadeInSec = .67f, .fadeOutSec = 1.23f,
+        .baseDistanceM = 47.f, .speedExtraDistanceM = 18.f, .speedMaxRefMps = 56.7f, .spreadDeg = 62.f,
+        .yawTiltDeg = 57.f, .heightRandomM = 9.4f, .baseHeightOffsetM = -3.7f, .distanceRandomPct = 52,
+        .aboveGround = false, .followPosition = true, .followView = true, .facingMode = lyrics3d::FacingEntity,
+        .backsideMode = lyrics3d::BacksideHide, .vehicleOnly = true, .styleId = Lyrics3DStyleId::Luminous3D};
+    static_cast<lyrics3d::PanoramaConfig&>(anchor.lyrics3d) = {
+        lyrics3d::Yu7ThemeAmber, false, false, false, 6, 130, 120, 42, 24, 115,
+        lyrics3d::Yu7ZhWenKai, lyrics3d::Yu7FontGreatVibes, 400};
+    anchor.usePanorama(true);
     auto& style = anchor.lyrics3dStyle;
     style = {Typeface{.slot = 8, .weight = 500, .ink = 6, .outline = 2.1f},
              372, 33, 56, VISE_TEXT_ALIGN_RIGHT, Original, true, true};
@@ -198,6 +204,10 @@ void roundTrip(const std::filesystem::path& file) {
         return GetPrivateProfileIntW(L"Preset.Music.1", key, 999, file.c_str());
     };
     assert(field(L"PanoramaTheme") == lyrics3d::Yu7ThemeAmber && field(L"L3D_YU7Theme") == 999);
+    assert(field(L"PanoramaScale") == 400 && field(L"L3D_Scale") == 372 &&
+           field(L"L3D_SpeedMaxRefTenths") == 567 && field(L"L3D_VehicleOnly") == 1);
+    assert(field(L"L3D_Style2D") == int(Lyrics2DStyle::Panorama2D) &&
+           field(L"L3D_Style3D") == int(Lyrics3DStyleId::Luminous3D));
     PresetStore restored;
     restored.load(file);
     assert(restored.user == source.user);
@@ -212,20 +222,22 @@ void roundTrip(const std::filesystem::path& file) {
 void manualEdits(const std::filesystem::path& file) {
     assert(DisplayConfig::writeConfig(file,
         L"[Preset.Police.1]\r\nName=警频手改\r\nMode=invalid\r\nX=-100\r\nY=999999999999999999999\r\n"
-        L"Scale=120broken\r\nSpeaker=-1\r\nFont=99\r\nXFine=-1000\r\nOrigWeight=661\r\n"
+        L"Scale=120broken\r\nSpeaker=-1\r\nFont=99\r\nXFine=-1000\r\nOrigWeight=661\r\nBilingual=1\r\nOutline=3\r\n"
         L"[Preset.NPC.4]\r\nOverhead=99\r\nOverheadDistance=-10\r\nOverheadScale=broken\r\n"
         L"[Preset.Radio.4]\r\n"
         L"[Preset.Music.2]\r\nName=\r\nShowTitle=9\r\nShowNotes=-1\r\nL3D_Enabled=2\r\n"
         L"L3D_FadeOutMs=3\r\nL3D_SpeedDecayTenths=999\r\nL3D_SpeedMaxRefTenths=bad\r\n"
         L"L3D_FacingMode=999\r\nL3D_BacksideMode=-99\r\nL3D_OrigOpacity=5\r\n"
         L"L3D_OutlineTenths=65\r\n"
-        L"L3D_VisualStyle=51\r\nL3D_YU7Theme=2\r\nPanoramaTheme=3\r\nL3D_YU7CenterScale=120\r\n"
+        L"L3D_VisualStyle=51\r\nL3D_Style3D=777\r\nL3D_YU7Theme=2\r\nPanoramaTheme=3\r\nL3D_YU7CenterScale=120\r\n"
+        L"[Preset.Music.7]\r\nName=旧全景屏\r\nL3D_VisualStyle=1\r\nL3D_Scale=143\r\nL3D_YU7PosX=87\r\n"
+        L"YU7PosY=999\r\nL3D_VehicleOnly=2\r\nL3D_SpeedMaxRefTenths=1\r\n"
         L"[Preset.Music.8]\r\nName=我的音乐预设 1\r\n"
         L"[Preset.Music.9]\r\nName=超限\r\n", true));
     PresetStore store;
     store.load(file);
     assert(store.user[0].size() == 1 && store.user[1].size() == 1);
-    assert(store.user[2].size() == 1 && store.user[3].size() == 2);
+    assert(store.user[2].size() == 1 && store.user[3].size() == 3);
     assert((store.user[2][0] == CategoryPreset{L"我的电台预设 1", false, defaults[2]}));
 
     auto police = CategoryPreset{L"警频手改", false, defaults[0]};
@@ -233,6 +245,8 @@ void manualEdits(const std::filesystem::path& file) {
     police.anchor.y = 99;
     police.anchor.xFine = -100;
     police.anchor.type.slot = 8;
+    police.anchor.type.outline = 3.f;
+    police.anchor.language = Dual;
     police.anchor.originalStyle.weight = 700;
     police.speaker = false;
     assert(store.user[0][0] == police);
@@ -253,13 +267,20 @@ void manualEdits(const std::filesystem::path& file) {
     music.anchor.lyrics3d.yu7CenterScale = 120;
     assert(store.user[3][0] == music);
     assert(store.user[3][0].anchor.lyrics3d.visualStyle == lyrics3d::StyleClassic);
-    assert((store.user[3][1] == CategoryPreset{L"我的音乐预设 1", false, defaults[3]}));
+    const auto& legacy = store.user[3][1].anchor;
+    assert(legacy.lyrics2DStyle() == Lyrics2DStyle::Panorama2D && legacy.lyrics3d.panoramaScale == 143 &&
+           legacy.lyrics3dStyle.scale == 143 && legacy.lyrics3d.yu7PosX == 87 && legacy.lyrics3d.yu7PosY == 95 &&
+           legacy.lyrics3d.vehicleOnly && legacy.lyrics3d.speedMaxRefMps == 10.f);
+    assert((store.user[3][2] == CategoryPreset{L"我的音乐预设 1", false, defaults[3]}));
     assert(store.save(file));
     const auto field = [&](const wchar_t* key) {
         return GetPrivateProfileIntW(L"Preset.Music.1", key, 999, file.c_str());
     };
     assert(field(L"L3D_VisualStyle") == lyrics3d::StyleClassic && field(L"PanoramaTheme") == 3 &&
            field(L"PanoramaCenterScale") == 120 && field(L"L3D_YU7CenterScale") == 999);
+    PresetStore migrated;
+    migrated.load(file);
+    assert(migrated.user == store.user);
     assert(std::filesystem::remove(file));
     store.load(file);
     assert(store.user == PresetStore{}.user);

@@ -92,7 +92,7 @@ void withLyrics3DValue(Anchor& a,Lyrics3DField field,bool original,F&& use){
         case Yu7WingDensity:use(cfg.yu7WingDensity);break;
         case Yu7WingSpread:use(cfg.yu7WingSpread);break;
         case Yu7BlurStrength:use(cfg.yu7BlurStrength);break;
-        case Yu7Scale:use(style.scale);break;
+        case Yu7Scale:use(cfg.panoramaScale);break;
         case Yu7CenterScale:use(cfg.yu7CenterScale);break;
     }
 }

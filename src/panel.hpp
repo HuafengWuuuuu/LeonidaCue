@@ -5,6 +5,7 @@
 #include <cmath>
 #include <format>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -596,10 +597,18 @@ struct LayoutEditor {
         bool smoothMotion{true};
         int supersample{1};
         std::array<bool,3> labels{true,true,true};
+        static Options capture(const caption::DisplayConfig& display){
+            return {display.showNotes,display.showTitle,display.smoothMotion,display.supersample,display.labels};
+        }
+        void apply(caption::DisplayConfig& display)const{
+            display.showNotes=showNotes;display.showTitle=showTitle;
+            display.smoothMotion=smoothMotion;display.supersample=supersample;display.labels=labels;
+        }
         bool operator==(const Options&)const=default;
     } options;
     U message{};
     CaptionDisplay::Layout original{};
+    std::unique_ptr<CaptionDisplay::Layout> parked;
     struct Step {
         U kind;
         caption::Anchor value;
@@ -609,8 +618,14 @@ struct LayoutEditor {
     std::vector<Step> undo,redo;
     bool changed{};
     bool dirty(const CaptionDisplay& display)const{
-        return original!=display.anchors||
-               options!=Options{display.showNotes,display.showTitle,display.smoothMotion,display.supersample,display.labels};
+        return original!=display.anchors||options!=Options::capture(display);
+    }
+    void park(CaptionDisplay::Layout& anchors){
+        parked=std::make_unique<CaptionDisplay::Layout>(anchors);
+        anchors=original;
+    }
+    void restoreDraft(CaptionDisplay::Layout& anchors){
+        if(parked){anchors=std::move(*parked);parked.reset();}
     }
     void remember(U kind,const caption::Anchor& from,const caption::Anchor& to,
                   std::optional<Options> previousOptions={}){
