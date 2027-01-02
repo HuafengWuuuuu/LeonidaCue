@@ -2122,6 +2122,7 @@ static void testPreviewCommands(){
 #include "test_lyrics3d.cpp"
 #include "test_lyrics3d_integration.cpp"
 #undef LC_LAYOUT_LYRICS3D_TESTS
+#include "test_lyric_plan.cpp"
 
 int main(){
     _set_error_mode(_OUT_TO_STDERR);
@@ -2146,6 +2147,7 @@ int main(){
     testLyrics3DContent();
     lyrics3d_tests::run();
     lyrics3d_integration_tests::run();
+    lyric_plan_tests::run();
     testNativePreviews();
     {
         // An up event must follow the owner of its down event, including
