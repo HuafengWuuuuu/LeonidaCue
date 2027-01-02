@@ -2914,9 +2914,50 @@ int main(){
             };
             CaptionDisplay display;
             assert(FakeUI::connectAt(display,modern,1000,noExport));
+            struct Notice{int rect{},px{},legacy{},measurePx{},measureLegacy{};} notice;
+            vise_draw_api_v1 fallback=shortDraw;
+            fallback.ctx=&notice;
+            fallback.draw_rect=[](void* ctx,float x,float y,float w,float h,float,float,float,float a,float){
+                assert(x>0&&y>0&&w>0&&h>0&&a>0&&a<1);
+                ++static_cast<Notice*>(ctx)->rect;
+            };
+            fallback.draw_text_px=[](void* ctx,float x,float y,vise_str_view_t text,float px,int32_t,
+                                     float,float,float,float,int32_t align){
+                assert(x==960&&y>0&&px>0&&align==VISE_TEXT_ALIGN_CENTER);
+                assert(std::string_view(text.data,text.len).find("NativeSubtitle")!=std::string_view::npos);
+                ++static_cast<Notice*>(ctx)->px;
+            };
+            fallback.measure_text_px=[](void* ctx,vise_str_view_t,float,int32_t,float* w,float* h){
+                *w=640;*h=24;
+                ++static_cast<Notice*>(ctx)->measurePx;
+            };
+            fallback.draw_text=[](void* ctx,float x,float y,vise_str_view_t,float scale,
+                                  float,float,float,float,int32_t align){
+                assert(x==960&&y>0&&scale>0&&align==VISE_TEXT_ALIGN_CENTER);
+                ++static_cast<Notice*>(ctx)->legacy;
+            };
+            fallback.measure_text=[](void* ctx,vise_str_view_t,float,float* w,float* h){
+                *w=640;*h=24;
+                ++static_cast<Notice*>(ctx)->measureLegacy;
+            };
+            auto legacy=fallback;
+            legacy.size=offsetof(vise_draw_api_v1,draw_text_px);
+            FakeUI::render(display,fallback,1000);
+            assert(!notice.rect&&!notice.px);
+            auto recording=model;
+            recording.page=menu::Page::Recording;
+            display.setPanel(recording);
+            FakeUI::render(display,fallback,1000);
+            assert(!notice.rect&&!notice.px);
             display.setPanel(model);
             const auto now=CaptionDisplay::clockMs();
-            for(unsigned i=0;i<4;++i)FakeUI::render(display,shortDraw,now+250*i);
+            for(unsigned i=0;i<4;++i)FakeUI::render(display,fallback,now+250*i);
+            assert(notice.rect==4&&notice.px==4&&notice.measurePx==4&&!notice.legacy);
+            FakeUI::render(display,legacy,now+751); // Panel Canvas is still in its retry interval.
+            assert(notice.rect==5&&notice.px==4&&notice.legacy==1&&notice.measureLegacy==1);
+            fallback.measure_text_px=nullptr;
+            FakeUI::render(display,fallback,now+752);
+            assert(notice.rect==6&&notice.px==4&&notice.legacy==2&&notice.measureLegacy==2);
             assert(display.ready()&&!display.interactive()&&FakeUI::canvasFailures(display)==3&&warnings==1);
             assert(!created&&!destroyed);
             assert(display.disconnect(&modern));
@@ -2943,17 +2984,26 @@ int main(){
         assert(display.connect(&tracedHost,external));
         menu::Model model;model.page=menu::Page::General;
         assert(!display.setPanel(model));
-        vise_draw_api_v1 draw{};draw.viewport_width=1920;draw.viewport_height=1080;
+        unsigned notices{};
+        vise_draw_api_v1 draw{};
+        draw.size=offsetof(vise_draw_api_v1,draw_text_px);
+        draw.viewport_width=1920;draw.viewport_height=1080;
+        draw.ctx=&notices;
+        draw.draw_rect=[](void*,float,float,float,float,float,float,float,float,float){};
+        draw.draw_text=[](void* ctx,float,float,vise_str_view_t,float,float,float,float,float,int32_t){
+            ++*static_cast<unsigned*>(ctx);
+        };
+        draw.measure_text=[](void*,vise_str_view_t,float,float* w,float* h){*w=640;*h=24;};
         const auto now=CaptionDisplay::clockMs();
         FakeUI::render(display,draw,now);
         FakeUI::render(display,draw,now+250);
-        assert(warnings==0&&display.ready());
+        assert(warnings==0&&notices==0&&display.ready());
         for(uint64_t offset=500;offset<=2000;offset+=250)
             FakeUI::render(display,draw,now+offset);
-        assert(warnings==1);
+        assert(warnings==1&&notices==7);
         unavailable=false;
         FakeUI::render(display,draw,now+2250);
-        assert(display.interactive()&&warnings==1);
+        assert(display.interactive()&&warnings==1&&notices==7);
         unavailable=true;
         rejectDraw=1; // Simulate loss of the old texture before create starts failing again.
         for(uint64_t offset=2500;offset<=4500;offset+=250)
