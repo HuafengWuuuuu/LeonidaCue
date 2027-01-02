@@ -25,16 +25,9 @@
 
 ### 1. VISE 前置
 
-- **Hosted 启动器**（VODKA、LMB 0.8.x 等）需要 **VISE 0.7.1 或更新版本**，推荐 1.1.0 或更新版本。
-  - **已实机测试**：VODKA、LMB 0.8.1 的原生字幕、原生通知和自定义布局均正常。
-  - **未详细测试**：早期 LMB 0.6.x/0.7.x、Bogdy、ReVictory 等其他 Hosted 启动器尚未逐一完整验证。
-- **Native 启动器**（LMB 0.9.x、Darner Native、Hustler、CoinTosser 等）必须使用 **VISE 1.1.0 或更新版本**。旧版 VISE 无法识别 Native 扩展节区镜像。
-  - **已实机测试**：
-    - **Darner Native**（`v2026.12.25.01` + VISE 1.0.1）的原生字幕、原生通知和自定义布局均正常。
-    - **LMB 0.9.1**（+ VISE 1.0.1）的原生字幕和自定义布局正常。在 LMB 中使用原生通知，请使用 VISE 1.1.0 或更新版本。
-  - **未详细测试**：CoinTosser、LarpSandwich Native、Coroq / Kelvaroq 等其他 Native 启动器尚未逐一完整验证。如遇异常，欢迎反馈。
+- 需要 **VISE 1.3.0 或更新版本**（同时支持 Hosted 与 Native 启动器），并启用 VISE 的 Luau 插件。
 
-两类启动器都需要 VISE 的 Luau 插件。已装好前置可直接进入第二步。否则从 [VISE Releases](https://github.com/letilav0/VISE/releases/latest) 下载 Windows x64 Runner Bundle，完整解压后运行 `Install-VISE.cmd`，选择 **Install / Update VISE** 并按提示选择启动器目录。
+已装好前置可直接进入第二步。否则从 [VISE Releases](https://github.com/letilav0/VISE/releases/latest) 下载 Windows x64 Runner Bundle，完整解压后运行 `Install-VISE.cmd`，选择 **Install / Update VISE** 并按提示选择启动器目录。
 
 ### 2. 安装器
 
@@ -63,10 +56,9 @@
 
 ## 常见问题
 
-- **如何在 LMB 中使用原生通知？** 在 LMB 中使用原生通知，请使用 VISE 1.1.0 或更新版本。
 - **为什么有些声音没有字幕？** 可能尚未收录、未匹配、低于过滤阈值，或游戏原生字幕优先显示。可在「内容与过滤」中把该类滑杆向左拖，降低门槛。
-- **面板打不开或没有字幕怎么办？** 检查 VISE、Luau 和所选安装目录。如果 `vise.log` 中出现 `Leonida Cue: overlay_draw unavailable`，检查 VISE 的叠加层设置。面板能打开时可查看字幕库和映射表状态，必要时运行「更新 / 修复」。
-- **需要另下字幕库吗？** 安装器和手动包都内置双语字幕库。
+- **面板打不开或没有字幕怎么办？** 检查 VISE（需 1.3.0+）、Luau 和所选安装目录。如果 `vise.log` 中出现 `Leonida Cue: overlay_draw unavailable`，检查 VISE 的叠加层设置。面板能打开时可查看字幕库和映射表状态，必要时运行「更新 / 修复」。
+- **需要另下字幕库吗？** 手动包和 VISE 单文件夹标准包均内置完整字幕库；使用安装器时会自动复用本机已有匹配字幕库，首次安装或字幕库更新时会自动下载，也可通过「本地包…」手动导入独立字幕库。
 
 字幕匹配和显示在本机完成，测试模式的诊断采集默认关闭。
 
