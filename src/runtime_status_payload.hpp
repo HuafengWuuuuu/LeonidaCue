@@ -2,7 +2,7 @@
 #include <string_view>
 
 namespace lc {
-inline constexpr std::string_view bridgeVersion="0.8.81";
+inline constexpr std::string_view bridgeVersion="0.8.82";
 inline constexpr std::string_view bridgeStatusEvent="leonida.bridge.status";
 
 struct BridgeStatus {
