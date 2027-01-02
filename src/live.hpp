@@ -33,6 +33,37 @@ public:
         bool nearReceiver{};
     };
     std::unique_ptr<Lyrics3DLive> lyrics3d;
+    struct Lyrics3DDiagnostics {
+        struct State {
+            P token{};
+            U flags{};
+            P detail{};
+            bool operator==(const State&)const=default;
+        };
+        struct Stage {
+            std::optional<State> previous;
+            P loggedAt{};
+            bool report(P now,State state,bool abnormal=false){
+                if(previous==state&&(!abnormal||now-loggedAt<1000))return false;
+                previous=state;
+                loggedAt=now;
+                return true;
+            }
+        };
+        Stage playback,telemetry,refreshTelemetry,route,selection,world,publication,hud;
+        Stage hudFailure;
+        P failuresReported{},hudSize{};
+    };
+    std::unique_ptr<Lyrics3DDiagnostics> lyrics3dDiagnostics;
+    void enableLyrics3DDiagnostics(){
+        lyrics3dDiagnostics=std::make_unique<Lyrics3DDiagnostics>();
+        ui->display.enableLyrics3DDiagnostics();
+    }
+    void logLyrics3D(Lyrics3DDiagnostics::Stage& stage,const char* event,
+                     Lyrics3DDiagnostics::State state,bool abnormal=false);
+    void logLyrics3DWorld();
+    void logLyrics3DHud();
+
     Meters meters{};
     PlaybackGate playback;
     P lastGameScan{},lastActiveScan{};

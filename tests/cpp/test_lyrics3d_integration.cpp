@@ -27,9 +27,9 @@ using caption::lyrics3d::State;
 
 struct Host {
     lc::Handle player{101,102},vehicle{201,202};
-    bool inVehicle=true,firstPerson=true,rendering=true;
+    bool inVehicle=true,firstPerson=true,rendering=true,missingInVehicle{};
     bool localPlayerRadioOn{},missingLocalPlayerRadio{};
-    bool faded{},switching{},loading{},missingVehicle{},brokenCamera{};
+    bool faded{},switching{},loading{},missingVehicle{},brokenCamera{},missingFirstPerson{};
     bool missingForward{},nanForward{},missingCoords{},nanCoords{},zeroCoords{};
     unsigned calls{};
     vise_host_api_v1 api{};
@@ -63,7 +63,9 @@ struct Host {
         const auto entity=host.inVehicle&&!host.missingVehicle?host.vehicle:host.player;
         switch(hash){
         case 0xE2DA35F466854298ull:
-            arguments({host.player.a,host.player.b,0,0,0});scalar(host.inVehicle);break;
+            arguments({host.player.a,host.player.b,0,0,0});
+            if(host.missingInVehicle)return VISE_ERR_UNAVAILABLE;
+            scalar(host.inVehicle);break;
         case 0x5B3F2FC4B516FABCull:
             arguments({});
             if(host.missingLocalPlayerRadio)return VISE_ERR_UNAVAILABLE;
@@ -103,7 +105,9 @@ struct Host {
         case 0x311391AF095691A5ull:
             arguments({});scalar(std::bit_cast<uint32_t>(75.f));break;
         case 0xE391F2AC5DB3E2CBull:
-            arguments({1,1,1});scalar(host.firstPerson);break;
+            arguments({1,1,1});
+            if(host.missingFirstPerson)return VISE_ERR_UNAVAILABLE;
+            scalar(host.firstPerson);break;
         case 0xB7CB1BED799F158Eull:
             arguments({});scalar(host.rendering);break;
         case 0x20D007B80AB8D37Full:
@@ -163,8 +167,17 @@ void telemetry(){
         assert(sample.valid&&!sample.gameplayVisible&&host.calls==before+4);
         host.*flag=!(host.*flag);
     }
+    TelemetryNativeResults masks;
+    host.missingFirstPerson=true;
+    sample=sampleTelemetry(host.api,host.player,{},&masks);
+    assert(sample.valid&&sample.gameplayVisible&&!sample.firstPerson);
+    assert(masks.failed==TelemetryNativeResults::bit(TelemetryNative::firstPerson));
+    assert(masks.succeeded&TelemetryNativeResults::bit(TelemetryNative::cameraFov));
+    masks={};
     host.brokenCamera=true;
-    assert(!sampleTelemetry(host.api,host.player).valid);
+    assert(!sampleTelemetry(host.api,host.player,{},&masks).valid);
+    assert(masks.failed&TelemetryNativeResults::bit(TelemetryNative::cameraRot));
+    assert(!(masks.succeeded&TelemetryNativeResults::bit(TelemetryNative::cameraFov)));
 }
 
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
@@ -347,7 +360,7 @@ struct Canvas {
     float alpha{},drawX{},drawWidth{};
     std::vector<uint8_t> pixels;
     std::vector<bool> allocated{false};
-    bool failUpload{};
+    bool failUpload{},failNextDraw{};
 
     CanvasApi api(){
         CanvasApi out{};
@@ -370,6 +383,7 @@ struct Canvas {
         out.draw=[](void* ctx,uint32_t id,float x,float,float w,float h,float,float,float,float alpha){
             auto& canvas=*static_cast<Canvas*>(ctx);
             assert(canvas.allocated[id]&&w>0&&h>0);
+            if(std::exchange(canvas.failNextDraw,false))return 0;
             ++canvas.draws;
             canvas.alpha=alpha;
             canvas.drawX=x;
@@ -385,6 +399,216 @@ struct Canvas {
         return out;
     }
 };
+
+#ifdef LC_LAYOUT_LYRICS3D_TESTS
+void liveRecovery(){
+    struct Journal : cue::EventTap {
+        struct Entry {std::string_view event; uint64_t token; uint32_t flags; uint64_t value;};
+        std::vector<Entry> entries;
+        void push(const char* event,const cue::Choice& id,uint32_t flags,uint64_t value,uint64_t)override{
+            entries.push_back({event,id.token,flags,value});
+        }
+        size_t count(std::string_view event)const{return std::ranges::count(entries,event,&Entry::event);}
+        const Entry& last(std::string_view event)const{
+            const auto row=std::find_if(entries.rbegin(),entries.rend(),[&](const auto& e){return e.event==event;});
+            assert(row!=entries.rend());
+            return *row;
+        }
+    } journal;
+    Host host;
+    Canvas canvas;
+    const auto api=canvas.api();
+    vise_draw_api_v1 draw{};
+    draw.size=sizeof draw;
+    draw.ctx=api.ctx;
+    draw.viewport_width=800;draw.viewport_height=600;
+    draw.create_canvas=api.create;
+    draw.update_canvas=api.update;
+    draw.draw_canvas=api.draw;
+    draw.destroy_canvas=api.destroy;
+    const auto runtime=std::make_unique<lc::Live>(&host.api);
+    auto& live=*runtime;
+    live.ui=std::make_unique<NativeDialogue>(&host.api);
+    auto& display=live.ui->display;
+    display.anchors[0].mode(2);
+    auto& cfg=display.anchors[3].lyrics3d;
+    cfg.enabled=true;
+    cfg.carRadioOnly=false;
+    cfg.facingMode=FacingCamera;
+    cfg.spreadDeg=cfg.heightRandomM=cfg.baseHeightOffsetM=0;
+    live.trace.tap=&journal;
+    live.trace.now=lc::us()/1000;
+    live.enableLyrics3DDiagnostics();
+    const auto paint=[&]{
+        const auto now=live.lyrics3d?live.lyrics3d->refreshed:lc::us()/1000;
+        FakeUI::render(display,draw,now);
+        live.logLyrics3DHud();
+    };
+    using Playback=lc::PlaybackGate::State;
+    assert(live.playback.update(host.player,1,100)==Playback::waiting);
+    assert(live.playback.update(host.player,2,120)==Playback::advancing);
+    const auto makeTicket=[](uint64_t token,uint32_t position=100){
+        NativeDialogue::Ticket ticket;
+        ticket.line={.token=token,.kind=3,.position=position,.end=3100,.text="Test lyric",.plain="Test lyric"};
+        return ticket;
+    };
+    auto first=makeTicket(42);
+    auto next=makeTicket(43);
+    std::vector<NativeDialogue::Ticket*> options{&first};
+    const auto tick=[&]{live.trace.now+=20;live.tickDialogue(options,live.trace.now);};
+    const auto refresh=[&]{
+        const auto now=lc::us()/1000;
+        live.lyrics3d->refreshed=now-100;
+        live.refreshLyrics3D(now);
+    };
+    const auto assertActive=[&](uint64_t token){
+        assert(live.lyrics3d&&live.lyrics3d->token==token);
+        const auto& slot=live.lyrics3d->world.lines().back();
+        assert(slot.token==token&&!slot.fading);
+    };
+    const auto assertDrawn=[&](uint64_t token){
+        const auto metrics=display.lyrics3DFeedback();
+        const auto item=std::ranges::find(metrics.sources,token,&Lyrics3DMetrics::Source::token);
+        assert(item!=metrics.sources.end()&&item->drawn);
+    };
+
+    paint();
+    assert(display.lyrics3DHudStatus().parked);
+    tick();
+    assertActive(42);
+    assert(display.lyrics3DFeedback().vw==0);
+    paint();
+    const auto prepared=display.lyrics3DFeedback();
+    assert(prepared.vw==800&&prepared.vh==600&&prepared.sources[0].token==42&&prepared.sources[0].width>0);
+    assert(!prepared.sources[0].drawn);
+    assert(display.lyrics3DHudStatus().stages.prepared==1&&display.lyrics3DHudStatus().stages.quad==0);
+    assert(journal.count("lyrics3d_wake_hud")==1);
+    const auto prepareGeneration=display.lyrics3DHudStatus().renderedGeneration;
+    assert(prepareGeneration>0);
+    refresh();
+    paint();
+    assertDrawn(42);
+    assert(display.lyrics3DHudStatus().renderedGeneration>prepareGeneration);
+    const auto terminal=first.deadline;
+
+    host.rendering=false;
+    tick();
+    paint();
+    assert(!live.lyrics3d&&!first.done&&first.deadline==terminal&&!display.visible(42));
+    assert(display.lyrics3DHudStatus().parked&&display.lyrics3DFeedback().vw==0);
+    assert((journal.last("lyrics3d_telemetry").value&3)==1);
+    assert((journal.last("lyrics3d_route").flags&3)==unsigned(RouteDecision::Suppress));
+    host.rendering=true;
+    tick();
+    assertActive(42);
+    paint();
+    refresh();
+    paint();
+    assertDrawn(42);
+    assert(first.deadline==terminal);
+
+    host.rendering=false;
+    refresh();
+    paint();
+    assert(!live.lyrics3d&&!display.visible(42));
+    host.rendering=true;
+    options={&next};
+    tick();
+    assertActive(43);
+    paint();
+    refresh();
+    paint();
+    assertDrawn(43);
+    const auto nextDeadline=next.deadline;
+
+    assert(live.playback.update(host.player,2,120)==Playback::repeated);
+    assert(live.playback.update(host.player,2,120)==Playback::suspended);
+    live.suspendSources(false);
+    assert(live.lyrics3d&&!live.lyrics3d->token&&live.lyrics3d->world.lines().back().fading);
+    assert(live.playback.update(host.player,3,140)==Playback::advancing);
+    live.ui->setPaused(false);
+    tick();
+    assertActive(43);
+    refresh();
+    paint();
+    assertDrawn(43);
+    assert(next.deadline==nextDeadline);
+
+    options.clear();
+    tick();
+    assert(live.lyrics3d&&!live.lyrics3d->token);
+    options={&next};
+    tick();
+    assertActive(43);
+    refresh();
+    paint();
+    assertDrawn(43);
+    assert(next.deadline==nextDeadline);
+
+    next.quiet=true;
+    tick();
+    assert(live.lyrics3d&&!live.lyrics3d->token);
+    assert(journal.last("lyrics3d_route").token==43&&(journal.last("lyrics3d_route").flags&(1u<<7)));
+    next.quiet=false;
+    tick();
+    assertActive(43);
+    refresh();
+    paint();
+    assertDrawn(43);
+
+    cue::Choice regular{.token=77,.kind=0,.text="Regular subtitle"};
+    display.publish({CaptionDisplay::format(regular,live.trace.now+3000)},live.trace.now);
+    canvas.failNextDraw=true; // 3D is drawn first, then the regular subtitle.
+    paint();
+    assert(display.visible(77)&&!display.visible(43));
+    assert(display.lyrics3DHudStatus().failureCount==1);
+    assert(journal.last("lyrics3d_draw_failure").value==1);
+    canvas.failNextDraw=true;
+    paint();
+    assert(display.visible(77)&&display.lyrics3DHudStatus().failureCount==2);
+    assert(journal.count("lyrics3d_draw_failure")==1);
+    paint();
+    assertDrawn(43);
+    assert(journal.last("lyrics3d_hud").flags&(1u<<8));
+    live.trace.now+=1000;
+    live.logLyrics3DHud();
+    assert(journal.count("lyrics3d_draw_failure")==2&&journal.last("lyrics3d_draw_failure").value==2);
+
+    cfg.visualStyle=StyleYU7Skyscreen;
+    cfg.vehicleOnly=true;
+    refresh();
+    paint();
+    const auto panorama=display.lyrics3DHudStatus();
+    assert(panorama.stages.prepared==1&&panorama.stages.quad==0);
+    host.inVehicle=false;
+    refresh();
+    assert(!live.lyrics3d);
+    assert(((journal.last("lyrics3d_refresh_telemetry").value>>4)&3)!=unsigned(RouteDecision::Render3D));
+    host.inVehicle=true;
+    host.missingInVehicle=true;
+    tick();
+    assert(!live.lyrics3d);
+    assert((journal.last("lyrics3d_route").flags&3)==unsigned(RouteDecision::Suppress));
+    host.missingInVehicle=false;
+    auto expired=makeTicket(44);
+    expired.deadline=live.trace.now;
+    options={&expired};
+    tick();
+    assert(expired.done&&!live.lyrics3d);
+    assert(journal.last("lyrics3d_dialogue").flags==unsigned(dialogue::Admission::Expired));
+    auto tail=makeTicket(45,3000);
+    options={&tail};
+    tick();
+    assert(tail.done&&!live.lyrics3d);
+    assert(journal.last("lyrics3d_dialogue").flags==unsigned(dialogue::Admission::Late));
+    options={&expired,&tail};
+    tick();
+    assert(expired.done&&tail.done&&!live.lyrics3d);
+    display.anchors[0].mode(0);
+    display.publish({},live.trace.now);
+    paint();
+}
+#endif
 
 void renderer(){
     Canvas canvas;
@@ -670,6 +894,7 @@ void run(){
     telemetry();
 #ifdef LC_LAYOUT_LYRICS3D_TESTS
     liveSampling();
+    liveRecovery();
 #endif
     projection();
     routes();
