@@ -36,8 +36,8 @@ void operator delete(void* p,size_t)noexcept{std::free(p);}
 
 namespace {
 
-static_assert(std::wstring_view(menu::backdropLabel)==L"背景不透明度");
-static_assert(std::wstring_view(menu::lyrics3dMetrics[int(menu::Lyrics3DField::Backdrop)].label)==L"背景不透明度");
+static_assert(std::wstring_view(menu::backdropLabel)==L"底板不透明度");
+static_assert(std::wstring_view(menu::lyrics3dMetrics[int(menu::Lyrics3DField::Backdrop)].label)==L"底板不透明度");
 static_assert(menu::lyrics3dGroupLabels[0]==std::wstring_view(L"基础"));
 static_assert(menu::lyrics3dGroupLabels[1]==std::wstring_view(L"跟随"));
 static_assert(menu::lyrics3dGroupLabels[2]==std::wstring_view(L"空间"));
@@ -77,8 +77,6 @@ void persistence(const std::filesystem::path& file){
     music.lyrics3d.yu7PosX=46;
     music.lyrics3d.yu7PosY=22;
     music.lyrics3d.yu7CenterScale=125;
-    music.lyrics3d.yu7ZhFont=lyrics3d::Yu7ZhXiaoWei;
-    music.lyrics3d.yu7EnFont=lyrics3d::Yu7FontDancing;
     music.lyrics3dStyle={Typeface{},374,29,65,2,Dual,true,false};
     music.lyrics3dStyle.originalStyle={157,37,500,4,2.3f};
     music.lyrics3dStyle.revealMode=lyrics::LyricRevealMode::Char;
@@ -102,10 +100,13 @@ void persistence(const std::filesystem::path& file){
     assert(origKey(L"MaxPitchDeg")==33&&origKey(L"MaxYawFollowDeg")==143&&origKey(L"RollRandomDeg")==19);
     assert(origKey(L"VehicleOnly")==1&&origKey(L"VisualStyle")==lyrics3d::StyleYU7Skyscreen&&
            origKey(L"PanoramaTheme")==lyrics3d::Yu7ThemeViceCyan&&origKey(L"PanoramaCenterScale")==125&&
-           origKey(L"PanoramaZhFont")==lyrics3d::Yu7ZhXiaoWei&&origKey(L"PanoramaEnFont")==lyrics3d::Yu7FontDancing&&
            origKey(L"YU7Theme")==999);
     assert(origKey(L"Style2D")==int(Lyrics2DStyle::Panorama2D)&&origKey(L"Style3D")==int(Lyrics3DStyleId::Partita3D)&&
            origKey(L"PanoramaScale")==50&&origKey(L"Scale")==374&&origKey(L"SpeedMaxRefTenths")==634);
+    for(const auto* legacy:{L"PanoramaZhFont",L"PanoramaEnFont",L"YU7ZhFont",L"YU7EnFont"}){
+        assert(origKey(legacy)==999);
+        assert(WritePrivateProfileStringW(L"Lyrics3D",legacy,L"4",file.c_str()));
+    }
     loaded.readConfig(fonts);
     auto& actual=loaded.anchors[3];
     assert(actual.notification&&actual.lyrics3d==music.lyrics3d);
@@ -497,7 +498,6 @@ void panoramaChangesAndRecovery(){
     auto& cfg=style.lyrics3d;
     cfg.enabled=true;
     cfg.visualStyle=lyrics3d::StyleYU7Skyscreen;
-    cfg.yu7ZhFont=cfg.yu7EnFont=0;
     cfg.yu7WingDensity=0;
     cfg.yu7AmbientBar=true;
     cfg.yu7Karaoke=cfg.yu7Sparkles=false;
@@ -535,7 +535,7 @@ void panoramaChangesAndRecovery(){
     item.line=std::make_shared<const Line>(Line{.token=1,.text=L"Morning",.next=L"The hills are quiet",.music=true});
     assert(paint().drawn&&canvas.centerPixels!=withNext);
     const int uploadsBeforeFontReload=canvas.centerUploads;
-    style.lyrics3dStyle.type.resources=std::make_shared<TypefaceResources>(TypefaceResources::Files{});
+    style.type.resources=std::make_shared<TypefaceResources>(TypefaceResources::Files{});
     assert(paint().drawn&&canvas.centerUploads==uploadsBeforeFontReload+1);
 
     // The first allocation at these dimensions holds the sharp mask, the second holds the glow.
@@ -591,7 +591,6 @@ void panorama2DAppearance(){
     Anchor style;
     style.usePanorama(true);
     style.lyrics3d.yu7Theme=lyrics3d::Yu7ThemeRose;
-    style.lyrics3d.yu7ZhFont=style.lyrics3d.yu7EnFont=0;
     style.lyrics3d.yu7WingDensity=0;
     style.lyrics3d.yu7AmbientBar=style.lyrics3d.yu7Sparkles=style.lyrics3d.yu7Karaoke=false;
     const auto first=std::make_shared<const Line>(Line{.token=1,.text=L"First line",.music=true});
@@ -612,6 +611,29 @@ void panorama2DAppearance(){
         if(opacity>0)assert(std::abs(canvas.alpha-opacity*.01f)<.001f);
         else assert(!canvas.drawCalls&&!canvas.centerUploads);
         renderer.clear(api);
+    }
+
+    {
+        Fonts fonts;
+        fonts.faces[1]={L"Arial",L"Arial",{}};
+        fonts.faces[2]={L"Consolas",L"Consolas",{}};
+        fonts.select(style.type,1);
+        style.opacity=100;
+        style.lyrics3d.yu7WingDensity=8;
+        MultiCanvas canvas;
+        Lyrics3DRenderer renderer;
+        const auto api=canvas.api();
+        for(uint64_t now:{1000,1080,1160,1240})
+            renderer.paint(api,std::span(&oldCue,1),yu7::screenStyle(style),1920,1080,now);
+        const auto arial=canvas.centerPixels;
+        const int uploads=canvas.centerUploads;
+        fonts.select(style.type,2);
+        const auto screen=yu7::screenStyle(style);
+        assert(screen.type.sameRaster(style.type));
+        assert(renderer.paint(api,std::span(&oldCue,1),screen,1920,1080,1320).sources[0].drawn);
+        assert(canvas.centerUploads==uploads+1&&canvas.centerPixels!=arial);
+        renderer.clear(api);
+        style.lyrics3d.yu7WingDensity=0;
     }
 
     const auto transition=[&](bool enabled,float fade3D,int fade2D){

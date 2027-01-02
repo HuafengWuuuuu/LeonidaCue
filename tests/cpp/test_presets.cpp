@@ -222,8 +222,7 @@ void roundTrip(const std::filesystem::path& file) {
         .cinematicMode = lyrics3d::CinematicFallback2D, .cinematicCutFade = false, .styleId = Lyrics3DStyleId::Luminous3D};
     tunePlacement(anchor.lyrics3d);
     static_cast<lyrics3d::PanoramaConfig&>(anchor.lyrics3d) = {
-        lyrics3d::Yu7ThemeAmber, false, false, false, 6, 130, 120, 42, 24, 115,
-        lyrics3d::Yu7ZhWenKai, lyrics3d::Yu7FontGreatVibes, 400};
+        lyrics3d::Yu7ThemeAmber, false, false, false, 6, 130, 120, 42, 24, 115, 400};
     anchor.usePanorama(true);
     auto& style = anchor.lyrics3dStyle;
     style = {Typeface{.slot = 8, .weight = 500, .ink = 6, .outline = 2.1f},
@@ -282,6 +281,11 @@ void roundTrip(const std::filesystem::path& file) {
     assert(field(L"L3D_NearReceiverDistanceTenths")==86 && field(L"L3D_SpeedDeadzoneHundredths")==27);
     assert(field(L"PrimaryTrack")==1 && field(L"L3D_PrimaryTrack")==1 &&
            field(L"LyricOffsetMs")==-1960 && field(L"FilterStaffLines")==1 && field(L"FallbackNextLine")==1);
+    for(const auto* legacy:{L"PanoramaZhFont",L"PanoramaEnFont",L"YU7ZhFont",L"YU7EnFont",
+                            L"L3D_YU7ZhFont",L"L3D_YU7EnFont"}){
+        assert(field(legacy)==999);
+        assert(WritePrivateProfileStringW(L"Preset.Music.1",legacy,L"4",file.c_str()));
+    }
     PresetStore restored;
     restored.load(file);
     assert(restored.user == source.user);
