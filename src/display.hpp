@@ -154,7 +154,7 @@ public:
     bool presenting(uint64_t token)const{
         return std::any_of(current.begin(),current.end(),[&](auto& r){return r.token==token;})||
             std::any_of(pendingOverhead.begin(),pendingOverhead.end(),[&](auto& r){return r.row.token==token;})||
-            (token&&pendingLyrics3D&&pendingLyrics3D->activeToken==token);
+            (token&&pendingLyrics3D&&pendingLyrics3D->frame.activeToken==token);
     }
     bool visible(uint64_t token)const{
         std::lock_guard guard(lock);
@@ -175,6 +175,10 @@ public:
         std::lock_guard guard(lock);
         ++fontRevision;
         raster.invalidate();
+        if(pendingLyrics3D){
+            pendingLyrics3D->frame.style.lyrics3dStyle.type.resources=anchors[3].lyrics3dStyle.type.resources;
+            pendingLyrics3D->frame.style.type.resources=anchors[3].type.resources;
+        }
         hudSmoothMotion=smoothMotion;
         hudSupersample=supersample;
         submitEditPreview(-1);
@@ -248,7 +252,7 @@ public:
         return frame;
     }
     struct Lyrics3DFrame {
-        std::array<caption::Lyrics3DItem,caption::lyrics3d::State::maxSlots> items{};
+        std::array<caption::Lyrics3DItem,caption::lyrics3dItemLimit> items{};
         size_t count{};
         int vw{},vh{};
         uint64_t until{},activeToken{},generation{};
@@ -275,12 +279,21 @@ public:
     }
     void publishLyrics3D(Lyrics3DFrame frame){
         std::lock_guard guard(lock);
+        frame.count=std::min(frame.count,frame.items.size());
+        const auto items=std::span(frame.items).first(frame.count);
+        for(auto it=items.rbegin();it!=items.rend();++it)if(it->line&&!it->fading){
+            const auto song=std::pair{it->line->track,it->line->station};
+            if(lyrics3dSong&&*lyrics3dSong!=song)raster.invalidate();
+            lyrics3dSong=song;
+            break;
+        }
         frame.style.type.supersample=hudSupersample;
         if(lyrics3dHud){
             frame.generation=++lyrics3dHud->generation;
             if(parked.load())++lyrics3dHud->wakeCount;
         }
-        pendingLyrics3D=std::move(frame);
+        if(!pendingLyrics3D)pendingLyrics3D=std::make_unique<Lyrics3DPresentation>();
+        pendingLyrics3D->frame=std::move(frame);
         wakeHud();
     }
     void clearLyrics3D(){
@@ -289,13 +302,14 @@ public:
             ++lyrics3dHud->generation;
             if(parked.load())++lyrics3dHud->wakeCount;
         }
+        if(pendingLyrics3D)raster.invalidate();
         pendingLyrics3D.reset();
-        lyrics3dMetrics={};
+        lyrics3dSong.reset();
         wakeHud();
     }
     caption::Lyrics3DMetrics lyrics3DFeedback()const{
         std::lock_guard guard(lock);
-        return lyrics3dMetrics;
+        return pendingLyrics3D?pendingLyrics3D->metrics:caption::Lyrics3DMetrics{};
     }
     void updateOverheadPositions(std::span<const lc::overhead::SlotSnapshot> slots){
         std::lock_guard guard(lock);
@@ -511,8 +525,12 @@ private:
     }
     // Shared with the HUD under lock. Script-side presenting() reads its own writes.
     std::vector<caption::OverheadRow> pendingOverhead;
-    std::optional<Lyrics3DFrame> pendingLyrics3D;
-    caption::Lyrics3DMetrics lyrics3dMetrics;
+    struct Lyrics3DPresentation {
+        Lyrics3DFrame frame;
+        caption::Lyrics3DMetrics metrics;
+    };
+    std::unique_ptr<Lyrics3DPresentation> pendingLyrics3D;
+    std::optional<std::pair<uint32_t,uint32_t>> lyrics3dSong;
     std::optional<Lyrics3DHudStatus> lyrics3dHud;
 
     void recordLyrics3DHud(const Lyrics3DFrame* frame,int vw,int vh,caption::Lyrics3DDrawStages stages={}){
@@ -592,12 +610,12 @@ private:
     static constexpr caption::CanvasApi discardCanvas{.destroy=[](void*,uint32_t){}};
 
     void clearCanvases(const caption::CanvasApi& api){
-        for(auto& layer:layers)layer.clear(api);
-        lyrics.clear(api);
         if(lyrics3dRenderer){
             lyrics3dRenderer->clear(api);
             lyrics3dRenderer.reset();
         }
+        for(auto& layer:layers)layer.clear(api);
+        lyrics.clear(api);
         panelLayer.clear(api);
         clearOverheadLayers(api);
     }
@@ -605,18 +623,21 @@ private:
         const auto backend=official.valid()?CanvasBackend::Official:
             legacyCanvas.valid()?CanvasBackend::Legacy:CanvasBackend::None;
         if(backend!=canvasBackend){
+            if(canvasBackend!=CanvasBackend::None)raster.invalidate();
             if(canvasBackend==CanvasBackend::Legacy)clearCanvases(legacyCanvas);
             if(canvasBackend==CanvasBackend::Official){
                 // A truncated draw table may be temporary. Keep only the
                 // old IDs until a callback supplies a valid official context.
-                std::vector<uint32_t> ids;
+                // Reserve enough space before retiring the 3D renderer. The
+                // deferred list owns the IDs even if another lane fails to clear.
+                auto& ids=deferredOfficialCanvases;
+                ids.reserve(ids.size()+caption::lyrics3dItemLimit);
                 caption::CanvasApi defer{};
                 defer.ctx=&ids;
                 defer.destroy=[](void* ctx,uint32_t id){
                     static_cast<std::vector<uint32_t>*>(ctx)->push_back(id);
                 };
                 clearCanvases(defer);
-                deferredOfficialCanvases.swap(ids);
             }
             canvasBackend=backend;
             failedCanvasFrames=0;
@@ -852,6 +873,11 @@ private:
         profiledHudStats.warpUs+=frame.warpUs;
         profiledHudStats.cacheHits+=frame.cacheHits;
         profiledHudStats.cacheMisses+=frame.cacheMisses;
+        profiledHudStats.warpPixels3D+=frame.warpPixels3D;
+        profiledHudStats.uploadBytes3D+=frame.uploadBytes3D;
+        profiledHudStats.cacheHits3D+=frame.cacheHits3D;
+        profiledHudStats.degradations3D+=frame.degradations3D;
+        profiledHudStats.drawCalls3D+=frame.drawCalls3D;
     }
     void renderProfiled(const vise_draw_api_v1& draw){
         struct FrameStats {
@@ -902,9 +928,9 @@ private:
         beat=now;
         // VISE dispatches this callback even with the overlay hidden. Keep
         // the heartbeat, but skip the shared model lock and empty frame work.
-        if(hudParked())return;
         const auto officialCanvas=caption::CanvasApi::fromDraw(draw);
         const auto& activeCanvas=selectCanvas(officialCanvas);
+        if(hudParked())return;
         std::vector<const Row*> rows;
         std::vector<caption::OverheadRow> overheadRows;
         std::optional<Lyrics3DFrame> lyrics3dFrame;
@@ -936,7 +962,7 @@ private:
             trackMotion=tracking;
             pendingOverheadRevision=overheadRevision;
             rasterGeneration=raster.generation();
-            if(pendingLyrics3D&&now<pendingLyrics3D->until)lyrics3dFrame=pendingLyrics3D;
+            if(pendingLyrics3D&&now<pendingLyrics3D->frame.until)lyrics3dFrame=pendingLyrics3D->frame;
             trackLyrics3D=lyrics3dFrame&&lyrics3dFrame->generation;
             emptyFrame=barRows.empty()&&overheadRows.empty()&&!lyrics3dFrame&&preview.edit.selected<0&&
                 preview.model.page==menu::Page::Hidden;
@@ -965,6 +991,10 @@ private:
             for(auto& layer:layers)layer.invalidateFont();
             for(auto& layer:overheadLayers)layer.invalidateFont();
             lyrics.invalidateFont();
+            if(lyrics3dRenderer){
+                lyrics3dRenderer->clear(activeCanvas);
+                lyrics3dRenderer.reset();
+            }
         }
         if(barRows.empty()){
             convertedLines.clear();
@@ -1019,7 +1049,7 @@ private:
                 // The 2D editor reflects draft position, scale and theme immediately.
                 const Anchor& activeStyle=yu7Editing?style[3]:frame.style;
                 frameMetrics=lyrics3dRenderer->paint(api,std::span(frame.items).first(frame.count),activeStyle,vw,vh,now,stats,
-                                                     frame.hasCamera?&frame.camera:nullptr,trackLyrics3D?&stages:nullptr);
+                                                     frame.hasCamera?&frame.camera:nullptr,trackLyrics3D?&stages:nullptr,source);
                 // This is the first Canvas lane. Capture panorama failures before other lanes draw.
                 if(trackLyrics3D&&(activeStyle.lyrics3d.visualStyle==caption::lyrics3d::StyleYU7Skyscreen))
                     stages.failures=canvasFrame.failed;
@@ -1181,10 +1211,10 @@ private:
         }
         if(paintLiveLyrics3D&&pendingLyrics3D){
             for(auto& source:frameMetrics.sources)
-                if(source.token&&std::ranges::none_of(pendingLyrics3D->items,[&](const auto& item){
+                if(source.token&&std::ranges::none_of(pendingLyrics3D->frame.items,[&](const auto& item){
                     return item.token==source.token;
                 }))source={};
-            lyrics3dMetrics=frameMetrics;
+            pendingLyrics3D->metrics=frameMetrics;
             for(const auto& source:frameMetrics.sources)if(source.drawn)shown.push_back(source.token);
         }else frameMetrics={};
         updatePainted(std::move(shown),rows,now,focus>=0,faults,overheadRows,frameMetrics.sources);

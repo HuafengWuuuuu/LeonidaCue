@@ -3,9 +3,10 @@
 #include "hud_layer.hpp"
 #include "hud_lyrics3d_yu7.hpp"
 #include "lyrics3d_state.hpp"
-#include "lyrics3d_warp.hpp"
 
 namespace caption {
+
+inline constexpr size_t lyrics3dItemLimit=32;
 
 struct Lyrics3DItem {
     uint64_t token{};
@@ -22,6 +23,10 @@ struct Lyrics3DItem {
     bool hasBasis{};
     uint32_t windingRevision{};
     uint64_t cameraEpoch{};
+    // Word blocks can animate their tint and opacity independently of the source.
+    std::array<float,3> tint{1.f,1.f,1.f};
+    float glowRadius{};
+    bool wordBlock{};
 };
 
 struct Lyrics3DMetrics {
@@ -31,7 +36,7 @@ struct Lyrics3DMetrics {
         bool drawn{};
     };
     int vw{},vh{};
-    std::array<Source,lyrics3d::State::maxSlots> sources{};
+    std::array<Source,lyrics3dItemLimit> sources{};
 };
 
 struct Lyrics3DDrawStages {
@@ -49,10 +54,22 @@ public:
         lastVisualStyle_=-1;
     }
 
-    Lyrics3DMetrics paint(const CanvasApi& api,std::span<const Lyrics3DItem> items,const Anchor& style,
+    Lyrics3DMetrics paint(const CanvasApi& host,std::span<const Lyrics3DItem> items,const Anchor& style,
                           int vw,int vh,uint64_t now,HudStats* stats=nullptr,
                           const lyrics3d::CameraBasis* camera=nullptr,
-                          Lyrics3DDrawStages* stages=nullptr){
+                          Lyrics3DDrawStages* stages=nullptr,Layer::RasterSource* rasters=nullptr,
+                          lyrics3d::RenderBudget budget={}){
+        BudgetedCanvas canvas{host,budget};
+        const auto api=canvas.api();
+        const auto recordBudget=[&]{
+            if(!stats)return;
+            stats->warpPixels3D+=budget.warpPixels;
+            stats->uploadBytes3D+=budget.uploadBytes;
+            stats->cacheHits3D+=budget.cacheHits;
+            stats->degradations3D+=budget.degradations;
+            stats->drawCalls3D+=budget.drawCalls;
+        };
+        items=items.first(std::min(items.size(),slots_.size()));
         const int visualStyle=lyrics3d::supportedVisualStyle(style.lyrics3d.visualStyle);
         if(lastVisualStyle_>=0&&lastVisualStyle_!=visualStyle){
             if(visualStyle==lyrics3d::StyleYU7Skyscreen){
@@ -71,6 +88,7 @@ public:
                 stages->prepared=center.token!=0;
                 stages->drawn=center.drawn;
             }
+            recordBudget();
             return metrics;
         }
         Lyrics3DMetrics metrics{vw,vh};
@@ -78,43 +96,56 @@ public:
             if(slot.token&&std::ranges::none_of(items,[&](const auto& item){return item.token==slot.token;}))
                 slot.retire(api);
         }
-        size_t count=0;
-        for(size_t i=0;i<items.size();++i){
+        size_t count=0,remainingWords=std::ranges::count(items,true,&Lyrics3DItem::wordBlock);
+        const auto paintItem=[&](size_t i){
             const auto& item=items[i];
-            if(!item.token||!item.line||count==slots_.size())continue;
+            const size_t sharing=item.wordBlock?remainingWords--:1;
+            if(!item.token||!item.line)return;
+            if(item.line->text.size()>Layer::maxRasterText){
+                if(stages)++stages->failures;
+                return;
+            }
             auto slot=std::ranges::find(slots_,item.token,&Slot::token);
             if(slot==slots_.end())slot=std::ranges::find(slots_,uint64_t{},&Slot::token);
-            if(slot==slots_.end())break;
+            if(slot==slots_.end())return;
             slot->token=item.token;
-            if(!prepare(*slot,item.line,style,stats)){
-                if(stages)++stages->failures;
-                continue;
+            if(!prepare(*slot,item,style,stats,rasters)){
+                if(stages&&slot->rasterFailed)++stages->failures;
+                return;
             }
             slot->smooth(item,vh,vw,now);
             const bool attempt=slot->smoothedQuad.valid&&item.alpha>0.005f;
-            const bool drawn=attempt&&draw(api,*slot,item,vw,vh,stats);
+            const auto result=attempt?draw(api,*slot,item,vw,vh,stats,budget,sharing):DrawResult::Skipped;
             if(stages){
                 const auto bit=1u<<i;
                 stages->prepared|=bit;
                 if(slot->smoothedQuad.valid)stages->quad|=bit;
-                if(drawn)stages->drawn|=bit;
-                if(attempt&&!drawn)++stages->failures;
+                if(result==DrawResult::Drawn)stages->drawn|=bit;
+                if(result==DrawResult::Failed)++stages->failures;
             }
-            metrics.sources[count++]={slot->token,slot->source.width,slot->source.height,drawn};
-        }
+            metrics.sources[count++]={slot->token,slot->source->width,slot->source->height,result==DrawResult::Drawn};
+        };
+        // Complete lines have first use of the budget. Decorative word blocks
+        // share what remains, including when a line's projection is cached.
+        for(bool words:{false,true})
+            for(size_t i=0;i<items.size();++i)if(items[i].wordBlock==words)paintItem(i);
+        recordBudget();
         return metrics;
     }
 
 private:
+    enum class DrawResult { Skipped, Failed, Drawn };
+
     struct Slot {
         uint64_t token{},sourceVersion{};
         std::shared_ptr<const Line> input;
         Line styled;
         TypefaceBinding type{Typeface{}};
         Anchor::SubStyle originalStyle{};
-        int align{},language{},backdrop{};
-        bool hasRaster{};
-        lyrics3d::WarpSource source;
+        int align{},language{};
+        Layer::WarpStyle warpStyle{};
+        bool rasterFailed{},textureCurrent{};
+        std::shared_ptr<const lyrics3d::WarpSource> source;
         lyrics3d::WarpCache warp;
         Texture texture;
         CanvasPacking packing;
@@ -232,114 +263,93 @@ private:
             avgSampleDt=.016f;
             input.reset();
             styled={};
-            source={};
-            hasRaster=false;
+            source.reset();
+            rasterFailed=textureCurrent=false;
+            warpStyle={};
+            warp={};
+            packing={};
             type=TypefaceBinding{Typeface{}};
             originalStyle={};
         }
     };
 
-    static void compositeBackdrop(Layer::Image& image,int opacity,float textAlpha){
-        constexpr int radius=5,pad=3;
-        constexpr std::array<unsigned,3> color{5,8,13};
-        const int w=image.w+2*pad,h=image.h+2*pad;
-        const int backgroundAlpha=(opacity*255+50)/100;
-        const std::array<uint8_t,4> backgroundPixel{
-            uint8_t(color[0]),uint8_t(color[1]),uint8_t(color[2]),uint8_t(backgroundAlpha)};
-        std::array<int,256> foregroundAlpha{};
-        for(size_t i=0;i<foregroundAlpha.size();++i)
-            foregroundAlpha[i]=int(std::lround(float(i)*textAlpha));
-        std::vector<uint8_t> rgba(size_t(w)*h*4);
-        for(int y=0;y<h;++y){
-            const int dy=std::max({0,radius-y-1,y-h+radius});
-            const auto* glyphRow=y>=pad&&y<h-pad?image.data.data()+size_t(y-pad)*image.w*4:nullptr;
-            auto* pixel=rgba.data()+size_t(y)*w*4;
-            for(int x=0;x<w;++x,pixel+=4){
-                const int dx=std::max({0,radius-x-1,x-w+radius});
-                const int background=dx*dx+dy*dy<radius*radius?backgroundAlpha:0;
-                const auto* glyph=glyphRow&&x>=pad&&x<w-pad?glyphRow+(x-pad)*4:nullptr;
-                const int foreground=glyph?foregroundAlpha[glyph[3]]:0;
-                if(!foreground){
-                    if(background)std::ranges::copy(backgroundPixel,pixel);
-                    continue;
-                }
-                const int uncovered=background*(255-foreground);
-                const int alpha=foreground*255+uncovered;
-                for(size_t channel=0;channel<color.size();++channel)
-                    pixel[channel]=uint8_t((glyph[channel]*foreground*255+color[channel]*uncovered+alpha/2)/alpha);
-                pixel[3]=uint8_t((alpha+127)/255);
-            }
-        }
-        image.w=w;image.h=h;
-        image.data=std::move(rgba);
-    }
-
-    bool prepare(Slot& slot,const std::shared_ptr<const Line>& input,const Anchor& a,HudStats* stats){
-        // Keep a high-resolution source independent of camera motion and quad scale.
+    bool prepare(Slot& slot,const Lyrics3DItem& item,const Anchor& a,HudStats* stats,
+                 Layer::RasterSource* rasters){
         constexpr float size=96.f;
         constexpr int wrap=8192;
         const auto& style=a.lyrics3dStyle;
-        std::optional<TypefaceBinding> singleSample;
-        if(style.type.supersample!=1){
-            singleSample=style.type;
-            singleSample->supersample=1;
+        const auto& input=item.line;
+        const Layer::WarpStyle warpStyle{style.backdrop,glowRadiusBucket(item.glowRadius)};
+        auto type=style.type;
+        type.supersample=1;
+        const bool sameStyle=slot.align==style.align&&slot.warpStyle==warpStyle&&slot.type.sameRaster(type)&&
+            slot.originalStyle==style.originalStyle&&
+            slot.language==style.language&&slot.styled.opacity==style.opacity;
+        if(!sameStyle||slot.input!=input){
+            Line line{.text=input->text,.rgb=input->rgb,.opacity=style.opacity,.originalAt=input->originalAt};
+            if(style.language==Original)line.mainStyle=style.originalStyle;
+            else if(style.language==Dual&&line.originalAt)line.originalStyle=style.originalStyle;
+            if(slot.align!=style.align||slot.warpStyle!=warpStyle||!slot.type.sameRaster(type)||
+               (warpStyle.backdrop&&slot.styled.opacity!=line.opacity)||!slot.styled.samePixels(line)){
+                slot.source.reset();
+                slot.rasterFailed=false;
+            }
+            slot.input=input;
+            slot.styled=std::move(line);
+            slot.type=std::move(type);
+            slot.originalStyle=style.originalStyle;
+            slot.align=style.align;
+            slot.language=style.language;
+            slot.warpStyle=warpStyle;
         }
-        const auto& type=singleSample?*singleSample:style.type;
-        const int opacity=style.opacity,backdrop=style.backdrop;
-        const bool sameSourceStyle=slot.hasRaster&&slot.align==style.align&&slot.type.sameRaster(type)&&
-            slot.originalStyle==style.originalStyle&&slot.backdrop==backdrop&&(!backdrop||slot.styled.opacity==opacity);
-        if(sameSourceStyle&&slot.input==input&&slot.language==style.language&&slot.styled.opacity==opacity)
-            return !slot.source.texels.empty();
-        Line line=*input;
-        line.next.clear();
-        line.nextOriginalAt=0;
-        line.opacity=opacity;
-        line.prefix=0;
-        line.mainStyle.reset();
-        line.originalStyle.reset();
-        line.titleStyle.reset();
-        if(style.language==Original)line.mainStyle=style.originalStyle;
-        else if(style.language==Dual&&line.originalAt)line.originalStyle=style.originalStyle;
-        if(!sameSourceStyle||!slot.styled.samePixels(line)){
-            if(stats)++stats->cacheMisses;
-            auto image=Layer::rasterize(bitmap_,line,size,wrap,style.align,type,stats).image;
-            if(backdrop&&image&&!image->data.empty())compositeBackdrop(*image,backdrop,line.mainAlpha());
-            if(image)slot.source.prepare(image->data,image->w,image->h);
-            else slot.source.prepare({},0,0);
-            slot.hasRaster=bool(image);
+        if(slot.source){
+            if(stats)++stats->cacheHits3D;
+            return true;
+        }
+        if(slot.rasterFailed)return false;
+        if(stats&&!rasters)++stats->cacheMisses;
+        const auto result=rasters?rasters->getWarp(slot.styled,size,wrap,slot.align,slot.type,slot.warpStyle):
+            std::optional{Layer::rasterizeWarp(bitmap_,slot.styled,size,wrap,slot.align,slot.type,slot.warpStyle,stats)};
+        if(!result)return false;
+        slot.source=result->warp;
+        slot.rasterFailed=result->tooWide;
+        if(slot.source){
+            if(rasters&&stats)++stats->cacheHits3D;
             ++slot.sourceVersion;
+            slot.textureCurrent=false;
         }
-        slot.input=input;
-        slot.styled=std::move(line);
-        slot.type=type;
-        slot.originalStyle=style.originalStyle;
-        slot.align=style.align;
-        slot.language=style.language;
-        slot.backdrop=backdrop;
-        return !slot.source.texels.empty();
+        return bool(slot.source);
     }
 
-    bool draw(const CanvasApi& api,Slot& slot,const Lyrics3DItem& item,int vw,int vh,HudStats* stats){
+    DrawResult draw(const CanvasApi& api,Slot& slot,const Lyrics3DItem& item,int vw,int vh,HudStats* stats,
+                    lyrics3d::RenderBudget& budget,size_t sharing){
+        if(!budget.canDraw()){
+            ++budget.degradations;
+            return DrawResult::Skipped;
+        }
         const auto warped=[&]{
             HudStageTimer timer{stats?&stats->warpUs:nullptr};
-            return slot.warp.warp(slot.source,slot.sourceVersion,slot.smoothedQuad,
-                                  vw,vh,slot.packing.padded,1024,128,64);
+            return slot.warp.warp(*slot.source,slot.sourceVersion,slot.smoothedQuad,
+                                  vw,vh,slot.packing.padded,1024,128,64,&budget,!slot.textureCurrent,sharing);
         }();
-        if(warped.empty)return false;
+        if(warped.empty)return warped.budgetLimited?DrawResult::Skipped:DrawResult::Failed;
         const int cw=warped.canvasW,ch=warped.canvasH;
-        if(!warped.reused||!slot.texture.id){
+        if(!warped.reused||!slot.textureCurrent){
             HudStageTimer timer{stats?&stats->uploadUs:nullptr};
-            if(!slot.texture.upload(api,slot.packing,cw,ch))return false;
+            slot.textureCurrent=slot.texture.upload(api,slot.packing,cw,ch);
+            if(!slot.textureCurrent)return DrawResult::Failed;
         }
-        const float alpha=item.alpha*(slot.backdrop?1.f:slot.styled.mainAlpha());
+        const float alpha=item.alpha*(slot.warpStyle.backdrop?1.f:slot.styled.mainAlpha());
         if(slot.texture.draw(api,cw,warped.drawX,warped.drawY,alpha,
-                             warped.drawW/float(warped.texW),warped.drawH/float(warped.texH)))return true;
+                             warped.drawW/float(warped.texW),warped.drawH/float(warped.texH),item.tint))
+            return DrawResult::Drawn;
         slot.texture.clear(api);
-        return false;
+        slot.textureCurrent=false;
+        return DrawResult::Failed;
     }
 
     Bitmap bitmap_;
-    std::array<Slot,lyrics3d::State::maxSlots> slots_{};
+    std::array<Slot,lyrics3dItemLimit> slots_{};
     yu7::Renderer yu7_;
     int lastVisualStyle_{-1};
 };

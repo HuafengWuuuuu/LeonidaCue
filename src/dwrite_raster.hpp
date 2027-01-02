@@ -18,6 +18,10 @@
 
 namespace caption {
 inline constexpr size_t rasterByteLimit=16*1024*1024;
+inline bool fitsRasterSurface(int width,int height,int samples=1){
+    return width>0&&height>0&&samples>0&&
+        size_t(width)<=rasterByteLimit/sizeof(uint32_t)/height/samples/samples;
+}
 inline constexpr wchar_t bundledBoldFilename[]=L"NotoSansSC-Bold.otf";
 
 inline size_t rasterPrefix(const std::wstring& text,size_t prefix){
@@ -208,6 +212,7 @@ public:
 
     bool draw(IDWriteFactory3& factory,int w,int h,int ss){
         // Preserve the same per-surface budget as the GDI DIB.
+        if(!fitsRasterSurface(w,h,ss)){discardLayout();return false;}
         width=w*ss;height=h*ss;
         const int wider=std::max(pitch,width),taller=std::max(capacityHeight,height);
         if(width>pitch||height>capacityHeight){

@@ -10,6 +10,7 @@
 #endif
 
 #include "../../src/hud_lyrics3d.hpp"
+#include "../../src/async_raster.hpp"
 #include "../../src/menu.hpp"
 #include <cassert>
 #include <cstdlib>
@@ -269,7 +270,10 @@ struct MultiCanvas {
     int liveCount{},peakLive{},drawCalls{};
     uint32_t ambientId{},failDrawId{};
     int centerUploads{},wingDraws{};
-    std::array<uint32_t,64> widths{};
+    bool failUpdate{};
+    size_t uploadedBytes{};
+    float tintR{},alpha{};
+    std::array<uint32_t,256> widths{};
     std::vector<uint8_t> centerPixels;
     CanvasApi api(){
         CanvasApi r{};
@@ -285,18 +289,21 @@ struct MultiCanvas {
         r.update=[](void* ctx,uint32_t id,const uint8_t* bytes,size_t size,uint32_t){
             auto& s=*static_cast<MultiCanvas*>(ctx);
             assert(s.widths.at(id));
+            s.uploadedBytes+=size;
+            if(std::exchange(s.failUpdate,false))return 0;
             if(s.widths[id]==yu7::Renderer::kCenterW){
                 ++s.centerUploads;
                 s.centerPixels.assign(bytes,bytes+size);
             }
             return 1;
         };
-        r.draw=[](void* ctx,uint32_t id,float,float,float,float,float,float,float,float){
+        r.draw=[](void* ctx,uint32_t id,float,float,float,float,float red,float,float,float alpha){
             auto& s=*static_cast<MultiCanvas*>(ctx);
             assert(s.widths.at(id));
             if(id==s.failDrawId)return 0;
             if(s.widths[id]==yu7::Renderer::kWingW)++s.wingDraws;
             ++s.drawCalls;
+            s.tintR=red;s.alpha=alpha;
             return 1;
         };
         r.destroy=[](void* ctx,uint32_t id){
@@ -308,6 +315,106 @@ struct MultiCanvas {
         return r;
     }
 };
+
+void wordBlockBudget(){
+    std::atomic_bool idle{true};
+    RasterWorker worker(idle);
+    Anchor style;
+    for(const size_t count:{3,12,16,32}){
+        worker.invalidate();
+        std::vector<Lyrics3DItem> items;
+        for(size_t i=0;i<count;++i){
+            auto line=std::make_shared<const Line>(Line{.text=L"word "+std::to_wstring(i)});
+            items.push_back({.token=i+1,.line=std::move(line),.alpha=1,.observedMs=1000,
+                             .glowRadius=3.1f,.wordBlock=true});
+        }
+        MultiCanvas canvas;
+        const auto api=canvas.api();
+        Lyrics3DRenderer renderer;
+        const auto allDrawn=[&](const Lyrics3DMetrics& metrics){
+            return size_t(std::ranges::count(metrics.sources,true,&Lyrics3DMetrics::Source::drawn))==count;
+        };
+        const auto paint=[&](HudStats* stats,lyrics3d::RenderBudget budget={}){
+            RasterWorker::Frame frame{worker,worker.generation(),1};
+            return renderer.paint(api,items,style,1920,1080,1000,stats,nullptr,nullptr,&frame,budget);
+        };
+        const auto deadline=GetTickCount64()+10000;
+        while(true){
+            const auto ready=paint(nullptr);
+            assert(!canvas.liveCount);
+            if(size_t(std::ranges::count_if(ready.sources,[](auto s){return s.width>0;}))==count)break;
+            assert(GetTickCount64()<deadline);
+            Sleep(1);
+        }
+        for(auto& item:items)
+            item.quad={{-380,70},{400,100},{350,270},{-350,230},true};
+        HudStats first;
+        assert(allDrawn(paint(&first)));
+        assert(first.warpPixels3D>0&&first.uploadBytes3D==canvas.uploadedBytes&&first.drawCalls3D==count);
+        assert(first.warpPixels3D<=512*1024&&first.uploadBytes3D<=2*1024*1024);
+        for(auto& item:items){
+            item.tint[0]=.6f;item.alpha=.7f;item.glowRadius=3.9f;item.ageSec=.5f;
+        }
+        HudStats animated;
+        assert(allDrawn(paint(&animated)));
+        assert(animated.cacheHits3D==2*count&&!animated.warpPixels3D&&!animated.uploadBytes3D);
+        assert(canvas.tintR==.6f&&std::abs(canvas.alpha-.7f*style.lyrics3dStyle.opacity*.01f)<1e-6f);
+
+        // A new camera sample changes perspective. Reserve one call for the
+        // primary line even when it appears after the decorative blocks.
+        for(auto& item:items){++item.cameraEpoch;item.quad.tr.y+=25;}
+        items.back().wordBlock=false;
+        HudStats limited;
+        const auto degraded=paint(&limited,{.maxWarpPixels=8192,.maxUploadBytes=32768,.maxDrawCalls=1});
+        assert(degraded.sources[0].drawn&&degraded.sources[0].token==count);
+        assert(limited.degradations3D>=count&&limited.warpPixels3D<=8192&&limited.uploadBytes3D<=32768);
+        assert(limited.drawCalls3D==1&&canvas.liveCount==count);
+        HudStats restored;
+        assert(allDrawn(paint(&restored))&&restored.warpPixels3D>limited.warpPixels3D);
+        std::cout<<"W9 "<<count<<" blocks: warp="<<first.warpPixels3D<<", upload="<<first.uploadBytes3D
+                 <<", warm hits="<<animated.cacheHits3D<<", limited warp="<<limited.warpPixels3D
+                 <<", limited upload="<<limited.uploadBytes3D<<", degradations="<<limited.degradations3D<<"\n";
+        renderer.clear(api);
+        assert(!canvas.liveCount);
+    }
+
+    MultiCanvas canvas;
+    const auto api=canvas.api();
+    Lyrics3DRenderer renderer;
+    auto line=std::make_shared<const Line>(Line{.text=L"upload retry"});
+    const Lyrics3DItem item{1,line,{{10,10},{160,10},{160,65},{10,65},true},1,1000};
+    canvas.failUpdate=true;
+    HudStats failed,retried;
+    assert(!renderer.paint(api,{&item,1},style,320,200,1000,&failed).sources[0].drawn&&!canvas.liveCount);
+    assert(renderer.paint(api,{&item,1},style,320,200,1000,&retried).sources[0].drawn&&canvas.liveCount==1);
+    assert(!retried.warpPixels3D&&retried.uploadBytes3D==failed.uploadBytes3D&&retried.uploadBytes3D);
+    renderer.clear(api);
+    assert(!canvas.liveCount);
+
+    const std::array<uint8_t,16> glyph{255,255,255,255,255,255,255,255,
+                                        255,255,255,255,255,255,255,255};
+    lyrics3d::WarpSource source;
+    source.prepare(glyph,2,2);
+    lyrics3d::WarpCache warp;
+    std::vector<uint8_t> pixels;
+    lyrics3d::RenderBudget budget{.maxWarpPixels=600,.maxUploadBytes=2400};
+    const lyrics3d::ScreenQuad large{{-100000,-100000},{20,-100000},{20,30},{-100000,30},true};
+    const auto clipped=warp.warp(source,1,large,640,480,pixels,1024,128,64,&budget);
+    assert(!clipped.empty&&clipped.drawW==20&&clipped.drawH==30&&clipped.bytes()==2400);
+    assert(budget.warpPixels==600&&budget.degradations==1);
+
+    auto ring=std::make_unique<lc::perf::Ring>();
+    ring->push({.hud=retried});
+    FILE* file{};
+    assert(!tmpfile_s(&file)&&file&&ring->write(file));
+    rewind(file);
+    char row[1024];
+    assert(fgets(row,sizeof row,file)&&std::string_view(row).ends_with(
+        "warp_3d_us,warp_3d_pixels,upload_3d_bytes,cache_3d_hits,render_3d_degradations,draw_3d_calls\n"));
+    assert(fgets(row,sizeof row,file)&&std::string_view(row).ends_with(
+        ",0,"+std::to_string(retried.uploadBytes3D)+",2,0,1\n"));
+    assert(!fclose(file));
+}
 
 void yu7Skyscreen(){
     MultiCanvas canvas;
@@ -459,6 +566,7 @@ int main(){
     persistence(file);
     assert(std::filesystem::remove(file));
     appearance();
+    wordBlockBudget();
     yu7Skyscreen();
     panoramaChangesAndRecovery();
     std::cout<<"lyrics3d persistence, appearance, panorama layout and recovery passed\n";

@@ -14,6 +14,7 @@ class RasterWorker {
         int limit,align;
         TypefaceBinding type;
         unsigned fontRevision;
+        std::optional<Layer::WarpStyle> warp;
 
         bool matches(const Line& other,float size,int width,int justify,const TypefaceBinding& font,
                      unsigned revision)const{
@@ -37,6 +38,7 @@ public:
         std::lock_guard guard(lifecycle);
         {
             std::lock_guard lock(mutex);
+            if(!stopped)current.fetch_add(1);
             stopped=true;
         }
         wake.notify_one();
@@ -70,19 +72,38 @@ public:
             worker(worker),generation(generation),revision(revision){}
         std::optional<Layer::RasterResult> get(const Line& line,float px,int limit,int align,
                                                const TypefaceBinding& type)override{
-            if(generation!=worker.generation())return {};
-            auto match=[&](const Key& key){return key.matches(line,px,limit,align,type,revision);};
-            for(const auto& entry:acquired)if(match(entry->key))return entry->result;
-            auto entry=worker.acquire(match,line,px,limit,align,type,revision,generation);
-            if(!entry)return {};
-            acquired.push_back(std::move(entry));
-            return acquired.back()->result;
+            return getPrepared(line,px,limit,align,type,{});
+        }
+        std::optional<Layer::RasterResult> getWarp(const Line& line,float px,int limit,int align,
+                                                   const TypefaceBinding& type,Layer::WarpStyle style)override{
+            return getPrepared(line,px,limit,align,type,style);
         }
     private:
+        std::optional<Layer::RasterResult> getPrepared(const Line& line,float px,int limit,int align,
+                                                       const TypefaceBinding& type,
+                                                       std::optional<Layer::WarpStyle> style){
+            if(generation!=worker.generation())return {};
+            // A terminal rejection for input too large to keep in the queue.
+            if(line.text.size()>Layer::maxRasterText||line.next.size()>Layer::maxRasterText)
+                return Layer::RasterResult{.tooWide=style.has_value()};
+            auto match=[&](const Key& key){
+                return key.warp==style&&key.matches(line,px,limit,align,type,revision);
+            };
+            for(const auto& entry:acquired)if(match(entry->key))return entry->result;
+            auto entry=worker.acquire(match,line,px,limit,align,type,revision,generation,style);
+            if(!entry)return {};
+            const size_t cost=bytes(*entry);
+            if(acquired.size()<entryLimit&&cost<=cacheByteLimit-acquiredBytes){
+                acquired.push_back(entry);
+                acquiredBytes+=cost;
+            }
+            return entry->result;
+        }
         RasterWorker& worker;
         uint64_t generation;
         unsigned revision;
         std::vector<Prepared> acquired;
+        size_t acquiredBytes{};
     };
 
 private:
@@ -114,7 +135,8 @@ private:
 
     template<class Match>
     Prepared acquire(Match match,const Line& line,float px,int limit,int align,
-                     const TypefaceBinding& type,unsigned revision,uint64_t generation){
+                     const TypefaceBinding& type,unsigned revision,uint64_t generation,
+                     std::optional<Layer::WarpStyle> style){
         std::unique_lock guard(mutex,std::try_to_lock);
         if(!guard||stopped||generation!=current.load())return {};
         for(auto it=ready.begin();it!=ready.end();++it)if(match((*it)->key)){
@@ -125,7 +147,7 @@ private:
         for(const auto& request:queue)
             if(request.generation==generation&&match(request.key))return {};
         if(queue.size()<entryLimit){
-            queue.push_back({{line,px,limit,align,type,revision},generation});
+            queue.push_back({{line,px,limit,align,type,revision,style},generation});
             if(!startLocked()){
                 queue.pop_back();
                 return {};
@@ -134,7 +156,12 @@ private:
         }
         return {};
     }
-    static size_t bytes(const Ready& entry){return entry.result.image?entry.result.image->data.size():0;}
+    static size_t bytes(const Ready& entry){
+        const auto& result=entry.result;
+        return sizeof entry+sizeof(wchar_t)*(entry.key.line.text.capacity()+entry.key.line.next.capacity())+
+            (result.image?result.image->data.capacity():0)+
+            (result.warp?result.warp->texels.capacity()*sizeof(lyrics3d::WarpSource::Texel):0);
+    }
     void run(){
         Bitmap bitmap;
         unsigned bitmapRevision{};
@@ -161,9 +188,13 @@ private:
 #ifdef LC_TEST
                 if(!beforeRaster||beforeRaster())
 #endif
-                    result=Layer::rasterize(bitmap,key.line,key.px,key.limit,key.align,key.type,
-                                            profiling.load()?&stats:nullptr);
-                if(result.image||result.tooWide)
+                {
+                    auto* profile=profiling.load()?&stats:nullptr;
+                    result=key.warp?Layer::rasterizeWarp(bitmap,key.line,key.px,key.limit,key.align,key.type,
+                                                         *key.warp,profile):
+                        Layer::rasterize(bitmap,key.line,key.px,key.limit,key.align,key.type,profile);
+                }
+                if(result.image||result.warp||result.tooWide)
                     completed.push_back(std::make_shared<Ready>(Ready{key,std::move(result)}));
             }catch(...){
                 // An allocation failure leaves the request eligible for retry.

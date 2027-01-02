@@ -4,6 +4,7 @@
 #endif
 #include <windows.h>
 #include <vise.h>
+#include "lyrics3d_warp.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -45,6 +46,49 @@ struct CanvasApi {
     }
 };
 static_assert(offsetof(CanvasApi,create)==176 && sizeof(CanvasApi)==208);
+
+// Scoped to the 3D pass. Count attempted host operations, including failures.
+struct BudgetedCanvas {
+    const CanvasApi& host;
+    lyrics3d::RenderBudget& budget;
+
+    CanvasApi api(){
+        CanvasApi wrapped{};
+        wrapped.size=host.size;
+        wrapped.ctx=this;
+        wrapped.create=[](void* ctx,uint32_t w,uint32_t h){
+            auto& frame=*static_cast<BudgetedCanvas*>(ctx);
+            if(!frame.budget.canUpload(size_t(w)*h*4)){
+                ++frame.budget.degradations;
+                return uint32_t{};
+            }
+            return frame.host.create(frame.host.ctx,w,h);
+        };
+        wrapped.update=[](void* ctx,uint32_t id,const uint8_t* pixels,size_t bytes,uint32_t pitch){
+            auto& frame=*static_cast<BudgetedCanvas*>(ctx);
+            if(!frame.budget.canUpload(bytes)){
+                ++frame.budget.degradations;
+                return 0;
+            }
+            frame.budget.uploadBytes+=bytes;
+            return frame.host.update(frame.host.ctx,id,pixels,bytes,pitch);
+        };
+        wrapped.draw=[](void* ctx,uint32_t id,float x,float y,float w,float h,float r,float g,float b,float a){
+            auto& frame=*static_cast<BudgetedCanvas*>(ctx);
+            if(!frame.budget.canDraw()){
+                ++frame.budget.degradations;
+                return 0;
+            }
+            ++frame.budget.drawCalls;
+            return frame.host.draw(frame.host.ctx,id,x,y,w,h,r,g,b,a);
+        };
+        wrapped.destroy=[](void* ctx,uint32_t id){
+            auto& frame=*static_cast<BudgetedCanvas*>(ctx);
+            frame.host.destroy(frame.host.ctx,id);
+        };
+        return wrapped;
+    }
+};
 
 struct CanvasPacking {
     std::vector<uint8_t> padded,tile;
@@ -114,11 +158,12 @@ struct Texture {
         capacityW=cw;capacityH=ch;
         return true;
     }
-    bool draw(const CanvasApi& api,int width,float x,float y,float alpha,float sx=1,float sy=1)const{
+    bool draw(const CanvasApi& api,int width,float x,float y,float alpha,float sx=1,float sy=1,
+              const std::array<float,3>& tint={1,1,1})const{
         for(int start=0;start<width;start+=1024){
             auto target=start?tiles[start/1024-1]:id;
             if(!api.draw(api.ctx,target,x+start*sx,y,std::min(1024,capacityW-start)*sx,
-                         capacityH*sy,1,1,1,alpha))return false;
+                         capacityH*sy,tint[0],tint[1],tint[2],alpha))return false;
         }
         return true;
     }

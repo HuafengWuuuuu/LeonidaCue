@@ -8,6 +8,162 @@
 
 using namespace std::chrono_literals;
 
+namespace caption {
+struct RasterWorkerTest {
+    static void before(RasterWorker& worker,bool (*hook)()){worker.beforeRaster=hook;}
+    static size_t queued(RasterWorker& worker){
+        std::lock_guard guard(worker.mutex);
+        return worker.queue.size();
+    }
+    static bool currentCache(RasterWorker& worker,unsigned revision){
+        std::lock_guard guard(worker.mutex);
+        return worker.ready.size()==1&&worker.ready.front()->key.fontRevision==revision&&
+            worker.readyBytes<=worker.cacheByteLimit;
+    }
+};
+}
+
+struct FakeUI {
+    static void render(CaptionDisplay& display,const vise_draw_api_v1& draw){display.render(draw,1000);}
+    static uint64_t rasterGeneration(const CaptionDisplay& display){return display.raster.generation();}
+    static void renderProfiled(CaptionDisplay& display,const vise_draw_api_v1& draw){display.renderProfiled(draw);}
+};
+
+static void rasterUntil(auto predicate){
+    const auto deadline=std::chrono::steady_clock::now()+10s;
+    while(!predicate()){
+        assert(std::chrono::steady_clock::now()<deadline);
+        Sleep(1);
+    }
+}
+
+static void cancelWordRasters(){
+    using namespace caption;
+    static std::atomic_bool entered{},release{};
+    std::atomic_bool idle{true};
+    RasterWorker worker(idle);
+    RasterWorkerTest::before(worker,+[]{
+        entered=true;
+        while(!release)Sleep(1);
+        return true;
+    });
+    RasterWorker::Frame before{worker,worker.generation(),1};
+    const Line line{.text=L"same glyphs after font reload"};
+    const TypefaceBinding type{Typeface{}};
+    const auto get=[&](RasterWorker::Frame& frame){
+        return frame.getWarp(line,96,8192,VISE_TEXT_ALIGN_CENTER,type,{.glow=2});
+    };
+    rasterUntil([&]{assert(!get(before));return entered.load();});
+    for(int i=0;i<160;++i)
+        before.getWarp(Line{.text=std::to_wstring(i)},96,8192,VISE_TEXT_ALIGN_CENTER,type,{});
+    assert(RasterWorkerTest::queued(worker)==96);
+    worker.invalidate();
+    assert(!RasterWorkerTest::queued(worker)&&!get(before)&&idle);
+    RasterWorker::Frame after{worker,worker.generation(),2};
+    assert(!get(after));
+    release=true;
+    rasterUntil([&]{const auto result=get(after);return result&&result->warp;});
+    assert(!get(before)&&RasterWorkerTest::currentCache(worker,2)&&!idle);
+    worker.stop();
+    assert(!get(after)&&!worker.start());
+    std::puts("PASS 3D raster queue cap 96, in-flight cancellation, font generation and shutdown");
+}
+
+struct CanvasLedger {
+    std::unordered_set<uint32_t> ids;
+    uint32_t nextId{};
+    size_t destroyed{};
+
+    caption::CanvasApi api(){
+        return {.size=sizeof(caption::CanvasApi),.ctx=this,
+            .create=[](void* ctx,uint32_t,uint32_t){
+                auto& canvas=*static_cast<CanvasLedger*>(ctx);
+                const auto id=++canvas.nextId;
+                assert(canvas.ids.insert(id).second);
+                return id;
+            },
+            .update=[](void* ctx,uint32_t id,const uint8_t*,size_t,uint32_t){
+                assert(static_cast<CanvasLedger*>(ctx)->ids.contains(id));return 1;
+            },
+            .draw=[](void* ctx,uint32_t id,float,float,float,float,float,float,float,float){
+                assert(static_cast<CanvasLedger*>(ctx)->ids.contains(id));return 1;
+            },
+            .destroy=[](void* ctx,uint32_t id){
+                auto& canvas=*static_cast<CanvasLedger*>(ctx);
+                assert(canvas.ids.erase(id)==1);
+                ++canvas.destroyed;
+            }};
+    }
+};
+
+static void wordCanvasLifecycle(){
+    using namespace caption;
+    CanvasLedger legacy,official;
+    vise_host_api_v1 host{};
+    host.size=sizeof host;
+    host.abi_minor=10;
+    host.ctx=&official;
+    host.register_hud=[](void*,vise_hud_fn,void*,vise_handle_t* handle){
+        handle->id=42;return VISE_OK;
+    };
+    host.unregister_hud=[](void* ctx,vise_handle_t handle){
+        assert(handle.id==42);
+        static_cast<CanvasLedger*>(ctx)->ids.clear();
+        return VISE_OK;
+    };
+    CaptionDisplay display;
+    assert(display.connect(&host,legacy.api()));
+    vise_draw_api_v1 draw{};
+    draw.viewport_width=640;draw.viewport_height=480;
+    draw.size=offsetof(vise_draw_api_v1,create_canvas);
+    auto modern=draw;
+    modern.size=sizeof modern;
+    const auto api=official.api();
+    modern.ctx=api.ctx;modern.create_canvas=api.create;modern.update_canvas=api.update;
+    modern.draw_canvas=api.draw;modern.destroy_canvas=api.destroy;
+    CaptionDisplay::Lyrics3DFrame frame;
+    frame.vw=640;frame.vh=480;frame.until=CaptionDisplay::clockMs()+60000;
+    frame.count=frame.items.size();
+    auto line=std::make_shared<Line>(Line{.text=L"word",.track=42});
+    for(size_t i=0;i<frame.count;++i)
+        frame.items[i]={.token=i+1,.line=line,.quad={{5,8},{65,8},{65,30},{5,30},true},
+                        .alpha=1,.observedMs=1000,.wordBlock=true};
+    display.publishLyrics3D(frame);
+    FakeUI::render(display,draw);
+    assert(legacy.ids.size()==32);
+    const auto legacyRevision=FakeUI::rasterGeneration(display);
+    FakeUI::renderProfiled(display,modern);
+    assert(FakeUI::rasterGeneration(display)>legacyRevision);
+    assert(legacy.ids.empty()&&legacy.destroyed==32&&official.ids.size()==32);
+    const auto stats=display.takeHudStats();
+    assert(stats.drawCalls3D==32&&stats.warpPixels3D&&stats.uploadBytes3D);
+    assert(display.takeHudStats()==HudStats{});
+    FakeUI::render(display,draw);
+    assert(legacy.ids.size()==32&&official.ids.size()==32); // No official draw context yet.
+    FakeUI::render(display,modern);
+    assert(legacy.ids.empty()&&legacy.destroyed==64&&official.destroyed==32&&official.ids.size()==32);
+    const auto oldFont=FakeUI::rasterGeneration(display);
+    display.configure(std::filesystem::temp_directory_path()/L"leonidacue-w9-font-reload.ini");
+    FakeUI::render(display,modern);
+    assert(FakeUI::rasterGeneration(display)>oldFont&&official.destroyed==64&&official.ids.size()==32);
+    const auto oldSong=FakeUI::rasterGeneration(display);
+    auto newLine=std::make_shared<const Line>(Line{.text=L"new",.track=43});
+    for(auto& item:frame.items)item.line=newLine;
+    display.publishLyrics3D(frame);
+    assert(FakeUI::rasterGeneration(display)>oldSong);
+    display.clearLyrics3D();
+    FakeUI::render(display,modern);
+    assert(official.ids.empty()&&official.destroyed==96);
+    display.publishLyrics3D(frame);
+    FakeUI::render(display,draw);
+    assert(legacy.ids.size()==32);
+    FakeUI::render(display,modern);
+    FakeUI::render(display,draw);
+    assert(legacy.ids.size()==32&&official.ids.size()==32);
+    assert(display.disconnect(&host)&&legacy.ids.empty()&&official.ids.empty());
+    std::puts("PASS 32 word canvases across both backends, font reload, song change, clear and disconnect");
+}
+
 struct Owner {unsigned calls{};};
 using Gate=lc::ContextGate<Owner>;
 using Registration=lc::ContextRegistration<Owner,unsigned>;
@@ -475,6 +631,8 @@ int main(int argc,char** argv){
     if(argc==2&&std::string_view(argv[1])=="--status-json"){statusPayload(true);return 0;}
     _set_error_mode(_OUT_TO_STDERR);
     runtimeIni();
+    cancelWordRasters();
+    wordCanvasLifecycle();
     packagePaths();
     retryPosition();
     dragText();

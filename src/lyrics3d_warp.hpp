@@ -21,12 +21,25 @@ struct ScreenQuad {
     bool valid{};
 };
 
+struct RenderBudget {
+    std::size_t maxWarpPixels = 512 * 1024;
+    std::size_t maxUploadBytes = 2 * 1024 * 1024;
+    std::size_t maxDrawCalls = 32;
+    std::size_t warpPixels{}, uploadBytes{}, drawCalls{}, cacheHits{}, degradations{};
+
+    bool canUpload(std::size_t bytes) const { return bytes <= maxUploadBytes - uploadBytes; }
+    bool canDraw() const { return drawCalls < maxDrawCalls; }
+};
+
 struct WarpOutput {
     float drawX{}, drawY{}, drawW{}, drawH{};
     int texW{}, texH{};
     int canvasW{}, canvasH{};
     bool reused{};
     bool empty = true;
+    bool budgetLimited{};
+    bool reducedResolution{};
+    std::size_t bytes() const { return static_cast<std::size_t>(canvasW) * canvasH * 4; }
 };
 
 struct WarpSource {
@@ -41,10 +54,10 @@ struct WarpSource {
             texels.clear();
             return;
         }
-        width = w;
-        height = h;
         const auto stride = static_cast<std::size_t>(w) + 2;
         texels.assign(stride * (static_cast<std::size_t>(h) + 2), Texel{});
+        width = w;
+        height = h;
         for (int row = 0; row < h; ++row) {
             auto* dst = texels.data() + (row + 1) * stride + 1;
             for (int col = 0; col < w; ++col, rgba = rgba.subspan(4)) {
@@ -64,7 +77,8 @@ public:
     WarpOutput warp(const WarpSource& source,
                     std::uint64_t sourceVersion, const ScreenQuad& quad, int vw, int vh,
                     std::vector<std::uint8_t>& pixels, int maxCanvasDim = 1024,
-                    int bucketW = 1, int bucketH = 1) {
+                    int bucketW = 1, int bucketH = 1, RenderBudget* budget = nullptr,
+                    bool needsUpload = false, std::size_t sharing = 1) {
         const auto empty = [&] {
             output_ = {};
             pixels.clear();
@@ -133,22 +147,35 @@ public:
         }
 
         maxCanvasDim = std::clamp(maxCanvasDim, 1, 1024);
+        const auto slice = budget ? std::min(budget->maxWarpPixels - budget->warpPixels,
+                                             (budget->maxUploadBytes - budget->uploadBytes) / 4) /
+            std::max<std::size_t>(1, sharing) : std::size_t(1024 * 1024);
+        const auto frameCapacity = budget ? std::min(budget->maxWarpPixels,budget->maxUploadBytes/4) :
+            std::size_t(1024 * 1024);
+        const double preferredScale = std::min(1.0, maxCanvasDim / std::max(clipW, clipH));
+        const auto preferredArea = static_cast<std::size_t>(std::ceil(clipW * preferredScale)) *
+            static_cast<std::size_t>(std::ceil(clipH * preferredScale));
         const bool inside = minX >= 0 && maxX <= vw && minY >= 0 && maxY <= vh;
         const bool sameBuffer = !output_.empty && buffer_ == &pixels && data_ == pixels.data() &&
-            pixels.size() == outputBytes(output_);
+            pixels.size() == output_.bytes();
         if (sameBuffer && sourceVersion == version_ && srcW == srcW_ && srcH == srcH_ &&
             vw == viewW_ && vh == viewH_ && maxCanvasDim == limit_ &&
             bucketW == bucketW_ && bucketH == bucketH_) {
-            if (inside && inside_ && sameShape(corners, boxW, boxH)) {
+            const bool canUpgrade = output_.reducedResolution && frameCapacity > frameCapacity_ && preferredArea <= slice &&
+                preferredArea > static_cast<std::size_t>(output_.texW) * output_.texH;
+            const bool canReuse = !canUpgrade && (!budget || !needsUpload || budget->canUpload(output_.bytes()));
+            if (canReuse && inside && inside_ && sameShape(corners, boxW, boxH)) {
                 output_.drawX = static_cast<float>(clipX);
                 output_.drawY = static_cast<float>(clipY);
                 output_.drawW = static_cast<float>(clipW);
                 output_.drawH = static_cast<float>(clipH);
                 output_.reused = true;
+                if (budget) ++budget->cacheHits;
                 return output_;
             }
-            if (!inside && !inside_ && maxMotionSquared < 0.10 * 0.10) {
+            if (canReuse && !inside && !inside_ && maxMotionSquared < 0.10 * 0.10) {
                 output_.reused = true;
+                if (budget) ++budget->cacheHits;
                 return output_;
             }
         }
@@ -163,9 +190,6 @@ public:
         }};
         const std::array<double, 3> constants{cross(b, c), cross(c, a), cross(a, b)};
 
-        const double scale = std::min(1.0, maxCanvasDim / std::max(clipW, clipH));
-        const int texW = std::clamp(static_cast<int>(std::ceil(clipW * scale)), 1, maxCanvasDim);
-        const int texH = std::clamp(static_cast<int>(std::ceil(clipH * scale)), 1, maxCanvasDim);
         const bool sameBuckets = sameBuffer && bucketW == bucketW_ && bucketH == bucketH_;
         const auto bucket = [sameBuckets](int extent, int capacity, int step) {
             step = std::clamp(step, 1, 1024);
@@ -174,8 +198,32 @@ public:
                 return capacity;
             return std::min(1024, (extent + step - 1) / step * step);
         };
-        const int canvasW = bucket(texW, output_.canvasW, bucketW);
-        const int canvasH = bucket(texH, output_.canvasH, bucketH);
+        int texW{}, texH{}, canvasW{}, canvasH{};
+        const auto chooseExtent = [&](int dim, bool padded) {
+            const double scale = std::min(1.0, dim / std::max(clipW, clipH));
+            texW = std::clamp(static_cast<int>(std::ceil(clipW * scale)), 1, dim);
+            texH = std::clamp(static_cast<int>(std::ceil(clipH * scale)), 1, dim);
+            canvasW = padded ? bucket(texW, output_.canvasW, bucketW) : texW;
+            canvasH = padded ? bucket(texH, output_.canvasH, bucketH) : texH;
+        };
+        chooseExtent(maxCanvasDim, true);
+        bool reducedResolution = false;
+        if (budget) {
+            const auto area = [&] { return static_cast<std::size_t>(canvasW) * canvasH; };
+            // Charge the entire surface, including padding initialization. A shared
+            // slice prevents the first dirty projection from using the whole frame.
+            if (area() > slice) {
+                ++budget->degradations;
+                chooseExtent(maxCanvasDim, false);
+                for (int dim = maxCanvasDim; area() > slice && dim > 64;) {
+                    dim = std::max(64, dim / 2);
+                    chooseExtent(dim, false);
+                    reducedResolution = true;
+                }
+                if (area() > slice) return {.budgetLimited = true};
+            }
+            budget->warpPixels += area();
+        }
         if (!sameBuffer || canvasW != output_.canvasW || canvasH != output_.canvasH) {
             const bool hasOldPixels = !pixels.empty();
             pixels.resize(static_cast<std::size_t>(canvasW) * canvasH * 4);
@@ -197,7 +245,7 @@ public:
         }
         output_ = {static_cast<float>(clipX), static_cast<float>(clipY),
                    static_cast<float>(clipW), static_cast<float>(clipH),
-                   texW, texH, canvasW, canvasH, false, false};
+                   texW, texH, canvasW, canvasH, false, false, false, reducedResolution};
         const double dx = (clipW / texW) / boxW;
         const double dy = (clipH / texH) / boxH;
         const double startX = (clipX - minX) / boxW + 0.5 * dx;
@@ -241,6 +289,7 @@ public:
         limit_ = maxCanvasDim;
         bucketW_ = bucketW;
         bucketH_ = bucketH;
+        frameCapacity_ = frameCapacity;
         buffer_ = &pixels;
         data_ = pixels.data();
         return output_;
@@ -271,10 +320,6 @@ private:
             if (dx * dx + dy * dy >= tolerance * tolerance) return false;
         }
         return true;
-    }
-
-    static std::size_t outputBytes(const WarpOutput& output) {
-        return static_cast<std::size_t>(output.canvasW) * output.canvasH * 4;
     }
 
     // Return a half-open span of destination pixel centers inside the convex quad.
@@ -358,6 +403,7 @@ private:
     bool inside_{};
     std::uint64_t version_{};
     int srcW_{}, srcH_{}, viewW_{}, viewH_{}, limit_{}, bucketW_{}, bucketH_{};
+    std::size_t frameCapacity_{};
     const std::vector<std::uint8_t>* buffer_{};
     const std::uint8_t* data_{};
 };
