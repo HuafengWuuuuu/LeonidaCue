@@ -24,6 +24,12 @@ struct CanvasApi {
     int (VISE_CALL *draw)(void*,uint32_t,float,float,float,float,float,float,float,float);
     void (VISE_CALL *destroy)(void*,uint32_t);
     bool valid()const{return size>=sizeof(CanvasApi)&&create&&update&&draw&&destroy;}
+    static CanvasApi fromDraw(const vise_draw_api_v1& draw){
+        if(draw.size<offsetof(vise_draw_api_v1,destroy_canvas)+sizeof(void*)||
+           !draw.create_canvas||!draw.update_canvas||!draw.draw_canvas||!draw.destroy_canvas)return {};
+        return {sizeof(CanvasApi),draw.ctx,{},draw.create_canvas,draw.update_canvas,
+                draw.draw_canvas,draw.destroy_canvas};
+    }
     static Status probeExport(Query query,CanvasApi& out){
         out={};
         if(!query)return Status::Missing;
