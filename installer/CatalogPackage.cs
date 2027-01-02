@@ -82,14 +82,13 @@ internal sealed class CatalogPackage:IDisposable {
         foreach(var name in new[]{Bin,Stamp,Expected.assetName})Setup.Cleanup(()=>File.Delete(At(name)));
         Setup.Cleanup(()=>Directory.Delete(directory));
     }
-    internal static string FindReady(Runner runner,bool package,bool disabled){
+    internal static string FindReady(Runner runner){
+        bool disabled=runner.PackageDisabled();
         string flat=Path.GetDirectoryName(runner.FileAt(InstallManifest.CatalogFile));
-        if(package){
-            int index=InstallManifest.PackageIndex(InstallManifest.CatalogFile);
-            string target=Path.GetDirectoryName(runner.FileAt(index,disabled));
-            if(ReadyAt(target))return target;
-        }
-        return ReadyAt(flat)?flat:null;
+        if(ReadyAt(flat))return flat;
+        int index=InstallManifest.PackageIndex(InstallManifest.CatalogFile);
+        string legacy=Path.GetDirectoryName(runner.FileAt(index,disabled));
+        return ReadyAt(legacy)?legacy:null;
     }
     static bool ReadyAt(string directory){
         string bin=Path.Combine(directory,Bin),stamp=Path.Combine(directory,Stamp);
@@ -216,8 +215,7 @@ internal sealed class CatalogPackage:IDisposable {
         }
     }
     internal static CatalogPackage Acquire(Runner runner,string path,Action<int> report,CancellationToken cancel){
-        bool package=runner.SupportsPackages(),disabled=runner.PackageDisabled();
-        string ready=FindReady(runner,package,disabled);
+        string ready=FindReady(runner);
         if(ready!=null)return new CatalogPackage(ready);
         return path!=null?Import(path):Download(report,cancel);
     }

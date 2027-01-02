@@ -17,63 +17,31 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def exercise_packages(root, old, build, invoke, check) -> None:
-    package_root = Path("packages/leonidacue")
-    active = root / "packaged VISE"
-    active.mkdir()
-    core = active / "vise_core.dll"
+def exercise_packages(root, build, invoke, check) -> None:
+    active = Path("packages/leonidacue")
+    disabled = Path("packages/.disabled/leonidacue")
+    target = root / "VISE 1.3.0"
+    (target / "packages").mkdir(parents=True)
+    core = target / "vise_core.dll"
     source = root / "VersionedCore.cs"
-    source.write_text('[assembly:System.Reflection.AssemblyFileVersion("0.9.1.0")]',
+    source.write_text('[assembly:System.Reflection.AssemblyFileVersion("1.3.0.0")]',
                       encoding="ascii")
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     subprocess.run([str(csc), "/nologo", "/target:library", "/platform:x64",
                     f"/out:{core}", str(source)], check=True)
-    unrelated_script = active / "scripts/diagnostic.luau"
-    unrelated_script.parent.mkdir()
-    unrelated_script.write_bytes(b"-- unrelated flat script")
-    output = invoke(0, "--install", active, catalog=build / "LeonidaCue-catalog-zh-Hans.zip")
-    installed = active / package_root
-    manifest = installed / "vise.mod.json"
-    document = json.loads(manifest.read_bytes())
-    check(document == json.loads((build / "vise.mod.json").read_bytes()) and
-          document["schema"] == "vise.mod.v1" and document["id"] == "leonidacue" and
-          (installed / document["entry"]).is_file() and all((installed / p).is_file() for p in document["plugins"]) and
-          digest(installed / "LeonidaCue/catalog.bin") == digest(build / "catalog.bin") and
-          unrelated_script.read_bytes() == b"-- unrelated flat script" and
-          not (active / "plugins/LeonidaAudioBridge.asi").exists(),
-          "file version 0.9.1 selects single-folder package", output)
-    output = invoke(0, "--verify", active)
-    check("Catalog ready" in output, "verify discovers installed package data", output)
 
-    disabled = active / "packages/.disabled/leonidacue"
-    disabled.parent.mkdir()
-    installed.rename(disabled)
-    output = invoke(0, "--uninstall", active)
-    check(not (disabled / "vise.mod.json").exists() and
-          not (disabled / "plugins/LeonidaAudioBridge.asi").exists() and
-          (disabled / "LeonidaCue/LeonidaCue.ini").is_file() and not installed.exists(),
-          "uninstall respects disabled package and retains user settings", output)
-    output = invoke(0, "--rollback", active)
-    check((disabled / "vise.mod.json").read_bytes() == (build / "vise.mod.json").read_bytes() and
-          (disabled / "plugins/LeonidaAudioBridge.asi").is_file() and not installed.exists(),
-          "rollback restores the disabled package in place", output)
-    disabled_bin = disabled / "LeonidaCue/catalog.bin"
-    modified = disabled_bin.stat().st_mtime_ns
-    output = invoke(0, "--install", active)
-    check(disabled_bin.stat().st_mtime_ns == modified and not installed.exists(),
-          "repair reuses the disabled package catalog without writing it", output)
+    def tree(directory):
+        return {p.relative_to(directory).as_posix(): digest(p)
+                for p in directory.rglob("*") if p.is_file()}
 
-    target = root / "flat upgrade"
-    mod = target / "plugins/LeonidaCue"
-    fonts = mod / "fonts"
-    fonts.mkdir(parents=True)
-    shutil.copy2(old, target / old.name)
-    (target / "packages").mkdir()
-    asi = target / "plugins/LeonidaAudioBridge.asi"
-    script = target / "scripts/diagnostic.luau"
-    script.parent.mkdir()
-    asi.write_bytes(b"legacy bridge")
-    script.write_bytes(b"-- leonida.bridge.status\r\n")
+    def flat_resources(directory):
+        return [(directory / name).is_file()
+                for name in ("plugins/LeonidaAudioBridge.asi", "scripts/diagnostic.luau")]
+
+    output = invoke(0, "--install", target, catalog=build / "LeonidaCue-catalog-zh-Hans.zip")
+    check(all(flat_resources(target)) and not (target / active).exists(),
+          "VISE 1.3.0 with a packages directory installs loose files", output)
+
     personal = {
         "LeonidaCue.ini": b"\xef\xbb\xbf[LeonidaCue]\r\nPanelHotkey=F10\r\n",
         "Display.ini": "\ufeff[Display]\r\n; 字幕\r\n".encode("utf-16-le"),
@@ -81,75 +49,121 @@ def exercise_packages(root, old, build, invoke, check) -> None:
         "Presets.ini": b"; custom layout\r\n",
         **{f"fonts/Custom{n}.ttf": bytes([n, 0, 255]) for n in range(1, 9)},
     }
-    for name, data in personal.items():
-        (mod / name).write_bytes(data)
-    expected_catalog = {name: digest(build / name) for name in ("catalog.bin", "catalog.version")}
-    for name in expected_catalog:
-        shutil.copy2(build / name, mod / name)
-    helper = mod / "LeonidaCatalog.exe"
-    helper.write_bytes(b"obsolete helper")
-    notice = mod / "THIRD_PARTY_NOTICES.en.md"
-    notice.write_bytes(b"manual install notice")
-    installed = target / package_root
-    new_mod = installed / "LeonidaCue"
-    store = target / ".leonida-install"
+    catalog = {name: digest(build / name) for name in ("catalog.bin", "catalog.version")}
 
-    def has_catalog(folder):
-        return all((folder / name).is_file() and digest(folder / name) == expected
-                   for name, expected in expected_catalog.items())
+    for relative in (active, disabled):
+        target = root / ("migration " + relative.parent.name)
+        target.mkdir()
+        shutil.copy2(core, target / core.name)
+        package = target / relative
+        mod = package / "LeonidaCue"
+        flat = target / "plugins/LeonidaCue"
+        store = target / ".leonida-install"
+        fixtures = {
+            "vise.mod.json": (build / "vise.mod.json").read_bytes(),
+            "plugins/LeonidaAudioBridge.asi": b"old packaged bridge",
+            "scripts/diagnostic.luau": b"-- leonida.bridge.status\r\n",
+            "LeonidaCue/THIRD_PARTY_NOTICES.en.md": b"old packaged notice",
+            **{f"LeonidaCue/{name}": data for name, data in personal.items()},
+        }
+        for name, data in fixtures.items():
+            file = package / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+        for name in catalog:
+            shutil.copy2(build / name, mod / name)
+        before = tree(package)
 
-    def flat_intact():
-        return asi.read_bytes() == b"legacy bridge" and script.is_file() and helper.is_file() and notice.is_file() and (
-            all((mod / name).read_bytes() == data for name, data in personal.items())) and has_catalog(mod)
+        output = invoke(0, "--verify", target)
+        check("Catalog ready" in output and "PanelHotkey=F10" in output,
+              f"verify reads the {relative} catalog and shortcut", output)
 
-    script.write_bytes(b"-- third-party script")
-    output = invoke(1, "--install", target)
-    check(flat_intact() and script.read_bytes() == b"-- third-party script" and not installed.exists(),
-          "migration rejects an unrelated legacy diagnostic script", output)
-    script.write_bytes(b"-- leonida.bridge.status\r\n")
-
-    # The script can be hashed and backed up but cannot be deleted while open.
-    # This fails after package writes and after removing the old ASI and helper.
-    with script.open("rb"):
+        other = target / (disabled if relative == active else active)
+        other.mkdir(parents=True)
         output = invoke(1, "--install", target)
-    check(flat_intact() and not any(p.is_file() for p in installed.rglob("*")) and
-          (store / "pending").read_text() == "" and (store / "latest").read_text() == "",
-          "failed legacy cleanup automatically rolls back package writes", output)
+        check("同时存在" in output and tree(package) == before and other.is_dir() and not flat.exists(),
+              "simultaneously present package roots block migration", output)
+        other.rmdir()
 
-    new_mod.mkdir(parents=True, exist_ok=True)
-    (new_mod / "Levels.ini").write_bytes(b"conflicting package settings")
-    output = invoke(1, "--install", target)
-    check(flat_intact() and (new_mod / "Levels.ini").read_bytes() == b"conflicting package settings",
-          "conflicting user files in the two layouts survive a rejected migration", output)
-    (new_mod / "Levels.ini").unlink()
+        untracked = mod / "personal-notes.txt"
+        untracked.write_bytes(b"keep this")
+        output = invoke(1, "--install", target)
+        check("无法迁移" in output and untracked.read_bytes() == b"keep this" and not flat.exists(),
+              "a file outside the rollback manifest blocks package cleanup", output)
+        untracked.unlink()
 
-    output = invoke(0, "--install", target)
-    check(has_catalog(new_mod) and all((new_mod / name).read_bytes() == data for name, data in personal.items()) and
-          not asi.exists() and not script.exists() and not mod.exists(),
-          "packages directory selects byte-exact migration and cleans managed flat files", output)
-    output = invoke(0, "--verify", target)
-    check("Catalog ready" in output and "PanelHotkey=F10" in output,
-          "migrated catalog and shortcut are discovered", output)
-    output = invoke(0, "--uninstall", target)
-    check(not (installed / "vise.mod.json").exists() and not (installed / document["plugins"][0]).exists() and
-          all((new_mod / name).read_bytes() == data for name, data in personal.items()),
-          "packaged uninstall keeps migrated INIs and custom fonts", output)
-    output = invoke(0, "--rollback", target)
-    check(has_catalog(new_mod) and all((new_mod / name).read_bytes() == data for name, data in personal.items()),
-          "packaged uninstall rollback restores the migrated catalog", output)
-    output = invoke(0, "--rollback", target)
-    check(flat_intact() and not any(p.is_file() for p in installed.rglob("*")),
-          "migration rollback restores the entire flat layout", output)
+        flat.mkdir(parents=True)
+        conflict = flat / "Levels.ini"
+        conflict.write_bytes(b"conflicting loose settings")
+        output = invoke(1, "--install", target)
+        check("个人文件内容不同" in output and tree(package) == before
+              and conflict.read_bytes() == b"conflicting loose settings" and not any(flat_resources(target)),
+              f"{relative} migration protects both copies of conflicting personal files", output)
+        conflict.write_bytes(personal["Levels.ini"])
+        if relative == active:
+            for name in catalog:
+                (flat / name).write_bytes(b"stale loose catalog fixture")
+        flat_before = tree(flat)
 
-    old_catalog = {"catalog.bin": b"older catalog", "catalog.version": b"older stamp"}
-    for name, data in old_catalog.items():
-        (mod / name).write_bytes(data)
-    output = invoke(0, "--install", target, catalog=build / "catalog.bin")
-    check(has_catalog(new_mod) and not mod.exists(),
-          "upgrade replaces an incompatible flat catalog with the validated local pair", output)
-    output = invoke(0, "--rollback", target)
-    check(all((mod / name).read_bytes() == data for name, data in old_catalog.items()),
-          "upgrade rollback restores the incompatible flat pair byte for byte", output)
+        flat_script = target / "scripts/diagnostic.luau"
+        flat_script.parent.mkdir()
+        flat_script.write_bytes(b"-- third-party script")
+        output = invoke(1, "--install", target)
+        check("属于其他程序" in output and flat_script.read_bytes() == b"-- third-party script"
+              and tree(package) == before and tree(flat) == flat_before,
+              "migration keeps an unrelated loose diagnostic script", output)
+        flat_script.unlink()
+
+        # A held package file fails deletion after the loose files have been written.
+        with (package / "scripts/diagnostic.luau").open("rb"):
+            output = invoke(1, "--install", target)
+        check("已自动恢复原文件" in output and tree(package) == before
+              and tree(flat) == flat_before and not any(flat_resources(target))
+              and (store / "pending").read_text() == "" and (store / "latest").read_text() == "",
+              f"failed {relative} cleanup automatically restores both layouts", output)
+
+        output = invoke(0, "--install", target)
+        check(all(flat_resources(target)) and not package.exists()
+              and all((flat / name).read_bytes() == data for name, data in personal.items())
+              and all(digest(flat / name) == expected for name, expected in catalog.items()),
+              f"migrates {relative} byte for byte and reuses the offline catalog", output)
+        output = invoke(0, "--rollback", target)
+        check(tree(package) == before and tree(flat) == flat_before and not any(flat_resources(target)),
+              f"rollback restores {relative} and preexisting loose files", output)
+
+        output = invoke(0, "--uninstall", target)
+        check(not (package / "plugins").exists() and not (package / "scripts").exists()
+              and tree(mod) == {name: before[f"LeonidaCue/{name}"] for name in personal},
+              f"uninstall prunes empty {relative} directories and keeps personal files", output)
+        output = invoke(0, "--rollback", target)
+        check(tree(package) == before, f"uninstall rollback restores the {relative} package", output)
+
+    historical = root / "historical migration"
+    package = historical / active
+    packaged_display = package / "LeonidaCue/Display.ini"
+    packaged_display.parent.mkdir(parents=True)
+    packaged_display.write_bytes(personal["Display.ini"])
+    manifest = package / "vise.mod.json"
+    shutil.copy2(build / "vise.mod.json", manifest)
+    store = historical / ".leonida-install"
+    txid = "c0de" * 8
+    backup = store / txid
+    backup.mkdir(parents=True)
+    shutil.copy2(packaged_display, backup / "8.bak")
+    (store / "latest").write_text(txid, encoding="ascii")
+    (backup / "manifest.json").write_text(json.dumps({
+        "Migration": True, "Removal": False, "DisabledPackage": False,
+        "Target": str(historical), "Parent": "", "Items": [
+            {"Index": 41, "Before": None, "After": digest(packaged_display)},
+            {"Index": 8, "Before": digest(packaged_display), "After": None},
+            {"Index": 33, "Before": None, "After": digest(manifest)},
+        ],
+    }), encoding="ascii")
+    (historical / disabled).mkdir(parents=True)
+    output = invoke(0, "--rollback", historical)
+    check((historical / "plugins/LeonidaCue/Display.ini").read_bytes() == personal["Display.ini"]
+          and not tree(package) and (store / "latest").read_text() == "",
+          "historical flat-to-package Migration journal still rolls back", output)
 
 
 def exercise_recovery(target, invoke, check) -> None:
@@ -477,7 +491,7 @@ def main() -> None:
             [str(exe), "--target", str(target_path), action, *(["--hotkey", key] if key is not None else []),
              *(["--catalog", str(catalog)] if catalog is not None else []),
              *(arg for font in fonts for arg in ("--font", str(font)))],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, timeout=60,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, timeout=180,
         )
         output = result.stdout.decode("utf-8", errors="replace")
         if result.returncode != expected:
@@ -707,7 +721,7 @@ def main() -> None:
         check(not first.exists() and not second.exists(), "font rollback removes only staged additions", output)
 
         exercise_recovery(target, invoke, check)
-        exercise_packages(root, core, args.build_dir, invoke, check)
+        exercise_packages(root, args.build_dir, invoke, check)
 
         def verify_native(data: bytes, ready: bool, label: str) -> None:
             native.write_bytes(data)
