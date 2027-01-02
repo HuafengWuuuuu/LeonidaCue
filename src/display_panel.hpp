@@ -52,8 +52,8 @@ public:
     }
     void submit(PreviewCommand<menu::Model> command,uint64_t (*clockMs)()){
         if(!accept(command.generation))return;
+        if(command.value.layoutKey()!=model.layoutKey())layoutGeneration=command.generation;
         if(command.value.page!=model.page){
-            pageGeneration=command.generation;
             // Only an already painted panel can bridge a change of page.
             const auto hidden=menu::Page::Hidden;
             pageDeadline=panelPainted&&model.page!=hidden&&command.value.page!=hidden?clockMs()+150:0;
@@ -68,13 +68,22 @@ public:
     PreviewSnapshot snapshot(uint64_t now)const{
         return {generation,edit,retryAt()<=now?model:menu::Model{},pointer};
     }
-    menu::Frame geometry()const{return frame;}
+    menu::Frame geometry()const{
+        auto result=frame;
+        if(frameGeneration<layoutGeneration&&result.page==model.page){
+            result.controls.clear();
+            result.captionHandles=false;
+            result.yu7Box={};
+        }
+        return result;
+    }
     void clearGeometry(){frame={};}
     void completeFrame(uint64_t paintedGeneration,menu::Frame geometry,bool ok,menu::Page page){
-        // A same-page edit can arrive during a draw without invalidating its
-        // geometry. A page change always requires a paint after that change.
-        if(paintedGeneration<pageGeneration)return;
+        // Pointer and cosmetic updates can arrive during an otherwise valid
+        // paint. Geometry-changing updates require a frame of their own.
+        if(paintedGeneration<layoutGeneration)return;
         frame=std::move(geometry);
+        frameGeneration=paintedGeneration;
         panelPainted=ok&&page!=menu::Page::Recording;
         pageDeadline=0;
     }
@@ -89,7 +98,7 @@ private:
         generation=next;
         return true;
     }
-    uint64_t generation{},pageGeneration{};
+    uint64_t generation{},layoutGeneration{},frameGeneration{};
     EditPreview edit;
     menu::Model model;
     menu::Pointer pointer;

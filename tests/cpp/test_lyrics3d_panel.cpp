@@ -41,7 +41,7 @@ static_assert(menu::lyrics3dGroupLabels[0]==std::wstring_view(L"基础"));
 static_assert(menu::lyrics3dGroupLabels[1]==std::wstring_view(L"跟随"));
 static_assert(menu::lyrics3dGroupLabels[2]==std::wstring_view(L"空间"));
 static_assert(menu::lyrics3dGroupLabels[3]==std::wstring_view(L"外观"));
-static_assert(menu::lyrics3dGroupLabels[4]==std::wstring_view(L"天际全景屏"));
+static_assert(menu::lyrics3dGroupLabels.size()==4);
 
 struct Ini : DisplayConfig {
     explicit Ini(const std::filesystem::path& file){path=file;}
